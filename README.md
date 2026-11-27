@@ -14,7 +14,7 @@ Branching Hypothesis," an interactive shell, and an in-browser LLM you can talk 
 - **Hosting**: GitHub Pages (`Nishad94/Nishad94.github.io`), served over HTTPS.
 - **Custom domain**: `nishad.ai`, DNS managed at GoDaddy (apex `A` records → GitHub Pages,
   `www` `CNAME` → `nishad94.github.io`). The `CNAME` file in this repo pins the domain.
-- **AI terminal**: self-hosted Qwen3-4B served by llama.cpp on a Windows laptop through
+- **AI terminal**: self-hosted Qwen3.5-9B served by llama.cpp on a Windows laptop through
   a narrow Cloudflare-to-loopback gateway, with browser-local WebLLM/WebGPU fallback
   and an optional bring-your-own-key path to the OpenAI API.
 
@@ -30,6 +30,9 @@ highlights remain query-relevant; no separate résumé copy is maintained in the
 The initial source router still sees the public source catalog and bounded
 conversation context to resolve follow-ups; answer and web-intent requests are
 filtered to the selected scope. Public-web addenda inherit that scoped prompt.
+Explanatory answers normally aim for 150-300 substantive words with relevant
+specifics and evidence; simple factual answers stay brief. Self-hosted chat has
+a bounded 768-token output budget, separate from routing and structured reports.
 
 The terminal command `trajectory [focus]` (also in the command palette) explores
 three evidence-based career possibilities using those documented facts. Each
@@ -57,6 +60,10 @@ Public laptop hosting uses a separately authorized Worker/tunnel setup.
 Terminal chat and inference metrics use the laptop Worker; web search stays on
 the shared Worker, and reports remain Mac-only by default. Local installation
 alone never changes these public routes.
+Bootstrap retains the smaller Qwen3-4B baseline. The live laptop opts into
+Qwen3.5-9B through its private model profile; see the runbook's
+[larger-model trial and cutover](inference/README.md#isolated-larger-model-trial)
+for verified weights, persistence, latency tradeoffs, and rollback.
 
 For a complete **local-only** site trial with laptop chat and live metrics, run
 `npm run preview:inference` after bootstrapping inference, then open

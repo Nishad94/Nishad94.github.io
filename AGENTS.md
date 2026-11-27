@@ -48,12 +48,15 @@ Use `window.history` (a local `history` variable shadows the global). Tests must
 
 There are **three** model paths behind the terminal, in precedence order:
 
-1. **Self-hosted (keyless default):** Gemma 4 through the narrow HTTPS gateway
+1. **Self-hosted (keyless default):** Qwen3.5-9B through the narrow HTTPS gateway
    configured as `AI_PROXY_DEFAULT`. It remains the default on every page load,
    even when an OpenAI key is remembered in `localStorage`. The model runs through
-   Ollama on the owner's Mac; Cloudflare carries requests to a loopback-only
+   llama.cpp on the Windows laptop CPU; Cloudflare carries requests to a loopback-only
    gateway that validates origins and bodies, rate-limits requests, stores no
-   prompts, and allows one generation at a time.
+   prompts, and allows one generation at a time. Structured reports retain their
+   separate Mac route. Bootstrap still installs Qwen3-4B; the private
+   `ModelProfile: "qwen3.5-9b"` opt-in selects the larger chat model and 8192-token
+   context across recovery. Use `"qwen3-4b"` for explicit rollback.
 2. **Hosted BYOK (explicit session override):** OpenAI `gpt-4o` via the Chat
    Completions API, activated only by typing **`MULTIVERSE`** or `key` in the
    current page session. The key is stored only in `localStorage` and sent directly

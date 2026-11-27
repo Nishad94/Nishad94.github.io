@@ -89,7 +89,7 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(payload["options"]["num_ctx"], 4096)
             if mode == "chat":
                 self.assertNotIn("format", payload)
-                self.assertEqual(payload["options"]["num_predict"], 256)
+                self.assertEqual(payload["options"]["num_predict"], 768)
             else:
                 self.assertEqual(payload["format"], "json")
                 self.assertGreaterEqual(payload["options"]["num_predict"], 1200)
@@ -181,7 +181,7 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual(events[-1], {"done": True, "finish_reason": "stop"})
                 self.assertEqual(payload["chat_template_kwargs"], {"enable_thinking": False})
                 self.assertEqual(payload["id_slot"], gateway.ANSWER_SLOT)
-                self.assertEqual(payload["max_tokens"], 256 if mode == "chat" else 1200)
+                self.assertEqual(payload["max_tokens"], 768 if mode == "chat" else 1200)
                 self.assertNotIn("keep_alive", payload)
                 if mode == "chat":
                     self.assertNotIn("response_format", payload)

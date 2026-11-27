@@ -105,6 +105,7 @@ test('semantic router can decide that general questions need no additional site 
     return route.fulfill({ json: { content: 'GENERAL_KNOWLEDGE_ANSWER', finish_reason: 'stop' } });
   });
   await page.goto('/#shell');
+  await expect(page.locator('#term-output')).toContainText('Type help for commands');
   await page.locator('#term-input').fill('Why do rainbows appear?');
   await page.locator('#term-input').press('Enter');
   await expect(page.locator('#term-output')).toContainText('GENERAL_KNOWLEDGE_ANSWER');
@@ -144,6 +145,7 @@ test('general answers and web-intent calls exclude personal memory while preserv
     return route.fulfill({ json: { content: answers[turn], finish_reason: 'stop' } });
   });
   await page.goto('/#shell');
+  await expect(page.locator('#term-output')).toContainText('Type help for commands');
   const questions = ['Where did Nishad work first?', 'Explain gravity.', 'Can you explain it more simply?', 'What was his next employer?'];
   for (let index = 0; index < questions.length; index++) {
     await page.locator('#term-input').fill(questions[index]);

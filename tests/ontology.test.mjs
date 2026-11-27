@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ARCHITECTURE_RECEIPTS, CAREER, EDUCATION, LOCATION_HISTORY, buildChatSystemPrompt, buildSystemPrompt, TECHNICAL_BRIEF } from '../ontology.js';
+import { ARCHITECTURE_RECEIPTS, CAREER, EDUCATION, LOCATION_HISTORY, buildChatSystemPrompt, buildGeneralChatSystemPrompt, buildSystemPrompt, TECHNICAL_BRIEF } from '../ontology.js';
 
 test('technical brief is deterministic, factual and connected to technical receipts', () => {
   assert.match(TECHNICAL_BRIEF, /Carnegie Mellon/);
@@ -27,9 +27,19 @@ test('latency-sensitive chat prompt keeps core evidence in a smaller context', (
   assert.match(prompt, /Kafka Observer/);
   assert.match(prompt, /per-broker-per-tenant rate limiting/);
   assert.match(prompt, /Azure Edge/);
-  assert.match(prompt, /Default to 40-70 words/);
+  assert.match(prompt, /150-300 words with concrete supporting evidence/);
   assert.match(prompt, /return exactly N in the requested order/);
   assert.match(prompt, /Never invent startup traction, revenue, funding, user counts/);
+});
+
+test('explanatory answers allow substance without padding simple facts or fabricating evidence', () => {
+  for (const prompt of [buildChatSystemPrompt(), buildGeneralChatSystemPrompt()]) {
+    assert.match(prompt, /Keep simple facts brief/);
+    assert.match(prompt, /150-300 words/);
+    assert.match(prompt, /Respect the requested depth and avoid filler/);
+    assert.doesNotMatch(prompt, /40-70 words/);
+  }
+  assert.match(buildGeneralChatSystemPrompt(), /Never invent sources, quotations/);
 });
 
 test('baseline prompt leaves supplemental source selection to the semantic planner', () => {

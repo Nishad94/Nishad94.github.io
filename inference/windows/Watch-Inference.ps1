@@ -19,6 +19,7 @@ try {
             $settingsPath = Join-Path $RuntimeDirectory 'private-settings.json'
             $publish = $false
             $worker = ''
+            $modelProfile = 'qwen3-4b'
             if (Test-Path -LiteralPath $settingsPath) {
                 $settings = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
                 if ($settings.GatewayToken -notmatch '^[A-Za-z0-9_-]{32,128}$') { throw 'Invalid private gateway token configuration.' }
@@ -26,8 +27,12 @@ try {
                 $publish = $settings.PublishEnabled -eq $true
                 $worker = $settings.WorkerName
                 if ($publish -and $worker -notmatch '^[a-z0-9][a-z0-9-]{0,62}$') { throw 'Invalid private Worker configuration.' }
+                if ($settings.PSObject.Properties.Name -contains 'ModelProfile') {
+                    if ($settings.ModelProfile -notin @('qwen3-4b', 'qwen3.5-9b')) { throw 'Invalid private model profile.' }
+                    $modelProfile = $settings.ModelProfile
+                }
             }
-            & $launcher -RuntimeDirectory $RuntimeDirectory -Publish:$publish -WorkerName $worker
+            & $launcher -RuntimeDirectory $RuntimeDirectory -ModelProfile $modelProfile -Publish:$publish -WorkerName $worker
             throw 'Inference launcher returned unexpectedly.'
         } catch {
             $message = '{0:o} Inference stopped: {1} Retrying in {2}s.' -f (Get-Date), $_.Exception.Message, $RetrySeconds

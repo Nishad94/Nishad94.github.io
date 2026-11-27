@@ -60,6 +60,14 @@ the intended retained checkout, resume it with `Enable-ScheduledTask` and
 second launcher. See the
 [Windows quick start and troubleshooting](inference/README.md#windows-local-hosting-quick-start).
 
+The bootstrap default remains Qwen3-4B. An authorized larger-model installation
+can set `ModelProfile` to `"qwen3.5-9b"` in the existing private settings file;
+the supervisor passes that selection to the launcher on every recovery.
+This requires separately downloaded, checksum-verified weights and uses 8192
+context tokens on CPU. `"qwen3-4b"` restores the smaller baseline. Follow the
+[trial and controlled cutover runbook](inference/README.md#isolated-larger-model-trial);
+never replace the settings object or expose its existing gateway token.
+
 Local hosting does **not** switch `https://nishad.ai` to this Windows machine.
 An empty `INFERENCE_CHAT_ENDPOINT` leaves the site's shared public Worker route
 in use. If that Worker's Mac gateway is unavailable, visitors can still fall

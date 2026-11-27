@@ -2,6 +2,7 @@
 param(
     [string]$RuntimeDirectory = (Join-Path $env:LOCALAPPDATA 'nishad-ai'),
     [string]$ModelPath,
+    [ValidateSet('qwen3-4b', 'qwen3.5-9b')][string]$ModelProfile = 'qwen3-4b',
     [int]$ModelPort = 8081,
     [int]$GatewayPort = 8094,
     [ValidateRange(1, 12)][int]$Threads = 6,
@@ -60,7 +61,9 @@ public static class NishadInferenceJob {
 }
 '@
 }
-if (!$ModelPath) { $ModelPath = Join-Path $RuntimeDirectory 'models\Qwen3-4B-Q4_K_M.gguf' }
+$modelFile = if ($ModelProfile -eq 'qwen3.5-9b') { 'Qwen3.5-9B-Q4_K_M.gguf' } else { 'Qwen3-4B-Q4_K_M.gguf' }
+$contextSize = if ($ModelProfile -eq 'qwen3.5-9b') { 8192 } else { 4096 }
+if (!$ModelPath) { $ModelPath = Join-Path (Join-Path $RuntimeDirectory 'models') $modelFile }
 $python = Join-Path $RuntimeDirectory 'python\python.exe'
 $llama = Join-Path $RuntimeDirectory 'llama-b11699\llama-server.exe'
 $gateway = Join-Path (Split-Path $PSScriptRoot -Parent) 'gateway.py'
@@ -84,7 +87,7 @@ $job = [NishadInferenceJob]::Create()
 try {
     $modelProcess = Start-Process -FilePath $llama -ArgumentList @(
         '-m', "`"$ModelPath`"", '--host', '127.0.0.1', '--port', $ModelPort,
-        '-c', '4096', '-np', '1', '-t', $Threads, '-tb', $Threads,
+        '-c', $contextSize, '-np', '1', '-t', $Threads, '-tb', $Threads,
         '-ngl', '0', '--jinja', '--log-disable'
     ) -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logs 'model.out.log') `
         -RedirectStandardError (Join-Path $logs 'model.err.log')

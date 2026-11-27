@@ -180,7 +180,7 @@ def generation_request(messages,is_report,is_route=False,route_ids=None,route_li
    'messages':messages,'stream':True,
    'stream_options':{'include_usage':True},
    'temperature':0 if is_route else 0.2 if is_report else 0.7,
-   'max_tokens':192 if is_route else 1200 if is_report else 256,
+   'max_tokens':192 if is_route else 1200 if is_report else 768,
    'chat_template_kwargs':{'enable_thinking':False}
   }
   if is_route:
@@ -191,7 +191,7 @@ def generation_request(messages,is_report,is_route=False,route_ids=None,route_li
  else:
   payload={
    'model':MODEL,'messages':messages,'stream':True,'think':False,'keep_alive':KEEP_ALIVE,
-   'options':{'temperature':0 if is_route else 0.2 if is_report else 0.7,'num_predict':192 if is_route else 1200 if is_report else 256,'num_ctx':CONTEXT}
+   'options':{'temperature':0 if is_route else 0.2 if is_report else 0.7,'num_predict':192 if is_route else 1200 if is_report else 768,'num_ctx':CONTEXT}
   }
   if is_route:payload['format']=web_intent_schema() if is_web_intent else routing_schema(route_ids,route_limit,allow_general)
   elif is_report:payload['format']='json'

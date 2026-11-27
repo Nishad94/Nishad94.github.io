@@ -110,6 +110,9 @@ explicitly enabled, and Spotify policy prerequisites still apply.
 
 The initial CPU baseline uses six threads,
 4096 tokens of context, one model slot, and Qwen3-4B Q4_K_M with thinking disabled.
+Chat answers allow up to 768 output tokens; structured routing remains limited
+to 192 and reports to 1200. Longer output is not evidence of greater accuracy:
+benchmark factual quality as well as complete-response latency.
 GPU/NPU drivers, test signing, and global environment changes are not required.
 Model/runtime downloads and operational logs belong outside this repository,
 under `%LOCALAPPDATA%\nishad-ai` by default:
@@ -138,6 +141,68 @@ The model download is approximately 2.5 GB and is Apache-2.0 licensed; retain it
 [license](https://huggingface.co/Qwen/Qwen3-4B-GGUF/blob/bc640142c66e1fdd12af0bd68f40445458f3869b/LICENSE)
 with the local model. Cloudflared's Windows AMD64 binary runs under Windows ARM
 emulation; the model and Python runtimes are native ARM64.
+
+### Isolated larger-model trial
+
+Qwen3.5-9B Q4_K_M can be evaluated without replacing the baseline or changing the
+public Worker. The model is 5,680,522,464 bytes; allow additional RAM for context
+and runtime buffers. Its [upstream model](https://huggingface.co/Qwen/Qwen3.5-9B)
+is Apache-2.0 licensed. These GGUF weights are an Unsloth conversion, not an
+official Qwen GGUF release:
+
+- [Pinned GGUF download](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf)
+- SHA-256: `03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8`
+- [Upstream license](https://huggingface.co/Qwen/Qwen3.5-9B/blob/c202236235762e1c871ad0ccb60c8ee5ba337b9a/LICENSE)
+
+Download to the private `models` directory, verify the SHA-256 before use, and
+retain the license. With the existing pinned native CPU runtime:
+
+```powershell
+$runtime = Join-Path $env:LOCALAPPDATA 'nishad-ai'
+$model = Join-Path $runtime 'models\Qwen3.5-9B-Q4_K_M.gguf'
+if ((Get-FileHash -LiteralPath $model -Algorithm SHA256).Hash -ne
+    '03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8') {
+    throw 'Trial model checksum mismatch.'
+}
+& (Join-Path $runtime 'llama-b11699\llama-server.exe') `
+    -m $model --host 127.0.0.1 --port 8082 -c 8192 -np 1 `
+    -t 6 -tb 6 -ngl 0 --jinja --log-disable
+```
+
+Check `http://127.0.0.1:8082/health` and test the loopback
+`/v1/chat/completions` API with `chat_template_kwargs.enable_thinking=false`.
+Keep the trial port private and stop the trial with Ctrl+C. Do not start a
+second production launcher or point the public Worker directly at this model API.
+
+On the tested Snapdragon X CPU, two non-thinking answers with identical richer
+prompts completed in about 30/42 seconds at 13 tokens/second, versus 13/11 seconds
+at 21-23 tokens/second for Qwen3-4B. Source routing added 23-35 seconds in separate
+tests; these are not end-to-end website timings. Both models produced factual
+errors without retrieved evidence. Treat this as a hardware-compatibility result,
+not proof that the larger model is more accurate. The live laptop's larger-model
+cutover was separately approved with the slower-response tradeoff understood.
+
+To persist an authorized cutover, edit the existing private
+`%LOCALAPPDATA%\nishad-ai\private-settings.json` locally, preserving its gateway
+token and all other fields. Add `"ModelProfile": "qwen3.5-9b"`. The supervisor
+passes this explicit profile on every recovery; the launcher selects the
+verified model filename and 8192 context tokens while retaining CPU-only
+execution. Missing weights or invalid profiles fail explicitly, without
+silently switching models. Bootstrap and an absent profile still default to
+Qwen3-4B with 4096 context tokens.
+
+Restart only at an idle gateway (zero active and waiting requests). Disable
+`Nishad Local Inference`, stop it, wait until its 8081/8094 listeners have exited,
+then enable and start that same task. Do not register another launcher. Require
+all three readiness fields from bootstrap `-CheckOnly` to be true. If publication
+is enabled, allow its new quick-tunnel upstream and Worker cooldown to settle,
+then verify public metrics and a completed chat, not just local health.
+
+For rollback, set `"ModelProfile": "qwen3-4b"` and perform the same controlled
+restart. Retain the baseline weights and leave the public endpoint unchanged.
+No Mac, GPU, driver, startup registration, or power-setting changes are needed.
+
+### Baseline launcher
 
 From the repository root:
 
