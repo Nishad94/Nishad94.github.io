@@ -6,6 +6,7 @@ param(
     [switch]$Publish
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Tunnel-Health.ps1')
 if (!$Publish) { throw 'Opening a public tunnel requires the explicit -Publish switch.' }
 if (!$env:GATEWAY_TOKEN) { throw 'Set GATEWAY_TOKEN and restart the gateway with it before publishing.' }
 $cloudflared = Join-Path $RuntimeDirectory 'cloudflared.exe'
@@ -50,8 +51,8 @@ try {
     } else {
         Write-Output 'Tunnel is active. Its address is recorded only in the private tunnel logs.'
     }
-    $process.WaitForExit()
-    throw "Tunnel exited with status $($process.ExitCode)."
+    Wait-PublicTunnel -Process $process -Url $url `
+        -Headers @{ Authorization = 'Bearer ' + $env:GATEWAY_TOKEN }
 } finally {
     if ($process -and !$process.HasExited) { Stop-Process -Id $process.Id -ErrorAction SilentlyContinue }
 }

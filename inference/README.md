@@ -87,6 +87,20 @@ start the task if it remained disabled, and verify local health, public metrics
 and completed chat. Do not remove the cleanup job, elevate the task, or weaken
 device security controls to conceal assignment failures.
 
+The tunnel watchdog checks its authenticated public `/healthz` every 15 seconds,
+without following redirects. After three consecutive failed probes it exits,
+allowing the existing recovery supervisor to recreate the tunnel and republish
+the Worker's upstream. A successful probe resets the failure count. This also
+catches a lost quick-tunnel registration after a network interruption even when
+`cloudflared.exe` remains running and retries indefinitely. Local model health
+and a running Scheduled Task alone do not prove that the public route works.
+Quick tunnels still provide no uptime guarantee, and recovery can briefly
+interrupt service while the new route propagates.
+Cloudflare also [does not support SSE on Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/#limitations).
+Successful chat-stream checks do not remove that limitation. This remains a
+POC transport; a separately authorized named tunnel with a stable hostname is
+the appropriate replacement for reliable streamed chat.
+
 ### Making Windows available to nishad.ai
 
 This is a **separate deployment**, not part of local bootstrap. Obtain explicit
