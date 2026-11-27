@@ -2,9 +2,8 @@
 export const PRIVATE_DASHBOARD_ORIGIN = 'https://private.nishad.ai';
 export const ANALYTICS_ENDPOINT = 'https://metrics.nishad.ai/collect';
 export const PUBLIC_ACTIVITY_ENDPOINT = 'https://nishad-ai-proxy.nishad-dawkhar94.workers.dev/activity';
-// Empty until the separate laptop Worker is deployed and verified.
-export const INFERENCE_CHAT_ENDPOINT = '';
-export const INFERENCE_METRICS_ENDPOINT = 'https://nishad-ai-proxy.nishad-dawkhar94.workers.dev/metrics';
+export const INFERENCE_CHAT_ENDPOINT = 'https://nishad-ai-laptop.nishad-dawkhar94.workers.dev';
+export const INFERENCE_METRICS_ENDPOINT = 'https://nishad-ai-laptop.nishad-dawkhar94.workers.dev/metrics';
 export const WEB_SEARCH_ENABLED = true;
 
 // AdSense publisher and ad-unit IDs are public by design. Leave empty until approved/configured.

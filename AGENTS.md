@@ -194,6 +194,16 @@ and use `inference/windows/Bootstrap-Inference.ps1` rather than hand-installing
 or guessing runtime paths. `-CheckOnly` is read-only; normal bootstrap installs
 only missing local components and never enables public exposure by itself.
 
+Windows local hosting supports Windows 11 ARM64 and x64 in PowerShell 7.2+.
+Follow `inference/README.md`'s Windows quick start: require all HTTP readiness
+fields to be true, then use `npm run preview:inference` for Terminal and metrics.
+Normal bootstrap registers current-user sign-in recovery; a documentation
+request alone is not permission to install it. Never start a duplicate launcher
+or replace another checkout's registered task implicitly.
+Local setup does not repair or switch the production Mac route. Publishing a
+laptop Worker/tunnel and changing `INFERENCE_CHAT_ENDPOINT` need separate
+authorization; loopback URLs and gateway tokens must never enter public config.
+
 `AI_PROXY_DEFAULT` points to the self-hosted Gemma gateway. Generic deployment
 sources live under `inference/`; runtime configuration, machine addresses beyond
 approved public endpoints, and operational data stay outside Pages output. Keep
@@ -202,7 +212,7 @@ logging, and browser fallback when editing. `worker/ai-proxy.js` is retained onl
 as a tested rollback artifact; never put an OpenAI key in client code. Tests:
 `npm run test:syntax` and `npm test`.
 
-The opt-in Windows ARM64 experiment uses `INFERENCE_BACKEND=llama.cpp`; Ollama
+The opt-in Windows ARM64/x64 runtime uses `INFERENCE_BACKEND=llama.cpp`; Ollama
 remains the default. `inference/priority-worker.js` reuses the rollback Worker's
 response adapter and adds laptop-first/Mac-second routing with readiness checks,
 best-effort per-isolate cooldowns, and no ambiguous POST or mid-stream retry.

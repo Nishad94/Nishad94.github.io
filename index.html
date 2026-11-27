@@ -813,7 +813,8 @@ Reality check: this is deliberately playful lore built from Nishad's own career 
 
   function searchEndpoint() {
     if (!AI_PROXY_URL) return '';
-    const url = new URL(AI_PROXY_URL, location.href);
+    // The shared Worker owns web search credentials independently of chat hosting.
+    const url = new URL(AI_PROXY_URL === AI_PROXY_DEFAULT ? REPORT_ENDPOINT : AI_PROXY_URL, location.href);
     url.pathname = '/search';
     url.search = '';
     url.hash = '';
@@ -1698,7 +1699,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
   addLine('nishad://multiverse shell v2.1', 'yellow');
   if (AI_PROXY_URL) {
     addLine('◆ Self-hosted AI is on, no key needed. Ask me anything.', 'yellow');
-    addLine('if the Mac inference service is unavailable, the browser-local model takes over.', 'dim');
+    addLine('if the self-hosted inference service is unavailable, the browser-local model takes over.', 'dim');
   } else {
     addLine('For the FULL experience, unlock hosted gpt-4o: type  key  and paste your', 'yellow');
     addLine('OpenAI API key (sk-...). It stays in THIS browser only and goes straight to OpenAI.', 'dim');

@@ -52,6 +52,21 @@ Diagnostic and dry-run modes:
 without downloading/installing anything. `-WhatIf` checks current state and
 shows the intended bootstrap action without applying it.
 
+Require `Ready`, `ModelReady`, and `GatewayReady` to be `True` before using the
+local Terminal preview. A recovery task in `Ready` state is not proof that the
+model is serving; check the HTTP readiness fields. For an existing task owned by
+the intended retained checkout, resume it with `Enable-ScheduledTask` and
+`Start-ScheduledTask`, then repeat `-CheckOnly` after loading. Do not start a
+second launcher. See the
+[Windows quick start and troubleshooting](inference/README.md#windows-local-hosting-quick-start).
+
+Local hosting does **not** switch `https://nishad.ai` to this Windows machine.
+An empty `INFERENCE_CHAT_ENDPOINT` leaves the site's shared public Worker route
+in use. If that Worker's Mac gateway is unavailable, visitors can still fall
+back to WebGPU even while the Windows loopback preview works. Publishing the
+laptop requires the separately authorized integration below; never use a
+loopback address as a production endpoint.
+
 ## What runs
 
 ```text
@@ -119,10 +134,17 @@ Its loopback-only proxy sends chat and metrics to the local gateway and keeps
 the gateway token server-side. Analytics, ads, and private dashboard integration
 are disabled for this preview. Never expose this development server publicly.
 
-Public hosting is currently deferred to another machine. Keep
-`PublishEnabled=false` on this laptop; local testing does not need Cloudflare.
+For local-only testing, keep `PublishEnabled=false`; it does not need Cloudflare.
 Follow organization policy and obtain approval before installing or publishing
 any networking tools on a managed device. Do not bypass an IT block.
+
+For an explicitly authorized Windows publication, set `PublishEnabled=true`
+only after gateway authentication and the separate Worker secret are verified.
+The approved laptop chat/metrics URL belongs in `deployment.js`; web search and
+Mac reports remain on the shared Worker. Microsoft Store PowerShell can fail
+the child-process cleanup-job assignment; see the standalone PowerShell recovery
+instructions in `inference\README.md`. Keep the registered executable and
+checkout on disk for recovery.
 
 Runtime files, model weights and bounded recovery logs live under
 `%LOCALAPPDATA%\nishad-ai`. Source-of-truth scripts and gateway code live in

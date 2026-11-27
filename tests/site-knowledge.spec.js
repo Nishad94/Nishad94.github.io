@@ -13,21 +13,53 @@ const index = {
   }]
 };
 
-async function setup(page, { webEnabled = false } = {}) {
+async function setup(page, { webEnabled = false, chatEndpoint = '' } = {}) {
   await page.route('**/deployment.js', route => route.fulfill({
     contentType: 'application/javascript',
     body: `export const PRIVATE_DASHBOARD_ORIGIN = '';
 export const ANALYTICS_ENDPOINT = '';
 export const PUBLIC_ACTIVITY_ENDPOINT = '';
-export const INFERENCE_CHAT_ENDPOINT = '';
+export const INFERENCE_CHAT_ENDPOINT = ${JSON.stringify(chatEndpoint)};
 export const INFERENCE_METRICS_ENDPOINT = '';
 export const WEB_SEARCH_ENABLED = ${webEnabled};
 export const ADSENSE_CLIENT = '';
 export const ADSENSE_SLOT = '';`
   }));
-  await page.addInitScript(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:9/semantic'));
+  if (!chatEndpoint) await page.addInitScript(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:9/semantic'));
   await page.route('**/site-knowledge.json', route => route.fulfill({ json: index }));
 }
+
+test('separate laptop chat keeps public web search on the shared Worker', async ({ page }) => {
+  const laptop = 'https://laptop.example';
+  await setup(page, { webEnabled: true, chatEndpoint: laptop });
+  let searches = 0;
+  await page.route(laptop + '/**', route => {
+    const body = route.request().postDataJSON();
+    const content = body.task === 'knowledge_route' ? JSON.stringify(noData)
+      : body.task === 'web_intent' ? JSON.stringify({ web_search: true, web_query: 'synthetic public evidence' })
+      : body.messages[0].content.includes('PUBLIC WEB ENRICHMENT') ? 'SEPARATE_WEB_ANSWER' : 'LAPTOP_LOCAL_ANSWER';
+    if (!body.task) return route.fulfill({
+      contentType: 'text/event-stream',
+      body: `data: ${JSON.stringify({ delta: content })}\n\ndata: {"done":true,"finish_reason":"stop"}\n\n`
+    });
+    return route.fulfill({ json: { content, finish_reason: 'stop' } });
+  });
+  await page.route('https://nishad-ai-proxy.nishad-dawkhar94.workers.dev/search', route => {
+    searches++;
+    return route.fulfill({ json: {
+      schema: 'nishad.web-search.v1',
+      query: 'synthetic public evidence',
+      retrieved_at: '2026-10-21T00:00:00Z',
+      results: [{ title: 'Synthetic evidence', url: 'https://example.com/evidence', snippet: 'Public synthetic evidence.', published_at: null }]
+    } });
+  });
+  await page.goto('/#shell');
+  await page.locator('#term-input').fill('Give me a current public estimate.');
+  await page.locator('#term-input').press('Enter');
+  await expect(page.locator('#term-output')).toContainText('LAPTOP_LOCAL_ANSWER');
+  await expect(page.locator('#term-output')).toContainText('SEPARATE_WEB_ANSWER');
+  expect(searches).toBe(1);
+});
 
 test('semantic chat plans sources, selects passages and cites the chosen public article', async ({ page }) => {
   await setup(page);

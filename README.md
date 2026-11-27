@@ -14,7 +14,7 @@ Branching Hypothesis," an interactive shell, and an in-browser LLM you can talk 
 - **Hosting**: GitHub Pages (`Nishad94/Nishad94.github.io`), served over HTTPS.
 - **Custom domain**: `nishad.ai`, DNS managed at GoDaddy (apex `A` records → GitHub Pages,
   `www` `CNAME` → `nishad94.github.io`). The `CNAME` file in this repo pins the domain.
-- **AI terminal**: self-hosted Qwen3-4B served by llama.cpp on the owner's Mac through
+- **AI terminal**: self-hosted Qwen3-4B served by llama.cpp on a Windows laptop through
   a narrow Cloudflare-to-loopback gateway, with browser-local WebLLM/WebGPU fallback
   and an optional bring-your-own-key path to the OpenAI API.
 
@@ -31,10 +31,26 @@ path cites supporting experience and a next step or evidence gap. These are
 scenarios, not predictions: no invented goals, promotions, employers, salaries,
 timelines or hiring probabilities, and no live external-data lookup.
 
-An opt-in **Windows ARM64 laptop inference experiment** adds a local llama.cpp
-backend and a separate preview Worker with laptop-first/Mac-second chat routing.
-It does not change production automatically; reports remain Mac-only by default.
-See [runtime setup, failover rules, and cutover prerequisites](inference/README.md).
+**Windows 11 ARM64 and x64 laptops can also host the model locally**, without
+the Mac, using Qwen3-4B, llama.cpp and the Python gateway. In PowerShell 7.2+
+from a retained checkout, run:
+
+```powershell
+.\inference\windows\Bootstrap-Inference.ps1 -CheckOnly
+.\inference\windows\Bootstrap-Inference.ps1
+.\inference\windows\Bootstrap-Inference.ps1 -CheckOnly
+```
+
+Normal bootstrap downloads missing private runtimes/model files, installs
+current-user sign-in recovery, and starts the services. Expect `Ready`,
+`ModelReady`, and `GatewayReady` to be `True`. It does not publish a tunnel or
+switch nishad.ai to this laptop. See the
+[Windows setup and troubleshooting runbook](inference/README.md#windows-local-hosting-quick-start)
+before running it, especially if recovery is registered from another checkout.
+Public laptop hosting uses a separately authorized Worker/tunnel setup.
+Terminal chat and inference metrics use the laptop Worker; web search stays on
+the shared Worker, and reports remain Mac-only by default. Local installation
+alone never changes these public routes.
 
 For a complete **local-only** site trial with laptop chat and live metrics, run
 `npm run preview:inference` after bootstrapping inference, then open

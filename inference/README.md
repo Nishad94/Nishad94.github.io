@@ -9,14 +9,106 @@ loopback-only llama.cpp + Python gateway runtime in
 [`macos/README.md`](macos/README.md). Production publication remains a separate,
 explicitly authorized step.
 
-The Windows laptop path is an opt-in experiment. Installing or starting it does
-not change production, DNS, Windows startup, sleep settings, or the Mac.
+The Windows laptop path is opt-in. Normal bootstrap installs current-user
+sign-in recovery; it does not change production, DNS, sleep settings, or the Mac.
 Production continues using its current Worker until an explicitly authorized
 cutover.
 
-## Local Windows ARM64 runtime
+## Windows local hosting quick start
 
-Use PowerShell 7 on Windows ARM64. The initial CPU baseline uses six threads,
+Windows 11 **ARM64 and x64** are supported. Use PowerShell **7.2 or newer**
+(`pwsh`), not Windows PowerShell 5.1. Allow roughly 2.5 GB for the model plus
+space for runtimes and cached downloads; use at least 8 GB RAM, preferably
+16 GB or more. Missing artifacts need internet access. No administrator,
+Docker, global Python installation, GPU/NPU driver, or firewall change is needed.
+
+Run from a retained repository checkout:
+
+```powershell
+# Read-only status; does not install, restart, or publish anything.
+.\inference\windows\Bootstrap-Inference.ps1 -CheckOnly
+# Preview installation/recovery changes without applying them.
+.\inference\windows\Bootstrap-Inference.ps1 -WhatIf
+# Install missing components, register sign-in recovery, and start inference.
+.\inference\windows\Bootstrap-Inference.ps1
+# Require all three readiness fields to be True before testing chat.
+.\inference\windows\Bootstrap-Inference.ps1 -CheckOnly
+```
+
+Bootstrap selects native runtimes for the OS architecture and verifies pinned
+downloads. Runtime binaries, model weights, private settings and bounded logs
+stay under `%LOCALAPPDATA%\nishad-ai`, outside Git and Pages. Do not copy tokens
+or private log contents into the repository. Keep `PublishEnabled=false` for
+local-only hosting. Healthy, already-managed services are left running.
+
+The model API/UI is `http://127.0.0.1:8081/`; the gateway is
+`http://127.0.0.1:8094/`. The model UI bypasses gateway authentication, queueing
+and website grounding, so use the site preview to verify the Terminal path:
+
+```powershell
+$runtime = Join-Path $env:LOCALAPPDATA 'nishad-ai'
+$arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+$env:PATH = (Join-Path $runtime "node-v22.23.3-win-$arch") + ';' + $env:PATH
+npm run preview:inference
+```
+
+If the preview fails because project dependencies are missing, run `npm ci`
+and retry. Open `http://127.0.0.1:8000/#shell` and ask a short synthetic question,
+then check `http://127.0.0.1:8000/metrics/`. The preview builds the site and
+overrides only its served deployment configuration. Its loopback proxy keeps
+gateway credentials server-side, disables analytics/ads/private integration,
+and supports terminal chat and metrics, not Spotify analysis. Stop the preview
+with Ctrl+C; scheduled inference remains running.
+
+### Windows recovery and troubleshooting
+
+| Observation | Action |
+| --- | --- |
+| `ModelReady=False`, `GatewayReady=False` | Check recovery status with `Get-ScheduledTask -TaskName 'Nishad Local Inference'`; for an existing task registered from the intended retained checkout, enable it if intentionally resuming, then `Start-ScheduledTask -TaskName 'Nishad Local Inference'` and repeat `-CheckOnly` after model loading. |
+| Model ready, gateway not ready | Inspect the private runtime logs for gateway startup/health failures; do not launch a second model. |
+| Authentication failure | Inspect private `private-settings.json` locally; never print or paste its gateway token. |
+| Port owned by another application | Stop the conflicting service through its owner, or resolve the port conflict; bootstrap deliberately does not kill it. |
+| Recovery registered from another checkout | Keep that checkout intact. To relocate deliberately, disable and stop its task, then run bootstrap from the retained replacement checkout. Do not remove the old worktree while its task still references it. |
+| Preview works but nishad.ai still falls back | Local readiness is not public readiness. The live site continues using its configured public Worker; a local server alone cannot repair its Mac upstream. |
+
+Inspect `%LOCALAPPDATA%\nishad-ai\logs` locally when startup fails. If recovery
+is not installed, use bootstrap rather than manually installing components.
+Do not run `Start-Inference.ps1` alongside a running recovery task. Sign-in
+recovery does not start before sign-in, wake the laptop, prevent sleep, or
+serve requests while it is powered off.
+
+If publication fails with `Assign` / `Access is denied` when launching the
+tunnel's child PowerShell, check whether `$PSHOME` points to Microsoft Store
+`WindowsApps`. Use an official standalone PowerShell ZIP for the OS architecture,
+verify its published SHA-256, and extract it under the private runtime directory.
+Disable and stop the project task, then run `Install-Recovery.ps1 -StartNow`
+using that standalone `pwsh.exe` so both the task and tunnel use it. Enable and
+start the task if it remained disabled, and verify local health, public metrics
+and completed chat. Do not remove the cleanup job, elevate the task, or weaken
+device security controls to conceal assignment failures.
+
+### Making Windows available to nishad.ai
+
+This is a **separate deployment**, not part of local bootstrap. Obtain explicit
+publication authorization and any required managed-device approval first.
+Use the [optional public integration procedure](../MEMORY.md#optional-public-integration):
+an authenticated gateway, a separate laptop Worker, matching private Worker
+secrets, and only its approved public URL in `INFERENCE_CHAT_ENDPOINT`.
+The shared Worker remains the web-search service, with its existing private
+search credential; changing chat hosting does not move that credential or the
+Mac-only report route.
+Never set the live endpoint to `127.0.0.1` (that is each visitor's computer),
+expose the model API directly, or put a gateway token/private tunnel URL in
+browser configuration.
+
+Keep the laptop awake and signed in while serving; quick tunnels have no uptime
+guarantee. Verify the public Worker with one synthetic terminal request before
+a separately authorized static-site release. Reports remain Mac-only unless
+explicitly enabled, and Spotify policy prerequisites still apply.
+
+## Local Windows runtime details
+
+The initial CPU baseline uses six threads,
 4096 tokens of context, one model slot, and Qwen3-4B Q4_K_M with thinking disabled.
 GPU/NPU drivers, test signing, and global environment changes are not required.
 Model/runtime downloads and operational logs belong outside this repository,
@@ -84,11 +176,9 @@ terminal displays rate limiting. Once a request is admitted, routing also stays
 on that backend. Ten waiting places are a burst limit, not a guarantee that all
 ten finish before their deadlines. Active model concurrency remains unchanged.
 
-To keep the launch files independent of a temporary worktree, copy
-`inference\gateway.py`, `inference\windows\Start-Inference.ps1`, and
-`inference\windows\Start-Tunnel.ps1` into a private runtime `app\` directory,
-preserving their relative paths. Run the copied start script there. Recopy these
-files whenever their source changes.
+For managed recovery, use bootstrap from a retained checkout rather than copying
+individual launch files into a private tree. Recovery references that checkout
+and gateway imports need its matching source dependencies.
 
 ### Automatic sign-in recovery
 
@@ -168,11 +258,11 @@ the queue. Expiration during this deliberate long-answer burst is expected,
 not a successful answer. The listener backlog is 64 connections so the gateway
 can return HTTP 429 instead of refusing burst TCP connections.
 
-For a local browser preview, start the gateway with
-`-AllowedOrigins 'https://nishad.ai,http://127.0.0.1:8000'`, build/serve the site,
-and set `localStorage.nishad_ai_proxy` to `http://127.0.0.1:8094/` on that local
-page before reloading. Remove that override after testing. The override is
-deliberately disabled on non-loopback pages.
+For a local browser preview, use `npm run preview:inference` as described above.
+Do not set a direct gateway URL in localStorage: it bypasses the preview's
+server-side credential handling. If a previous local trial set
+`localStorage.nishad_ai_proxy`, remove that entry on the loopback page and reload.
+The override is deliberately disabled on non-loopback pages.
 
 ## Priority Worker
 
