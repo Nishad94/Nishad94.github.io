@@ -20,10 +20,16 @@ Branching Hypothesis," an interactive shell, and an in-browser LLM you can talk 
 
 The public site stays static. Optional AI and private analytics services are separate.
 
-Terminal AI requests always include the complete dated employment and education
-timelines from `ontology.js`, ordered oldest to newest, with internships and
-undocumented gaps distinguished. Detailed technical highlights remain
-query-relevant; no separate résumé copy is maintained in the UI.
+The semantic router distinguishes general questions from questions about Nishad
+or this site. General answers use a separate general-purpose prompt, no profile
+or personal-source excerpts, and only general conversation history. Personal/site
+answers retain the complete dated employment and education timelines from
+`ontology.js`, ordered oldest to newest, with internships and undocumented gaps
+distinguished, even when no additional retrieval is needed. Detailed technical
+highlights remain query-relevant; no separate résumé copy is maintained in the UI.
+The initial source router still sees the public source catalog and bounded
+conversation context to resolve follow-ups; answer and web-intent requests are
+filtered to the selected scope. Public-web addenda inherit that scoped prompt.
 
 The terminal command `trajectory [focus]` (also in the command palette) explores
 three evidence-based career possibilities using those documented facts. Each

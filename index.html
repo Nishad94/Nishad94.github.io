@@ -427,11 +427,12 @@ import { REPORT_ENDPOINT, requestReport } from './report-client.js';
   const MAX_CONVERSATION_EXCHANGES = 4;
   const MAX_CONVERSATION_CHARACTERS = 6000;
 
-  function conversationMessages(maxCharacters = MAX_CONVERSATION_CHARACTERS) {
+  function conversationMessages(maxCharacters = MAX_CONVERSATION_CHARACTERS, intent) {
     const selected = [];
     let used = 0;
     for (let index = conversation.length - 1; index >= 0; index--) {
       const exchange = conversation[index];
+      if (intent !== undefined && exchange.general !== (intent === 'general')) continue;
       const length = exchange.user.length + exchange.assistant.length;
       if (used + length > maxCharacters && selected.length) break;
       selected.push(exchange);
@@ -443,22 +444,22 @@ import { REPORT_ENDPOINT, requestReport } from './report-client.js';
     ]);
   }
 
-  function chatMessages(systemPrompt, query, extra, maxCharacters) {
+  function chatMessages(systemPrompt, query, extra, maxCharacters, intent) {
     return [
       { role: 'system', content: extra ? systemPrompt + '\n\n=== MODE ===\n' + extra : systemPrompt },
-      ...conversationMessages(maxCharacters),
+      ...conversationMessages(maxCharacters, intent),
       { role: 'user', content: query }
     ];
   }
 
-  function rememberExchange(user, assistant) {
+  function rememberExchange(user, assistant, intent) {
     if (!assistant.trim()) return;
-    conversation.push({ user: user.slice(0, 1000), assistant: assistant.slice(0, 2000) });
+    conversation.push({ user: user.slice(0, 1000), assistant: assistant.slice(0, 2000), general: intent === 'general' });
     if (conversation.length > MAX_CONVERSATION_EXCHANGES) conversation.splice(0, conversation.length - MAX_CONVERSATION_EXCHANGES);
   }
 
-  function routingQuery(query) {
-    const context = conversationMessages(1800).map(message => `${message.role}: ${message.content}`).join('\n');
+  function routingQuery(query, intent) {
+    const context = conversationMessages(1800, intent).map(message => `${message.role}: ${message.content}`).join('\n');
     return context ? `Recent tab conversation:\n${context}\n\nCurrent question: ${query}` : query;
   }
 
@@ -982,7 +983,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
 
   async function finishWebEnrichment({ query, localAnswer, grounding, searchTask, browserEngine = null }) {
     if (!searchTask) {
-      rememberExchange(query, localAnswer);
+      rememberExchange(query, localAnswer, grounding.intent);
       return;
     }
     const status = addLine('nishad.ai🌐> Loading estimates/data from web…', 'dim');
@@ -990,13 +991,13 @@ ${evidence || 'No useful public web evidence was returned.'}`
     const outcome = await searchTask;
     if (outcome.error) {
       status.textContent = 'nishad.ai🌐> ' + (outcome.error?.message || 'Public web enrichment is unavailable.');
-      rememberExchange(query, localAnswer);
+      rememberExchange(query, localAnswer, grounding.intent);
       return;
     }
     const search = outcome.search;
     if (!search.results.length) {
       status.textContent = 'nishad.ai🌐> No useful public web evidence was found.';
-      rememberExchange(query, localAnswer);
+      rememberExchange(query, localAnswer, grounding.intent);
       return;
     }
     status.textContent = 'nishad.ai🌐> Public web evidence loaded; generating addendum…';
@@ -1010,7 +1011,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
     } catch (error) {
       status.textContent = 'nishad.ai🌐> Web evidence loaded, but synthesis failed: ' + (error?.message || String(error));
     }
-    rememberExchange(query, webAnswer ? `${localAnswer}\n\nWeb enrichment:\n${webAnswer}` : localAnswer);
+    rememberExchange(query, webAnswer ? `${localAnswer}\n\nWeb enrichment:\n${webAnswer}` : localAnswer, grounding.intent);
   }
 
   async function hostedRoutingDecision(messages, schema) {
@@ -1039,7 +1040,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
     const response = await fetch(AI_PROXY_URL, {
       method: 'POST', signal: AbortSignal.timeout(120000), credentials: 'omit', cache: 'no-store',
       referrerPolicy: 'no-referrer', redirect: 'error', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'chat', task: 'knowledge_route', route_ids: schema.properties.source_ids.items.enum, route_limit: schema.properties.source_ids.maxItems, messages })
+      body: JSON.stringify({ mode: 'chat', task: 'knowledge_route', route_ids: schema.properties.source_ids.items.enum, route_limit: schema.properties.source_ids.maxItems, allow_general: schema.properties.intent.enum.includes('general'), messages })
     });
     if (response.status === 429) throw new KnowledgeRoutingError('AI rate limit reached or request queue full. Wait before retrying; no automatic retry.');
     if (!response.ok) throw new Error('Self-hosted routing unavailable (HTTP ' + response.status + ').');
@@ -1094,7 +1095,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
           grounding = applyWebIntent(
             grounding,
             parseWebIntent(await hostedRoutingDecision(
-              webIntentMessages(routeQuery, grounding.search_context, grounding.intent), webIntentSchema()
+              webIntentMessages(routingQuery(query, grounding.intent), grounding.search_context, grounding.intent), webIntentSchema()
             ))
           );
         } catch (_) {}
@@ -1106,7 +1107,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
     }
     if (spendTotal >= SPEND_CAP) throw new Error('OpenAI spend cap reached after routing.');
     const systemPrompt = grounding.systemPrompt;
-    const messages = chatMessages(systemPrompt, query, extra);
+    const messages = chatMessages(systemPrompt, query, extra, undefined, grounding.intent);
 
     const resp = await fetch(HOSTED_ENDPOINT, {
       method: 'POST',
@@ -1173,7 +1174,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
     const cost = recordSpend(inTok, outTok);
     addLine('[usage] +' + (inTok + outTok) + ' tok · ' + fmtUSD(cost) + ' · session ' + fmtUSD(spendTotal) + ' / ' + fmtUSD(SPEND_CAP), 'dim');
     if (accumulated.trim()) {
-      rememberExchange(query, accumulated);
+      rememberExchange(query, accumulated, grounding.intent);
       showKnowledgeSources(grounding.sources, grounding.notice);
     }
     return true;
@@ -1190,7 +1191,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
         try {
           grounding = applyWebIntent(
             grounding,
-            await proxyWebIntentDecision(webIntentMessages(routeQuery, grounding.search_context, grounding.intent))
+            await proxyWebIntentDecision(webIntentMessages(routingQuery(query, grounding.intent), grounding.search_context, grounding.intent))
           );
         } catch (_) {}
       }
@@ -1200,7 +1201,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
       return true;
     }
     const systemPrompt = grounding.systemPrompt;
-    const messages = chatMessages(systemPrompt, query, extra);
+    const messages = chatMessages(systemPrompt, query, extra, undefined, grounding.intent);
     const searchController = new AbortController();
     const searchTask = grounding.web_search && WEB_SEARCH_ENABLED
       ? searchPublicWeb(grounding.web_query, searchController.signal)
@@ -1328,7 +1329,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
       if (WEB_SEARCH_ENABLED) {
         try {
           const decision = await e.chat.completions.create({
-            messages: webIntentMessages(routeQuery, grounding.search_context, grounding.intent),
+            messages: webIntentMessages(routingQuery(query, grounding.intent), grounding.search_context, grounding.intent),
             temperature: 0,
             max_tokens: 96,
             stream: false,
@@ -1346,7 +1347,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
             .then(search => ({ search }), error => ({ error }))
         : null;
       const systemPrompt = grounding.systemPrompt;
-      const messages = chatMessages(systemPrompt, query, extra, 1800);
+      const messages = chatMessages(systemPrompt, query, extra, 1800, grounding.intent);
 
       const stream = await e.chat.completions.create({
         messages,

@@ -5,6 +5,7 @@ import {
 } from '../assets/site-knowledge.js';
 import { parsePost, renderBlog } from '../scripts/build-site.mjs';
 import { source } from './blog-fixture.mjs';
+import { PROFILE } from '../ontology.js';
 
 const plan = (ids = [], intent = 'answer') => JSON.stringify({
   needs_site_data: ids.length > 0,
@@ -39,16 +40,31 @@ test('model selects semantic sources and passages with no keyword or lexical fil
 
 test('the model can choose no additional data for general queries', async () => {
   let calls = 0;
-  const result = await createSiteKnowledge({ fetchImpl }).prepare('Explain gravity.', async () => { calls++; return plan(); });
+  const result = await createSiteKnowledge({ fetchImpl }).prepare('Explain gravity.', async () => { calls++; return plan([], 'general'); });
   assert.equal(calls, 1);
   assert.equal(result.sources.length, 0);
-  assert.match(result.systemPrompt, /No additional public passages were selected/);
+  assert.equal(result.intent, 'general');
+  assert.equal(result.search_context, '');
+  assert.match(result.systemPrompt, /general-purpose assistant/);
+  for (const personal of [PROFILE.name, PROFILE.email, 'Career timeline', 'Education timeline', 'Residence timeline', 'Microsoft', 'Twitter']) {
+    assert.ok(!result.systemPrompt.includes(personal), personal);
+  }
+});
+
+test('personal chronology keeps complete grounding even without additional source retrieval', async () => {
+  const result = await createSiteKnowledge({ fetchImpl }).prepare('Where did Nishad work before Twitter?', async () => plan());
+  assert.equal(result.intent, 'answer');
+  assert.equal(result.sources.length, 0);
+  assert.match(result.systemPrompt, /Career timeline \(complete documented employment, oldest to newest\)/);
+  assert.match(result.systemPrompt, /Education timeline \(oldest to newest\)/);
+  assert.match(result.systemPrompt, /Residence timeline/);
+  assert.ok(result.systemPrompt.includes(PROFILE.name));
 });
 
 test('routing plans cannot introduce unknown IDs, URLs, oversized selections or malformed JSON', () => {
   for (const invalid of [
     'not JSON', plan(['https://private.example/']), plan(['a', 'a']),
-    plan(['a', 'b', 'c', 'd']),
+    plan(['a', 'b', 'c', 'd']), plan(['a'], 'general'),
     '{"needs_site_data":false,"source_ids":[],"intent":"career_scenarios"}',
     '{"needs_site_data":true,"source_ids":[],"intent":"career_scenarios"}'
   ]) assert.throws(() => parseRoutingPlan(invalid, new Set(['a', 'b', 'c', 'd'])));

@@ -64,6 +64,13 @@ There are **three** model paths behind the terminal, in precedence order:
 
 Terminal model paths share the concise `buildChatSystemPrompt()` output so the
 self-hosted, BYOK and browser-fallback answers use the same factual grounding.
+For explicitly routed `intent: "general"` questions, use
+`buildGeneralChatSystemPrompt()` instead: no owner profile, personal timelines,
+source excerpts, or personal conversation history in answers or web-intent calls.
+The initial semantic router can inspect bounded mixed history to resolve
+follow-ups. Keep general and personal/site answer memory scoped separately.
+An empty source selection alone is not a general classification: simple
+personal chronology questions still need the complete dated timelines.
 `buildSystemPrompt()` remains the complete reference prompt. Structured Spotify
 reports use their own strict prompt/schema in `spotify-ui.js`.
 
@@ -90,7 +97,7 @@ Edit the exported data objects in `ontology.js`:
 Update the structured facts and the concise chat highlights in `ontology.js`
 together when career evidence changes.
 `buildChatSystemPrompt()` derives the complete dated employment and education
-timelines from those objects for every query. Preserve chronological order,
+timelines from those objects for every personal/site query. Preserve chronological order,
 internship/full-time distinctions, and year-only education precision; do not
 remove dates to optimize latency.
 

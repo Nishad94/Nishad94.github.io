@@ -122,6 +122,7 @@ for (let index = 0; index < prompts.length; index++) {
       task: 'knowledge_route',
       route_ids: schema.properties.source_ids.items.enum,
       route_limit: schema.properties.source_ids.maxItems,
+      allow_general: schema.properties.intent.enum.includes('general'),
       messages
     }, `web-benchmark-${index}-route`);
     routingMs += performance.now() - routeStarted;

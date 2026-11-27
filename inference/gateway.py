@@ -145,13 +145,13 @@ def bump(k,n):
   if counts.get(key,0)>=n:return False
   counts[key]=counts.get(key,0)+1; return True
 
-def routing_schema(ids,limit=3):
+def routing_schema(ids,limit=3,allow_general=False):
  return {
   'type':'object','additionalProperties':False,
   'properties':{
    'needs_site_data':{'type':'boolean'},
    'source_ids':{'type':'array','maxItems':limit,'items':{'type':'string','enum':ids}},
-   'intent':{'type':'string','enum':['answer','career_scenarios']}
+   'intent':{'type':'string','enum':['answer','career_scenarios']+(['general'] if allow_general else [])}
   },
   'required':['needs_site_data','source_ids','intent']
  }
@@ -166,7 +166,7 @@ def web_intent_schema():
   'required':['web_search','web_query']
  }
 
-def generation_request(messages,is_report,is_route=False,route_ids=None,route_limit=3,is_web_intent=False):
+def generation_request(messages,is_report,is_route=False,route_ids=None,route_limit=3,is_web_intent=False,allow_general=False):
  if is_route and route_ids and 'career' in route_ids:
   messages=[dict(message) for message in messages]
   messages[0]['content']+=(
@@ -184,7 +184,7 @@ def generation_request(messages,is_report,is_route=False,route_ids=None,route_li
    'chat_template_kwargs':{'enable_thinking':False}
   }
   if is_route:
-   schema=web_intent_schema() if is_web_intent else routing_schema(route_ids,route_limit)
+   schema=web_intent_schema() if is_web_intent else routing_schema(route_ids,route_limit,allow_general)
    payload['response_format']={'type':'json_schema','json_schema':{'name':'web_intent' if is_web_intent else 'site_routing','strict':True,'schema':schema}}
   elif is_report:payload['response_format']={'type':'json_object'}
   url=LLAMA+'/v1/chat/completions'
@@ -193,7 +193,7 @@ def generation_request(messages,is_report,is_route=False,route_ids=None,route_li
    'model':MODEL,'messages':messages,'stream':True,'think':False,'keep_alive':KEEP_ALIVE,
    'options':{'temperature':0 if is_route else 0.2 if is_report else 0.7,'num_predict':192 if is_route else 1200 if is_report else 256,'num_ctx':CONTEXT}
   }
-  if is_route:payload['format']=web_intent_schema() if is_web_intent else routing_schema(route_ids,route_limit)
+  if is_route:payload['format']=web_intent_schema() if is_web_intent else routing_schema(route_ids,route_limit,allow_general)
   elif is_report:payload['format']='json'
   url=OLLAMA+'/api/chat'
  return urllib.request.Request(url,data=json.dumps(payload).encode(),headers={'Content-Type':'application/json'},method='POST')
@@ -314,6 +314,7 @@ class H(BaseHTTPRequestHandler):
    if not isinstance(ids,list) or not 1<=len(ids)<=64 or any(not isinstance(value,str) or not re.fullmatch(r'[a-z0-9/-]{1,80}',value) for value in ids) or len(set(ids))!=len(ids):
     return self.sendj(400,{'error':'invalid_route_ids'},o)
    if d.get('route_limit',3) not in (1,3):return self.sendj(400,{'error':'invalid_route_limit'},o)
+   if not isinstance(d.get('allow_general',False),bool):return self.sendj(400,{'error':'invalid_route_scope'},o)
   requested_at=time.monotonic()
   METRICS.count('requests')
   client=self.headers.get('CF-Connecting-IP') or self.headers.get('X-Real-IP') or 'unknown'
@@ -353,7 +354,7 @@ class H(BaseHTTPRequestHandler):
   # chat preserves the lower-latency free-text configuration.
   is_report=isinstance(d,dict) and d.get('mode')!='chat'
   is_route=d.get('task') in {'knowledge_route','web_intent'}
-  req=generation_request(msgs,is_report,is_route,d.get('route_ids'),d.get('route_limit',3),d.get('task')=='web_intent')
+  req=generation_request(msgs,is_report,is_route,d.get('route_ids'),d.get('route_limit',3),d.get('task')=='web_intent',d.get('allow_general',False))
   started=time.monotonic()
   queue_ms=round((started-requested_at)*1000,1)
   if not streaming:

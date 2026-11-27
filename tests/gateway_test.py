@@ -353,6 +353,18 @@ class GatewayTests(unittest.TestCase):
             gateway.SEM.release()
 
 class AdmissionQueueTests(unittest.TestCase):
+    def test_general_routing_is_explicitly_negotiated_without_changing_legacy_clients(self):
+        for backend in ["llama.cpp", "ollama"]:
+            for allow_general in [False, True]:
+                with self.subTest(backend=backend, allow_general=allow_general), patch.object(gateway, "BACKEND", backend):
+                    request = gateway.generation_request(
+                        [{"role": "user", "content": "Synthetic general question"}],
+                        False, True, ["career"], allow_general=allow_general
+                    )
+                    payload = json.loads(request.data)
+                    schema = payload["response_format"]["json_schema"]["schema"] if backend == "llama.cpp" else payload["format"]
+                    self.assertEqual("general" in schema["properties"]["intent"]["enum"], allow_general)
+
     def test_router_uses_bounded_id_enums_and_constrained_json_for_both_backends(self):
         for backend in ["llama.cpp", "ollama"]:
             with patch.object(gateway, "BACKEND", backend):

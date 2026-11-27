@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-const noData = { needs_site_data: false, source_ids: [], intent: 'answer' };
+const noData = { needs_site_data: false, source_ids: [], intent: 'general' };
 const index = {
   schema: 'nishad.public-knowledge.v1',
   documents: [{
@@ -54,6 +54,7 @@ test('separate laptop chat keeps public web search on the shared Worker', async 
     } });
   });
   await page.goto('/#shell');
+  await expect(page.locator('#term-output')).toContainText('Type help for commands');
   await page.locator('#term-input').fill('Give me a current public estimate.');
   await page.locator('#term-input').press('Enter');
   await expect(page.locator('#term-output')).toContainText('LAPTOP_LOCAL_ANSWER');
@@ -99,7 +100,8 @@ test('semantic router can decide that general questions need no additional site 
       routing++;
       return route.fulfill({ json: { content: JSON.stringify(noData), finish_reason: 'stop' } });
     }
-    expect(body.messages[0].content).toContain('No additional public passages were selected');
+    expect(body.messages[0].content).toContain('general-purpose assistant');
+    expect(JSON.stringify(body.messages)).not.toMatch(/Career timeline|Education timeline|Residence timeline|Nishad Dawkhar/);
     return route.fulfill({ json: { content: 'GENERAL_KNOWLEDGE_ANSWER', finish_reason: 'stop' } });
   });
   await page.goto('/#shell');
@@ -107,6 +109,48 @@ test('semantic router can decide that general questions need no additional site 
   await page.locator('#term-input').press('Enter');
   await expect(page.locator('#term-output')).toContainText('GENERAL_KNOWLEDGE_ANSWER');
   expect(routing).toBe(1);
+});
+
+test('general answers and web-intent calls exclude personal memory while preserving scoped follow-ups', async ({ page }) => {
+  await setup(page, { webEnabled: true });
+  let turn = -1;
+  const generalTurns = new Set([1, 2]);
+  const answers = ['PERSONAL_HISTORY_MARKER', 'GENERAL_FIRST_ANSWER', 'GENERAL_FOLLOWUP_ANSWER', 'PERSONAL_FOLLOWUP_ANSWER'];
+  await page.route('http://127.0.0.1:9/semantic', route => {
+    const body = route.request().postDataJSON();
+    if (body.task === 'knowledge_route') {
+      turn++;
+      expect(body.allow_general).toBe(true);
+      return route.fulfill({ json: {
+        content: JSON.stringify({ ...noData, intent: generalTurns.has(turn) ? 'general' : 'answer' }), finish_reason: 'stop'
+      } });
+    }
+    if (generalTurns.has(turn)) {
+      expect(JSON.stringify(body.messages)).not.toMatch(/PERSONAL_HISTORY_MARKER|Career timeline|Education timeline|Residence timeline|Nishad Dawkhar|Where did Nishad/);
+    }
+    if (body.task === 'web_intent') {
+      return route.fulfill({ json: { content: '{"web_search":false,"web_query":""}', finish_reason: 'stop' } });
+    }
+    if (generalTurns.has(turn)) {
+      expect(body.messages[0].content).toContain('general-purpose assistant');
+      if (turn === 2) expect(body.messages).toContainEqual({ role: 'assistant', content: answers[1] });
+    } else {
+      expect(body.messages[0].content).toContain('Career timeline');
+      if (turn === 3) {
+        expect(body.messages).toContainEqual({ role: 'assistant', content: answers[0] });
+        expect(JSON.stringify(body.messages)).not.toMatch(/GENERAL_FIRST_ANSWER|GENERAL_FOLLOWUP_ANSWER/);
+      }
+    }
+    return route.fulfill({ json: { content: answers[turn], finish_reason: 'stop' } });
+  });
+  await page.goto('/#shell');
+  const questions = ['Where did Nishad work first?', 'Explain gravity.', 'Can you explain it more simply?', 'What was his next employer?'];
+  for (let index = 0; index < questions.length; index++) {
+    await page.locator('#term-input').fill(questions[index]);
+    await page.locator('#term-input').press('Enter');
+    await expect(page.locator('#term-output')).toContainText(answers[index]);
+    await expect(page.locator('#term-input')).toBeEnabled();
+  }
 });
 
 test('web intent streams the local answer before a cited Exa enrichment', async ({ page }) => {

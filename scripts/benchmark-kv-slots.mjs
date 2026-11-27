@@ -120,6 +120,7 @@ for (let scenarioIndex = 0; scenarioIndex < scenarios.length; scenarioIndex++) {
         task: 'knowledge_route',
         route_ids: schema.properties.source_ids.items.enum,
         route_limit: schema.properties.source_ids.maxItems,
+        allow_general: schema.properties.intent.enum.includes('general'),
         messages
       }, `kv-benchmark-${scenarioIndex}-route`));
       await delay(100);
