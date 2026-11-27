@@ -162,7 +162,13 @@ Further requests receive **HTTP 429**, `{"error":"queue_full"}`, and
 `Retry-After: 15` without calling the model. Existing per-visitor/daily quotas
 still apply independently. Warm-up never enters or jumps ahead of the queue.
 
-Queued requests receive SSE headers and a `{"queued":true}` event immediately,
+All admitted requests receive SSE headers immediately, before model connection
+or prompt processing; active work sends an SSE admission comment. This keeps
+CPU prompt evaluation inside the accepted stream rather than the Worker's
+response-header deadline. Post-admission failures are explicit SSE errors,
+not retryable HTTP rejections.
+
+Queued requests receive a `{"queued":true}` event immediately,
 then comment heartbeats while waiting. This prevents the Worker's response-header
 deadline from triggering duplicate inference. A wait expires after 60 seconds
 with an explicit `queue_timeout` SSE error and no generation. Disconnected

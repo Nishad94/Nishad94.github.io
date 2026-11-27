@@ -131,6 +131,43 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(events[-1]["finish_reason"], "stop")
 
+    def test_active_request_sends_headers_before_model_prompt_processing(self):
+        release = threading.Event()
+        entered = threading.Event()
+
+        def delayed_model(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return Upstream([{"message": {"content": "synthetic"}}, {"done": True, "done_reason": "stop"}])
+
+        connection = http.client.HTTPConnection(*self.server.server_address, timeout=1)
+        with patch.object(gateway.urllib.request, "urlopen", side_effect=delayed_model):
+            try:
+                body = {"mode": "chat", "messages": [{"role": "user", "content": "Synthetic slow prompt."}]}
+                connection.request("POST", "/", json.dumps(body), {"Origin": "https://nishad.ai"})
+                self.assertTrue(entered.wait(2))
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("Content-Type"), "text/event-stream")
+                release.set()
+                self.assertIn('"finish_reason":"stop"', response.read().decode())
+            finally:
+                release.set()
+                connection.close()
+
+    def test_model_connection_failure_after_admission_is_an_explicit_stream_error(self):
+        with patch.object(gateway.urllib.request, "urlopen", side_effect=OSError("synthetic connection failure")):
+            connection = http.client.HTTPConnection(*self.server.server_address, timeout=5)
+            try:
+                body = {"mode": "chat", "messages": [{"role": "user", "content": "Synthetic request."}]}
+                connection.request("POST", "/", json.dumps(body), {"Origin": "https://nishad.ai"})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertIn('"error":"upstream_unreachable"', response.read().decode())
+                self.assertEqual(gateway.SEM.snapshot()["active"], 0)
+            finally:
+                connection.close()
+
     def test_llama_chat_and_report_translate_to_existing_protocol(self):
         for mode in [None, "chat"]:
             with self.subTest(mode=mode), patch.object(gateway, "BACKEND", "llama.cpp"):

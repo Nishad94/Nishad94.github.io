@@ -356,6 +356,15 @@ class H(BaseHTTPRequestHandler):
   req=generation_request(msgs,is_report,is_route,d.get('route_ids'),d.get('route_limit',3),d.get('task')=='web_intent')
   started=time.monotonic()
   queue_ms=round((started-requested_at)*1000,1)
+  if not streaming:
+   try:
+    self.start_stream(o)
+    self.wfile.write(b': admitted\n\n');self.wfile.flush()
+    streaming=True
+   except (BrokenPipeError,ConnectionResetError,OSError):
+    METRICS.count('cancelled')
+    SEM.release()
+    return
   try:
    up=urllib.request.urlopen(req,timeout=TIMEOUT)
   except (OSError,urllib.error.URLError,http.client.HTTPException) as error:
@@ -368,7 +377,6 @@ class H(BaseHTTPRequestHandler):
   failure=None; finish_reason=None; prompt_tokens=None; output_tokens=None; first_token_ms=None; tokens_per_second=None
   try:
    with up:
-    if not streaming:self.start_stream(o)
     try:
      for e in upstream_events(up):
       if not isinstance(e,dict):
