@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>Root Cause Wilds · Sev-1 Distributed Systems Adventure | nishad.ai</title>
+  <meta name="description" content="Explore a sunlit 3D fintech campus with glass pavilions, trees, cats, dogs, and AI specialist engineers to untangle a $1.8M/min Kafka-Payments Sev-1 incident.">
+  <link rel="stylesheet" href="/sev1/styles.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="viewport" aria-label="Root Cause Wilds 3D Campus"></div>
+  <div id="label-layer" aria-hidden="false"></div>
+
+  <header class="hud-top">
+    <div class="hud-card brand-strip">
+      <div class="brand-row">
+        <a class="back-home" href="/">← nishad.ai</a>
+        <span class="game-title">Root Cause Wilds</span>
+      </div>
+      <div class="zone-pill" id="zone-indicator">📍 Willow Courtyard &amp; Fountain Plaza</div>
+    </div>
+
+    <div class="hud-card metrics-cluster" aria-live="polite">
+      <div class="stat-chip">
+        <span class="stat-label" id="exposure-label">Exposure (Calm)</span>
+        <span class="stat-val danger" id="stat-exposure">$3.6M</span>
+      </div>
+      <div class="stat-chip">
+        <span class="stat-label">Clues</span>
+        <span class="stat-val warn" id="stat-clues">0 / 8</span>
+      </div>
+      <div class="stat-chip">
+        <span class="stat-label">Codex</span>
+        <span class="stat-val good" id="stat-codex">0 / 6</span>
+      </div>
+      <div class="stat-chip">
+        <span class="stat-label">Calm</span>
+        <span class="stat-val good" id="stat-calm">🌿 0</span>
+      </div>
+    </div>
+
+    <div class="hud-actions">
+      <button type="button" class="btn-hud primary" id="btn-open-board">
+        🧩 Mitigate <span class="count-pill" id="board-ready-pill">0/3</span>
+      </button>
+      <button type="button" class="btn-hud" id="btn-open-codex">
+        📘 Codex
+      </button>
+      <button type="button" class="btn-hud" id="btn-toggle-mood" title="Switch Golden Hour / Twilight">
+        ☀️ Sky
+      </button>
+      <button type="button" class="btn-hud" id="btn-open-briefing">
+        ⚙️ Squad
+      </button>
+    </div>
+  </header>
+
+  <aside class="side-rail" aria-label="Squad Comms and Campus Navigation">
+    <div class="comms-box">
+      <div class="comms-head">
+        <span>📡 Campus &amp; Squad Feed</span>
+        <span id="squad-count-badge">2 AI Bots</span>
+      </div>
+      <ul class="comms-list" id="comms-list">
+        <li>Sev-1 declared: duplicate card holds reported across flash-sale checkouts.</li>
+      </ul>
+    </div>
+    <div class="quick-jump" aria-label="Quick Walk">
+      <button type="button" class="jump-chip" data-jump="courtyard">🌳 Courtyard</button>
+      <button type="button" class="jump-chip" data-jump="kafka_pavilion">💠 Kafka</button>
+      <button type="button" class="jump-chip" data-jump="payments_pavilion">💳 Payments</button>
+      <button type="button" class="jump-chip" data-jump="command_terrace">🛡️ Command</button>
+    </div>
+  </aside>
+
+  <div class="touch-joystick" id="touch-joystick" aria-label="Movement Thumbstick">
+    <div class="joystick-knob" id="joystick-knob"></div>
+  </div>
+
+  <div class="action-dock">
+    <div class="toast-banner" id="toast-banner" hidden></div>
+    <button type="button" class="action-btn" id="action-btn" hidden>
+      <kbd>E</kbd>
+      <span id="action-label">Interact</span>
+    </button>
+  </div>
+
+  <div class="modal-backdrop" id="modal-backdrop" hidden>
+    <section class="sheet" id="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-title"></section>
+  </div>
+
+  <script type="module" src="/sev1/app.js"></script>
+</body>
+</html>

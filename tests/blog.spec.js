@@ -42,10 +42,13 @@ for (const width of [1280, 1201, 1024, 800, 701, 375, 320]) {
         await navigation.getByRole('link', { name: 'Home', exact: true }).click();
       }
       const blog = navigation.getByRole('link', { name: 'Blog', exact: true });
+      const game = navigation.getByRole('link', { name: 'Game', exact: true });
       await expect(blog).toHaveAttribute('href', '/blog/');
       await expect(blog.locator('span')).toBeVisible();
       await expect(blog).not.toHaveAttribute('data-view', /./);
-      await expect(navigation.getByRole('link')).toHaveCount(9);
+      await expect(game).toHaveAttribute('href', '/sev1/');
+      await expect(game).not.toHaveAttribute('data-view', /./);
+      await expect(navigation.getByRole('link')).toHaveCount(10);
       for (const link of await navigation.getByRole('link').all()) {
         await expect(link).toBeInViewport({ ratio: 1 });
       }

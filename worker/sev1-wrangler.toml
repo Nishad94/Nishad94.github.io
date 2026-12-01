@@ -1,0 +1,9 @@
+name = "nishad-sev1-ai"
+main = "sev1-ai-worker.js"
+compatibility_date = "2026-10-01"
+
+[vars]
+ALLOWED_ORIGIN = "https://nishad.ai,http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:18765"
+
+[ai]
+binding = "AI"

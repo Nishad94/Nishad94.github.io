@@ -60,10 +60,10 @@ body.chaos-mode .card{animation:chaosPulse 2.8s ease-in-out infinite alternate}b
 /* ---- v2 layout: tabbed views, calmer density ---- */
 .view[hidden],[data-view][hidden]{display:none!important}
 .view{animation:viewIn .22s ease both}@keyframes viewIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-.nav{gap:14px}.tabs{display:flex;gap:4px;padding:4px;border:1px solid var(--line);border-radius:14px;background:#12142a}
-.tab{display:flex;align-items:center;gap:7px;padding:8px 9px;border-radius:10px;font-size:13px;font-weight:700;color:var(--muted);text-decoration:none;transition:.15s}
+.nav{gap:10px}.tabs{display:flex;gap:2px;padding:4px;border:1px solid var(--line);border-radius:14px;background:#12142a}
+.tab{display:flex;align-items:center;gap:5px;padding:8px 7px;border-radius:10px;font-size:12px;font-weight:700;color:var(--muted);text-decoration:none;transition:.15s}
 .tab i{font-style:normal}.tab:hover{color:var(--ink);background:#1d2040}.tab.active{color:#0d0f1b;background:var(--mint)}
-.nav-tools{display:flex;gap:8px;align-items:center}.nav-tools .btn{padding:8px 11px}
+.nav-tools{display:flex;gap:6px;align-items:center}.nav-tools .btn{padding:8px 9px;white-space:nowrap}
 main{padding:28px 0 90px}.section{margin-top:34px}.section-head{margin-bottom:14px}.section-head h2{font-size:22px;letter-spacing:-.02em}.section-head p{font-size:13px}
 .lede{font-size:16.5px}.smallcopy,.commit-meta,.pro-card p,.conspiracy p,.conspiracy ol,.callout,.branch-result,.mini .event{font-size:13.5px;line-height:1.7}
 .actions .btn{padding:12px 16px;font-size:13.5px}.btn.primary{font-weight:800}.btn.ghost{background:transparent;color:var(--muted)}
@@ -90,7 +90,8 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 .music-controls{margin:10px 0 0}.seg{display:inline-flex;padding:4px;border:1px solid var(--line);border-radius:12px;background:#101225}.seg .btn{border:0;background:transparent}.seg .btn:hover{background:#20233e;transform:none}
 .lens-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}.lens{padding:13px;border:1px dashed #3a3e5f;border-radius:12px}.lens b{display:block;font-size:14px}.lens span{display:block;margin-top:3px;color:var(--muted);font-size:12.5px}
 #music-ai-status{margin:14px 2px 0;color:var(--muted);font-size:12.5px}
-@media(max-width:1200px){.nav{gap:8px}.tabs{gap:2px}.nav-tools .btn:last-child{display:none}.tab span{display:none}.tab-blog span{display:block}.tab{padding:9px 8px}}
+@media(max-width:1260px){.nav{gap:6px}.tabs{gap:1px}.nav-tools .btn:last-child{display:none}.tab span{display:none}.tab-blog span,.tab-game span{display:block}.tab{padding:8px 6px}}
+@media(max-width:860px){.nav-tools #nav-vc-view{display:none}}
 @media(max-width:1000px){.launcher{grid-template-columns:1fr 1fr}}
 @media(max-width:700px){
  /* A filtered header would contain and clip the fixed bottom navigation. */
@@ -104,7 +105,7 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
  .report-grid{grid-template-columns:1fr}.report-card-wide{grid-column:auto}.report-timeline-row{grid-template-columns:1fr;gap:5px}.report-mood{justify-self:start}.report-type-line{align-items:flex-start;flex-direction:column;gap:8px}
  main{padding-bottom:110px}
 }
-@media(max-width:360px){.tabs .tab span{display:none}.tabs .tab-blog span{display:block;font-size:8px}.tabs .tab{min-width:0}}
+@media(max-width:360px){.tabs .tab span{display:none}.tabs .tab-blog span,.tabs .tab-game span{display:block;font-size:8px}.tabs .tab{min-width:0}}
 </style>
 </head>
 <body>
@@ -114,6 +115,7 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 <nav class="tabs" aria-label="Primary">
 <a class="tab" data-view="home" href="#home" aria-label="Home"><i aria-hidden="true">🏠</i><span>Home</span></a>
 <a class="tab tab-blog" href="/blog/" aria-label="Blog"><i aria-hidden="true">📝</i><span>Blog</span></a>
+<a class="tab tab-game" href="/sev1/" aria-label="Game"><i aria-hidden="true">🌲</i><span>Game</span></a>
 <a class="tab" data-view="story" href="#story" aria-label="Story"><i aria-hidden="true">🧭</i><span>Story</span></a>
 <a class="tab" data-view="lore" href="#lore" aria-label="Lore"><i aria-hidden="true">👽</i><span>Lore</span></a>
 <a class="tab" data-view="music" href="#music" aria-label="Music"><i aria-hidden="true">🎧</i><span>Music</span></a>
