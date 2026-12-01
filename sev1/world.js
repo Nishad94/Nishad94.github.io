@@ -1747,6 +1747,9 @@ export function createCampusWorld({
   let relayBeaconMat = null;
   let relayBeaconLight = null;
   let traceLensGroup = null;
+  let navArrowGroup = null;
+  let navArrowBodyMat = null;
+  let navArrowYaw = 0;
   let traceLensOuterMat = null;
   let traceLensCoreMat = null;
   let traceLensRingMat = null;
@@ -3941,6 +3944,34 @@ export function createCampusWorld({
     traceLensGroup.add(lensGroundRing);
     scene.add(traceLensGroup);
 
+    // Floating 3D Navigation Compass Arrow above player (glowing coral-crimson + lantern-gold trim pointing toward active goal)
+    navArrowGroup = new THREE.Group();
+    navArrowGroup.visible = false;
+    navArrowBodyMat = new THREE.MeshStandardMaterial({
+      color: 0xff5a5f,
+      emissive: 0xe11d48,
+      emissiveIntensity: 0.72,
+      roughness: 0.28,
+      metalness: 0.15
+    });
+    const navGoldMat = new THREE.MeshStandardMaterial({
+      color: 0xfbbf24,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.85,
+      roughness: 0.25,
+      metalness: 0.35
+    });
+    const arrowShaft = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.085, 0.42), navArrowBodyMat);
+    arrowShaft.position.set(0, 0, -0.14);
+    const arrowHead = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.46, 4), navArrowBodyMat);
+    arrowHead.rotation.x = Math.PI / 2;
+    arrowHead.rotation.z = Math.PI / 4;
+    arrowHead.position.set(0, 0, 0.28);
+    const arrowCollar = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.026, 8, 16), navGoldMat);
+    arrowCollar.position.set(0, 0, 0.04);
+    navArrowGroup.add(arrowShaft, arrowHead, arrowCollar);
+    scene.add(navArrowGroup);
+
     // Player Human Rig (100% realistic diverse human — ZERO robots!)
     playerRig = buildHumanRig({
       id: 'player',
@@ -5293,6 +5324,37 @@ export function createCampusWorld({
           if (traceLensRingMat) traceLensRingMat.opacity = 0.45 + pulse * 0.35;
         } else {
           traceLensGroup.visible = false;
+        }
+      }
+
+      // Floating 3D Navigation Arrow pointing cleanly from above the player toward the active goal
+      if (navArrowGroup) {
+        if (guidedItem && !state.cutsceneShot) {
+          const gp = guidedItem.getPos();
+          const dx = gp.x - state.player.x;
+          const dz = gp.z - state.player.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist >= 3.0) {
+            const targetYaw = Math.atan2(dx, dz);
+            const deltaYaw = Math.atan2(Math.sin(targetYaw - navArrowYaw), Math.cos(targetYaw - navArrowYaw));
+            navArrowYaw += deltaYaw * Math.min(1, dt * 10);
+            const thrust = 0.36 + Math.sin(elapsed * 4.4) * 0.07;
+            const bob = Math.sin(elapsed * 3.2) * 0.08;
+            navArrowGroup.visible = true;
+            navArrowGroup.position.set(
+              state.player.x + Math.sin(navArrowYaw) * thrust,
+              state.player.y + 2.38 + bob,
+              state.player.z + Math.cos(navArrowYaw) * thrust
+            );
+            navArrowGroup.rotation.set(0, navArrowYaw, 0);
+            if (navArrowBodyMat) {
+              navArrowBodyMat.emissiveIntensity = 0.62 + 0.28 * Math.sin(elapsed * 4.4);
+            }
+          } else {
+            navArrowGroup.visible = false;
+          }
+        } else {
+          navArrowGroup.visible = false;
         }
       }
     }
