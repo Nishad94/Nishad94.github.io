@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0c161d"><title>Night Shift · The missing settlement</title><link rel="stylesheet" href="game.css"></head>
+<body><canvas id="world" aria-label="Walkable 3D model of Harbour Exchange"></canvas>
+<header><div class="brand"><i>∿</i> NIGHT SHIFT</div><span class="loc">HARBOUR EXCHANGE</span><div class="tools"><button id="camera">Camera</button><button id="book">Notebook <b id="count">0</b></button></div></header>
+<section id="hud" hidden><span class="eyebrow">INCIDENT COMMAND</span><strong>The missing settlement</strong><small id="mission"></small></section>
+<section id="cover"><div class="intro"><span class="eyebrow"><em></em> SEV 1 &nbsp; / &nbsp; CASE 001</span><h1>Night<br><i>Shift.</i></h1><h2>The missing settlement</h2><p>Payments cleared. Finance is dark. Somewhere along the waterfront, a payment vanished between two green dashboards.</p><button class="primary" id="setup">Enter the district <span>↗</span></button><small>1–4 local players &nbsp; · &nbsp; Investigate at your own pace</small></div></section>
+<footer><span id="controls">WASD / ARROWS · MOVE &nbsp; SHIFT · RUN &nbsp; E · INTERACT</span><span>HARBOUR DISTRICT &nbsp; / &nbsp; 02:14</span></footer>
+<div id="field" hidden><button id="action">Interact</button><div id="pad"><button data-dir="up" aria-label="Walk up">▲</button><button data-dir="left" aria-label="Walk left">◀</button><button data-dir="down" aria-label="Walk down">▼</button><button data-dir="right" aria-label="Walk right">▶</button></div></div>
+<dialog id="panel"><div class="dialog-head"><span class="eyebrow" id="kicker"></span><button id="close" aria-label="Close panel">×</button></div><h2 id="heading"></h2><div id="body"></div></dialog>
+<script type="module" src="game.js"></script></body></html>
