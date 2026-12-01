@@ -78,11 +78,23 @@ export class District{
  for(let j=-19;j<5;j+=4){this.rect(-5,j,.09,1.8,.04,"#b8bba5")}
  for(let i=0;i<7;i++){this.rect(-5,6+i*.57,2,.23,.05,"#bcc5b6")}
  this.rect(0,17,56,3,.03,"#988e7c");
+ // Warm pools of street light and soft contact shadows anchor the miniatures.
+ for(const [x,z] of lamps){
+  const [px,py]=this.project(x,z),r=this.scale*2.6;
+  g.save();g.translate(px,py);g.scale(1,.43);
+  const glow=g.createRadialGradient(0,0,0,0,0,r);glow.addColorStop(0,"#ffd49448");glow.addColorStop(1,"#ffd49400");g.fillStyle=glow;g.fillRect(-r,-r,2*r,2*r);g.restore();
+ }
+ for(const b of blocks)this.rect(b.x+.55,b.z+.65,b.w+.65,b.d+.65,.09,"#12273246");
  const actors=[],add=(x,z,draw)=>actors.push({depth:x*.51+z*.86,draw});
+ for(const [x,z,c] of [[-14,9.35,"#66808c"],[14,9.35,"#956f65"],[-20,9.35,"#697c7c"]]){
+  add(x,z,()=>{this.box(x,z,2.8,1.18,.48,c,.17);this.box(x-.08,z,1.45,1.08,.41,"#516770",.65);
+  this.box(x+1.4,z-.31,.04,.22,.13,"#ffe7b5",.43);this.box(x+1.4,z+.31,.04,.22,.13,"#ffe7b5",.43);
+  this.box(x-.83,z+.58,.45,.12,.34,"#293944",.05);this.box(x+.83,z+.58,.45,.12,.34,"#293944",.05)});
+ }
  blocks.forEach(b=>add(b.x,b.z,()=>this.building(b)));
  for(const [x,z] of trees)add(x,z,()=>{this.box(x,z,.42,.42,1.8,"#806e59");this.box(x,z,2.28,2,1.4,"#496e64",1.4);this.box(x-.08,z,1.65,1.6,1,"#638373",2.65)});
  for(const [x,z] of lamps)add(x,z,()=>{this.box(x,z,.12,.12,3.1,"#445662");this.box(x,z,.55,.55,.25,"#f8deb0",3.1)});
- for(const s of sites)add(s.x,s.z,()=>{if(s.kind==="person"){this.avatar(s.x,s.z,"#bc8865");return}
+ for(const s of sites)add(s.x,s.z,()=>{if(s.kind==="person"&&!s.unstaffed){this.avatar(s.x,s.z,"#bc8865");return}
  this.box(s.x,s.z,1.25,.8,.9,"#394e57");this.box(s.x,s.z,1.3,.6,.8,"#749399",.9);this.box(s.x,s.z+.32,.98,.05,.42,s.kind==="bridge"?"#fac18a":"#b2e3c3",1.1)});
  add(player.x,player.z,()=>{this.rect(player.x,player.z,1.1,.84,.08,"#a7efc6");this.avatar(player.x,player.z,"#9aecc0",player.walk)});
  actors.sort((a,b)=>a.depth-b.depth).forEach(a=>a.draw());
