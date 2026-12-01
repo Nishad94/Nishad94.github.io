@@ -1748,6 +1748,7 @@ export function createCampusWorld({
   let relayBeaconLight = null;
   let traceLensGroup = null;
   let navArrowGroup = null;
+  let navGroundGroup = null;
   let navArrowBodyMat = null;
   let navArrowYaw = 0;
   let traceLensOuterMat = null;
@@ -3944,33 +3945,38 @@ export function createCampusWorld({
     traceLensGroup.add(lensGroundRing);
     scene.add(traceLensGroup);
 
-    // Floating 3D Navigation Compass Arrow above player (glowing coral-crimson + lantern-gold trim pointing toward active goal)
+    // Bold Floating 3D Navigation Arrow above player + Ground Compass Chevron ahead of player's feet
+    // Self-lit coral-red (#ff3b5c) with warm festival lantern-gold (#fbbf24) rim — crisp & unmistakable in dusk lighting!
     navArrowGroup = new THREE.Group();
     navArrowGroup.visible = false;
-    navArrowBodyMat = new THREE.MeshStandardMaterial({
-      color: 0xff5a5f,
-      emissive: 0xe11d48,
-      emissiveIntensity: 0.72,
-      roughness: 0.28,
-      metalness: 0.15
-    });
-    const navGoldMat = new THREE.MeshStandardMaterial({
-      color: 0xfbbf24,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 0.85,
-      roughness: 0.25,
-      metalness: 0.35
-    });
-    const arrowShaft = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.085, 0.42), navArrowBodyMat);
-    arrowShaft.position.set(0, 0, -0.14);
-    const arrowHead = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.46, 4), navArrowBodyMat);
+    navArrowBodyMat = new THREE.MeshBasicMaterial({ color: 0xff3b5c });
+    const navGoldMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+
+    const arrowShaft = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.62), navArrowBodyMat);
+    arrowShaft.position.set(0, 0, -0.22);
+    const arrowHead = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.64, 4), navArrowBodyMat);
     arrowHead.rotation.x = Math.PI / 2;
     arrowHead.rotation.z = Math.PI / 4;
-    arrowHead.position.set(0, 0, 0.28);
-    const arrowCollar = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.026, 8, 16), navGoldMat);
-    arrowCollar.position.set(0, 0, 0.04);
+    arrowHead.position.set(0, 0, 0.36);
+    const arrowCollar = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.036, 8, 16), navGoldMat);
+    arrowCollar.position.set(0, 0, 0.05);
     navArrowGroup.add(arrowShaft, arrowHead, arrowCollar);
     scene.add(navArrowGroup);
+
+    // Sleek ground-level directional chevron orbiting 1.65m ahead of player's feet pointing straight to the goal!
+    navGroundGroup = new THREE.Group();
+    navGroundGroup.visible = false;
+    const gWingL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.56), navArrowBodyMat);
+    gWingL.position.set(-0.17, 0, 0);
+    gWingL.rotation.y = 0.62;
+    const gWingR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.56), navArrowBodyMat);
+    gWingR.position.set(0.17, 0, 0);
+    gWingR.rotation.y = -0.62;
+    const gTip = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.42, 3), navGoldMat);
+    gTip.rotation.x = Math.PI / 2;
+    gTip.position.set(0, 0.01, 0.32);
+    navGroundGroup.add(gWingL, gWingR, gTip);
+    scene.add(navGroundGroup);
 
     // Player Human Rig (100% realistic diverse human — ZERO robots!)
     playerRig = buildHumanRig({
@@ -5327,34 +5333,44 @@ export function createCampusWorld({
         }
       }
 
-      // Floating 3D Navigation Arrow pointing cleanly from above the player toward the active goal
+      // Floating 3D Overhead Arrow + Ground Compass Chevron pointing from the player straight to the active goal
       if (navArrowGroup) {
         if (guidedItem && !state.cutsceneShot) {
           const gp = guidedItem.getPos();
           const dx = gp.x - state.player.x;
           const dz = gp.z - state.player.z;
           const dist = Math.hypot(dx, dz);
-          if (dist >= 3.0) {
+          if (dist >= 2.8) {
             const targetYaw = Math.atan2(dx, dz);
             const deltaYaw = Math.atan2(Math.sin(targetYaw - navArrowYaw), Math.cos(targetYaw - navArrowYaw));
             navArrowYaw += deltaYaw * Math.min(1, dt * 10);
-            const thrust = 0.36 + Math.sin(elapsed * 4.4) * 0.07;
-            const bob = Math.sin(elapsed * 3.2) * 0.08;
+            const sinY = Math.sin(navArrowYaw);
+            const cosY = Math.cos(navArrowYaw);
+            const pulse = Math.sin(elapsed * 4.5);
+            const thrust = 0.55 + pulse * 0.11;
+            const bob = Math.sin(elapsed * 3.2) * 0.09;
             navArrowGroup.visible = true;
             navArrowGroup.position.set(
-              state.player.x + Math.sin(navArrowYaw) * thrust,
-              state.player.y + 2.38 + bob,
-              state.player.z + Math.cos(navArrowYaw) * thrust
+              state.player.x + sinY * thrust,
+              state.player.y + 2.58 + bob,
+              state.player.z + cosY * thrust
             );
             navArrowGroup.rotation.set(0, navArrowYaw, 0);
-            if (navArrowBodyMat) {
-              navArrowBodyMat.emissiveIntensity = 0.62 + 0.28 * Math.sin(elapsed * 4.4);
+            if (navGroundGroup) {
+              const gDist = 1.65 + pulse * 0.14;
+              const gx = state.player.x + sinY * gDist;
+              const gz = state.player.z + cosY * gDist;
+              navGroundGroup.visible = true;
+              navGroundGroup.position.set(gx, getSurfaceElevation(gx, gz) + 0.12, gz);
+              navGroundGroup.rotation.set(0, navArrowYaw, 0);
             }
           } else {
             navArrowGroup.visible = false;
+            if (navGroundGroup) navGroundGroup.visible = false;
           }
         } else {
           navArrowGroup.visible = false;
+          if (navGroundGroup) navGroundGroup.visible = false;
         }
       }
     }
