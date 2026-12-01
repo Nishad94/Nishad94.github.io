@@ -5,10 +5,10 @@ const MUTE_STORAGE_KEY = 'nishad_sev1_muted';
 const LIVE_CROSSFADE_SEC = 1.6;
 
 const GAIN_LEVELS = {
-  master: 0.36,
-  music: 0.175,
-  ambience: 0.115,
-  sfx: 0.28
+  master: 0.92,
+  music: 0.62,
+  ambience: 0.38,
+  sfx: 0.78
 };
 
 const CONTROL_TENT_ZONES = new Set([
@@ -52,18 +52,18 @@ const LAKE_ZONES = new Set([
 // Mira's Original Recurring 4-Note Psychedelic-Folk Guitar Phrase (D Dorian / Monsoon Modal):
 // D4 -> F4 -> A4 (bent smoothly to Bb4 -> A4) -> E4
 const MIRA_PRIMARY_MOTIF = [
-  { beatOffset: 0.08, midi: 62, durBeats: 1.02, vel: 0.31, pan: -0.09, bendSemitones: 0, vibrato: false },
-  { beatOffset: 0.96, midi: 65, durBeats: 0.96, vel: 0.28, pan: 0.06, bendSemitones: 0, vibrato: false },
-  { beatOffset: 1.84, midi: 69, durBeats: 1.42, vel: 0.34, pan: -0.03, bendSemitones: 1.0, vibrato: true },
-  { beatOffset: 3.14, midi: 64, durBeats: 1.86, vel: 0.28, pan: 0.11, bendSemitones: 0, vibrato: true }
+  { beatOffset: 0.08, midi: 62, durBeats: 1.02, vel: 0.72, pan: -0.09, bendSemitones: 0, vibrato: false },
+  { beatOffset: 0.96, midi: 65, durBeats: 0.96, vel: 0.68, pan: 0.06, bendSemitones: 0, vibrato: false },
+  { beatOffset: 1.84, midi: 69, durBeats: 1.42, vel: 0.80, pan: -0.03, bendSemitones: 1.0, vibrato: true },
+  { beatOffset: 3.14, midi: 64, durBeats: 1.86, vel: 0.70, pan: 0.11, bendSemitones: 0, vibrato: true }
 ];
 
 // Subtle 4th-bar turnaround ornament: preserves the iconic 4-note phrase while adding a gentle high harmonic sigh
 const MIRA_TURNAROUND_MOTIF = [
-  { beatOffset: 0.08, midi: 62, durBeats: 1.00, vel: 0.29, pan: -0.08, bendSemitones: 0, vibrato: false },
-  { beatOffset: 0.98, midi: 65, durBeats: 0.94, vel: 0.27, pan: 0.07, bendSemitones: 0, vibrato: false },
-  { beatOffset: 1.86, midi: 69, durBeats: 1.38, vel: 0.33, pan: -0.04, bendSemitones: 1.0, vibrato: true },
-  { beatOffset: 3.16, midi: 64, durBeats: 1.92, vel: 0.27, pan: 0.10, bendSemitones: 0, vibrato: true, harmonicMidi: 76 }
+  { beatOffset: 0.08, midi: 62, durBeats: 1.00, vel: 0.70, pan: -0.08, bendSemitones: 0, vibrato: false },
+  { beatOffset: 0.98, midi: 65, durBeats: 0.94, vel: 0.66, pan: 0.07, bendSemitones: 0, vibrato: false },
+  { beatOffset: 1.86, midi: 69, durBeats: 1.38, vel: 0.78, pan: -0.04, bendSemitones: 1.0, vibrato: true },
+  { beatOffset: 3.16, midi: 64, durBeats: 1.92, vel: 0.68, pan: 0.10, bendSemitones: 0, vibrato: true, harmonicMidi: 76 }
 ];
 
 // Monsoon Dusk Modal Progression supporting Mira's D-modal guitar motif:
@@ -1753,8 +1753,9 @@ export function createSoundEngine() {
         const p = ctx.resume();
         if (p && typeof p.then === 'function') {
           p.then(() => {
-            if (!disposed && !muted && ctx && ctx.state === 'running' && barCounter === 0) {
-              scheduleMusicBar();
+            if (!disposed && !muted && ctx && ctx.state === 'running') {
+              if (masterGain) rampParam(masterGain.gain, ctx, GAIN_LEVELS.master, 0.22);
+              if (barCounter === 0) scheduleMusicBar();
             }
           }).catch(() => {});
         }
@@ -1762,7 +1763,10 @@ export function createSoundEngine() {
     } catch (_) {}
 
     if (!muted && masterGain) {
-      rampParam(masterGain.gain, ctx, GAIN_LEVELS.master, 0.25);
+      rampParam(masterGain.gain, ctx, GAIN_LEVELS.master, 0.22);
+    }
+    if (!disposed && !muted && ctx && ctx.state === 'running' && barCounter === 0) {
+      scheduleMusicBar();
     }
 
     return true;
@@ -2692,7 +2696,7 @@ export function createSoundEngine() {
     if (seq !== voiceRequestSeq || disposed || muted || !voiceEnabled) return false;
     try {
       const el = new Audio(blobUrl);
-      el.volume = 0.88;
+      el.volume = 1.0;
       currentVoiceAudio = el;
       duckMusicForVoice(true);
       el.onended = () => {

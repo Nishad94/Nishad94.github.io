@@ -1464,6 +1464,15 @@ function openDebriefModal() {
   });
 }
 
+// Unlock Web Audio & Neural Voices on ANY first user gesture (click, tap, or WASD keypress)
+function unlockOnFirstGesture() {
+  audio.unlock();
+  window.removeEventListener('pointerdown', unlockOnFirstGesture);
+  window.removeEventListener('keydown', unlockOnFirstGesture);
+}
+window.addEventListener('pointerdown', unlockOnFirstGesture, { passive: true });
+window.addEventListener('keydown', unlockOnFirstGesture, { passive: true });
+
 // Top HUD Listeners
 kpiScoreBtn.addEventListener('click', () => { audio.unlock(); audio.playUiClick(); openPowerUpsModal(); });
 kpiNotebookBtn.addEventListener('click', () => { audio.unlock(); audio.playUiClick(); openNotebookModal(); });
@@ -1477,7 +1486,44 @@ btnToggleAudio.addEventListener('click', () => {
 
 updateHud();
 if (!game.seenCutscenes.has('opening_drive')) {
-  playCutscene('opening_drive');
+  // Show a crisp one-click Audio/Radio arrival card inside the opening cutscene so browsers allow immediate guitar & neural voice playback!
+  const cs = CUTSCENES.opening_drive;
+  const firstShot = CUTSCENE_SHOTS.opening_drive[0];
+  world.setPaused(true);
+  world.setCutsceneShot?.(firstShot);
+  hudTop.hidden = true;
+  actionBtn.hidden = true;
+  cutsceneOverlay.hidden = false;
+  csTime.textContent = '00:00';
+  csLoc.textContent = cs.title + ' · Monsoon Lake';
+  csSoundCaption.textContent = '♪ [headphones recommended · live guitar score + human voices]';
+  csSpeaker.textContent = 'SOUNDCHECK AT MONSOON LAKE';
+  csText.textContent = 'One lake. One live set. One hundred rupees. Rain just stopped above the festival valley — choose your persona above, turn on the car radio, and drive in.';
+  activeCutscene = {
+    cutsceneId: 'opening_drive',
+    finish: () => {
+      activeCutscene = null;
+      audio.unlock();
+      audio.setPerformanceMix?.('live');
+      world.setCutsceneShot?.(null);
+      cutsceneOverlay.hidden = true;
+      hudTop.hidden = false;
+      game.seenCutscenes.add('opening_drive');
+      game.started = true;
+      world.setPaused(false);
+      updateHud();
+      persistState();
+    }
+  };
+  csActions.innerHTML = `
+    <button type="button" class="btn-hud primary" id="cs-start-sound">🎧 Turn On Radio &amp; Drive In →</button>
+  `;
+  csActions.querySelector('#cs-start-sound').addEventListener('click', () => {
+    audio.unlock();
+    audio.setPerformanceMix?.('radio');
+    audio.playGuitarStinger?.();
+    playCutscene('opening_drive');
+  });
 }
 
 window.__monsoonLake = {
