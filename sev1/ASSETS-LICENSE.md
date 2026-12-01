@@ -11,11 +11,11 @@ All bundled visual assets under `sev1/assets/` are permissively licensed for per
 - `textures/slate_*` (`granite_tile_02`, 1K Diffuse / Normal / Roughness)
 
 ## 3DAssets.dev — CC0 1.0 Universal (Public Domain)
-- `models/tree_pine.glb`, `models/tree_cypress.glb`, `models/tree_blossom.glb`, `models/shrub_rhodo.glb`
+- `models/tree_pine.glb`, `models/tree_cypress.glb`, `models/tree_blossom.glb`, `models/shrub_rhodo.glb`, `models/banyan_tree.glb`
 - `models/fountain.glb`, `models/bench.glb`, `models/cafe_set.glb`, `models/planter.glb`
+- `models/hatchback.glb`, `models/lantern.glb`, `models/bazaar_stall.glb`, `models/stage_canopy.glb`, `models/guitar.glb`
 - `models/server_rack.glb`, `models/desk.glb`, `models/monitor.glb`, `models/laptop.glb`
 - `models/dog_lab.glb`, `models/dog_golden.glb`, `models/cat_calico.glb`, `models/cat_tuxedo.glb`
 
 ## Three.js Official Examples — MIT License
-- `models/human_xbot.glb` (`mrdoob/three.js` r170 `examples/models/gltf/Xbot.glb`)
 - `models/bird_stork.glb` (`mrdoob/three.js` r170 `examples/models/gltf/Stork.glb`)

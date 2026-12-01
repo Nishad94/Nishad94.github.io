@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <title>Root Cause Wilds · Interactive Engineering Incident World | nishad.ai</title>
-  <meta name="description" content="Explore a sunlit SF + Seattle architectural tech campus with realistic 3D graphics, h4cker server stacks, ambient music, cats, dogs, and AI specialist engineers as you level up from SWE-1 to Staff.">
+  <title>Soundcheck at Monsoon Lake · Playable Systems Mystery | nishad.ai</title>
+  <meta name="description" content="Drive to a dusk lakeside concert with friends. A ₹100 chai payment goes missing, the gates freeze at the encore, and by dawn your team must run a stage with the internet unplugged.">
   <link rel="stylesheet" href="/sev1/styles.css">
   <script type="importmap">
   {
@@ -16,75 +16,96 @@
   </script>
 </head>
 <body>
-  <div id="viewport" aria-label="Root Cause Wilds 3D Campus"></div>
+  <div id="viewport" aria-label="Soundcheck at Monsoon Lake 3D World"></div>
   <div id="label-layer" aria-hidden="false"></div>
 
-  <!-- Visceral GTA/COD Feedback Vignette (red hit flash on bad prod push, emerald hit/heal glow on discovery/pet) -->
+  <!-- Visceral GTA/COD Feedback Vignette -->
   <div class="feedback-vignette" id="feedback-vignette" aria-hidden="true"></div>
 
-  <!-- GTA-style Mission Passed / Promotion Banner -->
-  <div class="mission-banner" id="mission-banner" hidden aria-live="assertive">
-    <div class="mb-eyebrow" id="mb-eyebrow">INCIDENT CONTAINED</div>
-    <div class="mb-title" id="mb-title">PROMOTED TO SWE-2</div>
-    <div class="mb-sub" id="mb-sub">+500 INTUITION · NEXT CASE UNLOCKED</div>
+  <!-- In-Engine 3D Cinematic Cutscene Overlay (Letterbox + Subtitles + Neural Voices + Interactive Choices) -->
+  <div class="cutscene-overlay" id="cutscene-overlay" hidden role="region" aria-label="Story Cutscene">
+    <div class="letterbox top">
+      <div class="cs-meta">
+        <span class="cs-time" id="cs-time">00:00</span>
+        <span class="cs-loc" id="cs-loc">Inside a borrowed hatchback on the lake road</span>
+      </div>
+      <div class="cs-controls">
+        <select id="cs-persona" class="lobby-select" aria-label="Choose your persona" style="padding:6px 10px;font-size:12px;width:auto">
+          <option value="engineer">💻 Software Engineer</option>
+          <option value="designer">🎨 Product / UX Designer</option>
+          <option value="finance">📊 Finance / Ops Pro</option>
+          <option value="musician">🎸 Musician / Creative</option>
+          <option value="pm">🧭 PM / Curious Explorer</option>
+        </select>
+        <button type="button" class="btn-hud" id="cs-skip">Skip ⏭</button>
+      </div>
+    </div>
+    <div class="letterbox bottom">
+      <div class="cs-sound-caption" id="cs-sound-caption">♪ [rain stops · warm amp hum · Mira plays a four-note guitar phrase on the car radio]</div>
+      <div class="cs-dialogue-card" id="cs-dialogue-card">
+        <div class="cs-speaker" id="cs-speaker"></div>
+        <div class="cs-text" id="cs-text"></div>
+      </div>
+      <div class="cs-actions" id="cs-actions"></div>
+    </div>
   </div>
 
-  <!-- Minimal Progressive Top Bar -->
-  <header class="hud-top">
+  <!-- GTA-style Mission Passed / Chapter Unlock Banner -->
+  <div class="mission-banner" id="mission-banner" hidden aria-live="assertive">
+    <div class="mb-eyebrow" id="mb-eyebrow">MISSION COMPLETE</div>
+    <div class="mb-title" id="mb-title">EXACTLY ONE HUNDRED RUPEES</div>
+    <div class="mb-sub" id="mb-sub">+500 INTUITION · NEXT CHAPTER UNLOCKED</div>
+  </div>
+
+  <!-- Minimal Progressive Top Bar (starts ultra-clean; KPIs appear as earned) -->
+  <header class="hud-top" id="hud-top">
     <div class="hud-left">
       <div class="hud-pill brand-pill">
         <a class="back-home" href="/" title="Back to nishad.ai">← nishad.ai</a>
         <span class="sep">·</span>
-        <span class="rank-badge" id="rank-badge">SWE-1</span>
-        <span class="game-title">Root Cause Wilds</span>
-        <span class="zone-chip" id="zone-indicator">Courtyard</span>
+        <span class="rank-badge" id="mission-badge">M1</span>
+        <span class="game-title">Monsoon Lake</span>
+        <span class="zone-chip" id="zone-indicator">Bazaar Lane</span>
+        <span class="zone-chip" id="presence-badge" hidden title="Live players & persistent total views">🟢 1 live</span>
       </div>
       <div class="objective-whisper" id="objective-whisper" aria-live="polite">
         <span class="ow-dot"></span>
-        <span id="objective-text">Walk to Priya by the fountain or check the Merchant Kiosk</span>
+        <span id="objective-text">Start at Leela’s chai stall: the ₹100 order O17 is stuck on Pending.</span>
       </div>
     </div>
 
-    <!-- Progressive KPI Dock: stats appear ONLY as earned/triggered -->
     <div class="hud-right">
       <div class="kpi-dock" id="kpi-dock" aria-live="polite">
-        <div class="kpi-pill kpi-stability" id="kpi-stability" hidden title="System Stability — recovers by taking cover at the fountain or petting campus animals">
+        <div class="kpi-pill kpi-stability" id="kpi-stability" hidden title="Composure — pet Biscuit/Pixel or pause by the lake to steady your nerves">
           <span class="kpi-k">Stability</span>
           <div class="stab-track"><div class="stab-fill" id="stab-fill" style="width:100%"></div></div>
           <strong class="kpi-v good" id="stat-stability">100%</strong>
         </div>
-        <button type="button" class="kpi-pill kpi-score" id="kpi-score-btn" hidden title="Open Power-Ups & Intuition Scoreboard">
+        <button type="button" class="kpi-pill kpi-score" id="kpi-score-btn" hidden title="Open Intuition Scoreboard & Power-Ups">
           <span class="kpi-k">Intuition</span>
           <strong class="kpi-v good" id="stat-score">0 pts</strong>
         </button>
-        <div class="kpi-pill" id="kpi-clues" hidden>
-          <span class="kpi-k">Clues</span>
-          <strong class="kpi-v warn" id="stat-clues">0 / 3</strong>
-        </div>
-        <div class="kpi-pill" id="kpi-exposure" hidden>
-          <span class="kpi-k" id="exposure-label">Exposure</span>
-          <strong class="kpi-v danger" id="stat-exposure">$3.6M</strong>
-        </div>
+        <button type="button" class="kpi-pill" id="kpi-notebook-btn" hidden title="Open Pocket Notebook (Tab)">
+          <span class="kpi-k">Notebook</span>
+          <strong class="kpi-v warn" id="stat-clues">0 notes</strong>
+        </button>
       </div>
 
       <div class="hud-controls">
-        <button type="button" class="btn-hud primary" id="btn-open-board" hidden>
-          🧩 Mitigate <span class="count-pill" id="board-ready-pill">0/2</span>
-        </button>
         <button type="button" class="btn-hud" id="btn-open-codex" hidden>
-          📘 <span class="btn-label">Codex</span> <span class="count-pill" id="stat-codex">0</span>
+          📘 <span class="btn-label">Codex</span> <span class="count-pill" id="stat-codex">0/6</span>
         </button>
-        <button type="button" class="btn-hud icon-only" id="btn-toggle-audio" aria-label="Toggle Sound Score" title="Toggle Sound Score">
+        <button type="button" class="btn-hud icon-only" id="btn-toggle-audio" aria-label="Toggle Sound Score" title="Toggle Music & Ambience">
           🔊
         </button>
-        <button type="button" class="btn-hud" id="btn-open-menu" aria-label="Campus Menu" title="Levels, Map, Squad & Settings">
+        <button type="button" class="btn-hud" id="btn-open-menu" aria-label="Festival Menu" title="Chapters, Map, Voices & Accessibility">
           ≡ <span class="btn-label">Menu</span>
         </button>
       </div>
     </div>
   </header>
 
-  <!-- Subtle single-line live Squad Radio whisper -->
+  <!-- Subtle single-line Radio / Environmental Subtitle Whisper -->
   <div class="radio-whisper" id="radio-whisper" hidden aria-live="polite">
     <span class="rw-dot"></span>
     <span id="radio-whisper-text"></span>
@@ -95,7 +116,7 @@
     <div class="joystick-knob" id="joystick-knob"></div>
   </div>
 
-  <!-- Center-Bottom Contextual Interaction & Floating Points/Affirmation Dock -->
+  <!-- Center-Bottom Contextual Interaction & Feedback Dock -->
   <div class="action-dock">
     <div class="points-pop" id="points-pop" hidden></div>
     <div class="toast-banner" id="toast-banner" hidden></div>
@@ -105,7 +126,7 @@
     </button>
   </div>
 
-  <!-- Shared Modal / Encounter Sheet -->
+  <!-- Shared Modal / Encounter / Terminal / Notebook Sheet -->
   <div class="modal-backdrop" id="modal-backdrop" hidden>
     <section class="sheet" id="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-title"></section>
   </div>

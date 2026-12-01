@@ -107,7 +107,17 @@ Each specialist agent holds **strictly domain-bounded truth**:
   - **Variant A / B Mystery Seeds:** Same green dashboard, two genuinely distinct root causes rolled on replay so players must inspect distinguishing evidence (never generic CPU graphs).
   - **Dual Play Modes:** *Incident Mystery* (explore & fix) + *Staff Architecture Review* (end-of-level 2-question live AI Bar-Raiser debrief).
   - **Evidence-Based 0/1/2 Rubric:** Scores unaided intuition vs. hinted recovery across Diagnosis, Correctness/Recovery, Containment, and Communication—never buzzwords.
-  - **Final Verification Probe:** Injects a live curveball (e.g., a duplicate event arriving 5 seconds post-fix) so players watch their mitigation survive real fire.
+## 8. v3 Pivot: *Soundcheck at Monsoon Lake* (Diverse Human Cast, Neural Voices & 3D Cutscenes)
+
+- **World & Tone:** Dusk becomes indigo over **Monsoon Lake**. Rain has stopped; a borrowed 5-door hatchback sits on the lakeside road, handmade paper lanterns sway over woven rugs, banyan trees and Leela's chai & kokum-cocktail stall (*"Cash, cards, and complicated feelings accepted."*), a wooden pontoon juts over the reflecting water, and a glowing h4cker Control Tent sits beside Mira's hillside stage and North Gate. Includes an optional **Family-Friendly** visual toggle.
+- **Diverse Realistic Human Cast (Zero Robots):** Dropped `human_xbot.glb` in favor of sculpted, articulated, warmly shaded male & female human characters across Indian, East Asian, Black American, and European appearances: **Leela** (Indian woman, chai vendor), **Kabir** (Indian man, SRE friend), **Ira** (European woman, finance lead), **Dev** (East Asian man, gate lead), **Mira** (Indian woman, guitarist), and **Maya** (Black American woman, network/ridge ops).
+- **Realistic Human Neural Voices (Zero Robotic TTS):** Cloudflare Workers AI (`POST /tts` using **`@cf/deepgram/aura-2-en`**) renders distinct studio-quality male & female neural MP3 voices (`thalia`, `apollo`, `helena`, `orion`, `aurora`, `andromeda`) with automatic music ducking, browser Blob caching, and clean subtitle-only fallback when muted or offline.
+- **In-Engine 3D Cutscenes & Adaptive Guitar Score:** Real-time Three.js camera splines with letterbox bars, interactive choices, and subtitles (`opening_drive`, `chai_cliffhanger`, `mission1_victory`, `mission2_victory`, `closing_lake`), paired with Mira's original 4-note guitar motif crossfading from lo-fi car radio to the live lakeside stage mix (`sev1/audio.js`).
+- **Deterministic Simulator & 3 Playable Missions (`sev1/sim.js`):**
+  1. **Mission 1 — The ₹100 Chai Mystery:** Order `O17` / key `K17` / lost reply / Capture `C9` / interactive Rewind lab / duplicate webhook & stale-Pending protection.
+  2. **Mission 2 — The Gates Freeze at the Encore:** WAN down / LAN up / independent cellular cloud check / signed manifest cutoff / concurrent atomic local redemption / 2- vs 3-lane clearing math (`12 min` vs `4 min`).
+  3. **Mission 3 — Tomorrow's Stage Has No Cloud:** Air-gap packing-table architecture builder evaluated against 6 offline faults & honest offline money boundaries.
+
 
 
 1. **Phase 1 — Free Flagship Episode on `nishad.ai/sev1/` (Current):**

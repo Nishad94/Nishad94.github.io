@@ -2,14 +2,14 @@ import { test, expect } from '@playwright/test';
 
 const TINY_THREE_STUB = `
 export class Color { constructor(){} setHex(){} clone(){return this;} copy(){return this;} }
-export class Vector3 { constructor(x=0,y=0,z=0){this.x=x;this.y=y;this.z=z;} set(x,y,z){this.x=x;this.y=y;this.z=z;return this;} project(){return this;} }
+export class Vector3 { constructor(x=0,y=0,z=0){this.x=x;this.y=y;this.z=z;} set(x,y,z){this.x=x;this.y=y;this.z=z;return this;} copy(v){this.x=v.x;this.y=v.y;this.z=v.z;return this;} lerp(){return this;} project(){return this;} }
 export class Box3 { constructor(){this.min={x:0,y:0,z:0};this.max={x:1,y:1,z:1};} setFromObject(){return this;} getSize(t){t.x=1;t.y=1;t.z=1;return t;} getCenter(t){t.x=0;t.y=0.5;t.z=0;return t;} }
 export class FogExp2 { constructor(){this.color=new Color();} }
-export class Scene { constructor(){this.background=null;this.environment=null;} add(){} remove(){} }
-export class PerspectiveCamera { constructor(){this.position={set(){}};} updateProjectionMatrix(){} lookAt(){} }
-export class Group { constructor(){this.position={set(){},x:0,y:0,z:0};this.rotation={x:0,y:0,z:0};this.scale={setScalar(){},set(){}};this.visible=true;this.children=[];} add(){} traverse(){} }
-export class Mesh { constructor(g,m){this.geometry=g||{dispose(){}};this.material=m||{dispose(){},opacity:1};this.position={set(){},x:0,y:0,z:0};this.rotation={x:0,y:0,z:0};this.scale={setScalar(){},set(){}};this.castShadow=false;this.receiveShadow=false;} clone(){return new Mesh(this.geometry,this.material);} }
-class Geo { dispose(){} }
+export class Scene { constructor(){this.background=null;this.environment=null;} add(){} remove(){} traverse(){} }
+export class PerspectiveCamera { constructor(){this.position=new Vector3();} updateProjectionMatrix(){} lookAt(){} }
+export class Group { constructor(){this.position=new Vector3();this.rotation={x:0,y:0,z:0};this.scale={setScalar(){},set(){},multiplyScalar(){}};this.visible=true;this.children=[];} add(){} traverse(){} }
+export class Mesh { constructor(g,m){this.geometry=g||{dispose(){}};this.material=m||{dispose(){},opacity:1};this.position=new Vector3();this.rotation={x:0,y:0,z:0};this.scale={setScalar(){},set(){}};this.castShadow=false;this.receiveShadow=false;} clone(){return new Mesh(this.geometry,this.material);} }
+class Geo { dispose(){} computeBoundingSphere(){this.boundingSphere={radius:1};} }
 export class CircleGeometry extends Geo {}
 export class CapsuleGeometry extends Geo {}
 export class BoxGeometry extends Geo {}
@@ -21,6 +21,9 @@ export class CylinderGeometry extends Geo {}
 export class TorusGeometry extends Geo {}
 export class OctahedronGeometry extends Geo {}
 export class DodecahedronGeometry extends Geo {}
+export class LatheGeometry extends Geo {}
+export class TubeGeometry extends Geo {}
+export class CatmullRomCurve3 { constructor(){} }
 class Mat { constructor(){this.color=new Color();this.emissive=new Color();} clone(){return new Mat();} dispose(){} }
 export class MeshBasicMaterial extends Mat {}
 export class MeshStandardMaterial extends Mat {}
@@ -29,8 +32,9 @@ export class ShaderMaterial extends Mat { constructor(o){super();this.uniforms=o
 export class CanvasTexture {}
 export class TextureLoader { load(){ return { wrapS:0, wrapT:0, repeat:{set(){}}, colorSpace:'', anisotropy:1 }; } }
 export class HemisphereLight { constructor(){this.color=new Color();this.groundColor=new Color();} }
-export class DirectionalLight { constructor(){this.color=new Color();this.position={set(){}};this.shadow={mapSize:{set(){}},camera:{left:0,right:0,top:0,bottom:0,near:0,far:0}};} }
-export class PointLight { constructor(){this.position={set(){}};} }
+export class DirectionalLight { constructor(){this.color=new Color();this.position=new Vector3();this.shadow={mapSize:{set(){}},camera:{left:0,right:0,top:0,bottom:0,near:0,far:0}};} }
+export class PointLight { constructor(){this.position=new Vector3();this.color=new Color();} }
+export class SpotLight { constructor(){this.position=new Vector3();this.color=new Color();this.target={position:new Vector3()};} }
 export class PMREMGenerator { constructor(){} compileEquirectangularShader(){} fromEquirectangular(){return {texture:{}};} dispose(){} }
 export class AnimationMixer { constructor(){} clipAction(){return {play(){},fadeIn(){return this;},fadeOut(){return this;},reset(){return this;},setLoop(){return this;},setEffectiveTimeScale(){return this;}};} update(){} }
 export class WebGLRenderer { constructor(){ throw new Error('Headless fallback check'); } }
@@ -41,6 +45,7 @@ export const DoubleSide = 2;
 export const BackSide = 1;
 export const ACESFilmicToneMapping = 4;
 export const PCFSoftShadowMap = 2;
+export const AdditiveBlending = 2;
 export const LoopOnce = 2200;
 `;
 
@@ -50,12 +55,21 @@ export class RGBELoader { setDataType(){return this;} load(_u, _ok, _p, err){ if
 export function clone(obj){ return obj; }
 `;
 
-async function stubThree(page) {
+async function stubExternal(page) {
   await page.route('https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js', route =>
     route.fulfill({ contentType: 'application/javascript', body: TINY_THREE_STUB })
   );
   await page.route('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/**', route =>
     route.fulfill({ contentType: 'application/javascript', body: TINY_ADDON_STUB })
+  );
+  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/tts', route =>
+    route.fulfill({ status: 204, body: '' })
+  );
+  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/presence', route =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ livePlayers: 3, totalViews: 142, persistent: true })
+    })
   );
 }
 
@@ -72,110 +86,94 @@ test('homepage navbar links to /sev1/ and internal markdown docs stay out of _si
   expect(sitemap).toContain('/sev1/');
 });
 
-test('progressive minimal HUD starts clean, earns points & power-ups, promotes SWE-1 -> SWE-2, and solves Level 2', async ({ page }) => {
-  await stubThree(page);
+test('Soundcheck at Monsoon Lake: opening cutscene, Mission 1 ₹100 Chai rewind/win, live AI, Notebook & Pet heal', async ({ page }) => {
+  await stubExternal(page);
   await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/chat', async route => {
     const body = route.request().postDataJSON();
-    expect(body.specialistId).toBe('maya_kafka');
+    expect(body.specialistId).toBe('leela');
+    expect(body.personaId).toBe('musician');
     await route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({
-        reply: 'Mocked Workers AI: poll batches exceed max.poll.interval.ms=30000 and trigger rebalances.',
-        specialistId: 'maya_kafka',
+        reply: 'One paid order, two hot cups of chai. My till still says Awaiting confirmation for O17.',
+        specialistId: 'leela',
         model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast'
       })
     });
   });
 
   await page.goto('/sev1/');
-  await expect(page.getByRole('heading', { name: /Level 1 \(SWE-1\)/ })).toBeVisible();
-  await page.click('#btn-start-play');
-  await expect(page.locator('#modal-backdrop')).toBeHidden();
 
-  // Progressive HUD: KPI clutter starts hidden until earned!
+  // 1. Opening 3D cutscene ("00:00", borrowed hatchback, Kabir's Pink Floyd joke, Persona picker)
+  await expect(page.locator('#cutscene-overlay')).toBeVisible();
+  await expect(page.locator('#cs-time')).toHaveText('00:00');
+  await page.selectOption('#cs-persona', 'musician');
+  await page.click('#cs-skip');
+  await expect(page.locator('#cutscene-overlay')).toBeHidden();
+  await expect(page.locator('#mission-badge')).toContainText('Musician');
+  await expect(page.locator('#presence-badge')).toContainText('3 live · 142 views');
+
+  // Progressive minimal HUD: KPI pills start hidden until earned!
   await expect(page.locator('#action-btn')).toBeHidden();
   await expect(page.locator('#kpi-score-btn')).toBeHidden();
-  await expect(page.locator('#kpi-clues')).toBeHidden();
-  await expect(page.locator('#kpi-exposure')).toBeHidden();
-  await expect(page.locator('#btn-open-board')).toBeHidden();
-  await expect(page.locator('#rank-badge')).toHaveText('SWE-1');
+  await expect(page.locator('#kpi-notebook-btn')).toBeHidden();
 
-  // Level 1 (SWE-1): Inspect Merchant Kiosk -> unlocks symptom clue + Intuition Points KPI!
-  await page.evaluate(() => window.__rootCauseWilds.teleportNear(5.5, 6.5));
+  // 2. Walk to Leela's Chai Stall -> triggers cliffhanger cutscene -> inspect phone & till
+  await page.evaluate(() => window.__monsoonLake.teleportNear(-2.0, 5.0));
   await expect(page.locator('#action-btn')).toBeVisible();
   await page.click('#action-btn');
-  await page.click('[data-act-id="l1_read_traffic_graph"]');
+  await expect(page.locator('#cutscene-overlay')).toBeVisible();
+  await page.click('#cs-skip');
+
+  await page.click('[data-act-id="read_phone_and_till"]');
   await expect(page.locator('#kpi-score-btn')).toBeVisible();
-  await expect(page.locator('#kpi-clues')).toBeVisible();
-  await expect(page.locator('#btn-open-board')).toBeVisible();
+  await expect(page.locator('#kpi-notebook-btn')).toBeVisible();
   await page.click('#sheet-close');
 
-  // Inspect Gateway/Cache desk -> unlock TTL=0 cause clue + Codex
-  await page.evaluate(() => window.__rootCauseWilds.teleportNear(22.5, -10.0));
+  // 3. Talk to Leela & test live Cloudflare Workers AI interrogation
+  await page.evaluate(() => window.__monsoonLake.teleportNear(-4.8, 6.2));
   await page.click('#action-btn');
-  await page.click('[data-act-id="l1_diff_env_config"]');
+  await page.fill('#sp-ai-input', 'What does order O17 show on your till?');
+  await page.click('#sp-ai-submit');
+  await expect(page.locator('#sp-reply-box')).toContainText('two hot cups of chai');
+  await page.click('#sheet-close');
+
+  // 4. Control Tent Replay Desk -> read request journal A1/K17
+  await page.evaluate(() => window.__monsoonLake.teleportNear(-2.8, -23.5));
+  await page.click('#action-btn');
+  await page.click('[data-act-id="read_request_journal"]');
+  await page.click('#sheet-close');
+
+  // 5. Ira's Pontoon Ledger -> discover Capture C9 for K17
+  await page.evaluate(() => window.__monsoonLake.teleportNear(-22.2, -9.8));
+  await page.click('#action-btn');
+  await page.click('[data-act-id="read_processor_receipt"]');
   await expect(page.locator('#btn-open-codex')).toBeVisible();
   await page.click('#sheet-close');
 
-  // Buy SF Pour-Over Sprint power-up using earned Intuition Points!
-  await page.click('#kpi-score-btn');
-  await page.click('[data-buy-powerup="espresso_sprint"]');
-  await expect(page.locator('[data-buy-powerup="espresso_sprint"]')).toHaveText('✓ Active');
-  await page.click('#sheet-close');
-
-  // Test GTA/COD negative feedback (wrong mitigation drops Stability -> reveals Stability bar)
-  await page.click('#btn-open-board');
-  await page.check('input[name="mitigation-plan"][value="l1_restart_db"]');
-  await page.click('#btn-execute-plan');
+  // 6. Replay Desk -> save checkpoint -> try Kabir's "scan again" (double-charge -> Stability hit!) -> Rewind -> Pet Pixel heal -> Retry same key K17 -> Mission 1 WON!
+  await page.evaluate(() => window.__monsoonLake.teleportNear(-2.8, -23.5));
+  await page.click('#action-btn');
+  await page.click('[data-act-id="save_checkpoint"]');
+  await page.click('[data-act-id="try_scan_again"]');
   await expect(page.locator('#kpi-stability')).toBeVisible();
-  await expect(page.locator('#stat-stability')).toHaveText('75%');
+  await expect(page.locator('#stat-stability')).toHaveText('80%');
+  await page.click('[data-act-id="rewind_the_experiment"]');
   await page.click('#sheet-close');
 
-  // Take cover by petting stationary campus cat Pixel to heal Stability (+15% -> 90%)!
-  await page.evaluate(() => window.__rootCauseWilds.teleportNear(-2.6, 0.4));
-  await expect(page.locator('#action-label')).toContainText('Pet Pixel');
+  // Pet stationary bazaar cat Nimbus (-6.5, 2.0) -> heals Stability (+15% -> 95%)
+  await page.evaluate(() => window.__monsoonLake.teleportNear(-6.5, 2.0));
+  await expect(page.locator('#action-label')).toContainText('Pet Nimbus');
   await page.click('#action-btn');
-  await expect(page.locator('#stat-stability')).toHaveText('90%');
+  await expect(page.locator('#stat-stability')).toHaveText('95%');
 
-  // Execute correct Level 1 fix -> PROMOTED TO SWE-2!
-  await page.click('#btn-open-board');
-  await page.check('input[name="mitigation-plan"][value="l1_restore_ttl_jitter"]');
-  await page.click('#btn-execute-plan');
-  await expect(page.locator('.debrief-banner')).toContainText('PROMOTED TO SWE-2');
-  await expect(page.locator('#rank-badge')).toHaveText('SWE-2');
-
-  // Advance to Level 2 (Senior/Staff Phantom Charge) and verify live AI intuition + S-Rank win
-  await page.click('#btn-advance-l2');
-  await page.click('#btn-start-play');
-
-  await page.evaluate(() => window.__rootCauseWilds.teleportNear(-22.5, -10.0));
+  // Back to Replay Desk -> retry same key K17 -> Mission 1 won!
+  await page.evaluate(() => window.__monsoonLake.teleportNear(-2.8, -23.5));
   await page.click('#action-btn');
-  await page.click('[data-act-id="describe_consumer_group"]');
-  await page.click('#sheet-close');
-
-  await page.evaluate(() => window.__rootCauseWilds.teleportNear(-17.5, -6.0));
-  await page.click('#action-btn');
-  await page.fill('#sp-ai-input', 'Is max.poll.interval.ms causing consumer rebalances?');
-  await page.click('#sp-ai-submit');
-  await expect(page.locator('#sp-reply-box')).toContainText('Mocked Workers AI');
-  await page.click('#sheet-close');
-
-  await page.evaluate(() => window.__rootCauseWilds.teleportNear(22.5, -10.0));
-  await page.click('#action-btn');
-  await page.click('[data-act-id="diff_pi_99421"]');
-  await page.click('[data-act-id="open_hotfix_diff"]');
-  await page.click('#sheet-close');
-
-  await page.evaluate(() => window.__rootCauseWilds.teleportNear(-7.5, -24.5));
-  await page.click('#action-btn');
-  await page.click('[data-act-id="inspect_ledger_schema"]');
-  await page.click('#sheet-close');
-
-  await page.click('#btn-open-board');
-  await page.check('input[name="mitigation-plan"][value="surgical_idempotent_containment"]');
-  await page.click('#btn-execute-plan');
-  await expect(page.locator('.debrief-banner')).toContainText('S-Rank Resolution');
-  await expect(page.locator('#rank-badge')).toHaveText('STAFF');
+  await page.click('[data-act-id="retry_same_key"]');
+  const state = await page.evaluate(() => window.__monsoonLake.getState());
+  expect(state.simM1Won).toBe(true);
+  expect(state.completedMissions).toContain('m1_chai_100');
 });
 
 test('iPhone viewport renders minimal HUD, touch thumbstick, and never clips revealed KPIs', async ({ browser }) => {
@@ -185,16 +183,14 @@ test('iPhone viewport renders minimal HUD, touch thumbstick, and never clips rev
     isMobile: true
   });
   const page = await context.newPage();
-  await stubThree(page);
+  await stubExternal(page);
   await page.goto('http://127.0.0.1:18765/sev1/');
-  await page.click('#btn-start-play');
+  await page.click('#cs-skip');
   await expect(page.locator('#touch-joystick')).toBeVisible();
   await expect(page.locator('#kpi-score-btn')).toBeHidden();
 
-  // Switch to Level 2 and force all KPIs visible; assert zero horizontal clipping past 390px
   await page.evaluate(() => {
-    window.__rootCauseWilds.setLevel('staff_phantom_charge');
-    for (const id of ['kpi-stability', 'kpi-score-btn', 'kpi-clues', 'kpi-exposure']) {
+    for (const id of ['kpi-stability', 'kpi-score-btn', 'kpi-notebook-btn']) {
       document.getElementById(id).hidden = false;
     }
   });

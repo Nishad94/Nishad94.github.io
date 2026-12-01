@@ -1,65 +1,57 @@
-// Root Cause Wilds v2 · Career Ladder (SWE-1 -> Staff), Progressive HUD, Visceral Feedback, Points & Audio
+// Soundcheck at Monsoon Lake · Game Orchestrator, 3D Cutscenes, Deterministic Simulators, Neural Voices & Pocket Notebook
 import {
   GAME_META,
   ZONES,
-  CLUES,
-  CODEX_CARDS,
-  SPECIALISTS,
+  MISSIONS,
+  CAST,
   STATIONS,
+  CUTSCENES,
+  NOTEBOOK_ENTRIES,
+  CODEX_CARDS,
   WILDLIFE,
   SQUAD_BOTS,
-  HYPOTHESIS_SLOTS,
-  MITIGATION_PLANS,
   POINTS_RULES,
   POWER_UPS,
-  CAREER_LEVELS,
-  evaluateResolution,
+  PLAYER_PERSONAS,
+  getPersonaCompanionNote,
   evaluateAiIntuition,
-  getNextGuidance,
-  evaluateSwe1Resolution,
-  getSwe1Guidance
+  evaluateBehaviouralRubric,
+  getMissionGuidance
 } from './scenario.js';
+import {
+  createSimulatorForMission,
+  replayCommandLog,
+  ARCHITECTURE_OPTIONS
+} from './sim.js';
 import { createCampusWorld } from './world.js';
 import { createSoundEngine } from './audio.js';
 
-const SAVE_KEY = 'nishad_sev1_save_v3';
-const LEGACY_SAVE_KEY = 'nishad_sev1_save_v1';
-const SWE1_DATA = CAREER_LEVELS.find(l => l.id === 'swe1_cache_stampede');
+const SAVE_KEY = 'nishad_monsoon_lake_v1';
 
-const L1_BOT_COMMS = {
-  koda: [
-    'Koda: Checkout traffic is flat at 1,200 req/s, yet p99 is over 3 seconds!',
-    'Koda: Biscuit says hi. Best incident teammate so far.'
+// Scripted in-engine 3D camera keyframes for cinematic cutscenes
+const CUTSCENE_SHOTS = {
+  opening_drive: [
+    { position: { x: 6.2, y: 2.3, z: 23.2 }, lookAt: { x: 1.5, y: 1.2, z: 16.5 }, sound: '♪ [rain stops · warm amp hum · Mira’s 4-note guitar phrase leaks through the car radio]' },
+    { position: { x: -4.5, y: 4.8, z: 14.5 }, lookAt: { x: -6.0, y: 2.0, z: -18.0 }, sound: '♪ [crest of the hill · stage lights shimmer across Monsoon Lake · radio crossfades into live mix]' },
+    { position: { x: -1.5, y: 2.6, z: 12.0 }, lookAt: { x: -3.5, y: 1.4, z: 5.5 }, sound: '♪ [warm dusk breeze · lanterns swaying above bazaar rugs · Mira waves from the hillside stage]' }
   ],
-  juno: [
-    'Juno: Kafka is completely calm — zero lag, zero rebalances. Look elsewhere!',
-    'Juno: Nimbus is napping on the warm glass. Streaming is healthy.'
+  chai_cliffhanger: [
+    { position: { x: 2.4, y: 2.1, z: 8.6 }, lookAt: { x: -3.2, y: 1.3, z: 5.5 }, sound: '♪ [brass kettle hisses · phone freezes on Pending · till reads Awaiting confirmation]' },
+    { position: { x: 4.0, y: 2.0, z: 11.2 }, lookAt: { x: 2.2, y: 1.4, z: 7.5 }, sound: '♪ [distant guitar riff · Kabir laughs deadpan beside the banyan tree]' }
   ],
-  taro: [
-    'Taro: PostgreSQL CPU is pinned at 98% from repeated product lookups!',
-    'Taro: Something stopped absorbing reads before they hit the database.'
+  mission1_victory: [
+    { position: { x: 1.2, y: 2.0, z: 8.2 }, lookAt: { x: -3.6, y: 1.3, z: 5.8 }, sound: '♪ [two hot chai glasses clink · phone & till both show Paid (C9)]' },
+    { position: { x: 15.0, y: 3.4, z: -1.5 }, lookAt: { x: 20.0, y: 1.8, z: -8.5 }, sound: '♪ [radio crackles from North Gate · Mira starts the next song]' }
+  ],
+  mission2_victory: [
+    { position: { x: 15.5, y: 3.5, z: -2.0 }, lookAt: { x: 21.0, y: 1.6, z: -9.0 }, sound: '♪ [lantern-lit North Gate clears · scanners chime steadily on the local store]' },
+    { position: { x: -12.0, y: 5.2, z: -10.0 }, lookAt: { x: 0.0, y: 2.2, z: -22.0 }, sound: '♪ [sunrise breaks over Monsoon Lake · Mira leads the team toward tomorrow’s cloud-free stage]' }
+  ],
+  closing_lake: [
+    { position: { x: 2.2, y: 2.3, z: 9.2 }, lookAt: { x: -3.5, y: 1.3, z: 5.5 }, sound: '♪ [local till printer hums · four chais paid in cash · calm dawn water lapping]' },
+    { position: { x: -14.0, y: 4.5, z: 2.0 }, lookAt: { x: -20.0, y: 1.2, z: -10.0 }, sound: '♪ [Mira plays the final warm four-note resolution across Monsoon Lake]' }
   ]
 };
-
-const L1_STAFF_HINTS = {
-  priya_pm: 'Priya knows traffic is normal — ask what deployed right before the slowdown.',
-  devon_payments: 'Ask Devon how checkout looks up products and what env var changed in the last config deploy.',
-  carlos_sre: 'Ask Carlos what query is pegging PostgreSQL CPU and how to prevent a repeat cache stampede.',
-  maya_kafka: 'Maya can help you quickly rule Kafka out — ruling systems out fast is great Staff triage.'
-};
-
-function makeEmptyLevelState() {
-  return {
-    solved: false,
-    stability: 100,
-    stabilityRevealed: false,
-    exposureMillions: GAME_META.initialExposureMillions,
-    exposureRevealed: false,
-    talkedToPriya: false,
-    hypothesis: { symptom: '', cause: '', trigger: '', amplification: '', sideEffect: '' },
-    selectedPlanId: ''
-  };
-}
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -72,39 +64,9 @@ function escapeHtml(value) {
 function loadSavedState() {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') return parsed;
-    }
-    // Seamlessly migrate existing v1 Phantom Charge saves into Level 2
-    const legacyRaw = localStorage.getItem(LEGACY_SAVE_KEY);
-    if (legacyRaw) {
-      const legacy = JSON.parse(legacyRaw);
-      if (legacy && typeof legacy === 'object') {
-        const l2 = makeEmptyLevelState();
-        l2.solved = Boolean(legacy.solved);
-        if (Number.isFinite(legacy.exposureMillions)) l2.exposureMillions = legacy.exposureMillions;
-        l2.exposureRevealed = Boolean(legacy.clues?.length >= 2 || legacy.solved);
-        if (legacy.hypothesis && typeof legacy.hypothesis === 'object') {
-          l2.hypothesis = { ...l2.hypothesis, ...legacy.hypothesis };
-        }
-        l2.selectedPlanId = legacy.selectedPlanId || '';
-        return {
-          started: Boolean(legacy.started),
-          levelId: 'staff_phantom_charge',
-          completedLevels: legacy.solved ? ['staff_phantom_charge'] : [],
-          calmScore: Number.isFinite(legacy.calmScore) ? legacy.calmScore : 0,
-          pressureMode: legacy.pressureMode === 'realtime' ? 'realtime' : 'calm',
-          botCount: Number.isFinite(legacy.botCount) ? legacy.botCount : 2,
-          mood: legacy.mood === 'twilight' ? 'twilight' : 'golden',
-          clues: Array.isArray(legacy.clues) ? legacy.clues : [],
-          codex: Array.isArray(legacy.codex) ? legacy.codex : [],
-          inspectedActions: Array.isArray(legacy.inspectedActions) ? legacy.inspectedActions : [],
-          levels: { swe1_cache_stampede: makeEmptyLevelState(), staff_phantom_charge: l2 }
-        };
-      }
-    }
-    return null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
   } catch (_) {
     return null;
   }
@@ -112,140 +74,114 @@ function loadSavedState() {
 
 const saved = loadSavedState();
 
-function hydrateLevelState(id) {
-  const src = saved?.levels?.[id] || (saved?.levelId === id ? saved : null);
-  const base = makeEmptyLevelState();
-  if (!src) return base;
-  return {
-    solved: Boolean(src.solved || saved?.completedLevels?.includes(id)),
-    stability: Number.isFinite(src.stability) ? src.stability : 100,
-    stabilityRevealed: Boolean(src.stabilityRevealed),
-    exposureMillions: Number.isFinite(src.exposureMillions) ? src.exposureMillions : GAME_META.initialExposureMillions,
-    exposureRevealed: Boolean(src.exposureRevealed),
-    talkedToPriya: Boolean(src.talkedToPriya),
-    hypothesis: { ...base.hypothesis, ...(src.hypothesis && typeof src.hypothesis === 'object' ? src.hypothesis : {}) },
-    selectedPlanId: src.selectedPlanId || ''
-  };
-}
-
-const initialLevelId = saved?.levelId === 'staff_phantom_charge' ? 'staff_phantom_charge' : 'swe1_cache_stampede';
-const initialLevelStates = {
-  swe1_cache_stampede: hydrateLevelState('swe1_cache_stampede'),
-  staff_phantom_charge: hydrateLevelState('staff_phantom_charge')
+const MISSION_SEEDS = { m1_chai_100: 42, m2_frozen_gates: 77, m3_offline_stage: 99 };
+const sims = {
+  m1_chai_100: createSimulatorForMission('m1_chai_100', MISSION_SEEDS.m1_chai_100),
+  m2_frozen_gates: createSimulatorForMission('m2_frozen_gates', MISSION_SEEDS.m2_frozen_gates),
+  m3_offline_stage: createSimulatorForMission('m3_offline_stage', MISSION_SEEDS.m3_offline_stage)
 };
-const activeInit = initialLevelStates[initialLevelId];
+
+// Replay persisted deterministic command logs so save/reload reproduces exact simulator state!
+if (saved?.simLogs && typeof saved.simLogs === 'object') {
+  for (const [mid, entries] of Object.entries(saved.simLogs)) {
+    if (!sims[mid] || !Array.isArray(entries) || entries.length === 0) continue;
+    try {
+      sims[mid] = replayCommandLog(mid, MISSION_SEEDS[mid], entries);
+    } catch (_) {}
+  }
+}
 
 const game = {
   started: Boolean(saved?.started),
-  levelId: initialLevelId,
-  levels: initialLevelStates,
-  completedLevels: new Set(Array.isArray(saved?.completedLevels) ? saved.completedLevels : []),
-  solved: activeInit.solved,
-  stability: activeInit.stability,
-  stabilityRevealed: activeInit.stabilityRevealed,
-  exposureMillions: activeInit.exposureMillions,
-  exposureRevealed: activeInit.exposureRevealed,
-  talkedToPriya: activeInit.talkedToPriya,
-  calmScore: Number.isFinite(saved?.calmScore) ? saved.calmScore : 0,
+  missionId: MISSIONS.some(m => m.id === saved?.missionId) ? saved.missionId : 'm1_chai_100',
+  completedMissions: new Set(Array.isArray(saved?.completedMissions) ? saved.completedMissions : []),
+  seenCutscenes: new Set(Array.isArray(saved?.seenCutscenes) ? saved.seenCutscenes : []),
+  stability: Number.isFinite(saved?.stability) ? saved.stability : 100,
+  stabilityRevealed: Boolean(saved?.stabilityRevealed),
   score: Number.isFinite(saved?.score) ? saved.score : 0,
   spentPoints: Number.isFinite(saved?.spentPoints) ? saved.spentPoints : 0,
   awardedActions: new Set(Array.isArray(saved?.awardedActions) ? saved.awardedActions : []),
   powerUps: new Set(Array.isArray(saved?.powerUps) ? saved.powerUps : []),
-  pressureMode: saved?.pressureMode === 'realtime' ? 'realtime' : 'calm',
-  botCount: Number.isFinite(saved?.botCount) ? saved.botCount : 2,
-  mood: saved?.mood === 'twilight' ? 'twilight' : 'golden',
-  clues: new Set(Array.isArray(saved?.clues) ? saved.clues : []),
-  codex: new Set(Array.isArray(saved?.codex) ? saved.codex : []),
-  inspectedActions: new Set(Array.isArray(saved?.inspectedActions) ? saved.inspectedActions : []),
-  hypothesis: { ...activeInit.hypothesis },
-  selectedPlanId: activeInit.selectedPlanId,
-  aiHistoryBySpecialist: {},
-  commsLog: [],
-  lastResolution: null
+  notebook: new Set(Array.isArray(saved?.notebook) ? saved.notebook.filter(id => NOTEBOOK_ENTRIES[id]) : []),
+  discardedNotes: Array.isArray(saved?.discardedNotes) ? saved.discardedNotes.slice(0, 12) : [],
+  codex: new Set(Array.isArray(saved?.codex) ? saved.codex.filter(id => CODEX_CARDS.some(c => c.id === id)) : []),
+  doneActions: new Set(Array.isArray(saved?.doneActions) ? saved.doneActions : []),
+  botCount: Number.isFinite(saved?.botCount) ? saved.botCount : 1,
+  personaId: PLAYER_PERSONAS.some(p => p.id === saved?.personaId) ? saved.personaId : 'engineer',
+  mood: saved?.mood === 'golden' ? 'golden' : 'dusk',
+  familyFriendly: Boolean(saved?.familyFriendly),
+  highContrast: Boolean(saved?.highContrast),
+  aiHistoryByCast: {},
+  commsLog: []
 };
 
-function isSwe1() {
-  return game.levelId === 'swe1_cache_stampede';
+function currentMission() {
+  return MISSIONS.find(m => m.id === game.missionId) || MISSIONS[0];
 }
 
-function activeClueMap() {
-  return isSwe1() ? SWE1_DATA.clues : CLUES;
-}
-
-function activeCodexList() {
-  return isSwe1() ? SWE1_DATA.codex : CODEX_CARDS;
-}
-
-function activeHypothesisSlots() {
-  return isSwe1() ? SWE1_DATA.hypothesisSlots : HYPOTHESIS_SLOTS;
-}
-
-function activeMitigationPlans() {
-  return isSwe1() ? SWE1_DATA.mitigationPlans : MITIGATION_PLANS;
-}
-
-function activeLevelClueIds() {
-  const map = activeClueMap();
-  return [...game.clues].filter(id => Boolean(map[id]));
-}
-
-function activeLevelCodexIds() {
-  const valid = new Set(activeCodexList().map(c => c.id));
-  return [...game.codex].filter(id => valid.has(id));
+function currentSim() {
+  return sims[game.missionId];
 }
 
 function availablePoints() {
   return Math.max(0, game.score - game.spentPoints);
 }
 
-function syncCurrentLevelToStore() {
-  game.levels[game.levelId] = {
-    solved: game.solved,
-    stability: game.stability,
-    stabilityRevealed: game.stabilityRevealed,
-    exposureMillions: Number(game.exposureMillions.toFixed(2)),
-    exposureRevealed: game.exposureRevealed,
-    talkedToPriya: game.talkedToPriya,
-    hypothesis: { ...game.hypothesis },
-    selectedPlanId: game.selectedPlanId
-  };
-}
-
 function persistState() {
-  syncCurrentLevelToStore();
   try {
+    const simLogs = {};
+    for (const [mid, sim] of Object.entries(sims)) {
+      const log = Array.isArray(sim.commandLog) ? sim.commandLog : [];
+      simLogs[mid] = log.map(c => ({ command: c.command, args: c.args }));
+    }
     localStorage.setItem(SAVE_KEY, JSON.stringify({
       started: game.started,
-      levelId: game.levelId,
-      levels: game.levels,
-      completedLevels: [...game.completedLevels],
-      calmScore: game.calmScore,
+      missionId: game.missionId,
+      completedMissions: [...game.completedMissions],
+      seenCutscenes: [...game.seenCutscenes],
+      stability: game.stability,
+      stabilityRevealed: game.stabilityRevealed,
       score: game.score,
       spentPoints: game.spentPoints,
       awardedActions: [...game.awardedActions],
       powerUps: [...game.powerUps],
-      pressureMode: game.pressureMode,
-      botCount: game.botCount,
-      mood: game.mood,
-      clues: [...game.clues],
+      notebook: [...game.notebook],
+      discardedNotes: game.discardedNotes,
       codex: [...game.codex],
-      inspectedActions: [...game.inspectedActions]
+      doneActions: [...game.doneActions],
+      botCount: game.botCount,
+      personaId: game.personaId,
+      mood: game.mood,
+      familyFriendly: game.familyFriendly,
+      highContrast: game.highContrast,
+      simLogs
     }));
   } catch (_) {}
 }
 
-// Audio Engine
+// Audio + Neural Human Voices Engine
 const audio = createSoundEngine();
 
 // DOM
 const viewport = document.getElementById('viewport');
 const labelLayer = document.getElementById('label-layer');
 const feedbackVignette = document.getElementById('feedback-vignette');
+const cutsceneOverlay = document.getElementById('cutscene-overlay');
+const csTime = document.getElementById('cs-time');
+const csLoc = document.getElementById('cs-loc');
+const csSoundCaption = document.getElementById('cs-sound-caption');
+const csSpeaker = document.getElementById('cs-speaker');
+const csText = document.getElementById('cs-text');
+const csActions = document.getElementById('cs-actions');
+const csPersona = document.getElementById('cs-persona');
+const csSkip = document.getElementById('cs-skip');
+const presenceBadge = document.getElementById('presence-badge');
 const missionBanner = document.getElementById('mission-banner');
 const mbEyebrow = document.getElementById('mb-eyebrow');
 const mbTitle = document.getElementById('mb-title');
 const mbSub = document.getElementById('mb-sub');
-const rankBadge = document.getElementById('rank-badge');
+const hudTop = document.getElementById('hud-top');
+const missionBadge = document.getElementById('mission-badge');
 const zoneIndicator = document.getElementById('zone-indicator');
 const objectiveText = document.getElementById('objective-text');
 const kpiStability = document.getElementById('kpi-stability');
@@ -253,13 +189,8 @@ const stabFill = document.getElementById('stab-fill');
 const statStability = document.getElementById('stat-stability');
 const kpiScoreBtn = document.getElementById('kpi-score-btn');
 const statScore = document.getElementById('stat-score');
-const kpiClues = document.getElementById('kpi-clues');
+const kpiNotebookBtn = document.getElementById('kpi-notebook-btn');
 const statClues = document.getElementById('stat-clues');
-const kpiExposure = document.getElementById('kpi-exposure');
-const exposureLabel = document.getElementById('exposure-label');
-const statExposure = document.getElementById('stat-exposure');
-const btnOpenBoard = document.getElementById('btn-open-board');
-const boardReadyPill = document.getElementById('board-ready-pill');
 const btnOpenCodex = document.getElementById('btn-open-codex');
 const statCodex = document.getElementById('stat-codex');
 const btnToggleAudio = document.getElementById('btn-toggle-audio');
@@ -273,17 +204,15 @@ const actionLabel = document.getElementById('action-label');
 const modalBackdrop = document.getElementById('modal-backdrop');
 const modalSheet = document.getElementById('modal-sheet');
 
-// Visceral GTA/COD feedback pulses
+if (game.highContrast) document.body.classList.add('high-contrast');
+
 let vignetteTimer = null;
 function triggerFeedback(kind) {
   feedbackVignette.className = 'feedback-vignette ' + (
     kind === 'damage' ? 'hit-damage' : kind === 'heal' ? 'hit-heal' : 'hit-positive'
   );
   clearTimeout(vignetteTimer);
-  vignetteTimer = setTimeout(() => {
-    feedbackVignette.className = 'feedback-vignette';
-  }, kind === 'damage' ? 520 : 380);
-
+  vignetteTimer = setTimeout(() => { feedbackVignette.className = 'feedback-vignette'; }, kind === 'damage' ? 520 : 380);
   if (kind === 'damage') {
     viewport.classList.remove('shake');
     void viewport.offsetWidth;
@@ -323,11 +252,11 @@ let radioTimer = null;
 function pushComms(text) {
   game.commsLog.unshift(text);
   if (game.commsLog.length > 16) game.commsLog.length = 16;
-  if (game.started && modalBackdrop.hidden) {
+  if (game.started && modalBackdrop.hidden && cutsceneOverlay.hidden) {
     radioWhisperText.textContent = text;
     radioWhisper.hidden = false;
     clearTimeout(radioTimer);
-    radioTimer = setTimeout(() => { radioWhisper.hidden = true; }, 7000);
+    radioTimer = setTimeout(() => { radioWhisper.hidden = true; }, 6800);
   }
 }
 
@@ -347,7 +276,7 @@ function awardPoints(actionKey, amount, reason) {
 const world = createCampusWorld({
   container: viewport,
   labelLayer,
-  specialists: SPECIALISTS,
+  specialists: CAST,
   stations: STATIONS,
   wildlife: WILDLIFE,
   squadBots: SQUAD_BOTS,
@@ -358,49 +287,29 @@ const world = createCampusWorld({
 world.setMood(game.mood);
 world.setBotCount(game.botCount);
 world.setLabelsMinimal?.(true);
-if (game.powerUps.has('espresso_sprint')) world.setSpeedMultiplier?.(1.4);
-
-function switchLevel(nextLevelId, openWelcome = false) {
-  if (nextLevelId !== 'swe1_cache_stampede' && nextLevelId !== 'staff_phantom_charge') return;
-  syncCurrentLevelToStore();
-  game.levelId = nextLevelId;
-  const restored = game.levels[nextLevelId] || makeEmptyLevelState();
-  game.solved = Boolean(restored.solved || game.completedLevels.has(nextLevelId));
-  game.stability = restored.stability;
-  game.stabilityRevealed = restored.stabilityRevealed;
-  game.exposureMillions = restored.exposureMillions;
-  game.exposureRevealed = restored.exposureRevealed;
-  game.talkedToPriya = restored.talkedToPriya;
-  game.hypothesis = { ...makeEmptyLevelState().hypothesis, ...restored.hypothesis };
-  game.selectedPlanId = restored.selectedPlanId || '';
-  game.lastResolution = null;
-  updateHud();
-  persistState();
-  if (openWelcome) openWelcomeModal();
-  else showToast(isSwe1() ? 'Switched to Level 1 (SWE-1 · Cache Stampede)' : 'Switched to Level 2 (Senior/Staff · Phantom Charge)');
-}
+world.setFamilyFriendly?.(game.familyFriendly);
+if (game.powerUps.has('chai_sprint')) world.setSpeedMultiplier?.(1.4);
 
 function updateHud() {
-  const clueIds = activeLevelClueIds();
-  const codexIds = activeLevelCodexIds();
-  const totalClues = Object.keys(activeClueMap()).length;
-  const totalCodex = activeCodexList().length;
+  const m = currentMission();
+  const guidance = getMissionGuidance({
+    missionId: game.missionId,
+    notebookIds: [...game.notebook],
+    completedMissionIds: [...game.completedMissions]
+  });
 
-  const currentRank = game.completedLevels.has('staff_phantom_charge')
-    ? 'STAFF'
-    : game.completedLevels.has('swe1_cache_stampede') || !isSwe1()
-      ? 'SWE-2'
-      : 'SWE-1';
-  rankBadge.textContent = currentRank;
-
-  const guidance = isSwe1()
-    ? getSwe1Guidance({ clues: clueIds, solved: game.solved })
-    : getNextGuidance({ clues: clueIds, codex: codexIds, solved: game.solved, talkedToPriya: game.talkedToPriya });
-
+  const persona = PLAYER_PERSONAS.find(p => p.id === game.personaId) || PLAYER_PERSONAS[0];
+  missionBadge.textContent = `M${m.number} · ${persona.shortLabel}`;
   objectiveText.textContent = guidance.whisper;
   world.setGuidedTarget?.(game.powerUps.has('trace_lens') ? guidance.targetEntityId : null);
 
-  // Progressive disclosure: HUD starts clean & grows slowly with progress!
+  // Packet-alert fiber glow inside Control Tent / Bazaar when an unresolved fault is live
+  const alertZone = currentSim().isWon()
+    ? null
+    : game.missionId === 'm2_frozen_gates' ? 'north_gate' : game.missionId === 'm3_offline_stage' ? 'control_tent' : 'bazaar';
+  world.setPacketAlert?.(alertZone);
+
+  // Progressive Minimal HUD: only show KPIs once earned/triggered!
   kpiStability.hidden = !game.stabilityRevealed && game.stability >= 100;
   stabFill.style.width = `${Math.max(0, Math.min(100, game.stability))}%`;
   statStability.textContent = `${Math.round(game.stability)}%`;
@@ -409,49 +318,28 @@ function updateHud() {
   kpiScoreBtn.hidden = game.score === 0 && game.powerUps.size === 0;
   statScore.textContent = `${availablePoints()} pts`;
 
-  kpiClues.hidden = clueIds.length === 0;
-  statClues.textContent = `${clueIds.length} / ${totalClues}`;
+  kpiNotebookBtn.hidden = game.notebook.size === 0;
+  statClues.textContent = `${game.notebook.size} note${game.notebook.size === 1 ? '' : 's'}`;
 
-  if (!isSwe1() && (clueIds.length >= 2 || game.talkedToPriya || game.clues.has('low_5xx_paradox') || game.clues.has('gmv_asymmetry_constraint'))) {
-    game.exposureRevealed = true;
-  }
-  kpiExposure.hidden = isSwe1() || (!game.exposureRevealed && !game.solved);
-  exposureLabel.textContent = game.solved ? 'Contained' : game.pressureMode === 'realtime' ? 'Live Burn' : 'Exposure';
-  statExposure.textContent = `$${game.exposureMillions.toFixed(1)}M`;
-  statExposure.className = 'kpi-v ' + (game.solved ? 'good' : 'danger');
-
-  btnOpenCodex.hidden = codexIds.length === 0;
-  statCodex.textContent = `${codexIds.length}/${totalCodex}`;
-
-  const slotKeys = Object.keys(activeHypothesisSlots());
-  const filledSlots = slotKeys.filter(k => Boolean(game.hypothesis[k])).length;
-  const minCluesToRevealBoard = isSwe1() ? 1 : 2;
-  btnOpenBoard.hidden = clueIds.length < minCluesToRevealBoard && !game.solved;
-  boardReadyPill.textContent = game.solved ? 'SOLVED' : `${filledSlots}/${slotKeys.length}`;
+  btnOpenCodex.hidden = game.codex.size === 0;
+  statCodex.textContent = `${game.codex.size}/${CODEX_CARDS.length}`;
 
   btnToggleAudio.textContent = audio.isMuted() ? '🔇' : '🔊';
 }
 
-function awardUnlocks({ clueId, codexId }) {
+function awardNotebookAndCodex({ notebookId, codexId }) {
   const notices = [];
-  const clueMap = activeClueMap();
-  if (clueId && clueMap[clueId] && !game.clues.has(clueId)) {
-    game.clues.add(clueId);
-    const clue = clueMap[clueId];
-    if (isSwe1()) {
-      if (clue.slotTag === 'symptom' && !game.hypothesis.symptom) game.hypothesis.symptom = clueId;
-      if (clue.slotTag === 'cause' && !game.hypothesis.cause) game.hypothesis.cause = clueId;
-    } else {
-      if (clue.slotTag === 'trigger' && !game.hypothesis.trigger) game.hypothesis.trigger = clueId;
-      if (clue.slotTag === 'amplification' && !game.hypothesis.amplification) game.hypothesis.amplification = clueId;
-      if (clue.slotTag === 'side_effect' && !game.hypothesis.sideEffect) game.hypothesis.sideEffect = clueId;
-    }
+  if (notebookId && NOTEBOOK_ENTRIES[notebookId] && !game.notebook.has(notebookId)) {
+    game.notebook.add(notebookId);
+    const entry = NOTEBOOK_ENTRIES[notebookId];
     audio.playClueUnlock();
     triggerFeedback('positive');
-    notices.push(`🔎 Clue: ${clue.title}`);
+    awardPoints(`nb:${notebookId}`, POINTS_RULES.notebookClaim, entry.title);
+    notices.push(`📓 Notebook: ${entry.title}`);
+    if (entry.codexId && !codexId) codexId = entry.codexId;
   }
   if (codexId && !game.codex.has(codexId)) {
-    const card = activeCodexList().find(c => c.id === codexId);
+    const card = CODEX_CARDS.find(c => c.id === codexId);
     if (card) {
       game.codex.add(codexId);
       audio.playCodexUnlock();
@@ -467,8 +355,196 @@ function awardUnlocks({ clueId, codexId }) {
   return notices;
 }
 
+// =========================================================================
+// IN-ENGINE 3D CUTSCENE PLAYER (with Mira's Guitar Crossfade + Neural Voices)
+// =========================================================================
+let activeCutscene = null;
+
+function speakerLabel(id) {
+  if (!id || id === 'narrator') return 'MONSOON LAKE';
+  const found = CAST.find(c => c.id === id);
+  return found ? `${found.name} · ${found.role}` : id.toUpperCase();
+}
+
+function playCutscene(cutsceneId, onComplete) {
+  const cs = CUTSCENES[cutsceneId];
+  if (!cs || !Array.isArray(cs.beats) || !cs.beats.length) {
+    onComplete?.();
+    return;
+  }
+  closeModal();
+  world.setPaused(true);
+  hudTop.hidden = true;
+  actionBtn.hidden = true;
+  radioWhisper.hidden = true;
+  cutsceneOverlay.hidden = false;
+
+  if (cutsceneId === 'opening_drive') {
+    audio.setPerformanceMix?.('radio');
+  } else {
+    audio.setPerformanceMix?.('live');
+  }
+
+  let beatIdx = 0;
+  let lineIdx = 0;
+  let choiceReply = null;
+  const shots = CUTSCENE_SHOTS[cutsceneId] || [];
+
+  activeCutscene = { cutsceneId, finish };
+
+  function finish() {
+    activeCutscene = null;
+    audio.stopVoice?.();
+    audio.setPerformanceMix?.('live');
+    world.setCutsceneShot?.(null);
+    cutsceneOverlay.hidden = true;
+    hudTop.hidden = false;
+    game.seenCutscenes.add(cutsceneId);
+    game.started = true;
+    world.setPaused(false);
+    updateHud();
+    persistState();
+    onComplete?.();
+  }
+
+  function renderBeat() {
+    const beat = cs.beats[beatIdx];
+    const shot = shots[Math.min(beatIdx, Math.max(0, shots.length - 1))];
+    if (shot) {
+      world.setCutsceneShot?.(shot);
+      csSoundCaption.textContent = shot.sound || '♪ [Monsoon Lake dusk ambience]';
+    }
+    if (cutsceneId === 'opening_drive' && beatIdx >= 1) {
+      audio.setPerformanceMix?.('live');
+    }
+
+    csTime.textContent = beat.time || '00:00';
+    csLoc.textContent = beat.location || cs.title;
+
+    const currentLine = choiceReply || beat.lines[lineIdx] || beat.lines[beat.lines.length - 1];
+    csSpeaker.textContent = speakerLabel(currentLine?.speaker);
+    csText.textContent = currentLine?.text || '';
+
+    // Speak character dialogue with studio-quality Deepgram Aura-2 neural human voice!
+    if (currentLine?.speaker && currentLine.speaker !== 'narrator') {
+      audio.speakNpcLine?.(currentLine.speaker, currentLine.text);
+    } else {
+      audio.stopVoice?.();
+    }
+
+    const isLastLineOfBeat = lineIdx >= beat.lines.length - 1;
+    const hasChoices = isLastLineOfBeat && !choiceReply && Array.isArray(beat.choices) && beat.choices.length > 0;
+
+    if (hasChoices) {
+      csActions.innerHTML = beat.choices.map(ch => `
+        <button type="button" class="btn-hud primary" data-cs-choice="${escapeHtml(ch.id)}">${escapeHtml(ch.label)}</button>
+      `).join('');
+      csActions.querySelectorAll('[data-cs-choice]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          audio.unlock();
+          const chosen = beat.choices.find(c => c.id === btn.dataset.csChoice);
+          if (chosen?.reply) {
+            choiceReply = chosen.reply;
+            renderBeat();
+          } else {
+            advance();
+          }
+        });
+      });
+    } else {
+      const isFinalBeat = beatIdx >= cs.beats.length - 1 && (isLastLineOfBeat || Boolean(choiceReply));
+      csActions.innerHTML = `
+        <button type="button" class="btn-hud primary" id="cs-next">
+          ${isFinalBeat ? (cutsceneId === 'opening_drive' ? 'Step Out Into Monsoon Lake 🎧 →' : 'Continue →') : 'Next →'}
+        </button>
+      `;
+      csActions.querySelector('#cs-next').addEventListener('click', () => {
+        audio.unlock();
+        audio.playGuitarStinger?.();
+        advance();
+      });
+    }
+  }
+
+  function advance() {
+    const beat = cs.beats[beatIdx];
+    if (choiceReply) {
+      choiceReply = null;
+      beatIdx += 1;
+      lineIdx = 0;
+    } else if (lineIdx < beat.lines.length - 1) {
+      lineIdx += 1;
+    } else {
+      beatIdx += 1;
+      lineIdx = 0;
+    }
+    if (beatIdx >= cs.beats.length) {
+      finish();
+    } else {
+      renderBeat();
+    }
+  }
+
+  renderBeat();
+}
+
+csSkip.addEventListener('click', () => {
+  audio.unlock();
+  activeCutscene?.finish();
+});
+
+if (csPersona) {
+  csPersona.value = game.personaId;
+  csPersona.addEventListener('change', () => {
+    game.personaId = csPersona.value;
+    updateHud();
+    persistState();
+  });
+}
+
+// Anonymous live player count + persistent total views via Cloudflare Durable Object (/presence)
+const PRESENCE_ENDPOINT = (() => {
+  try {
+    return localStorage.getItem('nishad_sev1_presence_url') ||
+      GAME_META.defaultWorkersAiEndpoint.replace(/\/chat$/, '/presence');
+  } catch (_) {
+    return 'https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/presence';
+  }
+})();
+const tabSessionId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+  ? crypto.randomUUID()
+  : `tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+let countedPageVisit = false;
+
+async function pingPresence() {
+  if (document.visibilityState === 'hidden') return;
+  try {
+    const isNewVisit = !countedPageVisit;
+    const res = await fetch(PRESENCE_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: tabSessionId, isNewVisit }),
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (isNewVisit) countedPageVisit = true;
+    if (presenceBadge && Number.isFinite(data?.livePlayers) && Number.isFinite(data?.totalViews)) {
+      presenceBadge.textContent = `🟢 ${data.livePlayers} live · ${data.totalViews.toLocaleString()} views`;
+      presenceBadge.hidden = false;
+    }
+  } catch (_) {
+    // Degrade silently when offline or in isolated tests
+  }
+}
+pingPresence();
+setInterval(pingPresence, 25000);
+
+// =========================================================================
+// WORLD EVENTS & AMBIENCE LOOP
+// =========================================================================
 world.onNearChange((item) => {
-  if (!item || !modalBackdrop.hidden) {
+  if (!item || !modalBackdrop.hidden || !cutsceneOverlay.hidden) {
     actionBtn.hidden = true;
     return;
   }
@@ -477,11 +553,6 @@ world.onNearChange((item) => {
 });
 
 world.onBotComms((bot, wp) => {
-  if (isSwe1()) {
-    const l1Lines = L1_BOT_COMMS[bot.id];
-    if (l1Lines?.length) pushComms(l1Lines[Math.floor(Math.random() * l1Lines.length)]);
-    return;
-  }
   if (wp.commsLine) pushComms(wp.commsLine);
 });
 
@@ -490,11 +561,10 @@ actionBtn.addEventListener('click', () => {
   world.triggerNearestInteract();
 });
 
-// Zone tracking, ambient audio, fountain "take cover" healing & optional realtime burn
-let fountainHealTicks = 0;
+let lakeHealTicks = 0;
 setInterval(() => {
   const pos = world.getPlayerPosition();
-  let currentZone = ZONES.courtyard;
+  let currentZone = ZONES.bazaar;
   let minDist = Infinity;
   for (const z of Object.values(ZONES)) {
     const d = Math.hypot(pos.x - z.position.x, pos.z - z.position.z);
@@ -504,31 +574,28 @@ setInterval(() => {
     }
   }
   zoneIndicator.textContent = currentZone.shortName;
-  const distToFountain = Math.hypot(pos.x, pos.z - 2);
-  audio.setZoneAmbience({ zoneId: currentZone.id, distToFountain, mood: game.mood });
 
-  // Taking cover by the sunlit courtyard fountain gently restores Stability
-  if (game.started && modalBackdrop.hidden && distToFountain < 5.5 && game.stability < 100) {
-    fountainHealTicks += 1;
-    if (fountainHealTicks >= 4) {
-      fountainHealTicks = 0;
+  const distToLake = Math.max(0, pos.x + 12);
+  const distToStage = Math.hypot(pos.x + 4, pos.z + 21);
+  audio.setZoneAmbience({ zoneId: currentZone.id, distToLake, distToStage, mood: game.mood });
+
+  // Downtime by Monsoon Lake pontoon gently restores Stability ("take cover")
+  if (game.started && modalBackdrop.hidden && cutsceneOverlay.hidden && currentZone.id === 'pontoon' && game.stability < 100) {
+    lakeHealTicks += 1;
+    if (lakeHealTicks >= 4) {
+      lakeHealTicks = 0;
       game.stability = Math.min(100, game.stability + 10);
       triggerFeedback('heal');
-      showPointsPop('+10% STABILITY · Fountain breather');
+      showPointsPop('+10% STABILITY · Lake breeze breather');
       updateHud();
       persistState();
     }
   } else {
-    fountainHealTicks = 0;
-  }
-
-  if (game.started && !isSwe1() && !game.solved && game.pressureMode === 'realtime' && modalBackdrop.hidden) {
-    game.exposureMillions += GAME_META.realtimeBurnPerSecondMillions * 0.5;
-    updateHud();
+    lakeHealTicks = 0;
   }
 }, 500);
 
-// Touch Joystick
+// Mobile Virtual Touch Thumbstick
 const joystickEl = document.getElementById('touch-joystick');
 const knobEl = document.getElementById('joystick-knob');
 let joyTouchId = null;
@@ -561,7 +628,7 @@ joystickEl.addEventListener('pointermove', (e) => {
 joystickEl.addEventListener('pointerup', (e) => { if (e.pointerId === joyTouchId) resetJoystick(); });
 joystickEl.addEventListener('pointercancel', resetJoystick);
 
-// Modal lifecycle
+// Modal Lifecycle
 let modalToken = 0;
 let activeAiAbort = null;
 
@@ -569,6 +636,7 @@ function openModal(renderFn, extraClass = '') {
   modalToken += 1;
   activeAiAbort?.abort();
   activeAiAbort = null;
+  audio.stopVoice?.();
   world.setPaused(true);
   actionBtn.hidden = true;
   radioWhisper.hidden = true;
@@ -581,13 +649,16 @@ function closeModal() {
   modalToken += 1;
   activeAiAbort?.abort();
   activeAiAbort = null;
+  audio.stopVoice?.();
   modalBackdrop.hidden = true;
   modalSheet.innerHTML = '';
-  world.setPaused(false);
-  const near = world.getNearestInteractable();
-  if (near) {
-    actionLabel.textContent = near.prompt;
-    actionBtn.hidden = false;
+  if (cutsceneOverlay.hidden) {
+    world.setPaused(false);
+    const near = world.getNearestInteractable();
+    if (near) {
+      actionLabel.textContent = near.prompt;
+      actionBtn.hidden = false;
+    }
   }
 }
 
@@ -595,15 +666,69 @@ modalBackdrop.addEventListener('click', (e) => {
   if (e.target === modalBackdrop && game.started) closeModal();
 });
 window.addEventListener('keydown', (e) => {
+  if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
   if (e.code === 'Escape' && !modalBackdrop.hidden && game.started) closeModal();
+  if (e.code === 'Tab' && cutsceneOverlay.hidden && game.started) {
+    e.preventDefault();
+    if (modalBackdrop.hidden) openNotebookModal();
+    else closeModal();
+  }
 });
 
-// Interactions
+// =========================================================================
+// MISSION VICTORY CHECK & PROGRESSION
+// =========================================================================
+function checkMissionCompletion(missionId) {
+  const sim = sims[missionId];
+  if (!sim || !sim.isWon() || game.completedMissions.has(missionId)) return false;
+
+  game.completedMissions.add(missionId);
+  const m = MISSIONS.find(x => x.id === missionId);
+  audio.playVictory();
+  awardPoints(`mission:${missionId}`, POINTS_RULES.missionComplete, `${m?.title || missionId} cleared`);
+  showMissionBanner(
+    `MISSION ${m?.number || ''} COMPLETE`,
+    m?.id === 'm1_chai_100' ? 'EXACTLY ONE HUNDRED RUPEES' : m?.id === 'm2_frozen_gates' ? 'THE QUEUE CLEARS' : 'OFFLINE STAGE LIVE',
+    `+${POINTS_RULES.missionComplete} INTUITION`
+  );
+
+  // Transition cleanly to the mission victory cutscene and advance chapter!
+  const nextId = missionId === 'm1_chai_100'
+    ? 'm2_frozen_gates'
+    : missionId === 'm2_frozen_gates'
+      ? 'm3_offline_stage'
+      : null;
+
+  if (m?.victoryCutsceneId && !game.seenCutscenes.has(m.victoryCutsceneId)) {
+    setTimeout(() => {
+      playCutscene(m.victoryCutsceneId, () => {
+        if (nextId) {
+          game.missionId = nextId;
+          if (nextId === 'm3_offline_stage') {
+            game.mood = 'golden';
+            world.setMood('golden');
+          }
+          updateHud();
+          persistState();
+          showToast(`Chapter ${m.number + 1} unlocked: ${MISSIONS.find(x => x.id === nextId)?.title}`);
+        } else {
+          openDebriefModal();
+        }
+      });
+    }, 900);
+  }
+  updateHud();
+  persistState();
+  return true;
+}
+
+// =========================================================================
+// INTERACTIONS (PETS, BOTS, CAST, STATIONS)
+// =========================================================================
 function handleInteract(item) {
   if (!item) return;
   audio.unlock();
   if (item.type === 'pet') {
-    game.calmScore += 1;
     world.celebratePet(item.data.id);
     audio.playPet(item.data.species);
     if (game.stability < 100) {
@@ -620,7 +745,7 @@ function handleInteract(item) {
   }
   if (item.type === 'bot') {
     audio.playUiClick();
-    const lines = isSwe1() ? (L1_BOT_COMMS[item.data.id] || item.data.talkLines) : item.data.talkLines;
+    const lines = item.data.talkLines;
     const line = lines[Math.floor(Math.random() * lines.length)];
     showToast(line);
     pushComms(line);
@@ -628,151 +753,540 @@ function handleInteract(item) {
   }
   audio.playUiClick();
   if (item.type === 'specialist') {
-    if (item.data.id === 'priya_pm') {
-      game.talkedToPriya = true;
-      if (!isSwe1()) game.exposureRevealed = true;
-      updateHud();
-      persistState();
-    }
-    openSpecialistModal(item.data);
+    openCastModal(item.data);
     return;
   }
   if (item.type === 'station') {
+    if (item.data.id === 'chai_stall' && game.missionId === 'm1_chai_100' && !game.seenCutscenes.has('chai_cliffhanger')) {
+      playCutscene('chai_cliffhanger', () => openStationModal(item.data));
+      return;
+    }
     openStationModal(item.data);
   }
 }
 
-// 1. Clean Welcome / Level Selection
-function openWelcomeModal() {
-  const lvl = CAREER_LEVELS.find(l => l.id === game.levelId) || SWE1_DATA;
-  openModal(() => {
+// 1. Cast Encounter Modal (Structured Topics + Clue Cross-Exam + Live Workers AI + Neural Human Voices!)
+function openCastModal(person) {
+  let currentReply = person.greeting;
+  let unlockedBanner = '';
+  let encounterToken = 0;
+
+  function render(tokenFromOpen) {
+    if (tokenFromOpen) encounterToken = tokenFromOpen;
+    if (encounterToken !== modalToken) return;
+    const reactions = person.evidenceReactions || person.clueReactions || {};
+    const presentableNotes = [...game.notebook].filter(nid => reactions[nid]);
+    const showKabirHint = game.powerUps.has('kabir_ping') && person.blindSpotHint;
+    const persona = PLAYER_PERSONAS.find(p => p.id === game.personaId) || PLAYER_PERSONAS[0];
+    const personaNote = getPersonaCompanionNote(game.personaId, currentReply);
+
     modalSheet.innerHTML = `
       <div class="sheet-head">
         <div>
-          <div class="eyebrow">${escapeHtml(lvl.rankTitle)} · ${escapeHtml(lvl.difficulty)}</div>
-          <h2 id="modal-title">${escapeHtml(lvl.title)}</h2>
+          <div class="eyebrow">${escapeHtml(person.badge)} · ${escapeHtml(person.role)}</div>
+          <h2 id="modal-title">${escapeHtml(person.name)}</h2>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button type="button" class="close-btn" id="btn-replay-voice" title="Hear spoken line">🎙️ Voice</button>
+          <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
         </div>
       </div>
-      <div class="dialogue-box">
-        ${escapeHtml(lvl.subtitle)}
-        <br><br>
-        Walk the sunlit campus, inspect the server pavilions, talk to engineers, and earn <strong>Intuition Points</strong> whenever your instinct hits a probable cause.
+      <p style="margin:0 0 10px;font-size:12px;color:var(--muted)">${escapeHtml(person.specialtySummary)}</p>
+      ${showKabirHint ? `<div class="slot-card" style="margin-bottom:10px;border-color:rgba(94,234,212,0.38);font-size:12px;color:var(--mint)"><strong>📻 Kabir’s Field Hint:</strong> ${escapeHtml(person.blindSpotHint)}</div>` : ''}
+      <div class="dialogue-box" id="sp-reply-box">${escapeHtml(currentReply)}</div>
+      ${personaNote ? `<div class="slot-card" style="margin-bottom:12px;border-color:rgba(251,191,36,0.35);font-size:12.5px;color:#fef3c7"><strong>${persona.icon} ${escapeHtml(persona.label)} Lens:</strong> ${escapeHtml(personaNote)}</div>` : ''}
+      ${unlockedBanner ? `<div class="debrief-banner" style="margin-bottom:12px">${escapeHtml(unlockedBanner)}</div>` : ''}
+      <div class="eyebrow" style="margin-bottom:7px">Ask ${escapeHtml(person.name)}</div>
+      <div class="topic-grid">
+        ${(person.topics || []).map((t) => {
+          const reqId = t.requiresNotebookId || t.requiresClueId;
+          const locked = reqId && !game.notebook.has(reqId);
+          const reqTitle = locked ? NOTEBOOK_ENTRIES[reqId]?.title || reqId : '';
+          const asked = game.awardedActions.has(`topic:${person.id}:${t.id}`);
+          return `
+            <button type="button" class="topic-btn" data-topic-id="${escapeHtml(t.id)}" ${locked ? 'disabled' : ''}>
+              <span>${asked ? '✓ ' : ''}${escapeHtml(t.label)}</span>
+              <span class="count-pill">${locked ? `Needs note: ${escapeHtml(reqTitle)}` : asked ? 'Asked' : `+${POINTS_RULES.topicInsight} pts`}</span>
+            </button>
+          `;
+        }).join('')}
       </div>
-      <details class="menu-details">
-        <summary>Switch Career Level (SWE-1 / Senior-Staff) or Customize Squad</summary>
-        <div class="lobby-grid">
-          <div class="slot-card">
-            <label for="cfg-level">Starting Incident Level</label>
-            <select id="cfg-level" class="lobby-select">
-              <option value="swe1_cache_stampede" ${isSwe1() ? 'selected' : ''}>Level 1 (SWE-1) · The Disappearing Cache (Beginner)</option>
-              <option value="staff_phantom_charge" ${!isSwe1() ? 'selected' : ''}>Level 2 (Senior/Staff) · $1.8M/Min Phantom Charge</option>
-            </select>
-          </div>
-          <div class="slot-card">
-            <label for="cfg-bots">AI Squad Bots (0–3)</label>
-            <select id="cfg-bots" class="lobby-select">
-              <option value="0" ${game.botCount === 0 ? 'selected' : ''}>0 Bots · Solo</option>
-              <option value="1" ${game.botCount === 1 ? 'selected' : ''}>1 Bot · Koda</option>
-              <option value="2" ${game.botCount === 2 ? 'selected' : ''}>2 Bots · Koda + Juno</option>
-              <option value="3" ${game.botCount === 3 ? 'selected' : ''}>3 Bots · Full Squad</option>
-            </select>
-          </div>
+      ${presentableNotes.length ? `
+        <div class="eyebrow" style="margin-bottom:6px;color:var(--amber)">Show a Pocket Notebook Finding</div>
+        <div class="clue-present-row">
+          ${presentableNotes.map(nid => `
+            <button type="button" class="clue-pill-btn" data-present-note="${escapeHtml(nid)}">
+              📓 Show: ${escapeHtml(NOTEBOOK_ENTRIES[nid].title)}
+            </button>
+          `).join('')}
         </div>
-      </details>
-      <div style="font-size:12px;color:var(--muted);margin-bottom:16px">
-        Laptop: <code>WASD</code> to move · drag to look · <code>E</code> to interact &nbsp;|&nbsp; iPhone: left thumbstick + green action button
+      ` : ''}
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border)">
+        <div class="eyebrow" style="color:var(--sky)">⚡ Ask ${escapeHtml(person.name)} in Your Own Words (Live Cloudflare AI · +${POINTS_RULES.liveAiIntuition} pts for sharp intuition)</div>
+        <form class="ai-ask-form" id="sp-ai-form">
+          <input type="text" id="sp-ai-input" maxlength="280" placeholder="Ask about a term, hypothesis, or what they saw..." autocomplete="off">
+          <button type="submit" class="btn-hud primary" id="sp-ai-submit">Ask</button>
+        </form>
       </div>
-      <button type="button" class="btn-hud primary" id="btn-start-play" style="width:100%;justify-content:center;padding:13px;font-size:14px">
-        Enter Campus 🎧
-      </button>
     `;
 
-    modalSheet.querySelector('#btn-start-play').addEventListener('click', () => {
+    modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
+    modalSheet.querySelector('#btn-replay-voice').addEventListener('click', () => {
       audio.unlock();
-      const lvlSel = modalSheet.querySelector('#cfg-level');
-      const botSel = modalSheet.querySelector('#cfg-bots');
-      if (botSel) game.botCount = Number(botSel.value);
-      if (lvlSel && lvlSel.value !== game.levelId) {
-        switchLevel(lvlSel.value, false);
-      }
-      game.started = true;
-      world.setBotCount(game.botCount);
-      updateHud();
-      persistState();
-      closeModal();
+      audio.speakNpcLine?.(person.id, currentReply);
     });
+
+    modalSheet.querySelectorAll('[data-topic-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const topic = person.topics.find(t => t.id === btn.dataset.topicId);
+        if (!topic) return;
+        currentReply = topic.response;
+        audio.speakNpcLine?.(person.id, currentReply);
+        awardPoints(`topic:${person.id}:${topic.id}`, POINTS_RULES.topicInsight, `${person.name}`);
+        const notices = awardNotebookAndCodex({
+          notebookId: topic.unlocksNotebookId || topic.unlocksClueId,
+          codexId: topic.unlocksCodexId
+        });
+        unlockedBanner = notices.join(' · ');
+        render();
+      });
+    });
+
+    modalSheet.querySelectorAll('[data-present-note]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nid = btn.dataset.presentNote;
+        const reactions = person.evidenceReactions || person.clueReactions || {};
+        const reaction = reactions[nid];
+        if (!reaction) return;
+        currentReply = reaction.response;
+        audio.speakNpcLine?.(person.id, currentReply);
+        awardPoints(`cross:${person.id}:${nid}`, POINTS_RULES.crossExamAha, 'Cross-check');
+        const notices = awardNotebookAndCodex({
+          notebookId: reaction.unlocksNotebookId || reaction.unlocksClueId,
+          codexId: reaction.unlocksCodexId
+        });
+        unlockedBanner = notices.join(' · ');
+        render();
+      });
+    });
+
+    const aiForm = modalSheet.querySelector('#sp-ai-form');
+    const aiInput = modalSheet.querySelector('#sp-ai-input');
+    const aiSubmit = modalSheet.querySelector('#sp-ai-submit');
+    aiForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const question = aiInput.value.trim();
+      if (question.length < 2) return;
+      aiInput.disabled = true;
+      aiSubmit.disabled = true;
+      aiSubmit.textContent = 'Thinking…';
+      unlockedBanner = '';
+
+      const intuition = evaluateAiIntuition(person.id, question, game.awardedActions);
+      if (intuition.matched) {
+        awardPoints(intuition.tag, intuition.points, intuition.reason);
+      }
+
+      const history = game.aiHistoryByCast[person.id] || [];
+      const requestToken = encounterToken;
+      activeAiAbort?.abort();
+      const controller = new AbortController();
+      activeAiAbort = controller;
+      const timeoutId = setTimeout(() => controller.abort(), 18000);
+      try {
+        const endpoint = localStorage.getItem('nishad_sev1_ai_url') || GAME_META.defaultWorkersAiEndpoint;
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            specialistId: person.id,
+            personaId: game.personaId,
+            question,
+            clueIds: [...game.notebook],
+            history: history.slice(-4)
+          }),
+          signal: controller.signal
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (requestToken !== modalToken) return;
+        currentReply = data.reply || person.specialtySummary;
+        history.push(
+          { role: 'user', content: question.slice(0, 380) },
+          { role: 'assistant', content: currentReply.slice(0, 560) }
+        );
+        game.aiHistoryByCast[person.id] = history.slice(-4);
+        audio.speakNpcLine?.(person.id, currentReply);
+      } catch (_) {
+        if (requestToken !== modalToken) return;
+        currentReply = `${person.name} (Camp Radio): ${person.topics?.[0]?.response || person.specialtySummary}`;
+      } finally {
+        clearTimeout(timeoutId);
+      }
+      render();
+    });
+  }
+
+  openModal(render);
+  // Start realistic Deepgram Aura-2 greeting AFTER openModal clears any prior voice!
+  audio.speakNpcLine?.(person.id, person.greeting);
+}
+
+// 2. Interactive H4cker Station / Deterministic Simulator Terminal Modal
+function renderLiveScreensForStation(stationId) {
+  if (stationId === 'chai_stall' || stationId === 'replay_desk' || stationId === 'pontoon_ledger') {
+    const s1 = sims.m1_chai_100.getState();
+    const capturesCount = s1.captures.length;
+    const procLabel = s1.views.processor || (s1.evidence?.includes('processor') ? `Captured (${s1.captures.map(c => c.id).join(', ')})` : 'HIDDEN');
+    return `
+      <div class="screens-trio">
+        <div class="screen-box">
+          <div class="sb-label">Customer Phone</div>
+          <div class="sb-val ${s1.views.phone?.startsWith('Paid') ? 'ok' : ''}">${escapeHtml(s1.views.phone)}</div>
+        </div>
+        <div class="screen-box">
+          <div class="sb-label">Leela’s Till</div>
+          <div class="sb-val ${s1.views.till?.startsWith('Paid') ? 'ok' : ''}">${escapeHtml(s1.views.till)}</div>
+        </div>
+        <div class="screen-box">
+          <div class="sb-label">Processor (${capturesCount} capture${capturesCount === 1 ? '' : 's'})</div>
+          <div class="sb-val ${capturesCount > 1 ? 'bad' : procLabel.includes('C9') ? 'ok' : ''}">${escapeHtml(procLabel)}</div>
+        </div>
+      </div>
+    `;
+  }
+  if (stationId === 'gate_scanners') {
+    const s2 = sims.m2_frozen_gates.getState();
+    return `
+      <div class="screens-trio">
+        <div class="screen-box">
+          <div class="sb-label">North Gate Queue</div>
+          <div class="sb-val ${s2.queue === 0 ? 'ok' : 'bad'}">${s2.queue} waiting</div>
+        </div>
+        <div class="screen-box">
+          <div class="sb-label">Link State</div>
+          <div class="sb-val ${s2.wanUp ? 'ok' : 'bad'}">WAN: ${s2.wanUp ? 'UP' : 'DOWN'} · LAN: ${s2.lanUp ? 'UP' : 'DOWN'}</div>
+        </div>
+        <div class="screen-box">
+          <div class="sb-label">Integrity</div>
+          <div class="sb-val ${s2.integrityBreached ? 'bad' : 'ok'}">${s2.integrityBreached ? 'DUPLICATE ADMITTED' : 'CLEAN'}</div>
+        </div>
+      </div>
+    `;
+  }
+  if (stationId === 'packing_table') {
+    const s3 = sims.m3_offline_stage.getState();
+    const passed = Object.values(s3.trialResults || {}).filter(r => r?.passed).length;
+    return `
+      <div class="screens-trio">
+        <div class="screen-box">
+          <div class="sb-label">WAN Uplink</div>
+          <div class="sb-val bad">PHYSICALLY UNPLUGGED</div>
+        </div>
+        <div class="screen-box">
+          <div class="sb-label">Stage Boot</div>
+          <div class="sb-val ${s3.booted ? 'ok' : ''}">${s3.booted ? 'COLD-BOOT READY' : 'POWERED OFF'}</div>
+        </div>
+        <div class="screen-box">
+          <div class="sb-label">Fault Trials</div>
+          <div class="sb-val ${passed >= 6 ? 'ok' : ''}">${passed} / 6 passed</div>
+        </div>
+      </div>
+    `;
+  }
+  return '';
+}
+
+function openStationModal(station) {
+  let activeResult = null;
+  let lastSimOutput = null;
+  let unlockedBanner = '';
+
+  function render() {
+    const relevantActions = station.inspectActions.filter(a => !a.missionId || a.missionId === game.missionId);
+    const otherActions = station.inspectActions.filter(a => a.missionId && a.missionId !== game.missionId);
+    const actionsToShow = relevantActions.length ? relevantActions : station.inspectActions;
+
+    modalSheet.innerHTML = `
+      <div class="sheet-head">
+        <div>
+          <div class="eyebrow">⚡ MONSOON LAKE TERMINAL · ${escapeHtml(currentMission().title)}</div>
+          <h2 id="modal-title">${escapeHtml(station.name)}</h2>
+        </div>
+        <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
+      </div>
+      <p style="margin:0 0 8px;font-size:13px;color:#cbd5e1">${escapeHtml(station.summary)}</p>
+      ${renderLiveScreensForStation(station.id)}
+      <pre class="telemetry-pre">${escapeHtml(station.telemetryLines.join('\n'))}</pre>
+      ${unlockedBanner ? `<div class="debrief-banner" style="margin-bottom:12px">${escapeHtml(unlockedBanner)}</div>` : ''}
+      ${activeResult ? `
+        <div class="dialogue-box">
+          <strong>${escapeHtml(activeResult.resultTitle)}</strong><br>
+          ${escapeHtml(activeResult.resultBody)}
+          ${activeResult.codeSnippet ? `<pre class="code-snippet">${escapeHtml(activeResult.codeSnippet)}</pre>` : ''}
+          ${lastSimOutput ? `<div style="margin-top:8px;font:600 12px/1.45 var(--font-mono);color:var(--sky)">Simulator → ${escapeHtml(lastSimOutput)}</div>` : ''}
+        </div>
+        ${(() => {
+          const p = PLAYER_PERSONAS.find(x => x.id === game.personaId);
+          const note = getPersonaCompanionNote(game.personaId, `${activeResult.resultTitle} ${activeResult.resultBody}`);
+          return note && p ? `<div class="slot-card" style="margin-bottom:12px;border-color:rgba(251,191,36,0.35);font-size:12.5px;color:#fef3c7"><strong>${p.icon} ${escapeHtml(p.label)} Lens:</strong> ${escapeHtml(note)}</div>` : '';
+        })()}
+      ` : ''}
+      <div class="eyebrow" style="margin-bottom:7px">Available Actions &amp; Experiments</div>
+      <div class="topic-grid">
+        ${actionsToShow.map((act) => {
+          const reqId = act.requiresNotebookId || act.requiresClueId;
+          const locked = reqId && !game.notebook.has(reqId);
+          const done = game.doneActions.has(`${station.id}:${act.id}`);
+          const isRisky = /scan_again|wave_everyone|paint|replicas|cloud_habit/i.test(act.id);
+          return `
+            <button type="button" class="topic-btn ${isRisky ? 'danger-opt' : ''}" data-act-id="${escapeHtml(act.id)}" ${locked ? 'disabled' : ''}>
+              <span>${done ? '✓ ' : '▶ '}${escapeHtml(act.label)}</span>
+              <span class="count-pill">${locked ? `Needs: ${escapeHtml(NOTEBOOK_ENTRIES[reqId]?.title || reqId)}` : done ? 'Run again' : `+${POINTS_RULES.stationProbe} pts`}</span>
+            </button>
+          `;
+        }).join('')}
+      </div>
+      ${station.id === 'packing_table' && game.missionId === 'm3_offline_stage' ? renderPackingTableControls() : ''}
+      ${otherActions.length && relevantActions.length === 0 ? '<p style="font-size:12px;color:var(--muted)">This station belongs to another chapter — switch chapters in ≡ Menu anytime.</p>' : ''}
+    `;
+
+    modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
+    modalSheet.querySelectorAll('[data-act-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const act = station.inspectActions.find(a => a.id === btn.dataset.actId);
+        if (!act) return;
+        const targetMissionId = act.missionId || game.missionId;
+        const sim = sims[targetMissionId] || currentSim();
+
+        // Ensure a safe recovery checkpoint exists before any destructive experiment so missions never deadlock
+        if (act.id === 'try_scan_again' && !sim.listCheckpoints?.().some(cp => cp.label === 'before_retry')) {
+          sim.saveCheckpoint?.('before_retry');
+        }
+        if (act.id === 'wave_everyone_through' && !sim.listCheckpoints?.().some(cp => cp.label === 'before_live_tests')) {
+          sim.saveCheckpoint?.('before_live_tests');
+        }
+
+        let simRes = null;
+        if (Array.isArray(act.simCommands)) {
+          for (const cmd of act.simCommands) {
+            if (typeof sim[cmd.method] === 'function') {
+              simRes = sim[cmd.method](...(Array.isArray(cmd.args) ? cmd.args : []));
+            }
+          }
+        }
+
+        activeResult = act;
+        game.doneActions.add(`${station.id}:${act.id}`);
+
+        // Visceral GTA/COD feedback based on real simulator result!
+        const isRewind = Boolean(act.simCommands?.some(c => c.method === 'rewind'));
+        const isNegativeEvent = Boolean(
+          simRes?.doubleCharged || simRes?.unsafe || simRes?.duplicateAdmitted ||
+          simRes?.conflict || simRes?.passed === false || simRes?.ok === false
+        );
+
+        if (isRewind && simRes?.ok !== false) {
+          audio.playRewind?.();
+          triggerFeedback('heal');
+          if (Array.isArray(simRes?.discardedEvidence)) {
+            for (const note of simRes.discardedEvidence) {
+              game.discardedNotes.unshift(String(note));
+            }
+            game.discardedNotes = game.discardedNotes.slice(0, 10);
+          }
+          awardPoints(`rewind:${station.id}:${act.id}`, POINTS_RULES.rewindRecovery, 'Clean Timeline Rewind');
+        } else if (isNegativeEvent) {
+          audio.playTrapAlert();
+          triggerFeedback('damage');
+          game.stabilityRevealed = true;
+          game.stability = Math.max(20, game.stability - 20);
+          showPointsPop('-20% STABILITY · Unsafe production effect! Rewind or adjust policy', true);
+        } else {
+          awardPoints(`probe:${station.id}:${act.id}`, POINTS_RULES.stationProbe, 'Field evidence');
+        }
+
+        lastSimOutput = simRes?.message || simRes?.reason || simRes?.outcome || (simRes?.passed === true ? 'Trial passed!' : '');
+        const notices = awardNotebookAndCodex({
+          notebookId: act.unlocksNotebookId || act.unlocksClueId,
+          codexId: act.unlocksCodexId
+        });
+        unlockedBanner = notices.join(' · ');
+
+        updateHud();
+        persistState();
+        const justWon = checkMissionCompletion(targetMissionId);
+        if (!justWon) render();
+      });
+    });
+
+    // Interactive custom Packing Table architecture builder for Mission 3
+    modalSheet.querySelector('#btn-run-custom-arch')?.addEventListener('click', () => {
+      const config = {};
+      for (const key of Object.keys(ARCHITECTURE_OPTIONS)) {
+        const sel = modalSheet.querySelector(`#arch-${key}`);
+        if (!sel || !sel.value) {
+          showToast('Choose a design for all 6 offline layers before booting the stage.');
+          return;
+        }
+        config[key] = sel.value;
+      }
+      sims.m3_offline_stage.configureArchitecture(config);
+      const outcome = sims.m3_offline_stage.runAllTrials();
+      if (outcome.allPassed) {
+        activeResult = {
+          resultTitle: 'All 6 Air-Gap Fault Trials Passed!',
+          resultBody: 'Tomorrow’s hillside stage booted cleanly with WAN physically unplugged and survived every seeded fault honestly.'
+        };
+        checkMissionCompletion('m3_offline_stage');
+      } else {
+        audio.playTrapAlert();
+        triggerFeedback('damage');
+        game.stabilityRevealed = true;
+        game.stability = Math.max(20, game.stability - 20);
+        const failedNames = Object.values(outcome.results || {}).filter(r => !r.passed).map(r => `${r.faultId}: ${r.symptom}`).join(' · ');
+        activeResult = {
+          resultTitle: 'Offline Stage Faults Exposed',
+          resultBody: failedNames || 'One or more cloud dependencies broke when WAN stayed unplugged. Adjust your packing table and retry.'
+        };
+        updateHud();
+        persistState();
+        render();
+      }
+    });
+  }
+
+  openModal(render, 'hacker-terminal');
+}
+
+function renderPackingTableControls() {
+  const curArch = sims.m3_offline_stage.getState().architecture || {};
+  return `
+    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+      <div class="eyebrow" style="margin-bottom:8px;color:var(--mint)">🛠️ Interactive Air-Gap Packing Table (Custom Design)</div>
+      <div class="slot-grid">
+        ${Object.entries(ARCHITECTURE_OPTIONS).map(([key, spec]) => `
+          <div class="slot-card">
+            <label for="arch-${escapeHtml(key)}">${escapeHtml(key)} (${escapeHtml(spec.faultId)})</label>
+            <select id="arch-${escapeHtml(key)}">
+              <option value="">— Select an offline design —</option>
+              ${Object.entries(spec.options).map(([optId, opt]) => `
+                <option value="${escapeHtml(optId)}" ${curArch[key] === optId ? 'selected' : ''}>${escapeHtml(opt.label)}</option>
+              `).join('')}
+            </select>
+          </div>
+        `).join('')}
+      </div>
+      <button type="button" class="btn-hud primary" id="btn-run-custom-arch" style="width:100%;justify-content:center;padding:12px">
+        ⚡ Cold-Boot Stage &amp; Run All 6 Offline Fault Trials
+      </button>
+    </div>
+  `;
+}
+
+// 3. Pocket Notebook (Claim · Evidence · Remaining Doubt + Discarded Timeline Log!)
+function openNotebookModal() {
+  openModal(() => {
+    const entries = [...game.notebook].map(id => NOTEBOOK_ENTRIES[id]).filter(Boolean);
+    modalSheet.innerHTML = `
+      <div class="sheet-head">
+        <div>
+          <div class="eyebrow">POCKET NOTEBOOK · CLAIM / EVIDENCE / REMAINING DOUBT (TAB)</div>
+          <h2 id="modal-title">📓 Field Notes (${entries.length})</h2>
+        </div>
+        <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
+      </div>
+      ${entries.length === 0
+        ? '<div class="dialogue-box">Your notebook is empty. Walk over to Leela’s chai stall or talk to Kabir to log your first observation.</div>'
+        : `<div class="notebook-grid">${entries.map(e => `
+          <div class="nb-card">
+            <div class="eyebrow">${escapeHtml(e.missionId)} · ${escapeHtml(e.title)}</div>
+            <p style="margin:6px 0 4px;font-size:13px"><strong>Claim:</strong> ${escapeHtml(e.claim)}</p>
+            <p style="margin:0 0 4px;font-size:12.5px;color:var(--mint)"><strong>Evidence:</strong> ${escapeHtml(e.evidence)}</p>
+            <p style="margin:0;font-size:12px;color:var(--amber)"><strong>Remaining doubt:</strong> ${escapeHtml(e.remainingDoubt)}</p>
+          </div>
+        `).join('')}</div>`
+      }
+      ${game.discardedNotes.length ? `
+        <div class="eyebrow" style="margin:12px 0 6px;color:var(--muted)">Rewound / Discarded Timeline Observations</div>
+        <div class="notebook-grid">
+          ${game.discardedNotes.map(n => `<div class="nb-card discarded" style="font-size:12px">↺ [Discarded Timeline] ${escapeHtml(n)}</div>`).join('')}
+        </div>
+      ` : ''}
+    `;
+    modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
   });
 }
 
-// 2. Unified Clean Menu (Career Ladder, Quick-Walk, Power-Ups, Sky, Squad, Reset)
+// 4. Unified Menu (Chapters, Quick-Walk, Voices, Family-Friendly Preset, Accessibility, Cutscenes)
 function openMenuModal() {
   openModal(() => {
     modalSheet.innerHTML = `
       <div class="sheet-head">
         <div>
-          <div class="eyebrow">CAREER LADDER · MAP · SETTINGS</div>
-          <h2 id="modal-title">Root Cause Wilds</h2>
+          <div class="eyebrow">SOUNDCHECK AT MONSOON LAKE · MENU</div>
+          <h2 id="modal-title">Chapters, Map &amp; Comfort</h2>
         </div>
         <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
       </div>
 
-      <div class="eyebrow" style="margin-bottom:7px">Quick-Walk to Campus Zones</div>
-      <div class="quick-jump-grid">
-        <button type="button" class="topic-btn" data-jump="courtyard"><span>🌳 Willow Courtyard</span><span class="count-pill">Priya &amp; Kiosk</span></button>
-        <button type="button" class="topic-btn" data-jump="kafka_pavilion"><span>💠 Kafka Pavilion</span><span class="count-pill">Maya &amp; Racks</span></button>
-        <button type="button" class="topic-btn" data-jump="payments_pavilion"><span>💳 Payments Hall</span><span class="count-pill">Devon &amp; Traces</span></button>
-        <button type="button" class="topic-btn" data-jump="command_terrace"><span>🛡️ Command Terrace</span><span class="count-pill">Carlos &amp; Deck</span></button>
+      <div class="slot-card" style="margin-bottom:14px">
+        <label for="menu-persona">Playing As (Adapts NPC Explanations &amp; Analogies)</label>
+        <select id="menu-persona" class="lobby-select">
+          ${PLAYER_PERSONAS.map(p => `<option value="${escapeHtml(p.id)}" ${game.personaId === p.id ? 'selected' : ''}>${p.icon} ${escapeHtml(p.label)} — ${escapeHtml(p.tagline)}</option>`).join('')}
+        </select>
       </div>
 
-      <div class="eyebrow" style="margin-bottom:7px">Career Ladder Episodes</div>
+      <div class="eyebrow" style="margin-bottom:7px">Quick-Walk Around Monsoon Lake</div>
+      <div class="quick-jump-grid">
+        <button type="button" class="topic-btn" data-jump="bazaar"><span>🏮 Bazaar &amp; Chai Lane</span><span class="count-pill">Leela &amp; Kabir</span></button>
+        <button type="button" class="topic-btn" data-jump="pontoon"><span>🌊 Lake Pontoon</span><span class="count-pill">Ira &amp; Receipts</span></button>
+        <button type="button" class="topic-btn" data-jump="north_gate"><span>🚧 North Gate</span><span class="count-pill">Dev &amp; Scanners</span></button>
+        <button type="button" class="topic-btn" data-jump="control_tent"><span>🎸 Stage &amp; Control Tent</span><span class="count-pill">Mira &amp; Maya</span></button>
+      </div>
+
+      <div class="eyebrow" style="margin-bottom:7px">Missions (Play in Order or Jump In)</div>
       <div class="level-grid">
-        ${CAREER_LEVELS.map(l => {
-          const isCurrent = l.id === game.levelId;
-          const isDone = game.completedLevels.has(l.id);
+        ${MISSIONS.map(m => {
+          const isCur = m.id === game.missionId;
+          const isDone = game.completedMissions.has(m.id);
           return `
-            <div class="level-card ${isCurrent ? 'active' : ''}" style="${l.playable ? '' : 'opacity:0.55'}">
+            <div class="level-card ${isCur ? 'active' : ''}">
               <div>
-                <div class="eyebrow">${escapeHtml(l.rankTitle)} · ${escapeHtml(l.difficulty)} ${isDone ? '· ✓ CLEARED' : ''}</div>
-                <strong style="display:block;margin:2px 0;font-size:13.5px">${escapeHtml(l.title)}</strong>
-                <div style="font-size:12px;color:var(--muted)">${escapeHtml(l.concepts.join(' · '))}</div>
+                <div class="eyebrow">Mission ${m.number} ${isDone ? '· ✓ COMPLETE' : ''}</div>
+                <strong style="display:block;margin:2px 0;font-size:13.5px">${escapeHtml(m.title)}</strong>
+                <div style="font-size:12px;color:var(--muted)">${escapeHtml(m.objective)}</div>
               </div>
-              <button type="button" class="btn-hud ${isCurrent ? 'primary' : ''}" data-select-level="${escapeHtml(l.id)}" ${!l.playable || isCurrent ? 'disabled' : ''}>
-                ${isCurrent ? 'Playing' : l.playable ? 'Play →' : 'Soon'}
+              <button type="button" class="btn-hud ${isCur ? 'primary' : ''}" data-select-mission="${escapeHtml(m.id)}" ${isCur ? 'disabled' : ''}>
+                ${isCur ? 'Active' : 'Play →'}
               </button>
             </div>
           `;
         }).join('')}
       </div>
 
-      <div class="lobby-grid">
-        <div class="slot-card">
-          <label for="menu-bots">AI Squad Bots (0–3)</label>
-          <select id="menu-bots" class="lobby-select">
-            <option value="0" ${game.botCount === 0 ? 'selected' : ''}>0 Bots · Solo</option>
-            <option value="1" ${game.botCount === 1 ? 'selected' : ''}>1 Bot · Koda</option>
-            <option value="2" ${game.botCount === 2 ? 'selected' : ''}>2 Bots · Koda + Juno</option>
-            <option value="3" ${game.botCount === 3 ? 'selected' : ''}>3 Bots · Full Squad</option>
-          </select>
-        </div>
-        <div class="slot-card">
-          <label for="menu-pacing">Sev-1 Pacing</label>
-          <select id="menu-pacing" class="lobby-select">
-            <option value="calm" ${game.pressureMode === 'calm' ? 'selected' : ''}>🌿 Calm Tactical</option>
-            <option value="realtime" ${game.pressureMode === 'realtime' ? 'selected' : ''}>⏱️ Live Burn Clock</option>
-          </select>
-        </div>
-      </div>
-
-      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-        <button type="button" class="btn-hud" id="menu-sky">${game.mood === 'golden' ? '🌙 Coastal Dusk' : '☀️ Sunlit Day'}</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <button type="button" class="btn-hud" id="menu-voices">${audio.isVoiceEnabled?.() ? '🎙️ Human Voices: ON' : '🎙️ Human Voices: OFF'}</button>
+        <button type="button" class="btn-hud" id="menu-family">${game.familyFriendly ? '🌿 Family-Friendly: ON' : '🍸 Ambient Dusk Props: Default'}</button>
+        <button type="button" class="btn-hud" id="menu-sky">${game.mood === 'dusk' ? '🌅 Switch to Sunrise' : '🌙 Switch to Dusk'}</button>
+        <button type="button" class="btn-hud" id="menu-contrast">${game.highContrast ? '◐ High Contrast: ON' : '◐ High Contrast: OFF'}</button>
+        <button type="button" class="btn-hud" id="menu-replay-intro">🎬 Replay Opening Drive</button>
+        <button type="button" class="btn-hud" id="menu-notebook">📓 Notebook</button>
         <button type="button" class="btn-hud" id="menu-powerups">⚡ Power-Ups (${availablePoints()} pts)</button>
-        <button type="button" class="btn-hud" id="menu-board">🧩 Mitigation Deck</button>
-        <button type="button" class="btn-hud" id="menu-codex">📘 Codex</button>
-        <button type="button" class="btn-hud" id="menu-reset">↺ Reset Progress</button>
+        <button type="button" class="btn-hud" id="menu-debrief">📊 Staff Rubric</button>
+        <button type="button" class="btn-hud" id="menu-reset">↺ Reset Save</button>
       </div>
     `;
 
     modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
+    modalSheet.querySelector('#menu-persona').addEventListener('change', (e) => {
+      game.personaId = e.target.value;
+      if (csPersona) csPersona.value = game.personaId;
+      updateHud();
+      persistState();
+      const chosen = PLAYER_PERSONAS.find(p => p.id === game.personaId);
+      if (chosen) showToast(`${chosen.icon} NPCs now speak in ${chosen.label} language!`);
+    });
     modalSheet.querySelectorAll('[data-jump]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const z = ZONES[btn.dataset.jump];
@@ -782,31 +1296,45 @@ function openMenuModal() {
         showToast(`Walked to ${z.name}`);
       });
     });
-    modalSheet.querySelectorAll('[data-select-level]').forEach((btn) => {
+    modalSheet.querySelectorAll('[data-select-mission]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        switchLevel(btn.dataset.selectLevel, false);
+        game.missionId = btn.dataset.selectMission;
+        if (game.missionId === 'm3_offline_stage') {
+          game.mood = 'golden';
+          world.setMood('golden');
+        }
+        updateHud();
+        persistState();
         closeModal();
+        showToast(`Active chapter: ${currentMission().title}`);
       });
     });
-    modalSheet.querySelector('#menu-bots').addEventListener('change', (e) => {
-      game.botCount = Number(e.target.value);
-      world.setBotCount(game.botCount);
-      persistState();
+    modalSheet.querySelector('#menu-voices').addEventListener('click', () => {
+      audio.setVoiceEnabled?.(!audio.isVoiceEnabled?.());
+      openMenuModal();
     });
-    modalSheet.querySelector('#menu-pacing').addEventListener('change', (e) => {
-      game.pressureMode = e.target.value === 'realtime' ? 'realtime' : 'calm';
-      updateHud();
+    modalSheet.querySelector('#menu-family').addEventListener('click', () => {
+      game.familyFriendly = !game.familyFriendly;
+      world.setFamilyFriendly?.(game.familyFriendly);
       persistState();
+      openMenuModal();
     });
     modalSheet.querySelector('#menu-sky').addEventListener('click', () => {
-      game.mood = game.mood === 'golden' ? 'twilight' : 'golden';
+      game.mood = game.mood === 'dusk' ? 'golden' : 'dusk';
       world.setMood(game.mood);
       persistState();
       openMenuModal();
     });
+    modalSheet.querySelector('#menu-contrast').addEventListener('click', () => {
+      game.highContrast = !game.highContrast;
+      document.body.classList.toggle('high-contrast', game.highContrast);
+      persistState();
+      openMenuModal();
+    });
+    modalSheet.querySelector('#menu-replay-intro').addEventListener('click', () => playCutscene('opening_drive'));
+    modalSheet.querySelector('#menu-notebook').addEventListener('click', openNotebookModal);
     modalSheet.querySelector('#menu-powerups').addEventListener('click', openPowerUpsModal);
-    modalSheet.querySelector('#menu-board').addEventListener('click', openHypothesisModal);
-    modalSheet.querySelector('#menu-codex').addEventListener('click', openCodexModal);
+    modalSheet.querySelector('#menu-debrief').addEventListener('click', openDebriefModal);
     modalSheet.querySelector('#menu-reset').addEventListener('click', () => {
       localStorage.removeItem(SAVE_KEY);
       window.location.reload();
@@ -814,21 +1342,18 @@ function openMenuModal() {
   });
 }
 
-// 3. Power-Ups & Scoreboard Modal
+// 5. Power-Ups & Scoreboard Modal
 function openPowerUpsModal() {
   openModal(() => {
     const pts = availablePoints();
     modalSheet.innerHTML = `
       <div class="sheet-head">
         <div>
-          <div class="eyebrow">INTUITION SCOREBOARD &amp; POWER-UPS</div>
+          <div class="eyebrow">INTUITION SCOREBOARD &amp; FESTIVAL BOOSTS</div>
           <h2 id="modal-title">⚡ ${pts} pts available (${game.score} earned)</h2>
         </div>
         <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
       </div>
-      <p style="margin:0 0 10px;font-size:13px;color:var(--muted)">
-        Sharp engineering intuition earns points whenever you uncover a probable cause. Spend them on campus boosts below:
-      </p>
       <div class="powerup-grid">
         ${POWER_UPS.map((p) => {
           const owned = game.powerUps.has(p.id);
@@ -847,7 +1372,6 @@ function openPowerUpsModal() {
         }).join('')}
       </div>
     `;
-
     modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
     modalSheet.querySelectorAll('[data-buy-powerup]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -855,7 +1379,7 @@ function openPowerUpsModal() {
         if (!pu || game.powerUps.has(pu.id) || availablePoints() < pu.cost) return;
         game.spentPoints += pu.cost;
         game.powerUps.add(pu.id);
-        if (pu.id === 'espresso_sprint') world.setSpeedMultiplier?.(1.4);
+        if (pu.id === 'chai_sprint') world.setSpeedMultiplier?.(1.4);
         audio.playPowerUp();
         triggerFeedback('positive');
         updateHud();
@@ -867,403 +1391,32 @@ function openPowerUpsModal() {
   });
 }
 
-// 4. Specialist Encounter Modal (Level-Aware + Live AI + Intuition Points)
-function openSpecialistModal(sp) {
-  const topics = isSwe1() ? (SWE1_DATA.specialistTopics[sp.id] || []) : sp.topics;
-  let currentReply = isSwe1()
-    ? `${sp.name} (${sp.badge}): Glad you're on-call for Level 1! Checkout latency just jumped to 3.4s on normal traffic — ask me what my systems see.`
-    : sp.greeting;
-  let unlockedBanner = '';
-  let encounterToken = 0;
-
-  function render(tokenFromOpen) {
-    if (tokenFromOpen) encounterToken = tokenFromOpen;
-    if (encounterToken !== modalToken) return;
-    const clueMap = activeClueMap();
-    const presentableClues = isSwe1() ? [] : [...game.clues].filter(cid => sp.clueReactions[cid]);
-    const showStaffPing = game.powerUps.has('staff_whisper');
-    modalSheet.innerHTML = `
-      <div class="sheet-head">
-        <div>
-          <div class="eyebrow">${escapeHtml(sp.badge)} · ${escapeHtml(sp.role)}</div>
-          <h2 id="modal-title">${escapeHtml(sp.name)}</h2>
-        </div>
-        <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
-      </div>
-      <p style="margin:0 0 10px;font-size:12px;color:var(--muted)">${escapeHtml(sp.specialtySummary)}</p>
-      ${showStaffPing ? `<div class="slot-card" style="margin-bottom:10px;border-color:rgba(56,189,248,0.4);font-size:12px;color:var(--sky)"><strong>🧠 Staff Intuition Ping:</strong> ${escapeHtml(isSwe1() ? (L1_STAFF_HINTS[sp.id] || sp.specialtySummary) : sp.blindSpotHint)}</div>` : ''}
-      <div class="dialogue-box" id="sp-reply-box">${escapeHtml(currentReply)}</div>
-      ${unlockedBanner ? `<div class="debrief-banner" style="margin-bottom:12px">${escapeHtml(unlockedBanner)}</div>` : ''}
-      <div class="eyebrow" style="margin-bottom:7px">Investigation Questions</div>
-      <div class="topic-grid">
-        ${topics.map((t) => {
-          const locked = t.requiresClueId && !game.clues.has(t.requiresClueId);
-          const reqTitle = locked ? clueMap[t.requiresClueId]?.title || t.requiresClueId : '';
-          const asked = game.awardedActions.has(`topic:${game.levelId}:${sp.id}:${t.id}`);
-          return `
-            <button type="button" class="topic-btn" data-topic-id="${escapeHtml(t.id)}" ${locked ? 'disabled' : ''}>
-              <span>${asked ? '✓ ' : ''}${escapeHtml(t.label)}</span>
-              <span class="count-pill">${locked ? `Needs clue: ${escapeHtml(reqTitle)}` : asked ? 'Asked' : `+${POINTS_RULES.topicInsight} pts`}</span>
-            </button>
-          `;
-        }).join('')}
-      </div>
-      ${presentableClues.length ? `
-        <div class="eyebrow" style="margin-bottom:6px;color:var(--amber)">Cross-Examine With Collected Evidence</div>
-        <div class="clue-present-row">
-          ${presentableClues.map(cid => `
-            <button type="button" class="clue-pill-btn" data-present-clue="${escapeHtml(cid)}">
-              🔎 Show: ${escapeHtml(CLUES[cid].title)}
-            </button>
-          `).join('')}
-        </div>
-      ` : ''}
-      ${!isSwe1() ? `
-        <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border)">
-          <div class="eyebrow" style="color:var(--sky)">⚡ Live AI Interrogation · Ask in Your Own Words (+${POINTS_RULES.liveAiIntuition} pts for sharp intuition!)</div>
-          <form class="ai-ask-form" id="sp-ai-form">
-            <input type="text" id="sp-ai-input" maxlength="280" placeholder="Ask ${escapeHtml(sp.name.split(' ')[0])} your own hypothesis..." autocomplete="off">
-            <button type="submit" class="btn-hud primary" id="sp-ai-submit">Ask AI</button>
-          </form>
-        </div>
-      ` : ''}
-    `;
-
-    modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
-    modalSheet.querySelectorAll('[data-topic-id]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const topic = topics.find(t => t.id === btn.dataset.topicId);
-        if (!topic) return;
-        currentReply = topic.response;
-        awardPoints(`topic:${game.levelId}:${sp.id}:${topic.id}`, POINTS_RULES.topicInsight, `${sp.badge} intuition`);
-        const notices = awardUnlocks({ clueId: topic.unlocksClueId, codexId: topic.unlocksCodexId });
-        unlockedBanner = notices.join(' · ');
-        render();
-      });
-    });
-
-    modalSheet.querySelectorAll('[data-present-clue]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const cid = btn.dataset.presentClue;
-        const reaction = sp.clueReactions[cid];
-        if (!reaction) return;
-        currentReply = reaction.response;
-        awardPoints(`cross:${sp.id}:${cid}`, POINTS_RULES.crossExamAha, 'Cross-domain synthesis');
-        const notices = awardUnlocks({ clueId: reaction.unlocksClueId, codexId: reaction.unlocksCodexId });
-        unlockedBanner = notices.join(' · ');
-        render();
-      });
-    });
-
-    const aiForm = modalSheet.querySelector('#sp-ai-form');
-    if (aiForm) {
-      const aiInput = modalSheet.querySelector('#sp-ai-input');
-      const aiSubmit = modalSheet.querySelector('#sp-ai-submit');
-      aiForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const question = aiInput.value.trim();
-        if (question.length < 2) return;
-        aiInput.disabled = true;
-        aiSubmit.disabled = true;
-        aiSubmit.textContent = 'Thinking…';
-        unlockedBanner = '';
-
-        const intuition = evaluateAiIntuition(sp.id, question, game.awardedActions);
-        if (intuition.matched) {
-          awardPoints(intuition.tag, intuition.points, intuition.reason);
-        }
-
-        const history = game.aiHistoryBySpecialist[sp.id] || [];
-        const requestToken = encounterToken;
-        activeAiAbort?.abort();
-        const controller = new AbortController();
-        activeAiAbort = controller;
-        const timeoutId = setTimeout(() => controller.abort(), 18000);
-        try {
-          const endpoint = localStorage.getItem('nishad_sev1_ai_url') || GAME_META.defaultWorkersAiEndpoint;
-          const res = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              specialistId: sp.id,
-              question,
-              clueIds: [...game.clues],
-              history: history.slice(-4)
-            }),
-            signal: controller.signal
-          });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          const data = await res.json();
-          if (requestToken !== modalToken) return;
-          currentReply = data.reply || sp.specialtySummary;
-          history.push(
-            { role: 'user', content: question.slice(0, 380) },
-            { role: 'assistant', content: currentReply.slice(0, 560) }
-          );
-          game.aiHistoryBySpecialist[sp.id] = history.slice(-4);
-        } catch (_) {
-          if (requestToken !== modalToken) return;
-          currentReply = `${sp.name} (Offline Radio Fallback): Within my ${sp.badge} domain—${sp.topics[0].response}`;
-        } finally {
-          clearTimeout(timeoutId);
-        }
-        render();
-      });
-    }
-  }
-
-  openModal(render);
-}
-
-// 5. H4cker NOC Station Terminal Modal (Level-Aware)
-function openStationModal(station) {
-  const probes = isSwe1() ? (SWE1_DATA.stationProbes[station.id] || []) : station.inspectActions;
-  const telemetry = isSwe1()
-    ? (station.id === 'merchant_kiosk'
-        ? ['checkout.req_rate ............. 1,200 req/s (NORMAL)', 'checkout.p99_latency .......... 3,420 ms (+4,700%)', 'postgres.cpu_utilization ...... 98%']
-        : station.id === 'gateway_trace'
-          ? ['redis.cache_hit_rate .......... 0.0% (expected 96%)', 'env.CACHE_TTL_SECONDS ......... <UNSET> (fallback: 0)', 'db.product_lookups / sec ...... 38,400']
-          : station.id === 'ledger_console'
-            ? ['postgres.cpu_utilization ...... 98%', 'top_query ..................... SELECT * FROM products WHERE id=$1', 'calls / sec ................... 38,400']
-            : station.id === 'kafka_rack'
-              ? ['kafka.consumer_lag ............ 0 (HEALTHY)', 'kafka.rebalances / min ........ 0 (HEALTHY)', 'status ........................ NOT INVOLVED IN LEVEL 1']
-              : ['incident.level ................ LEVEL 1 (SWE-1)', 'stability ..................... ' + Math.round(game.stability) + '%', 'runbook ....................... cache-stampede-triage'])
-    : station.telemetryLines;
-
-  let activeResult = null;
-  let unlockedBanner = '';
-
-  function render() {
-    const clueMap = activeClueMap();
-    modalSheet.innerHTML = `
-      <div class="sheet-head">
-        <div>
-          <div class="eyebrow">⚡ NOC TERMINAL · LIVE PACKET &amp; TELEMETRY INSPECTOR</div>
-          <h2 id="modal-title">${escapeHtml(station.name)}</h2>
-        </div>
-        <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
-      </div>
-      <pre class="telemetry-pre">${escapeHtml(telemetry.join('\n'))}</pre>
-      ${unlockedBanner ? `<div class="debrief-banner" style="margin-bottom:12px">${escapeHtml(unlockedBanner)}</div>` : ''}
-      ${activeResult ? `
-        <div class="dialogue-box">
-          <strong>${escapeHtml(activeResult.resultTitle)}</strong><br>
-          ${escapeHtml(activeResult.resultBody)}
-          ${activeResult.codeSnippet ? `<pre class="code-snippet">${escapeHtml(activeResult.codeSnippet)}</pre>` : ''}
-        </div>
-      ` : ''}
-      ${probes.length ? `
-        <div class="eyebrow" style="margin-bottom:7px">Run Diagnostic Probes</div>
-        <div class="topic-grid">
-          ${probes.map((act) => {
-            const locked = act.requiresClueId && !game.clues.has(act.requiresClueId);
-            const done = game.inspectedActions.has(`${game.levelId}:${station.id}:${act.id}`);
-            return `
-              <button type="button" class="topic-btn" data-act-id="${escapeHtml(act.id)}" ${locked ? 'disabled' : ''}>
-                <span>${done ? '✓ ' : '▶ '}${escapeHtml(act.label)}</span>
-                <span class="count-pill">${locked ? `Requires ${escapeHtml(clueMap[act.requiresClueId]?.title || act.requiresClueId)}` : done ? 'Reviewed' : `+${POINTS_RULES.stationProbe} pts`}</span>
-              </button>
-            `;
-          }).join('')}
-        </div>
-      ` : '<div class="dialogue-box">Telemetry looks completely clean here for this incident. Check the other pavilions!</div>'}
-      ${station.kind === 'command_deck' ? `
-        <button type="button" class="btn-hud primary" id="btn-jump-hypothesis" style="width:100%;justify-content:center;padding:13px">
-          🧩 Open Hypothesis Board &amp; Execute Containment →
-        </button>
-      ` : ''}
-    `;
-
-    modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
-    modalSheet.querySelectorAll('[data-act-id]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const act = probes.find(a => a.id === btn.dataset.actId);
-        if (!act) return;
-        activeResult = act;
-        game.inspectedActions.add(`${game.levelId}:${station.id}:${act.id}`);
-        awardPoints(`probe:${game.levelId}:${station.id}:${act.id}`, POINTS_RULES.stationProbe, 'Diagnostic probe');
-        const notices = awardUnlocks({ clueId: act.unlocksClueId, codexId: act.unlocksCodexId });
-        unlockedBanner = notices.join(' · ');
-        if (probes.every(a => game.inspectedActions.has(`${game.levelId}:${station.id}:${a.id}`))) {
-          world.markStationComplete(station.id);
-        }
-        persistState();
-        render();
-      });
-    });
-    modalSheet.querySelector('#btn-jump-hypothesis')?.addEventListener('click', openHypothesisModal);
-  }
-
-  openModal(render, 'hacker-terminal');
-}
-
-// 6. Hypothesis Board & Mitigation Deck (Level 1 + Level 2 + GTA/COD Feedback!)
-function openHypothesisModal() {
-  function render() {
-    const clueMap = activeClueMap();
-    const discovered = activeLevelClueIds().map(id => clueMap[id]);
-    const slots = activeHypothesisSlots();
-    const plans = activeMitigationPlans();
-    const renderOptions = (selectedId) => `
-      <option value="">— Select a discovered clue —</option>
-      ${discovered.map(c => `<option value="${escapeHtml(c.id)}" ${selectedId === c.id ? 'selected' : ''}>${escapeHtml(c.title)}</option>`).join('')}
-    `;
-
-    modalSheet.innerHTML = `
-      <div class="sheet-head">
-        <div>
-          <div class="eyebrow">${isSwe1() ? 'LEVEL 1 (SWE-1) · CONTAINMENT DECK' : 'LEVEL 2 (SENIOR/STAFF) · SEV-1 CONTAINMENT DECK'}</div>
-          <h2 id="modal-title">🧩 Root Cause &amp; Mitigation Deck</h2>
-        </div>
-        <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
-      </div>
-      <div class="slot-grid">
-        ${Object.entries(slots).map(([key, slot]) => `
-          <div class="slot-card">
-            <label for="slot-${escapeHtml(key)}">${escapeHtml(slot.label)}</label>
-            <select id="slot-${escapeHtml(key)}" data-slot-key="${escapeHtml(key)}" ${game.solved ? 'disabled' : ''}>
-              ${renderOptions(game.hypothesis[key])}
-            </select>
-          </div>
-        `).join('')}
-      </div>
-
-      <div class="eyebrow" style="margin-bottom:8px">Production Intervention Plan</div>
-      <div>
-        ${plans.map(plan => `
-          <label class="plan-option">
-            <input type="radio" name="mitigation-plan" value="${escapeHtml(plan.id)}" ${game.selectedPlanId === plan.id ? 'checked' : ''} ${game.solved ? 'disabled' : ''}>
-            <span>${escapeHtml(plan.label)}</span>
-          </label>
-        `).join('')}
-      </div>
-
-      <button type="button" class="btn-hud primary" id="btn-execute-plan" style="width:100%;justify-content:center;padding:13px;font-size:14px;margin-top:6px" ${game.solved ? 'disabled' : ''}>
-        ${game.solved ? '✓ Incident Contained (S-Rank)' : '⚡ Validate Hypothesis &amp; Deploy Mitigation'}
-      </button>
-
-      ${isSwe1() && game.solved && !game.lastResolution ? `
-        <button type="button" class="btn-hud primary" id="btn-advance-l2" style="width:100%;justify-content:center;margin-top:12px;padding:12px">
-          🚀 Accept SWE-2 Promotion · Start Level 2 ($1.8M/Min Phantom Charge) →
-        </button>
-      ` : ''}
-
-      ${game.lastResolution ? `
-        <div class="debrief-banner ${game.lastResolution.solved ? '' : 'retry'}">
-          <strong>${escapeHtml(game.lastResolution.title)}</strong>
-          <p style="margin:6px 0;font-size:13px;line-height:1.55">
-            ${escapeHtml(game.lastResolution.solved ? game.lastResolution.summary : game.lastResolution.feedback)}
-          </p>
-          ${game.lastResolution.solved ? `
-            <div style="display:flex;gap:12px;flex-wrap:wrap;font:700 12px/1.4 var(--font-mono);color:var(--mint);margin:8px 0">
-              ${Object.entries(game.lastResolution.metricsAfter).map(([k, v]) => `<span>${escapeHtml(k)}: ${escapeHtml(v)}</span>`).join('')}
-            </div>
-            <ul style="margin:8px 0 0;padding-left:18px;font-size:13px;line-height:1.55">
-              ${game.lastResolution.staffDebrief.map(b => `<li>${escapeHtml(b)}</li>`).join('')}
-            </ul>
-            ${isSwe1() ? `
-              <button type="button" class="btn-hud primary" id="btn-advance-l2" style="width:100%;justify-content:center;margin-top:14px;padding:12px">
-                🚀 Accept SWE-2 Promotion · Start Level 2 ($1.8M/Min Phantom Charge) →
-              </button>
-            ` : ''}
-          ` : `
-            <p style="margin:6px 0 0;font-size:12px;color:#fde68a"><strong>Tactical Nudge:</strong> ${escapeHtml(game.lastResolution.coachingHint)}</p>
-          `}
-        </div>
-      ` : ''}
-    `;
-
-    modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
-    modalSheet.querySelectorAll('[data-slot-key]').forEach((sel) => {
-      sel.addEventListener('change', () => {
-        game.hypothesis[sel.dataset.slotKey] = sel.value;
-        updateHud();
-        persistState();
-      });
-    });
-    modalSheet.querySelectorAll('input[name="mitigation-plan"]').forEach((radio) => {
-      radio.addEventListener('change', () => {
-        game.selectedPlanId = radio.value;
-        persistState();
-      });
-    });
-    modalSheet.querySelector('#btn-advance-l2')?.addEventListener('click', () => {
-      switchLevel('staff_phantom_charge', true);
-    });
-    modalSheet.querySelector('#btn-execute-plan').addEventListener('click', () => {
-      if (game.solved) return;
-      const res = isSwe1()
-        ? evaluateSwe1Resolution({
-            symptomClueId: game.hypothesis.symptom,
-            causeClueId: game.hypothesis.cause,
-            planId: game.selectedPlanId
-          })
-        : evaluateResolution({
-            triggerClueId: game.hypothesis.trigger,
-            amplificationClueId: game.hypothesis.amplification,
-            sideEffectClueId: game.hypothesis.sideEffect,
-            planId: game.selectedPlanId,
-            collectedClueIds: [...game.clues]
-          });
-      game.lastResolution = res;
-      if (res.solved) {
-        game.solved = true;
-        game.completedLevels.add(game.levelId);
-        audio.playVictory();
-        awardPoints(`resolution:${game.levelId}`, POINTS_RULES.sRankResolution, 'S-Rank Containment');
-        showMissionBanner(
-          isSwe1() ? 'LEVEL 1 CONTAINED' : 'SEV-1 CONTAINED',
-          isSwe1() ? 'PROMOTED TO SWE-2' : 'STAFF ARCHITECT RANK',
-          `+${POINTS_RULES.sRankResolution} INTUITION · ALL METRICS GREEN`
-        );
-      } else {
-        audio.playTrapAlert();
-        triggerFeedback('damage');
-        game.stabilityRevealed = true;
-        game.stability = Math.max(15, game.stability - 25);
-        showPointsPop('-25% STABILITY · Pager Alert! Take cover or verify evidence', true);
-        if (!isSwe1()) {
-          game.exposureRevealed = true;
-          game.exposureMillions += res.exposureDeltaMillions;
-        }
-      }
-      updateHud();
-      persistState();
-      render();
-    });
-  }
-
-  openModal(render, 'hacker-terminal');
-}
-
-// 7. Systems Codex Modal
+// 6. Systems Codex Modal
 function openCodexModal() {
   openModal(() => {
-    const list = activeCodexList();
-    const unlockedCount = activeLevelCodexIds().length;
     modalSheet.innerHTML = `
       <div class="sheet-head">
         <div>
-          <div class="eyebrow">SYSTEMS CODEX · INTERVIEW FIELD NOTES</div>
-          <h2 id="modal-title">📘 Unlocked Cards (${unlockedCount} / ${list.length})</h2>
+          <div class="eyebrow">SYSTEMS CODEX · ZERO-JARGON FIELD GUIDE</div>
+          <h2 id="modal-title">📘 Unlocked Cards (${game.codex.size} / ${CODEX_CARDS.length})</h2>
         </div>
         <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
       </div>
       <div class="codex-grid">
-        ${list.map((card) => {
+        ${CODEX_CARDS.map((card) => {
           const unlocked = game.codex.has(card.id);
           if (!unlocked) {
             return `
               <div class="codex-card" style="opacity:0.55">
                 <div class="eyebrow">#${escapeHtml(card.number)} · ${escapeHtml(card.domain)} · ${escapeHtml(card.level)}</div>
                 <strong style="display:block;margin:4px 0">🔒 ${escapeHtml(card.title)}</strong>
-                <span style="font-size:12px;color:var(--muted)">Inspect campus terminals and talk to specialists to unlock.</span>
+                <span style="font-size:12px;color:var(--muted)">Explore Monsoon Lake and run experiments to unlock.</span>
               </div>
             `;
           }
           return `
             <div class="codex-card">
-              <div class="eyebrow">#${escapeHtml(card.number)} · ${escapeHtml(card.domain)} · ${escapeHtml(card.level)}</div>
+              <div class="eyebrow">#${escapeHtml(card.number)} · ${escapeHtml(card.domain)} · ${escapeHtml(card.technicalName || card.level)}</div>
               <h3 style="margin:4px 0 8px;font-size:16px">${escapeHtml(card.title)}</h3>
               <p style="margin:0 0 8px;font-size:13px;line-height:1.55">${escapeHtml(card.mentalModel)}</p>
               <p style="margin:0 0 8px;font-size:12px;color:#fca5a5"><strong>Production Trap:</strong> ${escapeHtml(card.productionTrap)}</p>
@@ -1277,9 +1430,43 @@ function openCodexModal() {
   });
 }
 
-// Top HUD listeners
+// 7. Evidence-Based 0 / 1 / 2 Behavioural Debrief Rubric
+function openDebriefModal() {
+  const rubric = evaluateBehaviouralRubric({
+    m1: sims.m1_chai_100.summary(),
+    m2: sims.m2_frozen_gates.summary(),
+    m3: sims.m3_offline_stage.summary(),
+    communication: { notebookEntries: game.notebook.size }
+  });
+  openModal(() => {
+    modalSheet.innerHTML = `
+      <div class="sheet-head">
+        <div>
+          <div class="eyebrow">BEHAVIOURAL DEBRIEF · ${escapeHtml(rubric.band)}</div>
+          <h2 id="modal-title">📊 Engineering Readiness (${rubric.total} / ${rubric.max})</h2>
+        </div>
+        <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
+      </div>
+      <p style="margin:0 0 12px;font-size:13px;color:#cbd5e1">${escapeHtml(rubric.summary)}</p>
+      <div class="notebook-grid">
+        ${(rubric.dimensions || []).map((info) => `
+          <div class="nb-card">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong>${escapeHtml(info.label)}</strong>
+              <span class="count-pill">${info.score} / ${info.max}</span>
+            </div>
+            <p style="margin:6px 0 0;font-size:12.5px;color:#cbd5e1">${escapeHtml(info.rationale)}</p>
+          </div>
+        `).join('')}
+      </div>
+    `;
+    modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
+  });
+}
+
+// Top HUD Listeners
 kpiScoreBtn.addEventListener('click', () => { audio.unlock(); audio.playUiClick(); openPowerUpsModal(); });
-btnOpenBoard.addEventListener('click', () => { audio.unlock(); audio.playUiClick(); openHypothesisModal(); });
+kpiNotebookBtn.addEventListener('click', () => { audio.unlock(); audio.playUiClick(); openNotebookModal(); });
 btnOpenCodex.addEventListener('click', () => { audio.unlock(); audio.playUiClick(); openCodexModal(); });
 btnOpenMenu.addEventListener('click', () => { audio.unlock(); audio.playUiClick(); openMenuModal(); });
 btnToggleAudio.addEventListener('click', () => {
@@ -1289,24 +1476,26 @@ btnToggleAudio.addEventListener('click', () => {
 });
 
 updateHud();
-if (!game.started) {
-  openWelcomeModal();
+if (!game.seenCutscenes.has('opening_drive')) {
+  playCutscene('opening_drive');
 }
 
-window.__rootCauseWilds = {
+window.__monsoonLake = {
   teleportNear: world.teleportNear,
-  setLevel: (id) => switchLevel(id, false),
+  setMission: (id) => { game.missionId = id; updateHud(); },
+  playCutscene,
   getState: () => ({
     started: game.started,
-    levelId: game.levelId,
-    solved: game.solved,
+    missionId: game.missionId,
+    completedMissions: [...game.completedMissions],
     stability: game.stability,
     score: game.score,
     availablePoints: availablePoints(),
     powerUps: [...game.powerUps],
-    clues: [...game.clues],
+    notebook: [...game.notebook],
     codex: [...game.codex],
-    calmScore: game.calmScore,
-    botCount: game.botCount
+    simM1Won: sims.m1_chai_100.isWon(),
+    simM2Won: sims.m2_frozen_gates.isWon(),
+    simM3Won: sims.m3_offline_stage.isWon()
   })
 };
