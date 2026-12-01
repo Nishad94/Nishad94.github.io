@@ -1748,8 +1748,6 @@ export function createCampusWorld({
   let relayBeaconLight = null;
   let traceLensGroup = null;
   let navArrowGroup = null;
-  let navGroundGroup = null;
-  let navArrowBodyMat = null;
   let navArrowYaw = 0;
   let traceLensOuterMat = null;
   let traceLensCoreMat = null;
@@ -3945,38 +3943,75 @@ export function createCampusWorld({
     traceLensGroup.add(lensGroundRing);
     scene.add(traceLensGroup);
 
-    // Bold Floating 3D Navigation Arrow above player + Ground Compass Chevron ahead of player's feet
-    // Self-lit coral-red (#ff3b5c) with warm festival lantern-gold (#fbbf24) rim — crisp & unmistakable in dusk lighting!
+    // Single Sleek AAA Vector Navigation Arrow gliding smoothly on the ground ahead of player's feet
+    // Crisp 512x512 anti-aliased swept dart (warm coral-amber gradient + luminous cream rim + soft aura)
     navArrowGroup = new THREE.Group();
     navArrowGroup.visible = false;
-    navArrowBodyMat = new THREE.MeshBasicMaterial({ color: 0xff3b5c });
-    const navGoldMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
+    const navCanvas = document.createElement('canvas');
+    navCanvas.width = 512;
+    navCanvas.height = 512;
+    const nctx = navCanvas.getContext('2d');
+    if (nctx) {
+      // Soft radial dusk glow beneath the arrow
+      const halo = nctx.createRadialGradient(256, 260, 24, 256, 260, 210);
+      halo.addColorStop(0, 'rgba(251, 146, 60, 0.34)');
+      halo.addColorStop(0.55, 'rgba(244, 63, 94, 0.14)');
+      halo.addColorStop(1, 'rgba(244, 63, 94, 0)');
+      nctx.fillStyle = halo;
+      nctx.fillRect(0, 0, 512, 512);
 
-    const arrowShaft = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.62), navArrowBodyMat);
-    arrowShaft.position.set(0, 0, -0.22);
-    const arrowHead = new THREE.Mesh(new THREE.ConeGeometry(0.36, 0.64, 4), navArrowBodyMat);
-    arrowHead.rotation.x = Math.PI / 2;
-    arrowHead.rotation.z = Math.PI / 4;
-    arrowHead.position.set(0, 0, 0.36);
-    const arrowCollar = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.036, 8, 16), navGoldMat);
-    arrowCollar.position.set(0, 0, 0.05);
-    navArrowGroup.add(arrowShaft, arrowHead, arrowCollar);
+      // Symmetrical swept-wing navigation dart pointing toward top (-Y on canvas -> +Z in world)
+      nctx.save();
+      nctx.shadowColor = 'rgba(244, 63, 94, 0.55)';
+      nctx.shadowBlur = 24;
+      nctx.beginPath();
+      nctx.moveTo(256, 72);      // sharp forward tip
+      nctx.lineTo(396, 396);     // right swept wing
+      nctx.lineTo(256, 326);     // sleek inner tail notch
+      nctx.lineTo(116, 396);     // left swept wing
+      nctx.closePath();
+
+      const fillGrad = nctx.createLinearGradient(256, 72, 256, 396);
+      fillGrad.addColorStop(0, '#fde68a');   // luminous lantern gold tip
+      fillGrad.addColorStop(0.32, '#fb7185'); // vibrant warm coral
+      fillGrad.addColorStop(1, '#e11d48');   // rich festival crimson tail
+      nctx.fillStyle = fillGrad;
+      nctx.fill();
+
+      // Crisp metallic cream-gold border for jewel-like finish
+      nctx.lineWidth = 10;
+      nctx.lineJoin = 'round';
+      nctx.strokeStyle = 'rgba(255, 251, 235, 0.92)';
+      nctx.stroke();
+
+      // Subtle center ridge highlight (left half softly brighter for 3D bevel illusion)
+      nctx.shadowBlur = 0;
+      nctx.beginPath();
+      nctx.moveTo(256, 86);
+      nctx.lineTo(256, 316);
+      nctx.lineTo(132, 382);
+      nctx.closePath();
+      nctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+      nctx.fill();
+      nctx.restore();
+    }
+    const navTex = new THREE.CanvasTexture(navCanvas);
+    navTex.colorSpace = THREE.SRGBColorSpace;
+    loadedTextures.push(navTex);
+    const navPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.88, 0.88),
+      new THREE.MeshBasicMaterial({
+        map: navTex,
+        transparent: true,
+        opacity: 0.96,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      })
+    );
+    // Rotate flat onto XZ plane so canvas top (-Y) points cleanly along +Z (forward heading)
+    navPlane.rotation.x = Math.PI / 2;
+    navArrowGroup.add(navPlane);
     scene.add(navArrowGroup);
-
-    // Sleek ground-level directional chevron orbiting 1.65m ahead of player's feet pointing straight to the goal!
-    navGroundGroup = new THREE.Group();
-    navGroundGroup.visible = false;
-    const gWingL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.56), navArrowBodyMat);
-    gWingL.position.set(-0.17, 0, 0);
-    gWingL.rotation.y = 0.62;
-    const gWingR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.04, 0.56), navArrowBodyMat);
-    gWingR.position.set(0.17, 0, 0);
-    gWingR.rotation.y = -0.62;
-    const gTip = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.42, 3), navGoldMat);
-    gTip.rotation.x = Math.PI / 2;
-    gTip.position.set(0, 0.01, 0.32);
-    navGroundGroup.add(gWingL, gWingR, gTip);
-    scene.add(navGroundGroup);
 
     // Player Human Rig (100% realistic diverse human — ZERO robots!)
     playerRig = buildHumanRig({
@@ -5333,7 +5368,7 @@ export function createCampusWorld({
         }
       }
 
-      // Floating 3D Overhead Arrow + Ground Compass Chevron pointing from the player straight to the active goal
+      // Single Sleek Ground Compass Arrow orbiting smoothly 1.28m ahead of the player toward the active goal
       if (navArrowGroup) {
         if (guidedItem && !state.cutsceneShot) {
           const gp = guidedItem.getPos();
@@ -5343,34 +5378,23 @@ export function createCampusWorld({
           if (dist >= 2.8) {
             const targetYaw = Math.atan2(dx, dz);
             const deltaYaw = Math.atan2(Math.sin(targetYaw - navArrowYaw), Math.cos(targetYaw - navArrowYaw));
-            navArrowYaw += deltaYaw * Math.min(1, dt * 10);
+            navArrowYaw += deltaYaw * Math.min(1, dt * 11);
             const sinY = Math.sin(navArrowYaw);
             const cosY = Math.cos(navArrowYaw);
-            const pulse = Math.sin(elapsed * 4.5);
-            const thrust = 0.55 + pulse * 0.11;
-            const bob = Math.sin(elapsed * 3.2) * 0.09;
+            const pulse = Math.sin(elapsed * 3.8);
+            const orbitDist = 1.28 + pulse * 0.09;
+            const ax = state.player.x + sinY * orbitDist;
+            const az = state.player.z + cosY * orbitDist;
             navArrowGroup.visible = true;
-            navArrowGroup.position.set(
-              state.player.x + sinY * thrust,
-              state.player.y + 2.58 + bob,
-              state.player.z + cosY * thrust
-            );
+            navArrowGroup.position.set(ax, getSurfaceElevation(ax, az) + 0.11, az);
             navArrowGroup.rotation.set(0, navArrowYaw, 0);
-            if (navGroundGroup) {
-              const gDist = 1.65 + pulse * 0.14;
-              const gx = state.player.x + sinY * gDist;
-              const gz = state.player.z + cosY * gDist;
-              navGroundGroup.visible = true;
-              navGroundGroup.position.set(gx, getSurfaceElevation(gx, gz) + 0.12, gz);
-              navGroundGroup.rotation.set(0, navArrowYaw, 0);
-            }
+            const sc = 0.96 + pulse * 0.06;
+            navArrowGroup.scale.setScalar(sc);
           } else {
             navArrowGroup.visible = false;
-            if (navGroundGroup) navGroundGroup.visible = false;
           }
         } else {
           navArrowGroup.visible = false;
-          if (navGroundGroup) navGroundGroup.visible = false;
         }
       }
     }
