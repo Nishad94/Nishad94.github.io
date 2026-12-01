@@ -6,6 +6,23 @@
   <title>Soundcheck at Monsoon Lake · Playable Systems Mystery | nishad.ai</title>
   <meta name="description" content="Drive to a dusk lakeside concert with friends. A ₹100 chai payment goes missing, the gates freeze at the encore, and by dawn your team must run a stage with the internet unplugged.">
   <link rel="stylesheet" href="/sev1/styles.css?v=44">
+  <script>
+    (function () {
+      var cur = document.documentElement.dataset.build;
+      if (!cur || !window.fetch) return;
+      fetch('/sev1/version.json?t=' + Date.now(), { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var live = d && typeof d.build === 'string' ? d.build : '';
+          if (!live || live === cur) return;
+          var q = new URLSearchParams(location.search);
+          if (q.get('v') === live) return;
+          q.set('v', live);
+          location.replace(location.pathname + '?' + q.toString() + location.hash);
+        })
+        .catch(function () {});
+    })();
+  </script>
   <script type="importmap">
   {
     "imports": {

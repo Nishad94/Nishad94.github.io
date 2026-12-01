@@ -1,4 +1,5 @@
 import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -314,6 +315,23 @@ export async function buildSite() {
     recursive: true,
     filter: source => !source.endsWith('.md')
   });
+  // Stamp deterministic content-hash build ID across /sev1/ so browsers & mobile Safari never stay stuck on a stale 10-min GitHub Pages cache
+  const sev1CoreFiles = ['index.html', 'styles.css', 'app.js', 'world.js', 'audio.js', 'scenario.js', 'sim.js'];
+  const sev1Hash = createHash('sha256');
+  for (const name of sev1CoreFiles) {
+    sev1Hash.update(await readFile(join(output, 'sev1', name)));
+  }
+  const sev1BuildId = sev1Hash.digest('hex').slice(0, 10);
+  await writeFile(join(output, 'sev1', 'version.json'), JSON.stringify({ build: sev1BuildId }) + '\n');
+  for (const name of ['index.html', 'app.js']) {
+    const filePath = join(output, 'sev1', name);
+    let text = await readFile(filePath, 'utf8');
+    text = text.replace(/\?v=[A-Za-z0-9_-]+/g, `?v=${sev1BuildId}`);
+    if (name === 'index.html') {
+      text = text.replace('<html lang="en">', `<html lang="en" data-build="${sev1BuildId}">`);
+    }
+    await writeFile(filePath, text);
+  }
   await writePages(pages, output);
   for (const path of ['blog.css', 'blog.js']) {
     await cp(join(root, 'blog', path), join(output, 'blog', path));
