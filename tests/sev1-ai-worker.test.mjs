@@ -44,7 +44,7 @@ function makeRequest(path = '/chat', options = {}) {
           ? body
           : JSON.stringify({
               specialistId: 'leela',
-              question: 'What is your till showing for order O17?'
+              question: 'What is your checkout screen showing for order O17?'
             })
         : undefined
   });
@@ -286,6 +286,7 @@ test('enforces strict domain isolation, warm tone, zero mockery, zero answer lea
   assert.match(leelaPrompt, /two glasses of chai/i);
   assert.match(leelaPrompt, /Awaiting confirmation/);
   assert.match(leelaPrompt, /one paid order, two cups/);
+  assert.match(leelaPrompt, /checkout screen/i);
   assert.match(leelaPrompt, /warm, dry humour/i);
   assert.match(leelaPrompt, /Zero mockery for asking what a term means/i);
   assert.match(leelaPrompt, /Zero answer leaks/i);
@@ -560,6 +561,41 @@ test('POST /tts synthesizes Deepgram Aura-2 neural human MP3 voices with strict 
     env
   );
   assert.equal(tooLong.status, 400);
+});
+
+test('every character prompt teaches plain-language vocabulary and avoids dated cash-register slang', async () => {
+  const prompts = [];
+  const env = makeEnv({
+    AI: {
+      async run(model, input) {
+        prompts.push(input.messages[0].content);
+        return { response: 'Plain answer.' };
+      }
+    }
+  });
+
+  for (const specialistId of Object.keys(SPECIALIST_PROFILES)) {
+    const res = await worker.fetch(
+      makeRequest('/chat', {
+        body: JSON.stringify({ specialistId, question: 'What does that word actually mean?' })
+      }),
+      env
+    );
+    assert.equal(res.status, 200, specialistId);
+  }
+
+  assert.equal(prompts.length, 6);
+  for (const prompt of prompts) {
+    assert.doesNotMatch(prompt, /\btill\b/i);
+    assert.match(prompt, /unique order stamp/i);
+    assert.match(prompt, /same purchase, don['’]t charge twice/i);
+    assert.match(prompt, /automatic payment callback/i);
+    assert.match(prompt, /signed offline guest list/i);
+    assert.match(prompt, /main outside internet cable/i);
+    assert.match(prompt, /local camp Wi-Fi/i);
+    assert.match(prompt, /bank['’]s official payment record/i);
+    assert.match(prompt, /2-4 short conversational sentences/i);
+  }
 });
 
 test('POST /chat adapts server-side prompt to the selected player persona and rejects invalid personas', async () => {

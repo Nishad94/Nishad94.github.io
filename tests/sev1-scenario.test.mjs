@@ -57,7 +57,7 @@ test('the cast is six diverse humans with explicit appearance profiles in the ri
   assert.equal(SPECIALISTS, CAST);
   assert.deepEqual(CAST.map(person => person.id), ['leela', 'kabir', 'ira', 'dev', 'mira', 'maya_ridge']);
   const expected = {
-    leela: { zone: 'bazaar', at: { x: -4.8, z: 6.2 }, skin: '#8d5524', presentation: 'woman', heritage: 'Indian' },
+    leela: { zone: 'bazaar', at: { x: -3.2, z: 6.8 }, skin: '#8d5524', presentation: 'woman', heritage: 'Indian' },
     kabir: { zone: 'bazaar', at: { x: 4.2, z: 9.2 }, skin: '#a56942', presentation: 'man', heritage: 'Indian' },
     ira: { zone: 'pontoon', at: { x: -18.5, z: -7.0 }, skin: '#eac0a4', presentation: 'woman', heritage: 'European' },
     dev: { zone: 'north_gate', at: { x: 18.2, z: -6.5 }, skin: '#dfb48c', presentation: 'man', heritage: 'East Asian' },
@@ -119,7 +119,7 @@ test('cutscenes deliver the scripted beats with an original four-note phrase and
   const textOf = scene => lines(scene).map(line => line.text).join('\n');
 
   const opening = CUTSCENES.opening_drive;
-  assert.equal(opening.beats.length, 3);
+  assert.equal(opening.beats.length, 4);
   assert.equal(opening.beats[0].time, '00:00');
   assert.match(opening.beats[0].location, /hatchback/);
   assert.match(textOf(opening), /rain stops/i);
@@ -264,7 +264,7 @@ test('guidance walks every mission in order and ends at the closing set', () => 
   );
   assert.equal(getMissionGuidance({ notebookIds: ['m1_pending_screens'] }).targetEntityId, 'replay_desk');
   assert.equal(getMissionGuidance({ notebookIds: ['m1_pending_screens', 'm1_reply_lost'] }).targetEntityId, 'pontoon_ledger');
-  assert.equal(getMissionGuidance({ notebookIds: new Set(['m1_pending_screens', 'm1_reply_lost', 'm1_processor_has_c9']) }).stage, 'try_the_trap');
+  assert.equal(getMissionGuidance({ notebookIds: new Set(['m1_pending_screens', 'm1_reply_lost', 'm1_processor_has_c9']) }).stage, 'retry_same_key');
 
   const m1Done = MISSIONS[0].requiredNotebookIds;
   const concluding = getMissionGuidance({ notebookIds: m1Done });

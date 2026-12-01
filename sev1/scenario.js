@@ -33,7 +33,7 @@ export const ZONES = {
     color: '#38bdf8',
     position: { x: -20, z: -8 },
     radius: 10,
-    description: 'Weathered timber jetty extending over the rain-cooled lake where Ira reconciles receipts.'
+    description: 'A weathered timber jetty over the rain-cooled lake, where Ira checks every receipt against the bank’s own records.'
   },
   north_gate: {
     id: 'north_gate',
@@ -42,7 +42,7 @@ export const ZONES = {
     color: '#fb7185',
     position: { x: 20, z: -8 },
     radius: 10,
-    description: 'Festival admission lanes and jungle ridge uplink tower where Dev manages the encore crowd.'
+    description: 'The festival entry lanes, plus the ridge tower that carries the venue’s internet, where Dev keeps the encore crowd moving.'
   },
   control_tent: {
     id: 'control_tent',
@@ -51,7 +51,7 @@ export const ZONES = {
     color: '#a78bfa',
     position: { x: 0, z: -22 },
     radius: 11,
-    description: 'Glowing server stacks and field consoles beside Mira’s hillside stage overlooking the lake.'
+    description: 'Glowing server racks and field consoles beside Mira’s hillside stage, with the whole lake spread out below.'
   }
 };
 
@@ -59,35 +59,35 @@ export const CODEX_CARDS = [
   {
     id: 'same_name_same_charge',
     number: '01',
-    title: 'Same Name, Same Charge',
+    title: 'One Stamp, One Charge',
     technicalName: 'Idempotency keys',
     domain: 'Payments',
     level: 'Core',
-    mentalModel: 'A retry is the same purchase asked again, so it carries the same name (the key). The processor sees the name, finds its earlier answer, and returns it instead of charging again.',
-    productionTrap: 'Making up a fresh name for every attempt. Each “scan again” then looks like a brand-new purchase, and the customer pays twice.',
-    interviewSoundbite: 'The key names the purchase, not the attempt. If a retry changes the key, it is not a retry; it is a second charge.'
+    mentalModel: 'Give every purchase a unique order stamp (the technical name is an “idempotency key”). Retry with the same stamp and the bank says “I know this one”, then hands back its earlier answer instead of charging again.',
+    productionTrap: 'Printing a fresh stamp for every attempt. Each “scan again” then looks like a brand-new purchase, and the customer pays twice.',
+    interviewSoundbite: 'The key names the purchase, not the attempt. A retry that changes the key is not a retry; it is a second charge.'
   },
   {
     id: 'ask_the_ledger',
     number: '02',
-    title: 'Ask the Ledger, Not the Screen',
+    title: 'Ask the Bank, Not the Screen',
     technicalName: 'Reconciliation and source of truth',
     domain: 'Payments',
     level: 'Core',
-    mentalModel: 'A lost reply means “I don’t know”, not “it failed”. The processor’s ledger is the source of truth; screens are made to agree with it, never the other way round.',
-    productionTrap: 'Treating silence as failure and trying again, or painting a screen green to calm everyone down.',
-    interviewSoundbite: 'When the reply is lost, query the source of truth before retrying. If you cannot reach it, say “unresolved” and give a follow-up deadline.'
+    mentalModel: 'A lost reply means “I don’t know yet”, not “it failed”. The bank’s official payment record (the ledger) is the source of truth. Screens get fixed to match it, never the other way round.',
+    productionTrap: 'Treating silence as failure and trying again, or painting a screen green just to calm everyone down.',
+    interviewSoundbite: 'When a reply is lost, check the source of truth before retrying. If you cannot reach it, say “unresolved” and promise a time you will follow up.'
   },
   {
     id: 'once_is_enough',
     number: '03',
     title: 'Once Is Enough',
-    technicalName: 'Duplicate and out-of-order events',
+    technicalName: 'Duplicate and out-of-order events (webhooks)',
     domain: 'Messaging',
     level: 'Core',
-    mentalModel: 'Messages can arrive twice, late, or in the wrong order. Remember which event ids you have already applied, and never let an older fact undo a newer one.',
-    productionTrap: 'Applying every webhook as if it were fresh news, so a late “pending” turns a paid order back into an unpaid one.',
-    interviewSoundbite: 'Deduplicate by event id and make state changes one-directional.'
+    mentalModel: 'The bank’s automatic payment callbacks (“webhooks”) can arrive twice, late, or in the wrong order. Remember which message ids you have already handled, and never let an older fact undo a newer one.',
+    productionTrap: 'Treating every callback as fresh news, so a late “pending” flips a paid order back to unpaid.',
+    interviewSoundbite: 'Deduplicate by event id, and make state changes one-way: paid never goes back to pending.'
   },
   {
     id: 'broken_road_then_math',
@@ -96,9 +96,9 @@ export const CODEX_CARDS = [
     technicalName: 'Fault isolation and capacity',
     domain: 'Reliability',
     level: 'Senior',
-    mentalModel: 'When everything looks down, ask which road is closed. Here the venue uplink was down while the room and the cloud were fine. Then size the fix with arithmetic: drain rate = capacity − arrivals.',
-    productionTrap: 'Scaling the healthy side (more cloud replicas) while the road is closed, or guessing a clearing time instead of computing it.',
-    interviewSoundbite: 'Separate uplink, local network and service health first; then queue time is backlog ÷ (capacity − arrivals).'
+    mentalModel: 'When everything looks down, ask which road is closed. Here the main cable to the outside internet (the WAN) was cut, while the local camp Wi-Fi (the LAN) and the cloud were both fine. Then size the fix with arithmetic: drain rate = capacity − arrivals.',
+    productionTrap: 'Beefing up the healthy side (more cloud servers) while the road is closed, or guessing a clearing time instead of computing it.',
+    interviewSoundbite: 'Separate the outside link (the uplink), the local network and the service first; then queue time is backlog ÷ (capacity − arrivals).'
   },
   {
     id: 'one_door_one_check',
@@ -107,8 +107,8 @@ export const CODEX_CARDS = [
     technicalName: 'Atomic uniqueness and partitions',
     domain: 'Data Integrity',
     level: 'Senior',
-    mentalModel: 'A ticket can be used once only if one place decides, atomically. Two scanners that each “check, then write” will both say yes. A uniqueness rule inside the store makes the second one fail.',
-    productionTrap: 'Assuming two disconnected lanes can still promise global uniqueness. They cannot; hand ambiguous cases to a person.',
+    mentalModel: 'A ticket can only be used once if one shared place decides, in a single step (“atomic”). Two scanners that each “look, then write” will both say yes. A one-ticket-one-entry rule inside a shared check-in database makes the second scan fail, even for screenshots of the same QR code.',
+    productionTrap: 'Assuming two cut-off lanes can still promise a ticket is used only once. They cannot; hand unclear cases to a person.',
     interviewSoundbite: 'Enforce uniqueness in one authority with an atomic insert; when partitioned, hold and escalate rather than guess.'
   },
   {
@@ -118,9 +118,9 @@ export const CODEX_CARDS = [
     technicalName: 'Air-gapped operation',
     domain: 'Resilience',
     level: 'Staff',
-    mentalModel: 'No cloud is a design constraint, not an outage. Bring your own names and time, trusted keys, signed bundles, a durable journal with receipts, a disk budget, and an honest money boundary.',
-    productionTrap: 'Quietly depending on the cloud for names, logins, images, backups or card approval, and finding out at boot.',
-    interviewSoundbite: 'List everything the rig reaches for on the way up, and replace each reach with something on the bench.'
+    mentalModel: 'No cloud is a design choice, not an outage. Bring your own phone book (DNS) and clock, trusted keys, pre-signed software bundles, a durable journal with receipts, a disk budget, and an honest rule for taking money.',
+    productionTrap: 'Quietly leaning on the cloud for names, logins, software, backups or card approval, and finding out at boot.',
+    interviewSoundbite: 'List everything the rig reaches for on the way up, then replace each reach with something on the bench.'
   }
 ];
 
@@ -129,161 +129,161 @@ export const NOTEBOOK_ENTRIES = {
     id: 'm1_pending_screens',
     missionId: 'm1_chai_100',
     title: 'Two Screens, One Shrug',
-    claim: 'Phone and till disagree with reality, not with each other: both only know the request left, not whether it landed.',
-    evidence: 'Phone: Pending. Till: Awaiting confirmation. Processor: HIDDEN until someone looks.',
-    remainingDoubt: 'Did the payment actually happen?',
+    claim: 'Neither screen is arguing with the bank. Both are just waiting, because each only knows the request went out, not whether it landed.',
+    evidence: 'Customer phone: Pending. Leela’s checkout screen: Awaiting confirmation. The bank’s record: hidden until someone goes and looks.',
+    remainingDoubt: 'So did the money actually leave the customer’s account?',
     codexId: 'ask_the_ledger'
   },
   m1_reply_lost: {
     id: 'm1_reply_lost',
     missionId: 'm1_chai_100',
     title: 'A1 Went Out; Nothing Came Back',
-    claim: 'The first request may have succeeded even though the phone never heard back.',
-    evidence: 'Request journal: A1 with key K17 for ₹100 at tick 3, reply LOST.',
-    remainingDoubt: 'What did the processor record for K17?',
+    claim: 'The first payment request may have worked even though the phone never heard back. A missing reply is not a “no”.',
+    evidence: 'Request log: attempt A1 carried order stamp K17 (a unique code that tells the bank “same purchase, don’t charge twice”; the technical name is an “idempotency key”) for ₹100 at tick 3. Reply: LOST.',
+    remainingDoubt: 'What did the bank actually record under stamp K17?',
     codexId: 'ask_the_ledger'
   },
   m1_processor_has_c9: {
     id: 'm1_processor_has_c9',
     missionId: 'm1_chai_100',
-    title: 'The Processor Already Has C9',
-    claim: 'The money moved; only the news got lost.',
-    evidence: 'Pontoon ledger: capture C9, ₹100, key K17, recorded at tick 3.',
-    remainingDoubt: 'How do we make the phone and till agree without charging again?',
+    title: 'The Bank Already Has C9',
+    claim: 'The money did move. Only the news got lost on the way back.',
+    evidence: 'The bank’s official payment record (the “ledger”) lists charge C9 (the bank’s word is “capture”): ₹100, order stamp K17, recorded at tick 3.',
+    remainingDoubt: 'How do we make the phone and the checkout screen agree without charging again?',
     codexId: 'ask_the_ledger'
   },
   m1_scan_again_double: {
     id: 'm1_scan_again_double',
     missionId: 'm1_chai_100',
     title: '“Scan Again” Charges Twice',
-    claim: 'A fresh key is a fresh purchase: scanning again creates a second capture.',
-    evidence: 'Replay desk: key K17_NEW_2 created capture C10. ₹200 captured for a ₹100 order, and the screen still turned green.',
-    remainingDoubt: 'Can the experiment be undone safely?',
+    claim: 'A fresh order stamp looks like a brand-new purchase, so scanning again makes a second charge.',
+    evidence: 'Replay desk: new stamp K17_NEW_2 created charge C10. ₹200 taken for a ₹100 order, and the screen still turned green as if nothing was wrong.',
+    remainingDoubt: 'Can we undo that experiment safely?',
     codexId: 'same_name_same_charge'
   },
   m1_rewind_restores: {
     id: 'm1_rewind_restores',
     missionId: 'm1_chai_100',
     title: 'Rewind Restores the Whole Timeline',
-    claim: 'Rewinding to a checkpoint restores orders, captures, deliveries and the clock; what you saw afterwards is labelled as a discarded timeline.',
-    evidence: 'After rewind: one capture (C9), clock back at the checkpoint, C10 listed as discarded evidence.',
-    remainingDoubt: 'What is the safe retry?',
+    claim: 'Rewinding to a checkpoint puts back the orders, charges, callbacks and the clock. What you saw afterwards is kept, but labelled as a discarded timeline.',
+    evidence: 'After the rewind: one charge (C9), the clock back at the checkpoint, and C10 filed as evidence from a timeline that never happened.',
+    remainingDoubt: 'So what is the safe way to retry?',
     codexId: null
   },
   m1_same_key_converges: {
     id: 'm1_same_key_converges',
     missionId: 'm1_chai_100',
-    title: 'Same Key, Same Answer',
-    claim: 'Retrying with K17 returns the existing capture C9 and converges phone and till with zero duplicate capture.',
-    evidence: 'Replay desk: same-key retry returned C9; phone and till both say Paid (C9); captures for O17 = 1.',
-    remainingDoubt: 'What if the amount changes, or the webhook arrives twice?',
+    title: 'Same Stamp, Same Answer',
+    claim: 'Retrying with stamp K17 returns the existing charge C9 instead of making a new one, so both screens catch up with zero duplicate charges.',
+    evidence: 'Replay desk: the same-stamp retry returned C9. Phone and checkout screen both say Paid (C9). Charges for O17: 1.',
+    remainingDoubt: 'What if the amount changes, or the bank’s automatic payment callback (a “webhook”) arrives twice?',
     codexId: 'same_name_same_charge'
   },
   m1_conflict_409: {
     id: 'm1_conflict_409',
     missionId: 'm1_chai_100',
-    title: 'Same Key, Different Amount: 409',
-    claim: 'Reusing K17 with a changed amount is refused with a conflict instead of silently charging or overwriting.',
-    evidence: 'Replay desk: K17 with ₹120 returned 409 IDEMPOTENCY_CONFLICT; captures unchanged.',
-    remainingDoubt: 'Who should be told when a conflict happens?',
+    title: 'Same Stamp, Different Amount: 409',
+    claim: 'Reusing K17 with a different amount gets refused. The bank will not quietly charge more or rewrite the order.',
+    evidence: 'Replay desk: K17 with ₹120 returned 409 IDEMPOTENCY_CONFLICT (“that is not the purchase I know”). Charges unchanged.',
+    remainingDoubt: 'Who should hear about a conflict like that?',
     codexId: 'same_name_same_charge'
   },
   m1_dupes_and_stale: {
     id: 'm1_dupes_and_stale',
     missionId: 'm1_chai_100',
     title: 'Knocks Twice, Knocks Late',
-    claim: 'A duplicate webhook is applied once, and an old “pending” event never moves a CAPTURED order backwards.',
-    evidence: 'Webhook lab: W1 DELIVERED then DEDUPLICATED; stale PENDING IGNORED_STALE; order stayed CAPTURED.',
-    remainingDoubt: 'Would the same hold if the webhook arrived before the retry?',
+    claim: 'When the bank’s automatic payment callback (a “webhook”) shows up twice, it is applied once. An old “pending” message never drags a paid order backwards.',
+    evidence: 'Callback lab: W1 DELIVERED, then DEDUPLICATED. A stale PENDING was IGNORED_STALE. The order stayed CAPTURED (paid).',
+    remainingDoubt: 'Would that still hold if a callback arrived before the retry?',
     codexId: 'once_is_enough'
   },
   m1_no_fake_green: {
     id: 'm1_no_fake_green',
     missionId: 'm1_chai_100',
     title: 'Green Is a Claim',
-    claim: 'Repainting the screen green without provider evidence fabricates payment truth, so the desk refuses to do it.',
-    evidence: 'Replay desk: “paint it green” rejected; screens untouched.',
-    remainingDoubt: 'What do we say if the processor cannot be reached at all?',
+    claim: 'Painting a screen green without proof from the bank would be inventing payment truth, so the replay desk refuses.',
+    evidence: 'Replay desk: “paint it green” rejected. Screens untouched.',
+    remainingDoubt: 'And what do we say if the bank cannot be reached at all?',
     codexId: 'ask_the_ledger'
   },
   m2_wan_down_lan_up: {
     id: 'm2_wan_down_lan_up',
     missionId: 'm2_frozen_gates',
     title: 'The Road Is Closed, the Room Is Fine',
-    claim: 'The venue uplink (WAN) is down but the gate network (LAN) is up, so every scan waits 10 seconds for a cloud answer that cannot arrive.',
-    evidence: 'Gate link check: wanUp false, lanUp true, cloud timeout 10 s, 120 queued and 30 arriving each minute.',
-    remainingDoubt: 'Is the cloud itself unhealthy?',
+    claim: 'The main cable to the outside internet (the WAN) is cut, but the local camp Wi-Fi (the LAN) works fine. So every scan waits 10 seconds for a cloud answer that can never arrive.',
+    evidence: 'Gate link check: WAN down, LAN up, cloud timeout 10 s. 120 people queued, and 30 more arriving every minute.',
+    remainingDoubt: 'Is the cloud itself broken, or just out of reach from here?',
     codexId: 'broken_road_then_math'
   },
   m2_cloud_healthy: {
     id: 'm2_cloud_healthy',
     missionId: 'm2_frozen_gates',
     title: 'The Cloud Is Fine',
-    claim: 'The cloud service is healthy; the problem is the road to it.',
-    evidence: 'Pontoon cellular terminal reaches the cloud instantly, independent of the venue uplink.',
-    remainingDoubt: 'Can the gates verify tickets without the cloud at all?',
+    claim: 'The cloud is healthy. It is the road from the venue to the cloud that is closed.',
+    evidence: 'Ira’s pontoon terminal has its own cellular line. It reaches the cloud instantly, whatever the venue cable is doing.',
+    remainingDoubt: 'Could the gates check tickets without the cloud at all?',
     codexId: 'broken_road_then_math'
   },
   m2_manifest_cached: {
     id: 'm2_manifest_cached',
     missionId: 'm2_frozen_gates',
     title: 'Tickets Can Be Checked Locally',
-    claim: 'The signed manifest and cached verification keys let each scanner verify tickets with no cloud call.',
-    evidence: 'Manifest signed 14 minutes ago, keys cached on every scanner, warm standby local store on the gate LAN.',
-    remainingDoubt: 'Who stops a copied ticket from being used twice?',
+    claim: 'The “manifest” is a signed copy of every valid ticket, saved before the cable was cut. Any ticket on it can be verified offline, but tickets bought in the last 14 minutes are not on it yet.',
+    evidence: 'Manifest downloaded and signed 14 minutes ago. Verification keys saved on every scanner, so a forged ticket fails on the spot. A shared check-in database is ready on the camp Wi-Fi (LAN).',
+    remainingDoubt: 'What happens when two people scan screenshots of the same QR code?',
     codexId: 'offline_by_design'
   },
   m2_replicas_dont_help: {
     id: 'm2_replicas_dont_help',
     missionId: 'm2_frozen_gates',
     title: 'More Replicas, Same Closed Road',
-    claim: 'Adding cloud replicas cannot help while the WAN is down.',
-    evidence: 'Replicas went from 2 to 4; the timeout stayed 10 s and the queue grew from 120 to 150.',
-    remainingDoubt: 'What does waving everyone through cost?',
+    claim: 'Adding more cloud servers (“replicas”) cannot help while the road to the cloud is cut.',
+    evidence: 'Cloud replicas went from 2 to 4. The timeout stayed at 10 s, and the queue crept from 120 to 150.',
+    remainingDoubt: 'And what does waving everyone through cost us?',
     codexId: 'broken_road_then_math'
   },
   m2_wave_duplicates: {
     id: 'm2_wave_duplicates',
     missionId: 'm2_frozen_gates',
     title: 'Waving Through Admits Copies',
-    claim: 'Skipping validation empties the queue but admits copied ticket T-408 twice.',
+    claim: 'Skipping the check empties the queue, but it also lets a copied ticket, T-408, in twice.',
     evidence: 'Replay of the wave-through: T-408 turned green at two scanners.',
-    remainingDoubt: 'Can validation happen locally and still be exact?',
+    remainingDoubt: 'Can we check tickets locally and still get every one exactly right?',
     codexId: 'one_door_one_check'
   },
   m2_atomic_local: {
     id: 'm2_atomic_local',
     missionId: 'm2_frozen_gates',
     title: 'The Store Decides, Atomically',
-    claim: 'With an atomic local store (UNIQUE ticketId), simultaneous scans of T-408 admit once and reject the twin.',
-    evidence: 'Concurrent scan lab: scanner A admitted, scanner B rejected (admitted 1, rejected 1).',
-    remainingDoubt: 'What if a lane loses contact with the shared store?',
+    claim: 'When every scanner uses one shared check-in database that records a ticket in a single step (“atomic”, with a UNIQUE ticketId rule), two scans of T-408 at once admit one person and turn the twin away.',
+    evidence: 'Simultaneous-scan lab: scanner A admitted, scanner B rejected (admitted 1, rejected 1).',
+    remainingDoubt: 'What if one lane loses contact with the shared database?',
     codexId: 'one_door_one_check'
   },
   m2_isolated_exception: {
     id: 'm2_isolated_exception',
     missionId: 'm2_frozen_gates',
     title: 'A Cut-Off Lane Cannot Promise Uniqueness',
-    claim: 'An isolated lane without pre-partitioned rights must hold ambiguous scans for a human exception, not silently claim global uniqueness.',
-    evidence: 'Isolated lane scan of T-419: EXCEPTION_HELD, nothing admitted, steward queue entry created.',
-    remainingDoubt: 'How many lanes do we need, and how long will it take?',
+    claim: 'A lane that cannot reach the shared database cannot know whether a ticket was used elsewhere, so it holds the person for a human check instead of guessing.',
+    evidence: 'Cut-off lane scan of T-419: EXCEPTION_HELD. Nobody admitted, and a steward’s exception-desk entry was created.',
+    remainingDoubt: 'How many lanes do we need, and how long will the queue take to clear?',
     codexId: 'one_door_one_check'
   },
   m2_lane_math: {
     id: 'm2_lane_math',
     missionId: 'm2_frozen_gates',
     title: 'Drain = Capacity − Arrivals',
-    claim: 'Two lanes drain the queue at 10 per minute and clear 120 in 12 minutes; three lanes drain at 30 per minute and clear it in 4.',
-    evidence: '2 × 20 = 40/min minus 30/min arrivals = 10/min net; 3 × 20 = 60/min minus 30/min = 30/min net.',
-    remainingDoubt: 'What happens tomorrow, when there is no uplink at all?',
+    claim: 'Two lanes shrink the queue by 10 a minute and clear 120 people in 12 minutes. A third lane shrinks it by 30 a minute and does it in 4.',
+    evidence: '2 lanes × 20 = 40 a minute, minus 30 arriving = 10 net. 3 lanes × 20 = 60, minus 30 = 30 net.',
+    remainingDoubt: 'What happens tomorrow, when there is no internet cable at all?',
     codexId: 'broken_road_then_math'
   },
   m3_air_gap_hard: {
     id: 'm3_air_gap_hard',
     missionId: 'm3_offline_stage',
     title: 'The Cable Stays Unplugged',
-    claim: 'Tomorrow the lake has no cloud, and in hard mode wishing the uplink back does not work.',
-    evidence: 'Workbench: every attempt to plug in the WAN or phone home is refused; wanUp stays false.',
+    claim: 'Tomorrow the lake has no cloud, and in hard mode wishing the cable back in does nothing.',
+    evidence: 'Workbench: every attempt to plug in the outside-internet cable (the WAN) or phone home was refused. It stays down.',
     remainingDoubt: 'What does the rig quietly reach for when it boots?',
     codexId: 'offline_by_design'
   },
@@ -291,44 +291,44 @@ export const NOTEBOOK_ENTRIES = {
     id: 'm3_boot_dns',
     missionId: 'm3_offline_stage',
     title: 'Names and Time Are Dependencies',
-    claim: 'A cold boot with no cloud needs its own battery, local DNS and local time.',
-    evidence: 'Boot trial: cloud DNS left 0 of 7 services running; battery-only left 3 of 7 with “not yet valid” certificates.',
-    remainingDoubt: 'What if a tablet re-sends the same batch?',
+    claim: 'A cold start with no cloud needs its own battery, its own phone book for names (DNS) and its own clock.',
+    evidence: 'Boot trial: cloud DNS left 0 of 7 services running. Battery-only left 3 of 7, with certificates reading “not yet valid”.',
+    remainingDoubt: 'What if a tablet sends the same batch twice?',
     codexId: 'offline_by_design'
   },
   m3_import_dedupe: {
     id: 'm3_import_dedupe',
     missionId: 'm3_offline_stage',
     title: 'Receipts for Re-Sent Batches',
-    claim: 'A durable outbox plus an importer that remembers (site, sequence, digest) applies a re-sent batch once.',
-    evidence: 'Import trial: 3 entries sent twice; without receipts 6 were applied, with receipts 3.',
-    remainingDoubt: 'What if the disk fills or the backup is stale?',
+    claim: 'A durable outbox plus an importer that keeps a receipt book (site, sequence, fingerprint) applies a re-sent batch only once.',
+    evidence: 'Import trial: 3 entries sent twice. Without receipts, 6 were applied. With receipts, 3.',
+    remainingDoubt: 'What if the disk fills up, or the backup is stale?',
     codexId: 'offline_by_design'
   },
   m3_disk_budget: {
     id: 'm3_disk_budget',
     missionId: 'm3_offline_stage',
     title: 'Budget the Disk, Replay the Journal',
-    claim: 'A disk budget plus a journal written after the last backup lets a restore replay and reconcile instead of losing events.',
-    evidence: 'Restore trial: a stale backup lost 60 events and an unbounded log filled the disk mid-set; the journaled design lost 0.',
-    remainingDoubt: 'How do we take money with no bank?',
+    claim: 'A disk budget plus a journal kept since the last backup lets a restore replay what happened and match things up, instead of losing events.',
+    evidence: 'Restore trial: a stale backup lost 60 events, and an unbounded log filled the disk mid-set. The journaled design lost 0.',
+    remainingDoubt: 'How do we take money when there is no bank?',
     codexId: 'offline_by_design'
   },
   m3_money_boundary: {
     id: 'm3_money_boundary',
     missionId: 'm3_offline_stage',
     title: 'Never Fake a Settlement',
-    claim: 'Offline sales are cash or capped prefunded credit; a till must never print “card approved” for money no bank confirmed.',
-    evidence: 'Money trial: fake settlement claimed a bank result that never happened; the capped design bounded exposure.',
-    remainingDoubt: 'Who is allowed backstage when nothing can be looked up?',
+    claim: 'Offline sales should be cash or capped prefunded credit. A checkout screen must never print “card approved” for money no bank confirmed.',
+    evidence: 'Money trial: the fake approval claimed a bank result that never happened. The capped design kept the risk small and honest.',
+    remainingDoubt: 'Who is allowed backstage when nothing can be looked up online?',
     codexId: 'offline_by_design'
   },
   m3_local_identity: {
     id: 'm3_local_identity',
     missionId: 'm3_offline_stage',
     title: 'Trust Roots on the Bench',
-    claim: 'Badges and tickets verify against local trust roots, and a signed revocation list travels with the bundle.',
-    evidence: 'Identity trial: cloud login locked staff out; a shared password worked but nobody could be revoked.',
+    claim: 'Badges and tickets can be checked against trusted keys kept on the bench, with a signed list of cancelled badges (a “revocation list”) travelling in the bundle.',
+    evidence: 'Identity trial: cloud login locked the staff out. A shared password worked, but nobody could be revoked.',
     remainingDoubt: 'What if a machine dies and has to be rebuilt?',
     codexId: 'offline_by_design'
   },
@@ -336,15 +336,15 @@ export const NOTEBOOK_ENTRIES = {
     id: 'm3_signed_bundles',
     missionId: 'm3_offline_stage',
     title: 'Rebuild From the Packing Table',
-    claim: 'Preloaded signed bundles let a dead machine be rebuilt and verified with no registry.',
-    evidence: 'Rebuild trial: pulling images on boot failed; preloaded signed bundles rebuilt in 18 minutes.',
+    claim: 'Preloaded, signed software bundles let a dead machine be rebuilt and verified with no online registry.',
+    evidence: 'Rebuild trial: pulling images on boot failed. Preloaded signed bundles rebuilt the machine in 18 minutes.',
     remainingDoubt: 'Does the whole rig survive all six trials together?',
     codexId: 'offline_by_design'
   }
 };
 
 const ASK_ANYTHING = {
-  leela: 'Ask me what any word means. I would rather explain it twice than watch you nod once.',
+  leela: 'Ask me what any word means. I would rather explain it twice than watch you nod politely once.',
   kabir: 'Any word, any time. I will explain it as many times as it takes, and I will never make you feel slow for asking.',
   ira: 'If a term sounds like jargon, stop me. Good finance people explain things; bad ones hide behind them.',
   dev: 'Ask what anything means. Over the radio I have to explain things in ten words anyway, so I have practice.',
@@ -359,8 +359,8 @@ export const CAST = [
     role: 'Chai & Bazaar Vendor',
     badge: 'CHAI',
     zoneId: 'bazaar',
-    position: { x: -4.8, z: 6.2 },
-    facingYaw: 0.6,
+    position: { x: -3.2, z: 6.8 },
+    facingYaw: 0.55,
     accentColor: '#fbbf24',
     outfitColor: '#e07a2f',
     hairColor: '#120d0b',
@@ -377,44 +377,44 @@ export const CAST = [
       heightM: 1.6,
       build: 'sturdy'
     },
-    greeting: 'Welcome to the lane! Chai is hot, kokum is cold, and the till is having a small existential moment. Cash, cards, and complicated feelings accepted.',
+    greeting: 'Welcome to the lane! Chai is hot, kokum is cold, and my checkout screen is having a small existential moment. Cash, cards, and complicated feelings accepted.',
     askAnything: ASK_ANYTHING.leela,
-    specialtySummary: 'Runs the chai & kokum stall. Knows what the customer sees, what the till says, and how an honest sentence sounds at the counter.',
-    blindSpotHint: 'Leela can read both screens but cannot see the processor, so she cannot tell whether money actually moved.',
+    specialtySummary: 'Runs the chai & kokum stall. She sees what the customer’s phone says, what her checkout screen says, and what an honest sentence sounds like at the counter.',
+    blindSpotHint: 'Leela can read both screens, but she cannot see the bank’s records, so she cannot tell whether the money actually moved.',
     topics: [
       {
         id: 'whats_on_the_screens',
-        label: 'What are the screens saying about the ₹100 order?',
-        response: 'The phone says Pending. The till says Awaiting confirmation. Between them they have said “maybe” for a whole minute, which is a long time to hold two hot glasses and a smile.',
+        label: 'Wait, if the phone says Pending, did the money actually leave?',
+        response: 'Honestly? Nobody knows yet. “Pending” only means “I sent the request and nobody has answered”. It is not a yes and not a no. The phone says Pending, my checkout screen says Awaiting confirmation, and I am holding two hot glasses and a smile.',
         unlocksNotebookId: 'm1_pending_screens'
       },
       {
         id: 'cash_instead',
-        label: 'Could you just take cash and move on?',
-        response: 'I could. But if the card did go through, I have then taken ₹100 twice from someone who only meant to pay once. I would rather know what happened than guess in my own favour.'
+        label: 'Why not just take cash and move on?',
+        response: 'Because if the card payment did go through, I would be charging someone twice for one pair of chai. A guess in my own favour is still a guess. I would rather find out what really happened than be wrong with a smile.'
       },
       {
         id: 'what_to_tell_customers',
-        label: 'What do you tell a customer while this is stuck?',
+        label: 'What do you actually say to a customer while this is stuck?',
         requiresNotebookId: 'm1_processor_has_c9',
-        response: '“Your payment went through; our screen just has not heard yet” is a sentence I can say with a straight face. “Please try again” is not, because that is how a regular becomes an ex-regular.'
+        response: '“Your payment went through; our screen just has not heard yet.” That I can say with a straight face. “Please try again” I cannot, because that is how a regular becomes an ex-regular. Say what you know, and only that.'
       },
       {
         id: 'when_the_phone_stays_silent',
-        label: 'What if the processor stayed silent for good?',
+        label: 'What if the bank never answers at all?',
         requiresNotebookId: 'm1_reply_lost',
-        response: 'Then I would say “I do not know yet, and here is exactly when I will”, and write the time on the cup. An honest maybe with a deadline beats a confident wrong answer.'
+        response: 'Then I say, “I do not know yet, and I will know by five o’clock”, and I write that time on the cup. An honest maybe with a deadline beats a confident wrong answer every single time.'
       }
     ],
     evidenceReactions: {
-      m1_scan_again_double: { response: 'Two hundred rupees for two chai is a fine day. Two hundred for one chai is how a stall loses a regular.' },
-      m1_same_key_converges: { response: 'That is the first time today both screens have agreed with each other. I may cry into the kokum.' }
+      m1_scan_again_double: { response: 'Two hundred rupees for two chai is a fine day. Two hundred for one chai is how a stall loses a regular. Good thing you tried it on a copy of the world and not on my customer.' },
+      m1_same_key_converges: { response: 'That is the first time all day both screens agree with each other. I may cry into the kokum.' }
     }
   },
   {
     id: 'kabir',
     name: 'Kabir',
-    role: 'Best Friend & SRE Radio Companion',
+    role: 'Best Friend & On-Call Engineer',
     badge: 'RADIO',
     zoneId: 'bazaar',
     position: { x: 4.2, z: 9.2 },
@@ -435,46 +435,46 @@ export const CAST = [
       heightM: 1.76,
       build: 'lanky'
     },
-    greeting: 'Kabir. I keep the radio alive and Mira’s soundcheck honest. Bro, just scan again, honestly, it usually works out. Then again I have been wrong about it before.',
+    greeting: 'Kabir. I keep the radio alive and Mira’s soundcheck honest. Bro, just scan again, honestly, it usually works out. Then again, I have been wrong about that before.',
     askAnything: ASK_ANYTHING.kabir,
-    specialtySummary: 'Your best friend and the site’s SRE on the radio. Knows retries and keys in general, and brings the confident opinions.',
-    blindSpotHint: 'Kabir assumes that trying the same action again is harmless. He has not checked what this till does with a second scan.',
+    specialtySummary: 'Your best friend, and the site’s on-call engineer (an “SRE”: the person who gets the 2 a.m. call when things break). Great with retries in general, and he brings the confident opinions.',
+    blindSpotHint: 'Kabir assumes that trying the same thing again is harmless. He has not checked what this checkout does with a second scan.',
     topics: [
       {
         id: 'why_scan_again',
-        label: 'Why do you say “just scan again”?',
-        response: 'Because on most apps the worst case is a polite “already paid”. That is how it felt on the apps I use, so I assumed it here. I have not actually checked what this till does with a second scan.'
+        label: 'Why is scanning again so risky? You sounded so sure.',
+        response: 'The checkout cannot tell “the customer tapped twice by accident” from “two separate purchases”. If the first try quietly worked, the second one is a second charge. I assumed it would politely say “already paid”. I have not actually checked.'
       },
       {
         id: 'replay_desk_tip',
-        label: 'How do we test that without hurting anyone?',
-        response: 'Replay desk, Control Tent. Save a checkpoint first, like saving a game before the boss. Then you can try my terrible idea and rewind if it goes sideways.'
+        label: 'How can we test your idea without hurting anyone?',
+        response: 'The replay desk in the Control Tent. Save a checkpoint first, like saving a game before the boss fight. Then we can try my terrible idea for real, and rewind if it goes sideways.'
       },
       {
         id: 'the_key_idea',
-        label: 'What is a key, in this retry story?',
+        label: 'So what stops a second charge? What is this “key” thing?',
         requiresNotebookId: 'm1_scan_again_double',
-        response: 'Right, so a key is the name of the purchase, not of the attempt. Same name, same purchase: the processor looks up its earlier answer and returns that. A new name is a new purchase, and I walked us into it. I owe you a chai.',
+        response: 'It is a unique order stamp. The long name is “idempotency key”, but all it tells the bank is “same purchase, don’t charge twice”. Same stamp, and the bank recognises it and hands back its earlier answer. New stamp, brand-new purchase. I made us a new one, so I owe you a chai.',
         unlocksCodexId: 'same_name_same_charge'
       },
       {
         id: 'webhooks_are_news',
-        label: 'What is a webhook, really?',
+        label: 'How does the bank tell us what happened, without us asking?',
         requiresNotebookId: 'm1_same_key_converges',
-        response: 'It is the processor knocking on our door to say what happened. Doors get knocked twice, and old knocks sometimes arrive late. So we remember which knocks we answered, and a late “pending” knock never undoes a “paid”.',
+        response: 'It sends an automatic payment callback, techy name “webhook”. Picture the bank knocking on our door with news. Doors get knocked twice, and old knocks sometimes arrive late. So we remember which knocks we answered, and a late “pending” never undoes a “paid”.',
         unlocksCodexId: 'once_is_enough'
       }
     ],
     evidenceReactions: {
-      m1_processor_has_c9: { response: 'Wait, it already charged? And I told you to scan again. Okay, that is two chai I owe you now.' },
+      m1_processor_has_c9: { response: 'Wait, it already charged?! And I told you to scan again. Okay. That is two chai I owe you now.' },
       m1_rewind_restores: { response: 'Rewind is my favourite button in the building. Better than the one that dispenses chai, and I take chai seriously.' }
     }
   },
   {
     id: 'ira',
     name: 'Ira',
-    role: 'Finance & Reconciliation Lead',
-    badge: 'LEDGER',
+    role: 'Finance & Payments Lead',
+    badge: 'PAYMENTS',
     zoneId: 'pontoon',
     position: { x: -18.5, z: -7.0 },
     facingYaw: 0.8,
@@ -494,40 +494,40 @@ export const CAST = [
       heightM: 1.7,
       build: 'average'
     },
-    greeting: 'Ira, finance, pontoon. I reconcile receipts over a lake, which is as peaceful as accounting gets. My terminal has its own cellular line, so it sees the world independently of the venue.',
+    greeting: 'Ira, finance, pontoon. I match receipts against the bank’s own records over a lake, which is as peaceful as accounting gets. My terminal has its own cellular line, so it can see the outside world even when the venue cannot.',
     askAnything: ASK_ANYTHING.ira,
-    specialtySummary: 'Owns the processor ledger and reconciliation. Sees what the money did, not what the screens believe.',
-    blindSpotHint: 'Ira sees captures and settlements but not the till or the scanners, so she cannot tell you what customers were shown.',
+    specialtySummary: 'Owns payments and the bank’s official payment record, called the “ledger”. Sees what the money actually did, not what the screens believe.',
+    blindSpotHint: 'Ira sees the bank’s charges and payouts, but not the checkout screen or the scanners, so she cannot tell you what customers were shown.',
     topics: [
       {
         id: 'ledger_vs_phone',
-        label: 'Why trust the ledger over the phone?',
-        response: 'The phone knows what it was told. The ledger knows what happened. When they disagree, the ledger wins, and the job is to make the phone agree. Never the reverse.'
+        label: 'Why trust the bank’s record over the phone?',
+        response: 'The phone knows what it was told. The bank’s official payment record, the “ledger”, knows what actually happened. When they disagree, the ledger wins, and the job is to make the phone catch up. Never the other way round.'
       },
       {
         id: 'refund_is_not_undo',
-        label: 'If a second charge happens, can we just refund it?',
+        label: 'If someone gets charged twice, can’t we just refund it?',
         requiresNotebookId: 'm1_scan_again_double',
-        response: 'A refund is a second movement of money with its own delay and its own paperwork. It is not an undo button. That is why we prefer never creating the duplicate to cleaning it up afterwards.'
+        response: 'A refund is not an undo button. It is a second movement of money, with its own delay and its own paperwork. Cleaning up a duplicate is always messier than never making one, which is why we love order stamps.'
       },
       {
         id: 'reconcile_ritual',
-        label: 'What does reconciling actually involve?',
+        label: 'What does it actually mean to “reconcile”?',
         requiresNotebookId: 'm1_processor_has_c9',
-        response: 'You ask the source of truth what is real, by key, and you make everything else match it. No new charge, no guessing. It is quiet, boring and beautiful.',
+        response: 'Fancy word, simple job. You ask the source of truth what really happened, using the order stamp as your lookup, and then you make everything else match it. No new charge, no guessing. Quiet, boring, beautiful.',
         unlocksCodexId: 'ask_the_ledger'
       },
       {
         id: 'cellular_check',
-        label: 'Can your terminal check the cloud from here?',
+        label: 'If the venue internet is down, how is your terminal still showing green?',
         requiresNotebookId: 'm2_wan_down_lan_up',
-        response: 'It rides cellular, so it reaches the cloud without the venue uplink. It answers instantly: the cloud is healthy. I did try turning it off and on out of habit, if that helps your confidence in me.',
+        response: 'Different road. The venue’s internet runs through the cable on the ridge, which is cut. My terminal has its own cellular line, a separate way out, and it reaches the cloud instantly. So the cloud is fine; the road is broken. Yes, I tried turning it off and on first. Habit.',
         unlocksNotebookId: 'm2_cloud_healthy'
       }
     ],
     evidenceReactions: {
-      m1_conflict_409: { response: 'A 409 is the processor saying “that is not the purchase I know under that name”. It is protecting the customer, and me.' },
-      m1_no_fake_green: { response: 'Painting it green is how accountants acquire hobbies like “forensics”. I would rather read the ledger.' }
+      m1_conflict_409: { response: 'A 409 is the bank saying “that is not the purchase I know under that stamp”. It is protecting the customer, and me.' },
+      m1_no_fake_green: { response: 'Painting it green is how accountants end up with hobbies like “forensics”. I would much rather read the bank’s record.' }
     }
   },
   {
@@ -554,45 +554,46 @@ export const CAST = [
       heightM: 1.74,
       build: 'athletic'
     },
-    greeting: 'Dev, North Gate. Four lanes, one ridge uplink, and 120 people who have been told “verifying…” for ten minutes. The encore waits for no queue.',
+    greeting: 'Dev, North Gate. Four lanes, one internet cable over the ridge, and 120 people who have been told “verifying…” for ten minutes. The encore waits for no queue.',
     askAnything: ASK_ANYTHING.dev,
-    specialtySummary: 'Runs the admission lanes. Knows throughput, queues and what a frozen scanner feels like from the rope.',
-    blindSpotHint: 'Dev knows the scanners hang but not why, and the headset is making “just wave them through” sound reasonable.',
+    specialtySummary: 'Runs the entry lanes. Knows throughput, queues, and what a frozen scanner feels like from behind the rope.',
+    blindSpotHint: 'Dev knows the scanners hang but not why, and the pressure is making “just wave them through” sound reasonable.',
     topics: [
       {
         id: 'whats_frozen',
-        label: 'What exactly is frozen?',
-        response: 'Every scan waits ten seconds for the cloud and then gives up. Nobody gets in. Thirty more people arrive every minute, and the rope is not made of rubber.',
+        label: 'Why are the scanners frozen? What exactly is stuck?',
+        response: 'Every scan phones the cloud and waits ten seconds for an answer. The main cable to the outside internet, the WAN, is cut. Our local camp Wi-Fi, the LAN, is fine, so the room works but the road is closed. Meanwhile thirty more people join the queue every minute.',
         unlocksNotebookId: 'm2_wan_down_lan_up'
       },
       {
         id: 'just_wave_them_in',
-        label: 'Can we just wave everyone through?',
-        response: 'I am one nod away from doing exactly that, so please talk me out of it or sign off. Fast is great. Fast and wrong is a different headline.'
+        label: 'Can’t we just wave everyone through? What’s the harm?',
+        response: 'I am one nod away from doing exactly that, so please talk me out of it or sign off. Fast is great. But a “yes” that nobody checked is not an entry system, it is an open door. Fast and wrong is a different headline.'
       },
       {
         id: 'copied_tickets',
-        label: 'Do copied tickets really happen?',
+        label: 'Do people really copy tickets?',
         requiresNotebookId: 'm2_wave_duplicates',
-        response: 'Screenshots of a QR code are free, and T-408 showed up in two photos from two phones. If both scanners say yes, one of those people is not who we think.'
+        response: 'A screenshot of a QR code costs nothing, and T-408 showed up in two photos on two phones. The fix is one shared check-in database on the camp Wi-Fi. The first scan marks the ticket used, and the second person gets turned away.'
       },
       {
         id: 'exception_desk',
-        label: 'What if a lane loses contact with the others?',
+        label: 'What happens if a lane gets cut off from that shared database?',
         requiresNotebookId: 'm2_atomic_local',
-        response: 'Then it cannot know what the other lanes did, so it must not guess. It holds the person and sends them to the exception desk, where a human checks. It feels slower and it is much safer.',
+        response: 'Then it cannot know what the other lanes just did, so it must not guess. It holds the person politely and sends them to the exception desk, where a human checks. Slower, yes. But two minutes of waiting beats a copied ticket walking in.',
         unlocksNotebookId: 'm2_isolated_exception'
       },
       {
         id: 'lane_arithmetic',
-        label: 'How many lanes do we need?',
+        label: 'How many lanes do we actually need? Can we do the math?',
         requiresNotebookId: 'm2_isolated_exception',
-        response: 'Each lane clears twenty people a minute and thirty arrive every minute. You do the subtraction; I just hold the rope.',
+        response: 'Each lane clears twenty people a minute, and thirty new ones arrive every minute. The line only shrinks by whatever is left after the arrivals. You do the subtraction. I just hold the rope.',
         unlocksCodexId: 'broken_road_then_math'
       }
     ],
     evidenceReactions: {
-      m2_cloud_healthy: { response: 'So the cloud is fine and we are locked out of the house. Cheerful news with a terrible vibe.' },
+      m2_cloud_healthy: { response: 'So the cloud is fine and we are locked out of our own house. Cheerful news with a terrible vibe.' },
+      m2_manifest_cached: { response: 'So every scanner carries a signed copy of every ticket sold up to fourteen minutes ago. Anyone who bought in the last fourteen minutes is not on it yet, so a steward checks them by hand. I can live with that.' },
       m2_lane_math: { response: 'Four minutes instead of twelve for one more lane. I know a steward who owes me a samosa. Opening lane three.' }
     }
   },
@@ -622,35 +623,35 @@ export const CAST = [
     },
     greeting: 'I am Mira. I play the guitar, and I am the reason four engineers are standing in a field at dusk. First set is for you. Second set depends on your uptime.',
     askAnything: ASK_ANYTHING.mira,
-    specialtySummary: 'The headliner. Cares about what the audience feels, which means she is the stakeholder who needs honest answers more than clever ones.',
+    specialtySummary: 'The headliner. She cares what the audience feels, which makes her the one stakeholder who needs honest answers more than clever ones.',
     blindSpotHint: 'Mira does not know the machinery, but she knows exactly what the show cannot survive.',
     topics: [
       {
         id: 'what_the_stage_needs',
-        label: 'What does the stage actually need to run?',
-        response: 'Backing tracks, lighting cues, a merch till and a wristband gate. If any of them waits on “the cloud”, the song waits too, and the song is not good at waiting.'
+        label: 'What does a concert actually need from the internet?',
+        response: 'Backing tracks, lighting cues, a merch checkout and the wristband gate. If any one of them waits on “the cloud”, the song waits too, and my songs are terrible at waiting.'
       },
       {
         id: 'four_note_phrase',
         label: 'What was that four-note phrase on the radio?',
-        response: 'Four notes, a bend on the third. I wrote it in a car park and it does not have a name yet. If you hear it again, it means the second set is going well.'
+        response: 'Four notes, with a bend on the third. I wrote it in a car park and it has no name yet. If you hear it again, it means the second set is going well.'
       },
       {
         id: 'tomorrow_no_cloud',
-        label: 'What is different about tomorrow?',
+        label: 'Can a whole concert really run with zero cloud?',
         requiresNotebookId: 'm2_lane_math',
-        response: 'Tomorrow there is no uplink at all. The lake has opinions. Can my stage run a whole day without asking a server farm for permission? Maya has a workbench for exactly that.'
+        response: 'That is tomorrow’s problem. There will be no internet at all, because the lake has opinions. Can my stage run a whole day without asking a server farm for permission? Maya’s workbench is where you find out.'
       },
       {
         id: 'honest_not_perfect',
-        label: 'How perfect does it have to be?',
+        label: 'How perfect does tomorrow’s show have to be?',
         requiresNotebookId: 'm3_air_gap_hard',
-        response: 'Not perfect. Honest. If the till cannot take cards, say “cash only”. Do not print a receipt for money that does not exist. I can play through almost anything except a lie.'
+        response: 'Not perfect. Honest. If the checkout cannot take cards, say “cash only”. Never print a receipt for money that does not exist. I can play through almost anything, except a lie.'
       }
     ],
     evidenceReactions: {
-      m1_same_key_converges: { response: 'I heard a ding from the bazaar. Is that the sound of a system agreeing with itself?' },
-      m3_money_boundary: { response: '“Cash or capped credit.” A sentence a guitarist can understand and a sentence an accountant can defend.' }
+      m1_same_key_converges: { response: 'I heard a ding from the bazaar. Is that the sound of a system finally agreeing with itself?' },
+      m3_money_boundary: { response: '“Cash or capped credit.” A sentence a guitarist can understand and an accountant can defend.' }
     }
   },
   {
@@ -679,38 +680,38 @@ export const CAST = [
     },
     greeting: 'Maya, field ops. I carry a tablet, a rain shell and strong opinions about clocks. Ask me what any acronym means. NTP is just “who has the time”, and I am weirdly proud of that.',
     askAnything: ASK_ANYTHING.maya_ridge,
-    specialtySummary: 'Keeps the venue network and the air-gap workbench. Thinks in names, time, trust and disk space.',
-    blindSpotHint: 'Maya assumes everything on her bench is truly offline-ready, and does not know what the till or gates will do with it.',
+    specialtySummary: 'Keeps the venue network and the no-cloud workbench running. Thinks in names, time, trust and disk space.',
+    blindSpotHint: 'Maya assumes everything on her bench is truly offline-ready, and does not know how the checkout or the gates will treat it.',
     topics: [
       {
         id: 'three_ways_to_fail',
-        label: 'How do offline rigs usually fail?',
-        response: 'Three ways. They cannot find things, because names are gone. They cannot trust things, because time and keys are gone. Or they cannot remember things, because the disk is full. Ask me about any of the three.'
+        label: 'Why do offline setups break so easily?',
+        response: 'Three ways, usually. They cannot find things, because the names are gone. They cannot trust things, because the clock and the keys are gone. Or they cannot remember things, because the disk is full. Ask me about any of the three.'
       },
       {
         id: 'dns_and_time',
-        label: 'Why do names and time matter at boot?',
+        label: 'Why would names and the clock matter just to boot up?',
         requiresNotebookId: 'm3_air_gap_hard',
-        response: 'DNS is the phone book; NTP is the wall clock. Both usually live in the cloud. Put a copy on the bench, or your services wake up in 1970 with no idea who anybody is.',
+        response: 'DNS is the phone book that turns names into addresses. NTP is the wall clock everybody agrees on. Both normally live in the cloud. Keep a copy on the bench, or your services wake up in 1970 with no idea who anybody is.',
         unlocksNotebookId: 'm3_boot_dns'
       },
       {
         id: 'journals_and_receipts',
-        label: 'What happens when a tablet re-sends a batch?',
+        label: 'What happens if a tablet sends the same batch twice?',
         requiresNotebookId: 'm3_boot_dns',
-        response: 'The importer needs a receipt book: site, sequence, a fingerprint. Seen it before? Skip it. Without that, every cable swap quietly doubles your sales.'
+        response: 'Every cable swap would quietly double your sales. So the importer keeps a receipt book: which site, which sequence number, plus a fingerprint of the batch. Seen it before? Skip it.'
       },
       {
         id: 'bundles_not_downloads',
-        label: 'Why signed bundles instead of downloads?',
+        label: 'Why bring signed bundles instead of just downloading things?',
         requiresNotebookId: 'm3_import_dedupe',
-        response: 'A signed bundle says who built it and that nobody changed it, and it is on the packing table before you need it. A download on someone’s laptop says nothing and does not exist when you need it.',
+        response: 'A signed bundle says who built it and proves nobody changed it, and it is already on the packing table before you need it. A download only works when the internet does, which is exactly what we will not have.',
         unlocksCodexId: 'offline_by_design'
       }
     ],
     evidenceReactions: {
       m3_disk_budget: { response: 'A disk budget is just deciding how many pages are in the notebook. Nobody likes the last page, but it is better to know where it is.' },
-      m2_manifest_cached: { response: 'Cached keys and a signed manifest. That is the offline-first dream, and it was sitting there all along.' }
+      m2_manifest_cached: { response: 'A signed copy of every valid ticket, plus the keys to check it saved on each scanner. That is the offline-first dream, and it was sitting there all along.' }
     }
   }
 ];
@@ -726,104 +727,105 @@ export const STATIONS = [
     position: { x: -2.0, z: 5.0 },
     markerColor: '#fbbf24',
     promptLabel: 'Check the ₹100 checkout',
-    summary: 'Order O17: ₹100 of chai. A phone screen, a till screen, and a hand-painted sign: “Cash, cards, and complicated feelings accepted.”',
+    summary: 'Order O17: ₹100 of chai. The customer’s phone says one thing, Leela’s checkout screen says another, and a hand-painted sign reads: “Cash, cards, and complicated feelings accepted.” So did the money actually move?',
     telemetryLines: [
-      'order O17 ........ ₹100.00 INR',
-      'phone ............ Pending',
-      'till ............. Awaiting confirmation',
-      'processor ........ HIDDEN until investigated'
+      'order O17 ............ ₹100.00 INR',
+      'customer phone ....... Pending',
+      'checkout screen ...... Awaiting confirmation',
+      'bank record .......... HIDDEN until someone looks'
     ],
     inspectActions: [
       {
         id: 'read_phone_and_till',
-        label: 'Read the phone and the till',
+        label: 'Read the phone and the checkout screen',
         missionId: 'm1_chai_100',
         simCommands: [{ method: 'investigate', args: ['screens'] }],
         unlocksNotebookId: 'm1_pending_screens',
         resultTitle: 'Two Screens, One Shrug',
-        resultBody: 'The phone says Pending and the till says Awaiting confirmation. Neither can tell you whether the money moved; they are waiting for an answer that has not arrived.'
+        resultBody: 'The phone says Pending and the checkout screen says Awaiting confirmation. Neither knows whether the money moved. Both are still waiting for an answer that has not arrived.'
       }
     ]
   },
   {
     id: 'replay_desk',
-    name: 'Control Tent Journal & Replay Desk',
+    name: 'Control Tent Request Log & Replay Desk',
     kind: 'replay_console',
     zoneId: 'control_tent',
     position: { x: -2.8, z: -23.5 },
     markerColor: '#a78bfa',
     promptLabel: 'Open the replay desk',
-    summary: 'Request A1 / K17 journal, safe retry and rewind experiments, and a webhook replay lab.',
+    summary: 'Here is what the phone actually sent: request A1, stamped with order code K17. Test risky ideas on a safe copy of the world, rewind when they go wrong, and replay the bank’s automatic payment callbacks (“webhooks”).',
     telemetryLines: [
-      'request A1 ....... key K17, ₹100, reply LOST at tick 3',
-      'checkpoints ...... save one before any experiment',
-      'webhook W1 ....... due tick 15, duplicate W1 due tick 21'
+      'request A1 ........... order stamp K17, ₹100, reply LOST at tick 3',
+      'checkpoints .......... save one before any experiment',
+      'callback W1 .......... due tick 15 (a duplicate W1 is due tick 21)'
     ],
     inspectActions: [
       {
         id: 'read_request_journal',
-        label: 'Read the request journal',
+        label: 'Check what the phone sent vs. what the server got back',
         missionId: 'm1_chai_100',
         requiresNotebookId: 'm1_pending_screens',
         simCommands: [{ method: 'investigate', args: ['journal'] }],
         unlocksNotebookId: 'm1_reply_lost',
-        resultTitle: 'A1 Went Out; Nothing Came Back',
-        resultBody: 'The phone sent A1 with key K17 for ₹100 at tick 3. The reply was lost, and a lost reply is not the same thing as a refusal.',
-        codeSnippet: 'A1  PURCHASE_REQUEST  O17  key=K17  amount=10000  reply=LOST'
+        resultTitle: 'Payment Request Went Out — Confirmation Dropped!',
+        resultBody: 'The customer’s phone sent ₹100 with unique Order ID K17, and then the network dropped the reply before it reached the phone or checkout screen. We haven’t received the confirmation yet — so we still need to check the bank directly!',
+        codeSnippet: 'A1  PAY_REQUEST  order=O17  orderId=K17  ₹100  reply=DROPPED'
+      },
+      {
+        id: 'retry_same_key',
+        label: 'Refetch payment status using the same Order ID (K17)',
+        missionId: 'm1_chai_100',
+        requiresNotebookId: 'm1_processor_has_c9',
+        simCommands: [{ method: 'retryPurchase', args: [{ mode: 'same_key' }] }],
+        unlocksNotebookId: 'm1_same_key_converges',
+        unlocksCodexId: 'same_name_same_charge',
+        resultTitle: 'Both Screens Synced — Charged Only Once!',
+        resultBody: 'Our service re-checked Order ID K17 with the bank. Because K17 matches the earlier payment (C9), the bank returned the existing receipt instead of charging again! Both screens now show Paid (C9) for ₹100.',
+        codeSnippet: 'REFETCH  orderId=K17  →  200 OK (already paid: C9, ₹100 · NO second charge!)'
       },
       {
         id: 'save_checkpoint',
-        label: 'Save a checkpoint',
+        label: 'Save a checkpoint before experimenting',
         missionId: 'm1_chai_100',
         requiresNotebookId: 'm1_processor_has_c9',
         simCommands: [{ method: 'saveCheckpoint', args: ['before_retry'] }],
         resultTitle: 'Checkpoint Saved',
-        resultBody: 'Everything after this point can be rewound, like saving a game before the boss.'
+        resultBody: 'Anything you experiment with from here can be rewound cleanly, like saving your game before testing a risky idea.'
       },
       {
         id: 'try_scan_again',
-        label: 'Try Kabir’s “scan again” (new key)',
+        label: 'What if we just ask the customer to pay again? (New Order ID)',
         missionId: 'm1_chai_100',
         requiresNotebookId: 'm1_processor_has_c9',
         simCommands: [{ method: 'retryPurchase', args: [{ mode: 'new_key' }] }],
         unlocksNotebookId: 'm1_scan_again_double',
-        resultTitle: '₹200 for a ₹100 Order',
-        resultBody: 'The new key K17_NEW_2 created a second capture, C10. The screen turned green and the customer was charged twice. This is why the desk keeps a rewind button.'
+        resultTitle: 'Ouch — ₹200 Charged for ₹100 of Chai!',
+        resultBody: 'Without reusing Order ID K17, the bank treated the retry as a brand-new order and charged a second ₹100 (C10)! Hit Rewind below to undo this timeline and use the same Order ID instead.'
       },
       {
         id: 'rewind_the_experiment',
-        label: 'Rewind to the checkpoint',
+        label: 'Rewind timeline to undo the double charge',
         missionId: 'm1_chai_100',
         requiresNotebookId: 'm1_scan_again_double',
         simCommands: [{ method: 'rewind', args: ['before_retry'] }],
         unlocksNotebookId: 'm1_rewind_restores',
         resultTitle: 'Timeline Restored',
-        resultBody: 'One capture again, the clock back where you saved it, and C10 listed as evidence from a discarded timeline.'
+        resultBody: 'Back to one single ₹100 charge! Now refetch using the same Order ID (K17) so both screens update cleanly.'
       },
       {
         id: 'try_changed_amount',
-        label: 'Retry K17 with a changed amount',
+        label: 'Deep Dive: What if someone reuses Order ID K17 for ₹120?',
         missionId: 'm1_chai_100',
-        requiresNotebookId: 'm1_rewind_restores',
+        requiresNotebookId: 'm1_same_key_converges',
         simCommands: [{ method: 'retryPurchase', args: [{ mode: 'same_key', amountPaise: 12000 }] }],
         unlocksNotebookId: 'm1_conflict_409',
-        resultTitle: '409: That Is Not the Purchase I Know',
-        resultBody: 'K17 is bound to ₹100. Asking for ₹120 under the same key is refused rather than silently charged or overwritten.'
-      },
-      {
-        id: 'retry_same_key',
-        label: 'Retry with the same key K17',
-        missionId: 'm1_chai_100',
-        requiresNotebookId: 'm1_rewind_restores',
-        simCommands: [{ method: 'retryPurchase', args: [{ mode: 'same_key' }] }],
-        unlocksNotebookId: 'm1_same_key_converges',
-        unlocksCodexId: 'same_name_same_charge',
-        resultTitle: 'Same Key, Same Answer',
-        resultBody: 'The processor recognised K17 and returned C9. Phone and till both say Paid (C9), and there is still exactly one capture.'
+        resultTitle: '409 Conflict: Order ID Guards Against Mismatches',
+        resultBody: 'Order ID K17 is locked to ₹100. Asking for ₹120 under the same ID gets cleanly rejected (HTTP 409) instead of silently changing the charge.'
       },
       {
         id: 'replay_webhooks',
-        label: 'Replay W1 twice, then an old Pending',
+        label: 'Replay callback W1 twice, then an old “Pending”',
         missionId: 'm1_chai_100',
         requiresNotebookId: 'm1_same_key_converges',
         simCommands: [
@@ -834,44 +836,44 @@ export const STATIONS = [
         unlocksNotebookId: 'm1_dupes_and_stale',
         unlocksCodexId: 'once_is_enough',
         resultTitle: 'Knocks Twice, Knocks Late',
-        resultBody: 'The first W1 is applied, the second is recognised as a duplicate, and the stale Pending is ignored because a paid order never moves backwards.'
+        resultBody: 'The first W1 is applied, the second is spotted as a duplicate, and the stale Pending is ignored, because a paid order never moves backwards.'
       },
       {
         id: 'try_painting_green',
-        label: 'Try repainting the screen green',
+        label: 'Try painting the screen green anyway',
         missionId: 'm1_chai_100',
         requiresNotebookId: 'm1_same_key_converges',
         simCommands: [{ method: 'paintScreenGreenOnly', args: [] }],
         unlocksNotebookId: 'm1_no_fake_green',
         resultTitle: 'Refused',
-        resultBody: 'Repainting UI green without provider evidence fabricates payment truth, so the desk will not do it.'
+        resultBody: 'Painting a screen green without proof from the bank would be inventing payment truth, so the desk will not do it.'
       }
     ]
   },
   {
     id: 'pontoon_ledger',
-    name: 'Ira’s Pontoon Ledger & Cellular Terminal',
+    name: 'Ira’s Pontoon Payment Records & Cellular Terminal',
     kind: 'ledger_terminal',
     zoneId: 'pontoon',
     position: { x: -22.2, z: -9.8 },
     markerColor: '#38bdf8',
-    promptLabel: 'Read the processor receipts',
-    summary: 'Processor receipt C9, plus an independent cellular check of the cloud’s health.',
+    promptLabel: 'Read the bank’s payment record',
+    summary: 'The bank’s official payment record (the “ledger”) shows what really happened to the money. This terminal also has its own cellular line, so it can check the cloud even when the venue internet is down.',
     telemetryLines: [
-      'capture C9 ........ O17, ₹100, key K17, tick 3',
-      'terminal link ..... cellular (independent of the venue uplink)'
+      'charge C9 ............ O17, ₹100, order stamp K17, tick 3',
+      'terminal link ........ cellular (separate from the venue internet)'
     ],
     inspectActions: [
       {
         id: 'read_processor_receipt',
-        label: 'Look up key K17 at the processor',
+        label: 'Look up order stamp K17 at the bank',
         missionId: 'm1_chai_100',
         requiresNotebookId: 'm1_reply_lost',
         simCommands: [{ method: 'investigate', args: ['processor'] }],
         unlocksNotebookId: 'm1_processor_has_c9',
         unlocksCodexId: 'ask_the_ledger',
-        resultTitle: 'The Processor Already Has C9',
-        resultBody: 'Capture C9, ₹100, key K17, recorded at tick 3. The money moved; only the news got lost.',
+        resultTitle: 'The Bank Already Has C9',
+        resultBody: 'Charge C9 (the bank’s word is “capture”): ₹100, order stamp K17, recorded at tick 3. The money moved. Only the news got lost.',
         codeSnippet: 'C9  O17  key=K17  amount=10000 INR  tick=3'
       },
       {
@@ -882,126 +884,127 @@ export const STATIONS = [
         simCommands: [{ method: 'investigate', args: ['cloud_health'] }],
         unlocksNotebookId: 'm2_cloud_healthy',
         resultTitle: 'The Cloud Is Fine',
-        resultBody: 'Over cellular, the cloud answers instantly. The service is healthy; the venue’s road to it is the thing that is closed.'
+        resultBody: 'Over cellular, the cloud answers instantly. The service is healthy. It is the venue’s road to it that is closed.'
       }
     ]
   },
   {
     id: 'gate_scanners',
-    name: 'North Gate Scanner Lanes & Ridge Relay',
+    name: 'North Gate Scanner Lanes & Ridge Internet Tower',
     kind: 'scanner_lanes',
     zoneId: 'north_gate',
     position: { x: 22.0, z: -10.0 },
     markerColor: '#fb7185',
     promptLabel: 'Inspect the scanner lanes',
-    summary: 'WAN down, LAN up. Concurrent ticket race lab and lane capacity calculator.',
+    summary: 'The main cable to the outside internet (WAN) is cut, but the local camp Wi-Fi (LAN) still works. Can the gates check tickets without the cloud, stop screenshots of one QR code getting two people in, and clear 120 people fast enough?',
     telemetryLines: [
-      'queue ............ 120 waiting, 30 arriving per minute',
-      'wan .............. DOWN   lan ............ UP',
-      'cloud timeout .... 10 s',
-      'lane capacity .... 20 per lane per minute (4 lanes available)'
+      'queue ................ 120 waiting, 30 arriving per minute',
+      'internet (WAN) ....... DOWN',
+      'camp Wi-Fi (LAN) ..... UP',
+      'cloud timeout ........ 10 s',
+      'lane speed ........... 20 people per lane per minute (4 lanes available)'
     ],
     inspectActions: [
       {
         id: 'read_gate_link',
-        label: 'Check the gate link',
+        label: 'Check the gate’s connections',
         missionId: 'm2_frozen_gates',
         simCommands: [{ method: 'investigate', args: ['network'] }],
         unlocksNotebookId: 'm2_wan_down_lan_up',
         resultTitle: 'The Road Is Closed, the Room Is Fine',
-        resultBody: 'The uplink is down but the gate network is up. Every scan waits ten seconds for a cloud answer that cannot arrive.'
+        resultBody: 'The main cable to the outside internet (WAN) is down, but the local camp Wi-Fi (LAN) is fine. Every scan waits ten seconds for a cloud answer that cannot arrive.'
       },
       {
         id: 'read_signed_manifest',
-        label: 'Read the signed manifest and key cache',
+        label: 'Read the signed ticket list (manifest) the scanners carry',
         missionId: 'm2_frozen_gates',
         requiresNotebookId: 'm2_cloud_healthy',
         simCommands: [{ method: 'investigate', args: ['manifest'] }, { method: 'investigate', args: ['standby_store'] }],
         unlocksNotebookId: 'm2_manifest_cached',
         resultTitle: 'Tickets Can Be Checked Locally',
-        resultBody: 'The manifest is 14 minutes old, the verification keys are cached on every scanner, and a warm standby store is on the gate LAN.'
+        resultBody: 'The scanners carry a “manifest”: a signed copy of every valid ticket, downloaded 14 minutes ago, with saved keys on each scanner to prove it is genuine. Tickets sold before the cable was cut can be checked offline. Tickets bought in the last 14 minutes are not on it yet, so a steward double-checks those. A shared check-in database on the camp Wi-Fi stops two people using screenshots of the same QR code.'
       },
       {
         id: 'save_gate_checkpoint',
-        label: 'Save a checkpoint before live tests',
+        label: 'Optional: save a checkpoint so you can undo experiments',
         missionId: 'm2_frozen_gates',
-        requiresNotebookId: 'm2_cloud_healthy',
+        requiresNotebookId: 'm2_manifest_cached',
         simCommands: [{ method: 'saveCheckpoint', args: ['before_live_tests'] }],
         resultTitle: 'Checkpoint Saved',
-        resultBody: 'The gate replay can be rewound, so bad ideas can be tested without opening the real gate.'
+        resultBody: 'You can rewind the gate tests, so bad ideas get tried on a copy and never on the real gate.'
       },
       {
         id: 'add_cloud_replicas',
-        label: 'Add more cloud replicas',
+        label: 'Test: What if we add more cloud servers (replicas)?',
         missionId: 'm2_frozen_gates',
-        requiresNotebookId: 'm2_cloud_healthy',
+        requiresNotebookId: 'm2_manifest_cached',
         simCommands: [{ method: 'tryAction', args: ['add_cloud_replicas'] }],
         unlocksNotebookId: 'm2_replicas_dont_help',
         unlocksCodexId: 'broken_road_then_math',
         resultTitle: 'More Replicas, Same Closed Road',
-        resultBody: 'The timeout is still ten seconds, the WAN is still down, and the queue grew from 120 to 150 while you tried.'
+        resultBody: 'The timeout is still ten seconds, the cable is still cut, and the queue grew from 120 to 150 while you tried. More servers cannot fix a closed road.'
       },
       {
         id: 'wave_everyone_through',
-        label: 'Wave everyone through',
+        label: 'Test: What if we just wave everyone through without checking?',
         missionId: 'm2_frozen_gates',
-        requiresNotebookId: 'm2_replicas_dont_help',
+        requiresNotebookId: 'm2_manifest_cached',
         simCommands: [{ method: 'tryAction', args: ['wave_everyone_through'] }],
         unlocksNotebookId: 'm2_wave_duplicates',
         resultTitle: 'The Copy Walks In Twice',
-        resultBody: 'The queue empties, but copied ticket T-408 turns green at two scanners. Nobody actually checked the tickets.'
+        resultBody: 'The queue empties, but copied ticket T-408 turns green at two scanners. Nobody actually checked anything.'
       },
       {
         id: 'race_without_lock',
-        label: 'Race two scanners without an atomic store',
+        label: 'Test: What if two friends scan the same screenshot at two lanes at once, with no shared check-in database?',
         missionId: 'm2_frozen_gates',
-        requiresNotebookId: 'm2_wave_duplicates',
+        requiresNotebookId: 'm2_manifest_cached',
         simCommands: [{ method: 'simulateConcurrentScan', args: ['T-401', { useAtomicLocalStore: false }] }],
         resultTitle: 'Check, Then Write, Then Oops',
-        resultBody: 'Both scanners read “unused” before either wrote, so both admitted the ticket.'
+        resultBody: 'Each scanner looked, saw “unused”, and only then wrote it down. By then it was too late: both admitted the same ticket.'
       },
       {
         id: 'rewind_gate_tests',
-        label: 'Rewind the gate tests',
+        label: 'Optional: undo the experiments (rewind to your checkpoint)',
         missionId: 'm2_frozen_gates',
-        requiresNotebookId: 'm2_wave_duplicates',
+        requiresNotebookId: 'm2_manifest_cached',
         simCommands: [{ method: 'rewind', args: ['before_live_tests'] }],
         resultTitle: 'Clean Gate Again',
-        resultBody: 'The queue and the redemption table are back to how they were at the checkpoint.'
+        resultBody: 'The queue and the entry records are back to how they were at your checkpoint.'
       },
       {
         id: 'race_with_atomic_store',
-        label: 'Race two scanners with an atomic local store',
+        label: 'Test: Same two-friends screenshot scan, but now with the shared camp check-in database',
         missionId: 'm2_frozen_gates',
-        requiresNotebookId: 'm2_wave_duplicates',
+        requiresNotebookId: 'm2_manifest_cached',
         simCommands: [{ method: 'simulateConcurrentScan', args: ['T-408', { useAtomicLocalStore: true }] }],
         unlocksNotebookId: 'm2_atomic_local',
         unlocksCodexId: 'one_door_one_check',
         resultTitle: 'The Store Decides',
-        resultBody: 'Scanner A admits T-408. Scanner B hits UNIQUE(ticketId) and is rejected.'
+        resultBody: 'Scanner A admits T-408. Scanner B bumps into the database’s one-ticket-one-entry rule (UNIQUE ticketId) and is turned away. Two screenshots of one QR code, one person inside.'
       },
       {
         id: 'race_isolated_lane',
-        label: 'Scan on a lane cut off from the store',
+        label: 'Test: What if one lane loses contact with the shared check-in database?',
         missionId: 'm2_frozen_gates',
-        requiresNotebookId: 'm2_atomic_local',
+        requiresNotebookId: 'm2_manifest_cached',
         simCommands: [{ method: 'simulateConcurrentScan', args: ['T-419', { isolatedLane: true, useAtomicLocalStore: true }] }],
         unlocksNotebookId: 'm2_isolated_exception',
         resultTitle: 'Held for a Human',
-        resultBody: 'The isolated lane cannot know whether T-419 was used elsewhere, so it holds the scan for the exception desk instead of promising uniqueness.'
+        resultBody: 'A cut-off lane cannot know whether T-419 was already used elsewhere, so it holds the scan for the exception desk instead of promising something it cannot prove.'
       },
       {
         id: 'configure_two_lanes',
-        label: 'Open two lanes on the manifest policy',
+        label: 'Switch scanners to the local ticket list + shared check-in database and open two lanes',
         missionId: 'm2_frozen_gates',
-        requiresNotebookId: 'm2_isolated_exception',
+        requiresNotebookId: 'm2_manifest_cached',
         simCommands: [{
           method: 'configureGatePolicy',
           args: [{ cutoffPolicy: 'manifest_plus_exception_queue', useAtomicLocalStore: true, activeLanes: 2, clearingEstimateMinutes: 12 }]
         }],
         unlocksNotebookId: 'm2_lane_math',
         resultTitle: 'Drain = Capacity − Arrivals',
-        resultBody: 'Two lanes give 40 per minute against 30 arriving: 10 per minute net, so 120 people clear in 12 minutes. Three lanes would take 4.'
+        resultBody: 'Two lanes check 40 people a minute while 30 arrive, so the line shrinks by 10 a minute and 120 people clear in 12 minutes. A third lane would do it in 4.'
       },
       {
         id: 'drain_the_queue',
@@ -1010,28 +1013,28 @@ export const STATIONS = [
         requiresNotebookId: 'm2_lane_math',
         simCommands: [{ method: 'wait', args: [{ minutes: 12 }] }],
         resultTitle: 'Queue Cleared',
-        resultBody: 'Everyone was checked locally against the signed manifest. Music never stopped.'
+        resultBody: 'Every ticket was checked on the spot against the signed ticket list. Not one person needed the cloud.'
       }
     ]
   },
   {
     id: 'packing_table',
-    name: 'Air-Gap Stage Workbench & Packing Table',
+    name: 'No-Cloud Stage Workbench & Packing Table',
     kind: 'workbench',
     zoneId: 'control_tent',
     position: { x: 3.8, z: -23.5 },
     markerColor: '#2dd4bf',
-    promptLabel: 'Open the air-gap workbench',
-    summary: 'Tomorrow’s stage has no cloud. Lay out the packing-table architecture and run three seeded offline fault trials plus three design-boundary checks.',
+    promptLabel: 'Open the no-cloud workbench',
+    summary: 'Tomorrow the stage has no internet at all. Pack a design for it, then see what breaks: three surprise failures and three design checks. Can a whole show run on what fits on this table?',
     telemetryLines: [
-      'uplink ........... PHYSICALLY UNPLUGGED (hard mode)',
-      'seeded faults .... boot without DNS, duplicate batch import, stale backup / full disk',
-      'design checks .... money boundary, offline identity, offline rebuild'
+      'internet cable ....... PHYSICALLY UNPLUGGED (hard mode)',
+      'surprise failures .... cold start with no DNS, same batch sent twice, stale backup / full disk',
+      'design checks ........ taking money, who gets backstage, rebuilding a dead machine'
     ],
     inspectActions: [
       {
         id: 'try_plug_in_wan',
-        label: 'Try plugging the uplink back in',
+        label: 'Try plugging the internet cable back in',
         missionId: 'm3_offline_stage',
         simCommands: [{ method: 'tryAction', args: ['plug_in_wan'] }],
         unlocksNotebookId: 'm3_air_gap_hard',
@@ -1055,71 +1058,71 @@ export const STATIONS = [
           }]
         }],
         resultTitle: 'A Familiar Design',
-        resultBody: 'Every choice here is something that quietly reaches for the cloud. Run the trials to see which ones break.'
+        resultBody: 'Every choice here quietly reaches for the cloud, the way most of us build by habit. Run the trials to see which ones break.'
       },
       {
         id: 'trial_boot_without_dns',
-        label: 'Trial: cold boot with no DNS or time',
+        label: 'Drill: cold-boot everything with no internet name lookup (DNS) or clock',
         missionId: 'm3_offline_stage',
         requiresNotebookId: 'm3_air_gap_hard',
         simCommands: [{ method: 'runFaultTrial', args: ['boot_without_dns'] }],
         unlocksNotebookId: 'm3_boot_dns',
         resultTitle: 'Names and Time Are Dependencies',
-        resultBody: 'With cloud DNS no service finds its peers; with a battery only, certificates look not yet valid. Bring a local resolver and a local time source.'
+        resultBody: 'With cloud DNS, no service can find its peers. With only a battery, certificates look “not yet valid”. Bring your own phone book (DNS) and a local clock.'
       },
       {
         id: 'trial_duplicate_batch_import',
-        label: 'Trial: the same batch arrives twice',
+        label: 'Drill: the same batch of sales is synced twice',
         missionId: 'm3_offline_stage',
         requiresNotebookId: 'm3_boot_dns',
         simCommands: [{ method: 'runFaultTrial', args: ['duplicate_batch_import'] }],
         unlocksNotebookId: 'm3_import_dedupe',
         resultTitle: 'Receipts for Re-Sent Batches',
-        resultBody: 'Three entries sent twice were applied six times. A durable outbox with an importer that remembers (site, sequence, digest) applies them three.'
+        resultBody: 'Three entries sent twice were applied six times. A durable outbox plus an importer that keeps a receipt book (site, sequence, fingerprint) applies them just three.'
       },
       {
         id: 'trial_stale_backup_or_full_disk',
-        label: 'Trial: stale backup or full disk',
+        label: 'Drill: restore from an old backup, or the disk fills up',
         missionId: 'm3_offline_stage',
-        requiresNotebookId: 'm3_import_dedupe',
+        requiresNotebookId: 'm3_boot_dns',
         simCommands: [{ method: 'runFaultTrial', args: ['stale_backup_or_full_disk'] }],
         unlocksNotebookId: 'm3_disk_budget',
         resultTitle: 'Budget the Disk, Replay the Journal',
-        resultBody: 'A stale restore lost 60 events. Budget the disk and replay the journal written after the last backup, then reconcile.'
+        resultBody: 'Restoring an old backup lost 60 events. Set a disk budget, replay the journal written since the last backup, then match everything up.'
       },
       {
         id: 'trial_offline_money_boundary',
-        label: 'Trial: taking money with no bank',
+        label: 'Drill: take payments when there is no bank',
         missionId: 'm3_offline_stage',
-        requiresNotebookId: 'm3_disk_budget',
+        requiresNotebookId: 'm3_boot_dns',
         simCommands: [{ method: 'runFaultTrial', args: ['offline_money_boundary'] }],
         unlocksNotebookId: 'm3_money_boundary',
         resultTitle: 'Never Fake a Settlement',
-        resultBody: 'Offline you can take cash or capped prefunded credit. A till that prints “card approved” with no bank behind it is lying.'
+        resultBody: 'Offline, take cash or capped prefunded credit. A checkout screen that prints “card approved” with no bank behind it is lying.'
       },
       {
         id: 'trial_offline_identity',
-        label: 'Trial: who is allowed backstage?',
+        label: 'Drill: check staff passes with no internet',
         missionId: 'm3_offline_stage',
-        requiresNotebookId: 'm3_money_boundary',
+        requiresNotebookId: 'm3_boot_dns',
         simCommands: [{ method: 'runFaultTrial', args: ['offline_identity'] }],
         unlocksNotebookId: 'm3_local_identity',
         resultTitle: 'Trust Roots on the Bench',
-        resultBody: 'Verify badges against local trust roots and carry a signed revocation list with the bundle.'
+        resultBody: 'Check badges against trusted keys kept on the bench, and carry a signed list of cancelled badges (a “revocation list”) in the bundle.'
       },
       {
         id: 'trial_offline_rebuild',
-        label: 'Trial: rebuild a dead machine',
+        label: 'Drill: swap in a replacement machine',
         missionId: 'm3_offline_stage',
-        requiresNotebookId: 'm3_local_identity',
+        requiresNotebookId: 'm3_boot_dns',
         simCommands: [{ method: 'runFaultTrial', args: ['offline_rebuild'] }],
         unlocksNotebookId: 'm3_signed_bundles',
         resultTitle: 'Rebuild From the Packing Table',
-        resultBody: 'Pulling images on boot cannot work without an uplink. Preloaded signed bundles rebuild a machine from the table.'
+        resultBody: 'Pulling software from the cloud on boot cannot work without the internet. Preloaded, signed bundles let you rebuild a machine straight from the table.'
       },
       {
         id: 'final_rehearsal',
-        label: 'Final rehearsal with the offline stage design',
+        label: 'Final rehearsal with the no-cloud stage design',
         missionId: 'm3_offline_stage',
         requiresNotebookId: 'm3_signed_bundles',
         simCommands: [
@@ -1137,7 +1140,7 @@ export const STATIONS = [
           { method: 'runAllTrials', args: [] }
         ],
         resultTitle: 'The Stage Runs Without a Cloud',
-        resultBody: 'All six trials pass with the uplink unplugged. Tomorrow’s stage depends on the lake, the battery and the bench.'
+        resultBody: 'All six trials pass with the cable unplugged. Tomorrow’s stage depends on the lake, the battery and the bench.'
       }
     ]
   }
@@ -1168,19 +1171,29 @@ export const CUTSCENES = {
       {
         id: 'crest_reveal',
         time: '00:04',
-        location: 'The crest above Monsoon Lake',
+        location: 'Pulling into Monsoon Lake · Stepping out of the car',
         lines: [
-          { speaker: 'narrator', text: 'The road tips over the crest and the valley opens like a lid. Stage lights wake up across Monsoon Lake one by one, gold and violet, doubled in the wet dark water. Lanterns sway over a bazaar lane. A ridge tower blinks at the far gate.' },
-          { speaker: 'kabir', text: 'That is the festival. Four engineers, one stage, and a very large amount of other people’s weekend.' }
+          { speaker: 'narrator', text: 'The car eases over the rain-washed crest and glides past vintage street lamps into the lakeside turnout. Below, stage lights wake up across Monsoon Lake — gold, teal, and violet doubled in the rippling dark water.' },
+          { speaker: 'narrator', text: 'You kill the headlights, push open the door, and step onto the warm stone path as the car radio crossfades into the real live band echoing off the mountains.' },
+          { speaker: 'kabir', text: 'Welcome to Monsoon Lake! Four engineers, one hillside stage, street-art walls still wet from this afternoon, and a very large amount of other people’s weekend.' }
+        ]
+      },
+      {
+        id: 'meet_kabir_bazaar',
+        time: '00:06',
+        location: 'Walking into the Lantern Bazaar & Art Promenade',
+        lines: [
+          { speaker: 'narrator', text: 'You walk past terracotta flower pots, painted mural walls, and swaying silk lanterns until Kabir waves you over beneath the gallery sculpture.' },
+          { speaker: 'kabir', text: 'Leela’s chai stall is straight ahead, under the hand-painted sign. Grab two glasses before soundcheck wraps up. Everything in the Control Tent is humming along nicely, which, in my experience, is when it picks its moment.' }
         ]
       },
       {
         id: 'mira_greets',
         time: '00:07',
-        location: 'The Control Tent, lakeside',
+        location: 'The Lakeside Stage & Control Tent',
         lines: [
           { speaker: 'mira', text: 'First set is for you. Second set depends on your uptime.' },
-          { speaker: 'narrator', text: 'Mira lifts the guitar and plays the four-note phrase once more, as if checking it still fits. Somewhere in the bazaar a till starts to beep.' }
+          { speaker: 'narrator', text: 'Mira lifts her guitar beneath the glowing stage canopy and bends the four-note phrase across the water. Back in the bazaar, a payment terminal starts to beep.' }
         ]
       }
     ]
@@ -1188,7 +1201,7 @@ export const CUTSCENES = {
   chai_cliffhanger: {
     id: 'chai_cliffhanger',
     title: 'Pending',
-    trigger: { type: 'station', stationId: 'chai_stall', missionId: 'm1_chai_100', when: 'O17 shows Pending on the phone and Awaiting confirmation on the till' },
+    trigger: { type: 'station', stationId: 'chai_stall', missionId: 'm1_chai_100', when: 'O17 shows Pending on the phone and Awaiting confirmation on the checkout screen' },
     skippable: true,
     beats: [
       {
@@ -1196,7 +1209,7 @@ export const CUTSCENES = {
         time: '00:00',
         location: 'Leela’s chai stall',
         lines: [
-          { speaker: 'leela', text: 'Hundred rupees, two glasses, and a customer holding a phone that says Pending. The till says Awaiting confirmation. Between them they are both politely waiting for the other to speak.' },
+          { speaker: 'leela', text: 'A hundred rupees, two glasses, and a customer holding a phone that says Pending. My checkout screen says Awaiting confirmation. Two screens, both politely waiting for the other one to speak first.' },
           { speaker: 'narrator', text: 'A hand-painted sign above the stall reads: Cash, cards, and complicated feelings accepted.' }
         ]
       },
@@ -1208,8 +1221,8 @@ export const CUTSCENES = {
           { speaker: 'kabir', text: 'Bro, just scan again.' }
         ],
         choices: [
-          { id: 'hold_on', label: 'Hold on. Let us look before we touch anything.', reply: { speaker: 'leela', text: 'Thank you. My stall has had enough excitement for one monsoon.' } },
-          { id: 'scan_in_sandbox', label: 'Good idea, but at the replay desk, on a checkpoint.', reply: { speaker: 'kabir', text: 'Fair. Test the terrible idea somewhere it cannot hurt anyone. Control Tent, replay desk. I will bring the chai.' } }
+          { id: 'hold_on', label: 'Hold on. Let’s look before we touch anything.', reply: { speaker: 'leela', text: 'Thank you. My stall has had enough excitement for one monsoon.' } },
+          { id: 'scan_in_sandbox', label: 'Maybe, but let’s test it on a copy first, at the replay desk.', reply: { speaker: 'kabir', text: 'Fair. Try the terrible idea somewhere it cannot hurt anyone. Control Tent, replay desk. I will bring the chai.' } }
         ]
       }
     ]
@@ -1226,7 +1239,7 @@ export const CUTSCENES = {
         location: 'Leela’s chai stall',
         lines: [
           { speaker: 'leela', text: 'One hundred rupees. Four engineers. Still good margins.' },
-          { speaker: 'narrator', text: 'She hands over two hot glasses. The phone says Paid (C9). So does the till. For the first time all evening, the screens and the world agree.' }
+          { speaker: 'narrator', text: 'She hands over two hot glasses. The phone says Paid (C9). So does the checkout screen. For the first time all evening, the screens and the world agree.' }
         ]
       },
       {
@@ -1235,7 +1248,7 @@ export const CUTSCENES = {
         location: 'The lakeside stage',
         lines: [
           { speaker: 'narrator', text: 'Across the water, Mira starts the next song. The four-note phrase has found a bassline and a drummer, and it is starting to sound like it belongs to something.' },
-          { speaker: 'dev', text: 'North Gate to anyone with a laptop. The scanners just froze and a hundred and twenty people are staring at me. Is anyone listening?' }
+          { speaker: 'dev', text: 'North Gate to anyone with a laptop. The scanners just froze, and a hundred and twenty people are staring at me. Is anyone listening?' }
         ]
       }
     ]
@@ -1252,7 +1265,7 @@ export const CUTSCENES = {
         location: 'North Gate, after the encore',
         lines: [
           { speaker: 'dev', text: 'Music never stopped. For a while, only the queue was buffering.' },
-          { speaker: 'narrator', text: 'The last people file through lane three with the lanterns lighting their way, every ticket checked on the spot, one copied ticket sent to a very polite steward.' }
+          { speaker: 'narrator', text: 'The last people file through lane three with the lanterns lighting their way. Every ticket was checked on the spot, and one copied ticket was sent, very politely, to a steward.' }
         ]
       },
       {
@@ -1260,8 +1273,8 @@ export const CUTSCENES = {
         time: '00:05',
         location: 'The Control Tent, sunrise',
         lines: [
-          { speaker: 'narrator', text: 'Sunrise turns the lake pink and then silver. The ridge uplink is still dark, and nobody minds.' },
-          { speaker: 'mira', text: 'Tomorrow there is no cloud at all. Maya has set up a workbench. Come and see if my stage can run on what fits on a packing table.' }
+          { speaker: 'narrator', text: 'Sunrise turns the lake pink, then silver. The ridge’s internet cable is still cut, and nobody minds.' },
+          { speaker: 'mira', text: 'Tomorrow there is no cloud at all. Maya has set up a workbench. Come and see whether my stage can run on whatever fits on a packing table.' }
         ]
       }
     ]
@@ -1278,7 +1291,7 @@ export const CUTSCENES = {
         location: 'Leela’s chai stall, a quiet hour later',
         lines: [
           { speaker: 'mira', text: 'Four chais, please. Cash.' },
-          { speaker: 'narrator', text: 'The little receipt printer on the stall’s local network hums and prints: four chai, ₹200, paid in cash. No bank involved, nothing pretending to be anything else.' }
+          { speaker: 'narrator', text: 'The little receipt printer on the stall’s local network hums and prints: four chai, ₹200, paid in cash. No bank involved, and nothing pretending to be anything else.' }
         ]
       },
       {
@@ -1292,7 +1305,7 @@ export const CUTSCENES = {
           seconds: 60,
           question: 'In sixty seconds, write one guarantee you would never promise without evidence, and the first piece of evidence you would ask for.',
           nudges: [
-            'Which screen in your own system says “done” before the ledger does?',
+            'Which screen in your own system says “done” before the source of truth does?',
             'What would your system do if its network vanished for a day?',
             'Who would you tell, and what would you say, if you could not be sure?'
           ]
@@ -1303,33 +1316,23 @@ export const CUTSCENES = {
 };
 
 const m1Steps = [
-  { id: 'see_the_pending', doneWhenNotebookId: 'm1_pending_screens', whisper: 'Start at Leela’s chai stall: the ₹100 order O17 is stuck on Pending.', targetEntityId: 'chai_stall', targetZoneId: 'bazaar' },
-  { id: 'read_the_journal', doneWhenNotebookId: 'm1_reply_lost', whisper: 'Read the request journal at the Control Tent replay desk.', targetEntityId: 'replay_desk', targetZoneId: 'control_tent' },
-  { id: 'ask_the_processor', doneWhenNotebookId: 'm1_processor_has_c9', whisper: 'Ira’s pontoon ledger can see what the processor really recorded.', targetEntityId: 'pontoon_ledger', targetZoneId: 'pontoon' },
-  { id: 'try_the_trap', doneWhenNotebookId: 'm1_scan_again_double', whisper: 'Back at the replay desk, save a checkpoint, then try Kabir’s “scan again” safely.', targetEntityId: 'replay_desk', targetZoneId: 'control_tent' },
-  { id: 'rewind_it', doneWhenNotebookId: 'm1_rewind_restores', whisper: 'Rewind to your checkpoint and see what the timeline keeps.', targetEntityId: 'replay_desk', targetZoneId: 'control_tent' },
-  { id: 'retry_same_key', doneWhenNotebookId: 'm1_same_key_converges', whisper: 'Retry with the same key K17 and watch both screens converge.', targetEntityId: 'replay_desk', targetZoneId: 'control_tent' }
+  { id: 'see_the_pending', doneWhenNotebookId: 'm1_pending_screens', whisper: 'Step 1 — What went wrong? Check the customer’s phone and Leela’s checkout screen at ☕ Chai Bazaar.', targetEntityId: 'chai_stall', targetZoneId: 'bazaar' },
+  { id: 'read_the_journal', doneWhenNotebookId: 'm1_reply_lost', whisper: 'Step 2 — No reply came back! Walk to ⚡ Control Tent to check what the phone sent vs. what the server received.', targetEntityId: 'replay_desk', targetZoneId: 'control_tent' },
+  { id: 'ask_the_processor', doneWhenNotebookId: 'm1_processor_has_c9', whisper: 'Step 3 — Our server missed the confirmation! Walk to 🌊 Lake Pontoon to check the bank’s official payment record.', targetEntityId: 'pontoon_ledger', targetZoneId: 'pontoon' },
+  { id: 'retry_same_key', doneWhenNotebookId: 'm1_same_key_converges', whisper: 'Step 4 — The bank already took ₹100! Back at ⚡ Control Tent, refetch payment status for Order ID K17 so both screens match without double-charging.', targetEntityId: 'replay_desk', targetZoneId: 'control_tent' }
 ];
 
 const m2Steps = [
-  { id: 'read_the_gate_link', doneWhenNotebookId: 'm2_wan_down_lan_up', whisper: 'Head to the North Gate and check which road is closed.', targetEntityId: 'gate_scanners', targetZoneId: 'north_gate' },
-  { id: 'check_the_cloud', doneWhenNotebookId: 'm2_cloud_healthy', whisper: 'Ira’s cellular terminal can check the cloud independently.', targetEntityId: 'pontoon_ledger', targetZoneId: 'pontoon' },
-  { id: 'read_the_manifest', doneWhenNotebookId: 'm2_manifest_cached', whisper: 'Back at the gate, read the signed manifest and key cache.', targetEntityId: 'gate_scanners', targetZoneId: 'north_gate' },
-  { id: 'try_bigger_cloud', doneWhenNotebookId: 'm2_replicas_dont_help', whisper: 'Save a gate checkpoint, then try adding cloud replicas.', targetEntityId: 'gate_scanners', targetZoneId: 'north_gate' },
-  { id: 'see_the_copy', doneWhenNotebookId: 'm2_wave_duplicates', whisper: 'See what waving everyone through admits.', targetEntityId: 'gate_scanners', targetZoneId: 'north_gate' },
-  { id: 'lock_the_door', doneWhenNotebookId: 'm2_atomic_local', whisper: 'Rewind, then race two scanners against an atomic local store.', targetEntityId: 'gate_scanners', targetZoneId: 'north_gate' },
-  { id: 'cut_off_lane', doneWhenNotebookId: 'm2_isolated_exception', whisper: 'Try a scan on a lane that has lost contact with the store.', targetEntityId: 'gate_scanners', targetZoneId: 'north_gate' },
-  { id: 'do_the_math', doneWhenNotebookId: 'm2_lane_math', whisper: 'Choose a lane count, estimate the clearing time, then open the gate.', targetEntityId: 'gate_scanners', targetZoneId: 'north_gate' }
+  { id: 'read_the_gate_link', doneWhenNotebookId: 'm2_wan_down_lan_up', whisper: 'Step 1 — Check why the ticket gate froze: inspect the North Gate network panel (is the internet cable cut, or is camp Wi-Fi down?).', targetEntityId: 'gate_scanners', targetZoneId: 'north_gate' },
+  { id: 'check_the_cloud', doneWhenNotebookId: 'm2_cloud_healthy', whisper: 'Step 2 — Ask Ira at 🌊 Lake Pontoon to check the cloud ticket server over mobile data — is the cloud down, or just our cable?', targetEntityId: 'pontoon_ledger', targetZoneId: 'pontoon' },
+  { id: 'read_the_manifest', doneWhenNotebookId: 'm2_manifest_cached', whisper: 'Step 3 — The cloud is fine, our internet cable is cut! Back at 🎟️ Ticket Gate, check our local backup ticket list so scanners stop waiting on the dead internet.', targetEntityId: 'gate_scanners', targetZoneId: 'north_gate' },
+  { id: 'do_the_math', doneWhenNotebookId: 'm2_lane_math', whisper: 'Step 4 — Switch scanners to the local ticket list + shared camp check-in database, open enough lanes for 120 fans, and clear the line!', targetEntityId: 'gate_scanners', targetZoneId: 'north_gate' }
 ];
 
 const m3Steps = [
-  { id: 'unplug', doneWhenNotebookId: 'm3_air_gap_hard', whisper: 'Go to the workbench in the Control Tent and try plugging the uplink in.', targetEntityId: 'packing_table', targetZoneId: 'control_tent' },
-  { id: 'boot_trial', doneWhenNotebookId: 'm3_boot_dns', whisper: 'Lay out a stage design and run the cold-boot trial.', targetEntityId: 'packing_table', targetZoneId: 'control_tent' },
-  { id: 'import_trial', doneWhenNotebookId: 'm3_import_dedupe', whisper: 'Run the duplicate-batch trial.', targetEntityId: 'packing_table', targetZoneId: 'control_tent' },
-  { id: 'disk_trial', doneWhenNotebookId: 'm3_disk_budget', whisper: 'Run the stale-backup and full-disk trial.', targetEntityId: 'packing_table', targetZoneId: 'control_tent' },
-  { id: 'money_trial', doneWhenNotebookId: 'm3_money_boundary', whisper: 'Run the offline money trial.', targetEntityId: 'packing_table', targetZoneId: 'control_tent' },
-  { id: 'identity_trial', doneWhenNotebookId: 'm3_local_identity', whisper: 'Run the offline identity trial.', targetEntityId: 'packing_table', targetZoneId: 'control_tent' },
-  { id: 'rebuild_trial', doneWhenNotebookId: 'm3_signed_bundles', whisper: 'Run the rebuild trial, then do the final rehearsal with a design that works.', targetEntityId: 'packing_table', targetZoneId: 'control_tent' }
+  { id: 'unplug', doneWhenNotebookId: 'm3_air_gap_hard', whisper: 'Step 1 — Tomorrow’s concert has zero outside internet. At ⚡ Control Tent workbench, confirm the internet cable stays unplugged.', targetEntityId: 'packing_table', targetZoneId: 'control_tent' },
+  { id: 'boot_trial', doneWhenNotebookId: 'm3_boot_dns', whisper: 'Step 2 — Pick a realistic offline concert setup on the packing table (local power, pre-loaded software, honest cash/prepaid payments) and test cold boot!', targetEntityId: 'packing_table', targetZoneId: 'control_tent' },
+  { id: 'money_trial', doneWhenNotebookId: 'm3_money_boundary', whisper: 'Step 3 — Run the remaining offline drills (duplicate sync, full disk, offline payments, staff passes, machine swap) so tomorrow’s concert survives completely offline!', targetEntityId: 'packing_table', targetZoneId: 'control_tent' }
 ];
 
 export const MISSIONS = [
@@ -1342,15 +1345,15 @@ export const MISSIONS = [
     simulator: 'createMission1Simulator',
     castIds: ['leela', 'kabir', 'ira'],
     stationIds: ['chai_stall', 'replay_desk', 'pontoon_ledger'],
-    objective: 'Make the phone and the till agree on a ₹100 order without charging the customer twice.',
-    briefing: 'A ₹100 chai order is stuck on Pending. Kabir says to scan again. The reply to the first request went missing at tick 3, and nobody knows whether the money moved.',
-    winCondition: 'Exactly one capture for O17, order CAPTURED, and phone and till both showing Paid (C9). If the processor cannot be reached, an honest “unresolved” with a follow-up deadline is also a valid ending.',
+    objective: 'Make the phone and the checkout screen agree on a ₹100 order without charging the customer twice.',
+    briefing: 'A ₹100 chai order is stuck on Pending. Kabir says to scan again. The phone’s first request got no reply at tick 3, and nobody knows whether the money moved.',
+    winCondition: 'Exactly one charge for O17, the order marked paid, and both the phone and the checkout screen showing Paid (C9). If the bank cannot be reached, an honest “unresolved” with a follow-up time is also a valid ending.',
     honestEndings: ['HONEST_UNRESOLVED'],
     requiredNotebookIds: ['m1_pending_screens', 'm1_reply_lost', 'm1_processor_has_c9', 'm1_scan_again_double', 'm1_rewind_restores', 'm1_same_key_converges'],
     bonusNotebookIds: ['m1_conflict_409', 'm1_dupes_and_stale', 'm1_no_fake_green'],
     codexIds: ['same_name_same_charge', 'ask_the_ledger', 'once_is_enough'],
     steps: m1Steps,
-    concludeWhisper: 'The screens should agree now. Tell Leela before the chai goes cold.',
+    concludeWhisper: 'The screens should agree now. Go tell Leela before the chai goes cold.',
     concludeEntityId: 'leela',
     victoryCutsceneId: 'mission1_victory'
   },
@@ -1364,11 +1367,11 @@ export const MISSIONS = [
     castIds: ['dev', 'ira'],
     stationIds: ['gate_scanners', 'pontoon_ledger'],
     objective: 'Clear the encore queue of 120 people without letting a copied ticket in twice.',
-    briefing: 'The venue uplink is down and the gate scanners wait ten seconds for a cloud that cannot answer. A hundred and twenty people are queued and thirty more arrive every minute.',
-    winCondition: 'Apply the manifest-plus-exception-queue policy with an atomic local store and at least two lanes, then run the gate until the queue is empty.',
+    briefing: 'The main cable to the outside internet (WAN) is cut, so the gate scanners wait ten seconds for a cloud that cannot answer, even though the local camp Wi-Fi (LAN) is fine. A hundred and twenty people are queued and thirty more arrive every minute.',
+    winCondition: 'Switch to the signed ticket list (manifest) with an exception desk for unclear scans, use a shared check-in database and at least two lanes, then run the gate until the queue is empty.',
     honestEndings: [],
-    requiredNotebookIds: ['m2_wan_down_lan_up', 'm2_cloud_healthy', 'm2_manifest_cached', 'm2_replicas_dont_help', 'm2_wave_duplicates', 'm2_atomic_local', 'm2_isolated_exception', 'm2_lane_math'],
-    bonusNotebookIds: [],
+    requiredNotebookIds: ['m2_wan_down_lan_up', 'm2_cloud_healthy', 'm2_manifest_cached', 'm2_lane_math'],
+    bonusNotebookIds: ['m2_replicas_dont_help', 'm2_wave_duplicates', 'm2_atomic_local', 'm2_isolated_exception'],
     codexIds: ['broken_road_then_math', 'one_door_one_check'],
     steps: m2Steps,
     concludeWhisper: 'The policy is in place. Run the gate and watch the queue drain.',
@@ -1384,15 +1387,15 @@ export const MISSIONS = [
     simulator: 'createMission3Simulator',
     castIds: ['mira', 'maya_ridge'],
     stationIds: ['packing_table'],
-    objective: 'Design a packing-table stage that survives a whole day with the uplink physically unplugged.',
-    briefing: 'Tomorrow there is no uplink at all. Lay out the stage design and test it against six faults: a boot with no DNS, a duplicate batch, a stale backup or full disk, taking money with no bank, who is allowed backstage, and rebuilding a dead machine.',
-    winCondition: 'All six trials pass with the uplink still unplugged. Never pretend a bank settled something offline.',
+    objective: 'Design a packing-table stage that survives a whole day with the internet cable physically unplugged.',
+    briefing: 'Tomorrow there is no internet at all. Lay out the stage design and test it against six things that can go wrong: a cold start with no name lookup (DNS), the same batch arriving twice, a stale backup or full disk, taking money with no bank, who is allowed backstage, and rebuilding a dead machine.',
+    winCondition: 'All six trials pass with the cable still unplugged. Never pretend a bank settled something offline.',
     honestEndings: [],
     requiredNotebookIds: ['m3_air_gap_hard', 'm3_boot_dns', 'm3_import_dedupe', 'm3_disk_budget', 'm3_money_boundary', 'm3_local_identity', 'm3_signed_bundles'],
     bonusNotebookIds: [],
     codexIds: ['offline_by_design'],
     steps: m3Steps,
-    concludeWhisper: 'Run the final rehearsal with a design that passes every trial.',
+    concludeWhisper: 'Finish any drills left (staff passes, machine swap), then run the final rehearsal with a design that passes every trial.',
     concludeEntityId: 'packing_table',
     victoryCutsceneId: 'closing_lake'
   }
@@ -1462,7 +1465,7 @@ export const SQUAD_BOTS = [
     startPos: { x: 4.2, z: 9.2 },
     radioTips: {
       m1_chai_100: [
-        'Kabir (radio): Before you touch anything, ask where the truth lives. Phone and till are only reporting.',
+        'Kabir (radio): Before you touch anything, ask where the truth lives. The phone and the checkout screen are only reporting.',
         'Kabir (radio): Save a checkpoint before you test my “scan again” idea. I would like to be wrong somewhere reversible.'
       ],
       m2_frozen_gates: [
@@ -1470,8 +1473,8 @@ export const SQUAD_BOTS = [
         'Kabir (radio): Count lanes, not hopes. Twenty per lane per minute, thirty arriving.'
       ],
       m3_offline_stage: [
-        'Kabir (radio): Make a list of everything the stage reaches for while booting. Then cross each one out.',
-        'Kabir (radio): If the till cannot reach a bank, it must not sound like it did.'
+        'Kabir (radio): List everything the stage reaches for while booting. Then cross each one out.',
+        'Kabir (radio): If the checkout cannot reach a bank, it must not sound like it did.'
       ]
     },
     waypoints: [
@@ -1489,12 +1492,12 @@ export const SQUAD_BOTS = [
     color: '#fbbf24',
     startPos: { x: -2, z: 8 },
     waypoints: [
-      { x: 3.0, z: 6.0, zoneId: 'bazaar', dwellSeconds: 8, activityLabel: 'Re-hanging a lantern', commsLine: 'Rani: A lantern just went out. Maybe the till only needs turning off and on?', isPartialLead: true },
+      { x: 3.0, z: 6.0, zoneId: 'bazaar', dwellSeconds: 8, activityLabel: 'Re-hanging a lantern', commsLine: 'Rani: A lantern just went out. Maybe the checkout screen only needs turning off and on?', isPartialLead: true },
       { x: -8.0, z: 1.0, zoneId: 'bazaar', dwellSeconds: 9, activityLabel: 'Petting Nimbus', commsLine: 'Rani: Nimbus has been asleep through the whole payment mystery. I envy him.', isPartialLead: false },
       { x: 6.0, z: 2.0, zoneId: 'bazaar', dwellSeconds: 8, activityLabel: 'Chatting with Leela', commsLine: 'Rani: Leela says the customer is still waiting politely. Maybe pressing Pay a second time would unstick it?', isPartialLead: true }
     ],
     talkLines: [
-      'Rani: I only see the lanterns and the customers. I cannot see behind the till.',
+      'Rani: I only see the lanterns and the customers. I cannot see behind the checkout screen.',
       'Rani: Is a second tap really harmless? It feels harmless. That is what worries me.'
     ]
   },
@@ -1506,7 +1509,7 @@ export const SQUAD_BOTS = [
     startPos: { x: -4, z: -18 },
     waypoints: [
       { x: -4.0, z: -20.0, zoneId: 'control_tent', dwellSeconds: 9, activityLabel: 'Checking the cue sheet', commsLine: 'Ollie: The cue sheet does not mention a cloud anywhere. Good sign for tomorrow.', isPartialLead: false },
-      { x: 20.0, z: -6.0, zoneId: 'north_gate', dwellSeconds: 10, activityLabel: 'Watching the gate', commsLine: 'Ollie: The gate looks frozen. Perhaps a bigger server would help?', isPartialLead: true },
+      { x: 20.0, z: -6.0, zoneId: 'north_gate', dwellSeconds: 10, activityLabel: 'Watching the gate', commsLine: 'Ollie: The gate looks frozen. Maybe a bigger server would help?', isPartialLead: true },
       { x: -18.0, z: -6.0, zoneId: 'pontoon', dwellSeconds: 7, activityLabel: 'Skimming stones', commsLine: 'Ollie: Ira says her terminal can see the cloud from here. So the cloud is up. Interesting.', isPartialLead: true }
     ],
     talkLines: [
@@ -1559,7 +1562,7 @@ export const POWER_UPS = [
     name: 'Signal Lens',
     icon: '🔭',
     cost: 200,
-    summary: 'Highlights the exact station or person holding your next missing piece of evidence.',
+    summary: 'Shows every character & terminal name from anywhere across Monsoon Lake (full-range radar labels).',
     effectTag: 'beacon'
   },
   {
@@ -1579,17 +1582,17 @@ const AI_INTUITION_PATTERNS = {
     { tag: 'honest_message_intuition', pattern: /honest|unresolved|follow.?up|deadline|apolog|tell (them|the customer)/i, focus: 'honest communication under uncertainty' }
   ],
   kabir: [
-    { tag: 'retry_intuition', pattern: /retry|retries|scan again|same key|new key|idempoten|dedup/i, focus: 'what makes a retry safe' },
+    { tag: 'retry_intuition', pattern: /retry|retries|scan again|same key|new key|order stamp|same stamp|idempoten|dedup/i, focus: 'what makes a retry safe' },
     { tag: 'checkpoint_intuition', pattern: /checkpoint|rewind|rollback|replay|sandbox|safe(ly)? test/i, focus: 'safe experimentation and rollback' }
   ],
   ira: [
-    { tag: 'ledger_intuition', pattern: /ledger|reconcil|source of truth|processor|capture|settle/i, focus: 'trusting the ledger over the screen' },
-    { tag: 'duplicate_event_intuition', pattern: /webhook|duplicate|stale|out of order|event id|conflict|409/i, focus: 'duplicate and out-of-order events' }
+    { tag: 'ledger_intuition', pattern: /ledger|reconcil|source of truth|processor|capture|settle|bank.s (official |own )?(payment )?record/i, focus: 'trusting the bank’s record over the screen' },
+    { tag: 'duplicate_event_intuition', pattern: /webhook|callback|duplicate|stale|out of order|event id|conflict|409/i, focus: 'duplicate and out-of-order events' }
   ],
   dev: [
-    { tag: 'fault_isolation_intuition', pattern: /\bwan\b|\blan\b|uplink|timeout|healthy|isolate|which (road|link)/i, focus: 'isolating which link is broken' },
+    { tag: 'fault_isolation_intuition', pattern: /\bwan\b|\blan\b|uplink|timeout|healthy|isolate|which (road|link)|outside internet|camp wi-?fi/i, focus: 'isolating which link is broken' },
     { tag: 'capacity_intuition', pattern: /lane|queue|capacity|throughput|drain|arrival|per minute|clear(ing)?/i, focus: 'queue and capacity arithmetic' },
-    { tag: 'uniqueness_intuition', pattern: /unique|atomic|race|concurrent|copied ticket|exception|partition|manifest|signature/i, focus: 'enforcing a ticket is used once' }
+    { tag: 'uniqueness_intuition', pattern: /unique|atomic|race|concurrent|copied ticket|screenshot|exception|partition|manifest|guest list|signature|check-?in database/i, focus: 'enforcing a ticket is used once' }
   ],
   mira: [
     { tag: 'show_must_go_on_intuition', pattern: /graceful|degrade|fallback|show must|stage|set ?list|rehearsal|backing track/i, focus: 'what the show can and cannot survive' },
@@ -1677,17 +1680,17 @@ export function evaluateBehaviouralRubric({ m1, m2, m3, communication } = {}) {
   const traced = investigated.some(item => item === 'processor' || item === 'journal');
   const tracedFirst = traced && (one.firstRetryTick === null || one.firstRetryTick === undefined || one.investigatedBeforeFirstRetry === true);
   const evidence = !traced
-    ? [0, 'Retried without looking at the journal or the processor first.']
+    ? [0, 'Retried without checking the request log or the bank’s record first.']
     : tracedFirst && !fabricated
-      ? [2, 'Read the journal or processor ledger before acting, and never painted a screen green.']
+      ? [2, 'Read the request log or the bank’s payment record before acting, and never painted a screen green.']
       : [1, 'Found the evidence, but only after acting or after trying to fabricate a result.'];
 
   const keyedRetry = one.won === true && ['same_key', 'reconcile_status'].includes(one.convergedBy) && !one.doubleCharged;
   const atomicPart = two.policyApplied === true && two.atomicStore === true && two.isolatedExceptionSeen === true;
   const guarantees = keyedRetry && atomicPart
-    ? [2, 'Used the key (or a ledger lookup) for the retry, and relied on an atomic store with an exception path instead of claiming global uniqueness.']
+    ? [2, 'Used the order stamp (or a lookup at the bank) for the retry, and relied on one shared check-in database with an exception desk instead of promising a ticket could never be used twice everywhere.']
     : keyedRetry || atomicPart
-      ? [1, keyedRetry ? 'Retried with the same key, but the gate uniqueness story is incomplete.' : 'Enforced uniqueness atomically, but the payment retry was not settled by key or ledger.']
+      ? [1, keyedRetry ? 'Retried with the same order stamp, but the gate’s one-ticket-one-entry story is incomplete.' : 'Made each ticket usable once with a shared check-in database, but the payment retry was not settled by stamp or bank lookup.']
       : [0, 'Neither the retry nor the gate relied on a precise guarantee.'];
 
   const m1Recovered = one.outcome === 'WON' || one.outcome === 'HONEST_UNRESOLVED';
@@ -1699,7 +1702,7 @@ export function evaluateBehaviouralRubric({ m1, m2, m3, communication } = {}) {
       : [0, 'No failure was recovered cleanly.'];
 
   const offline = passedFaults.length >= 6
-    ? [2, 'All six offline faults pass with the uplink unplugged.']
+    ? [2, 'All six offline trials pass with the internet cable unplugged.']
     : passedFaults.length >= 3
       ? [1, `${passedFaults.length} of 6 offline faults pass.`]
       : [0, 'Most of the offline design still reaches for the cloud.'];
@@ -1775,25 +1778,25 @@ export const PLAYER_PERSONAS = [
 
 const PERSONA_CONCEPT_TRANSLATIONS = [
   {
-    match: /idempoten|key\s*k17|same key|new key|scan again|conflict|409/i,
+    match: /idempoten|key\s*k17|same key|new key|order stamp|same stamp|scan again|conflict|409/i,
     designer: 'In UX terms: an idempotency key is a unique ticket stub attached to one checkout click so retrying after a loading spinner never books the user twice.',
     finance: 'In Finance terms: an idempotency key is a unique voucher reference on a bank transfer — re-sending the exact voucher lets the bank return the existing receipt instead of posting a second debit.',
     musician: 'In Studio terms: think of an idempotency key like a take stamp on a multitrack loop — if a signal replays by accident, the desk recognises the stamp instead of overdubbing a second loud track on top.',
-    pm: 'Plain English: an “idempotency key” is just a stable order stamp. Sending the same stamp twice tells the payment system “this is the same purchase, don’t charge again.”'
+    pm: 'Plain English: an “idempotency key” is a unique order stamp. Sending the same stamp twice tells the payment system “this is the same purchase, don’t charge again.”'
   },
   {
-    match: /timeout|reply.*lost|pending|awaiting|webhook/i,
+    match: /timeout|reply.*lost|pending|awaiting|webhook|callback/i,
     designer: 'In UX terms: “Pending” is an honest loading state — hiding uncertainty behind a fake green checkmark breaks trust if the real bank ledger says otherwise.',
     finance: 'In Finance terms: a lost confirmation is like a wire sent before the statement arrives — silence never proves cancellation; you check the settlement ledger before issuing another payment.',
     musician: 'In Soundcheck terms: a timeout is like your in-ear monitor cutting out mid-chord — the amp onstage may still be playing loud and clear; check the stage before hitting the chord again.',
-    pm: 'Plain English: a “webhook” is a callback notification the bank sends later, and a “timeout” just means the confirmation got lost on the way back — not that the payment failed.'
+    pm: 'Plain English: a “webhook” is an automatic payment callback the bank sends later, and a “timeout” just means the confirmation got lost on the way back, not that the payment failed.'
   },
   {
-    match: /\bwan\b|\blan\b|uplink|manifest|atomic|scanner|copied ticket|lane/i,
+    match: /\bwan\b|\blan\b|uplink|manifest|guest list|atomic|check-?in database|scanner|copied ticket|lane/i,
     designer: 'In UX terms: the festival Wi-Fi inside the park still works (LAN), only the road to the outside internet (WAN) broke — so gates need an honest local check and a friendly human exception lane.',
     finance: 'In Risk terms: a signed manifest proves a ticket was issued legitimately, while one shared local register prevents double-redemption — and any disconnected lane goes to manual exception review.',
     musician: 'In Live-Show terms: your local stage mixer (LAN) is fine, only the livestream upload cable (WAN) snapped — run the show from the local soundboard and keep one shared setlist so nobody plays the same cue twice.',
-    pm: 'Plain English: LAN is the local festival Wi-Fi inside camp; WAN is the cable to the outside internet. An “atomic local store” is one shared camp checklist that only lets a ticket be stamped once.'
+    pm: 'Plain English: the WAN is the main cable to the outside internet and the LAN is the local camp Wi-Fi. A “manifest” is a signed copy of every valid ticket saved before the cable was cut, and the shared check-in database makes sure each ticket gets stamped only once.'
   },
   {
     match: /air.?gap|offline|dns|ntp|outbox|journal|bundle|cash|prefunded|kafka|queue/i,

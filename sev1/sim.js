@@ -285,7 +285,7 @@ function mission1Commands() {
         if (!known.includes(target)) return { ok: false, invalid: true, reason: `Unknown target. Try one of: ${known.join(', ')}.` };
         if (!ctx.facts.investigated.includes(target)) ctx.facts.investigated.push(target);
         if (target === 'screens') {
-          addEvidence(ctx, 'screens', 'O17', 'Phone shows Pending and the till shows Awaiting confirmation: both only know the request left, not whether it landed.');
+          addEvidence(ctx, 'screens', 'O17', 'Phone shows Pending and the checkout screen shows Awaiting confirmation: both only know the request left, not whether it landed.');
           return { ok: true, target, views: views(world), message: 'Both screens wait for an answer that never arrived. Neither one can tell you whether money moved.' };
         }
         if (target === 'journal') {
@@ -401,8 +401,8 @@ function mission1Commands() {
           views: views(world)
         };
         return mode === 'same_key'
-          ? { ...base, idempotentReplay: true, status: 200, idemKey: 'K17', message: `The processor recognised K17 and returned ${capture.id} instead of charging again. Phone and till now say Paid (${capture.id}).` }
-          : { ...base, reconciled: true, lookupKey: 'K17', message: `Asked the processor what it recorded for K17: ${capture.id}. Phone and till now say Paid (${capture.id}), with no new charge.` };
+          ? { ...base, idempotentReplay: true, status: 200, idemKey: 'K17', message: `The processor recognised K17 and returned ${capture.id} instead of charging again.           Phone and checkout screen now say Paid (${capture.id}).` }
+                    : { ...base, reconciled: true, lookupKey: 'K17', message: `Asked the processor what it recorded for K17: ${capture.id}. Phone and checkout screen now say Paid (${capture.id}), with no new charge.` };
       }
     },
 
@@ -649,11 +649,11 @@ function mission2Commands() {
           return { ok: true, target, cloudHealthOnCellular: world.cloudHealthOnCellular, wanUp: world.wanUp, diagnosis: 'CLOUD_HEALTHY_ROAD_CLOSED', message: 'Over cellular, the cloud answers instantly. The cloud is not the problem; the road to it is.' };
         }
         if (target === 'manifest') {
-          addEvidence(ctx, 'manifest', 'signed', `The signed ticket manifest is ${world.manifest.ageMinutes} minutes old and the verification keys are cached on every scanner.`);
-          return { ok: true, target, manifest: clone(world.manifest), canVerifyOffline: world.manifest.signed && world.manifest.verificationKeysCached, message: 'Signatures can be checked on the scanner itself. Forged tickets fail without any cloud call.' };
+          addEvidence(ctx, 'manifest', 'signed', `The scanners carry a signed copy of every valid ticket (the “manifest”), downloaded ${world.manifest.ageMinutes} minutes ago. Tickets bought since then are not on it, and the keys that prove the signature are saved on every scanner.`);
+          return { ok: true, target, manifest: clone(world.manifest), canVerifyOffline: world.manifest.signed && world.manifest.verificationKeysCached, message: 'Signatures can be checked on the scanner itself. Forged tickets fail without any cloud call, and tickets sold before the cable was cut are recognised offline.' };
         }
-        addEvidence(ctx, 'store', 'standby', 'A warm standby local store on the gate LAN supports atomic inserts.');
-        return { ok: true, target, warmStandbyLocalStore: world.warmStandbyLocalStore, atomicInsertSupported: world.warmStandbyLocalStore, message: 'A warm local store is already on the gate LAN, ready to be the single place a ticket gets redeemed.' };
+        addEvidence(ctx, 'store', 'standby', 'A shared check-in database on the camp Wi-Fi (LAN) can record each ticket in a single step, so a ticket can only be used once.');
+        return { ok: true, target, warmStandbyLocalStore: world.warmStandbyLocalStore, atomicInsertSupported: world.warmStandbyLocalStore, message: 'A shared check-in database is already running on the camp Wi-Fi (LAN), ready to be the single place a ticket gets used up.' };
       }
     },
 
@@ -965,7 +965,7 @@ export const ARCHITECTURE_OPTIONS = Object.freeze({
     faultId: 'offline_money_boundary',
     options: Object.freeze({
       cash_or_bounded_prefunded_credit: { sound: true, label: 'Cash or capped prefunded credit', symptom: 'Offline sales use cash or a prefunded wristband balance with a hard cap. Nobody is told that a bank settled something it did not.' },
-      fake_card_settlement: { sound: false, label: 'Print "card approved" locally', symptom: 'The till prints "card approved" without the bank. If the card is later declined, goods left for money that never existed.' },
+      fake_card_settlement: { sound: false, label: 'Print "card approved" locally', symptom: 'The checkout screen prints "card approved" without the bank. If the card is later declined, goods left for money that never existed.' },
       unbounded_offline_card_queue: { sound: false, label: 'Queue card taps with no limit', symptom: 'Card taps queue up with no cap. Exposure grows silently until the uplink returns and the declines arrive in a heap.' }
     })
   })

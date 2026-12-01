@@ -197,6 +197,14 @@ GitHub Pages Actions auto-rebuilds on push after manual source setup. Verify liv
   `node --check ontology.js` and extract+check the inline script.
 - Match the existing neon/terminal aesthetic (CSS custom props: `--mint`,
   `--yellow`, `--pink`, `--purple`).
+
+## Fast Multi-Agent Development Loop
+
+- **Parallelize file-disjoint work**: Spawn independent background subagents for multi-subsystem changes (e.g. `sev1/world.js`, `sev1/app.js`, `worker/sev1-ai-worker.js`, `sev1/audio.js`). Assign strict single-file or disjoint-file ownership; never work sequentially.
+- **Time-box subagent budgets**: Give each subagent a tool-call ceiling (<=12-20 calls). Forbid open-ended polish loops; skip full suites when the orchestrator runs batched verification.
+- **Batch & target verification**: Read/edit independent files in parallel. Run fastest checks first (`npm run test:syntax` + relevant `node --test` + single Playwright spec), reserve full suite for final ship.
+- **Reuse proven commands**: Keep the ARM64 Node + x64 Wrangler deploy one-liner and Playwright offline Three.js stub fast without re-discovering paths.
+
 ## AI inference gateway
 
 For laptop onboarding, recovery and new-machine setup, read root `MEMORY.md`

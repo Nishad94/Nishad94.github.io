@@ -30,16 +30,32 @@ const TEXTURE_SETS = {
     diff: '/sev1/assets/textures/slate_diff.jpg',
     nor: '/sev1/assets/textures/slate_nor.jpg',
     rough: '/sev1/assets/textures/slate_rough.jpg'
+  },
+  cliff: {
+    diff: '/sev1/assets/textures/cliff_diff.jpg',
+    nor: '/sev1/assets/textures/cliff_nor.jpg',
+    rough: '/sev1/assets/textures/cliff_rough.jpg'
+  },
+  asphalt: {
+    diff: '/sev1/assets/textures/asphalt_diff.jpg',
+    nor: '/sev1/assets/textures/asphalt_nor.jpg',
+    rough: '/sev1/assets/textures/asphalt_rough.jpg'
   }
 };
 
 const MODEL_URLS = {
   treePine: '/sev1/assets/models/tree_pine.glb',
   treeCypress: '/sev1/assets/models/tree_cypress.glb',
-  treeBlossom: '/sev1/assets/models/tree_blossom.glb',
-  banyanTree: '/sev1/assets/models/banyan_tree.glb',
   shrubRhodo: '/sev1/assets/models/shrub_rhodo.glb',
   planter: '/sev1/assets/models/planter.glb',
+  flowerPotsBazaar: '/sev1/assets/models/flower_pots_bazaar.glb',
+  flowerPotsTerracotta: '/sev1/assets/models/flower_pots_terracotta.glb',
+  plantTall: '/sev1/assets/models/plant_tall.glb',
+  sculptureAbstract: '/sev1/assets/models/sculpture_abstract.glb',
+  sculptureGlass: '/sev1/assets/models/sculpture_glass.glb',
+  artPlinth: '/sev1/assets/models/art_plinth.glb',
+  streetLamp: '/sev1/assets/models/street_lamp.glb',
+  paperLampStand: '/sev1/assets/models/paper_lamp_stand.glb',
   fountain: '/sev1/assets/models/fountain.glb',
   bench: '/sev1/assets/models/bench.glb',
   cafeSet: '/sev1/assets/models/cafe_set.glb',
@@ -47,7 +63,7 @@ const MODEL_URLS = {
   lantern: '/sev1/assets/models/lantern.glb',
   stageCanopy: '/sev1/assets/models/stage_canopy.glb',
   guitar: '/sev1/assets/models/guitar.glb',
-  hatchback: '/sev1/assets/models/hatchback.glb',
+  carHd: '/sev1/assets/models/car_hd.glb',
   serverRack: '/sev1/assets/models/server_rack.glb',
   desk: '/sev1/assets/models/desk.glb',
   monitor: '/sev1/assets/models/monitor.glb',
@@ -1290,6 +1306,71 @@ export function buildHumanRig({
       leftArm.forearmPivot.rotation.x = -0.18 - Math.max(0, -s) * 0.36 * strideAmp;
     }
 
+    if (targetMode === 'groove') {
+      const beat = idleClock * 5.0 * timeScale; // synced to Mira's ~96 BPM groove
+      const bounce = Math.abs(Math.sin(beat)) * 0.055;
+      const hop = Math.max(0, Math.sin(beat * 0.5)) > 0.92 ? 0.08 : 0;
+      bodyPivot.position.y = bounce + hop;
+      torsoGroup.rotation.z = Math.sin(beat * 0.5) * 0.085;
+      torsoGroup.rotation.y = Math.cos(beat * 0.5) * 0.14;
+      torsoGroup.rotation.x = 0.04 + Math.sin(beat) * 0.04;
+      leftLeg.hipPivot.rotation.x = Math.sin(beat) * 0.16;
+      rightLeg.hipPivot.rotation.x = -Math.sin(beat) * 0.16;
+      leftLeg.shinPivot.rotation.x = 0.12 + bounce * 2.2;
+      rightLeg.shinPivot.rotation.x = 0.12 + bounce * 2.2;
+      const handsUp = Math.sin(idleClock * 0.55 + (phaseOffset || 0)) > -0.15;
+      if (handsUp) {
+        leftArm.armPivot.rotation.x = -2.25 + Math.sin(beat) * 0.28;
+        leftArm.armPivot.rotation.z = 0.24 + Math.cos(beat * 0.5) * 0.14;
+        leftArm.forearmPivot.rotation.x = -0.35 + Math.sin(beat) * 0.22;
+        rightArm.armPivot.rotation.x = -2.25 + Math.cos(beat) * 0.28;
+        rightArm.armPivot.rotation.z = -0.24 - Math.cos(beat * 0.5) * 0.14;
+        rightArm.forearmPivot.rotation.x = -0.35 + Math.cos(beat) * 0.22;
+      } else {
+        leftArm.armPivot.rotation.x = -0.85 + Math.sin(beat) * 0.22;
+        leftArm.armPivot.rotation.z = 0.12;
+        leftArm.forearmPivot.rotation.x = -0.82 + Math.sin(beat * 2) * 0.18;
+        rightArm.armPivot.rotation.x = -0.85 + Math.sin(beat) * 0.22;
+        rightArm.armPivot.rotation.z = -0.12;
+        rightArm.forearmPivot.rotation.x = -0.82 + Math.sin(beat * 2) * 0.18;
+      }
+      headPivot.rotation.x = Math.sin(beat) * 0.14;
+      headPivot.rotation.y = Math.sin(beat * 0.5) * 0.12;
+      return;
+    }
+
+    if (targetMode === 'offer_chai') {
+      const reach = 0.5 + 0.5 * Math.sin(idleClock * 2.2);
+      bodyPivot.position.y = Math.sin(idleClock * 2.0) * 0.008;
+      torsoGroup.rotation.x = 0.09 + reach * 0.05;
+      torsoGroup.rotation.y = Math.sin(idleClock * 1.1) * 0.04;
+      leftArm.armPivot.rotation.x = -1.08 - reach * 0.18;
+      leftArm.armPivot.rotation.z = 0.16;
+      leftArm.forearmPivot.rotation.x = -0.52;
+      rightArm.armPivot.rotation.x = -1.08 - reach * 0.18;
+      rightArm.armPivot.rotation.z = -0.16;
+      rightArm.forearmPivot.rotation.x = -0.52;
+      headPivot.rotation.x = 0.06;
+      headPivot.rotation.y = Math.sin(idleClock * 1.3) * 0.09;
+      return;
+    }
+
+    if (targetMode === 'cheers') {
+      const lift = 0.5 + 0.5 * Math.sin(idleClock * 2.8);
+      bodyPivot.position.y = Math.sin(idleClock * 2.8) * 0.015;
+      torsoGroup.rotation.x = -0.02;
+      torsoGroup.rotation.y = Math.sin(idleClock * 1.4) * 0.05;
+      leftArm.armPivot.rotation.x = -0.22;
+      leftArm.armPivot.rotation.z = 0.08;
+      leftArm.forearmPivot.rotation.x = -0.3;
+      rightArm.armPivot.rotation.x = -1.22 - lift * 0.24;
+      rightArm.armPivot.rotation.z = -0.18 + lift * 0.12;
+      rightArm.forearmPivot.rotation.x = -0.68;
+      headPivot.rotation.x = -0.06 + lift * 0.08;
+      headPivot.rotation.y = Math.sin(idleClock * 1.2) * 0.07;
+      return;
+    }
+
     if (agreeTimer > 0) {
       agreeTimer = Math.max(0, agreeTimer - dt);
       const t = 1 - agreeTimer / 0.95;
@@ -1323,7 +1404,7 @@ export function buildHumanRig({
     mixer: { update },
     update,
     setLocomotion(mode, scale = 1.0) {
-      targetMode = mode === 'run' || mode === 'walk' ? mode : 'idle';
+      targetMode = ['run', 'walk', 'groove', 'offer_chai', 'cheers'].includes(mode) ? mode : 'idle';
       timeScale = clamp(Number(scale) || 1.0, 0.5, 1.8);
       this.activeActionName = targetMode;
     },
@@ -1629,18 +1710,37 @@ export function createCampusWorld({
     return mood === 'golden' || mood === 'sunrise';
   }
 
+  let skyDomeMat = null;
+  let lakeShaderMat = null;
+  let carRigGroup = null;
+  let carHeadlightPool = null;
+  let carHeadlightIntensity = 1.0;
+  const kineticRings = [];
+
   function applyHdriForMood(moodKey) {
     if (!state.webgl || !scene || !pmremGenerator || !rgbeLoader) return;
     const canonical = isSunlitMood(moodKey) ? 'golden' : 'dusk';
     const url = HDRI_URLS[canonical];
+
+    if (skyDomeMat?.uniforms) {
+      if (canonical === 'golden') {
+        skyDomeMat.uniforms.uTop.value.setHex(0x1d4ed8);
+        skyDomeMat.uniforms.uMid.value.setHex(0x60a5fa);
+        skyDomeMat.uniforms.uHorizon.value.setHex(0xfde68a);
+        skyDomeMat.uniforms.uStarAlpha.value = 0.0;
+      } else {
+        skyDomeMat.uniforms.uTop.value.setHex(0x070b1e);
+        skyDomeMat.uniforms.uMid.value.setHex(0x1e254c);
+        skyDomeMat.uniforms.uHorizon.value.setHex(0xc96b4b);
+        skyDomeMat.uniforms.uStarAlpha.value = 0.85;
+      }
+    }
 
     if (hdriCache.has(canonical)) {
       const target = hdriCache.get(canonical);
       const stillMatches = isSunlitMood(state.mood) === (canonical === 'golden');
       if (stillMatches && target?.texture) {
         scene.environment = target.texture;
-        scene.background = target.texture;
-        scene.backgroundBlurriness = canonical === 'dusk' ? 0.045 : 0.032;
       }
       return;
     }
@@ -1663,9 +1763,7 @@ export function createCampusWorld({
               const stillMatches = isSunlitMood(state.mood) === (canonical === 'golden');
               if (stillMatches && pmremTarget?.texture) {
                 scene.environment = pmremTarget.texture;
-                scene.background = pmremTarget.texture;
-                scene.backgroundBlurriness = canonical === 'dusk' ? 0.045 : 0.032;
-                if (hemiLight) hemiLight.intensity = canonical === 'dusk' ? 0.44 : 0.48;
+                if (hemiLight) hemiLight.intensity = canonical === 'dusk' ? 0.52 : 0.62;
               }
               resolve(pmremTarget);
             } catch (_) {
@@ -1685,9 +1783,58 @@ export function createCampusWorld({
 
   if (state.webgl) {
     scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x111a33);
-    scene.backgroundBlurriness = 0.045;
-    scene.fog = new THREE.FogExp2(0x101c30, 0.0092);
+    scene.background = new THREE.Color(0x0c1328);
+    scene.fog = new THREE.FogExp2(0x131d36, 0.0072);
+
+    // Crisp Atmospheric Sky Dome with subtle dusk twilight stars (eliminates blurry 1K HDRI backdrop!)
+    skyDomeMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        uTop: { value: new THREE.Color(0x070b1e) },
+        uMid: { value: new THREE.Color(0x1e254c) },
+        uHorizon: { value: new THREE.Color(0xc96b4b) },
+        uStarAlpha: { value: 0.85 },
+        uTime: { value: 0 }
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uTop;
+        uniform vec3 uMid;
+        uniform vec3 uHorizon;
+        uniform float uStarAlpha;
+        uniform float uTime;
+        varying vec3 vDir;
+        float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123); }
+        void main() {
+          float h = clamp(vDir.y, 0.0, 1.0);
+          vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.22, h));
+          col = mix(col, uTop, smoothstep(0.18, 0.72, h));
+          // Subtle western sunset glow behind the lake
+          float westGlow = pow(max(0.0, dot(normalize(vDir), normalize(vec3(-0.75, 0.12, -0.55)))), 7.0);
+          col += vec3(0.42, 0.21, 0.14) * westGlow * (0.4 + 0.6 * uStarAlpha);
+          // Crisp pinpoint early-evening stars high in the sky
+          if (uStarAlpha > 0.05 && h > 0.22) {
+            vec2 grid = floor(vec2(atan(vDir.z, vDir.x) * 48.0, vDir.y * 96.0));
+            float r = hash(grid);
+            if (r > 0.992) {
+              float tw = 0.6 + 0.4 * sin(uTime * 2.2 + r * 90.0);
+              col += vec3(0.95, 0.96, 1.0) * smoothstep(0.22, 0.48, h) * tw * uStarAlpha * 0.75;
+            }
+          }
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
+    });
+    const skyDome = new THREE.Mesh(new THREE.SphereGeometry(148, 32, 20), skyDomeMat);
+    scene.add(skyDome);
 
     camera = new THREE.PerspectiveCamera(
       48,
@@ -1816,15 +1963,27 @@ export function createCampusWorld({
     });
 
     const wetAsphaltMat = createPbrMaterial({
-      setKey: 'slate',
-      repeatX: 18,
+      setKey: 'asphalt',
+      repeatX: 22,
       repeatY: 3,
-      fallbackColor: 0x1b222c,
-      tintHex: 0x5d6878,
-      roughness: 0.26,
-      metalness: 0.18,
-      normalScale: 0.65,
-      envMapIntensity: 1.65
+      fallbackColor: 0x1e242c,
+      tintHex: 0x9aa4b2,
+      roughness: 0.34,
+      metalness: 0.12,
+      normalScale: 0.85,
+      envMapIntensity: 1.55
+    });
+
+    const mountainCliffMat = createPbrMaterial({
+      setKey: 'cliff',
+      repeatX: 16,
+      repeatY: 4,
+      fallbackColor: 0x26323e,
+      tintHex: 0x7c8f99,
+      roughness: 0.90,
+      metalness: 0.04,
+      normalScale: 1.15,
+      envMapIntensity: 0.55
     });
 
     const bronzeSteelMat = new THREE.MeshStandardMaterial({
@@ -1888,21 +2047,85 @@ export function createCampusWorld({
     lakeBed.position.set(-32.5, -0.62, -13.5);
     scene.add(lakeBed);
 
-    // Monsoon Lake reflective water plane (x: -55..-10, z: -45..18, y = -0.18)
-    lakeWaterGeo = new THREE.PlaneGeometry(45.5, 63.5, 34, 46);
-    if (lakeWaterGeo.attributes?.position?.array) {
-      lakeBaseCoords = new Float32Array(lakeWaterGeo.attributes.position.array);
-    }
-    const lakeWaterMat = new THREE.MeshPhysicalMaterial({
-      color: 0x0b3b52,
-      roughness: 0.08,
-      metalness: 0.15,
-      envMapIntensity: 2.1
+    // Realistic Animated Rippling Monsoon Lake Shader (Fresnel sky reflections + lantern & stage shimmer!)
+    lakeWaterGeo = new THREE.PlaneGeometry(66.0, 82.0, 2, 2);
+    lakeShaderMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uDeepColor: { value: new THREE.Color(0x051422) },
+        uShallowColor: { value: new THREE.Color(0x0e334a) },
+        uSkyReflect: { value: new THREE.Color(0x3a4072) },
+        uGlowWarm: { value: new THREE.Color(0xfbbf24) },
+        uGlowViolet: { value: new THREE.Color(0xc084fc) }
+      },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uDeepColor;
+        uniform vec3 uShallowColor;
+        uniform vec3 uSkyReflect;
+        uniform vec3 uGlowWarm;
+        uniform vec3 uGlowViolet;
+        varying vec3 vWorldPos;
+
+        float wave(vec2 p, vec2 dir, float freq, float speed) {
+          return sin(dot(p, dir) * freq + uTime * speed);
+        }
+
+        void main() {
+          vec2 p = vWorldPos.xz;
+          float w1 = wave(p, normalize(vec2(1.0, 0.35)), 0.72, 1.35);
+          float w2 = wave(p, normalize(vec2(-0.4, 1.0)), 1.15, 1.75);
+          float w3 = wave(p, normalize(vec2(0.7, -0.7)), 2.25, 2.4);
+          float w4 = wave(p, normalize(vec2(-0.85, -0.5)), 3.8, 3.1);
+
+          vec3 N = normalize(vec3(
+            (w1 * 0.045 + w3 * 0.032 + w4 * 0.018),
+            1.0,
+            (w2 * 0.045 - w3 * 0.028 + w4 * 0.018)
+          ));
+
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.2);
+          float shoreFade = smoothstep(-48.0, -10.5, p.x);
+
+          vec3 baseCol = mix(uDeepColor, uShallowColor, shoreFade * 0.62);
+          vec3 col = mix(baseCol, uSkyReflect, clamp(fresnel * 0.85 + 0.14, 0.0, 0.92));
+
+          // Crisp moving wave crest specular glint from twilight moon/horizon
+          vec3 L = normalize(vec3(-0.65, 0.42, -0.55));
+          vec3 H = normalize(L + V);
+          float spec = pow(max(dot(N, H), 0.0), 68.0);
+          col += vec3(0.95, 0.78, 0.62) * spec * 0.68;
+
+          // Dancing warm reflections from Mira's stage & bazaar lanterns across rippled water
+          vec2 stageDist = vec2((p.x + 17.5) * 0.16, (p.z + 21.0) * 0.075);
+          float stageRefl = exp(-dot(stageDist, stageDist)) * (0.55 + 0.45 * sin(p.z * 2.8 + uTime * 3.1 + w1 * 2.0));
+          col += mix(uGlowWarm, uGlowViolet, 0.42) * stageRefl * 0.78;
+
+          vec2 pontoonDist = vec2((p.x + 18.0) * 0.14, (p.z + 7.5) * 0.11);
+          float pontoonRefl = exp(-dot(pontoonDist, pontoonDist)) * (0.55 + 0.45 * sin(p.x * 2.4 - uTime * 2.6 + w2 * 2.2));
+          col += uGlowWarm * pontoonRefl * 0.58;
+
+          // Gentle distance haze blend
+          float fogD = length(cameraPosition - vWorldPos);
+          float fogAmt = 1.0 - exp(-pow(fogD * 0.0072, 2.0));
+          col = mix(col, vec3(0.075, 0.114, 0.212), clamp(fogAmt, 0.0, 0.92));
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `
     });
-    lakeWaterMesh = new THREE.Mesh(lakeWaterGeo, lakeWaterMat);
+    lakeWaterMesh = new THREE.Mesh(lakeWaterGeo, lakeShaderMat);
     lakeWaterMesh.rotation.x = -Math.PI / 2;
-    lakeWaterMesh.position.set(-32.5, -0.18, -13.5);
-    safeShadowProps(lakeWaterMesh, false, true);
+    lakeWaterMesh.position.set(-42.5, -0.18, -12.0);
     scene.add(lakeWaterMesh);
 
     // Natural stone shoreline embankment along x = -10.0 and z = 17.8
@@ -1940,21 +2163,75 @@ export function createCampusWorld({
       lakeReflectionOrbs.push({ mesh: orb, mat: orbMat, baseX: rs.x, baseZ: rs.z, baseOp: rs.opacity, phase: idx * 1.3 });
     });
 
-    // Distant Monsoon Ghats / Forested Jungle Ridges framing the horizon
-    const ridgeMat = new THREE.MeshStandardMaterial({
-      color: 0x1e2b38,
-      roughness: 0.94,
-      metalness: 0.02
-    });
-    for (let i = 0; i < 14; i++) {
-      const ang = (i / 14) * Math.PI * 2 + 0.18;
-      const dist = 66 + (i % 3) * 4.5;
-      const hill = new THREE.Mesh(new THREE.ConeGeometry(15 + (i % 4) * 3.5, 8.5 + (i % 3) * 3.4, 8), ridgeMat);
-      hill.scale.set(1.85, 1.0, 0.78);
-      hill.position.set(-4 + Math.cos(ang) * dist, 3.4, -6 + Math.sin(ang) * dist);
-      hill.rotation.y = -ang + Math.PI * 0.5;
-      scene.add(hill);
-    }
+    // Sculpted Western Ghats / Monsoon Valley Mountain Amphitheater with real Poly Haven cliff PBR texture!
+    const buildMountainRange = () => {
+      const radialSegs = 96;
+      const ringSegs = 12;
+      const innerR = 46;
+      const outerR = 112;
+      const positions = [];
+      const uvs = [];
+      const colors = [];
+      const indices = [];
+
+      const mossCol = new THREE.Color(0x284336);
+      const rockCol = new THREE.Color(0x4b5768);
+      const ridgeCol = new THREE.Color(0x2b3656);
+      const tmpCol = new THREE.Color();
+
+      for (let r = 0; r <= ringSegs; r++) {
+        const t = r / ringSegs;
+        const radius = innerR + (outerR - innerR) * t;
+        for (let a = 0; a <= radialSegs; a++) {
+          const u = a / radialSegs;
+          const ang = u * Math.PI * 2;
+          const x = -6 + Math.cos(ang) * radius;
+          const z = -8 + Math.sin(ang) * radius;
+
+          // Keep south arrival road corridor open while rising dramatically around the lake & north hills!
+          const roadNotch = Math.exp(-Math.pow((x + 6) * 0.032, 2)) * (z > 18 ? 0.72 : 0.0);
+          const ridgeProfile = Math.sin(t * Math.PI) * (0.65 + 0.35 * t);
+          const n1 = Math.sin(ang * 5.0 + 0.6) * 0.42 + Math.cos(ang * 9.0 - 1.2) * 0.28;
+          const n2 = Math.abs(Math.sin(ang * 13.0 + t * 4.5)) * 0.35 + Math.cos(ang * 21.0 - t * 6.0) * 0.14;
+          const lakeDrama = x < -10 ? 1.38 : 1.0;
+          const height = Math.max(-0.4, (14.5 * ridgeProfile * (0.72 + n1 + n2) * lakeDrama) * (1 - roadNotch) - 0.35);
+
+          positions.push(x, height, z);
+          uvs.push(u * 18.0, t * 4.0);
+
+          const elevNorm = clamp(height / 20.0, 0, 1);
+          if (elevNorm < 0.45) {
+            tmpCol.copy(mossCol).lerp(rockCol, elevNorm / 0.45);
+          } else {
+            tmpCol.copy(rockCol).lerp(ridgeCol, (elevNorm - 0.45) / 0.55);
+          }
+          colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
+        }
+      }
+
+      const stride = radialSegs + 1;
+      for (let r = 0; r < ringSegs; r++) {
+        for (let a = 0; a < radialSegs; a++) {
+          const i0 = r * stride + a;
+          const i1 = i0 + 1;
+          const i2 = i0 + stride;
+          const i3 = i2 + 1;
+          indices.push(i0, i1, i2, i1, i3, i2);
+        }
+      }
+
+      const mGeo = new THREE.BufferGeometry();
+      mGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      mGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      mGeo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      mGeo.setIndex(indices);
+      mGeo.computeVertexNormals();
+
+      mountainCliffMat.vertexColors = true;
+      const mountainMesh = new THREE.Mesh(mGeo, mountainCliffMat);
+      scene.add(mountainMesh);
+    };
+    buildMountainRange();
 
     // Weathered Cedar Wooden Lake Pontoon at { x: -20, z: -8 } + Gangway Bridge
     const pontoonGroup = new THREE.Group();
@@ -2081,62 +2358,56 @@ export function createCampusWorld({
       return anchor;
     };
 
-    // Borrowed Parked Hatchback at { x: 2.8, z: 19.2 } with glowing headlights & warm interior dashboard glow!
-    const carRotY = -1.32;
-    placeGlbProp({
-      url: MODEL_URLS.hatchback,
-      x: 2.8,
-      y: 0.045,
-      z: 19.2,
-      rotY: carRotY,
-      targetSpan: 4.35,
-      materialMutator: (mat) => {
-        const mName = String(mat.name || '');
-        if (mName === 'paint') {
-          mat.color?.setHex?.(0x2c4a6e);
-          mat.metalness = 0.55;
-          mat.roughness = 0.24;
-          mat.envMapIntensity = 1.6;
-        } else if (mName === 'lightWhite') {
+    // Sleek HD Executive Sedan (`car_hd.glb`) inside animated `carRigGroup` for real driving cutscenes!
+    const parkedCarPos = { x: 2.8, y: 0.045, z: 19.2, rotY: -1.32 };
+    carRigGroup = new THREE.Group();
+    carRigGroup.position.set(parkedCarPos.x, parkedCarPos.y, parkedCarPos.z);
+    carRigGroup.rotation.y = parkedCarPos.rotY;
+    scene.add(carRigGroup);
+
+    loadGlbOnce(MODEL_URLS.carHd).then((gltf) => {
+      if (!gltf?.scene || state.disposed) return;
+      const cloned = gltf.scene.clone(true);
+      customizeMeshMaterials(cloned, (mat) => {
+        const mName = String(mat.name || '').toLowerCase();
+        if (mName.includes('body') || mName.includes('paint') || mName.includes('car')) {
+          mat.color?.setHex?.(0x163a4f);
+          mat.metalness = 0.68;
+          mat.roughness = 0.18;
+          mat.envMapIntensity = 2.0;
+        } else if (mName.includes('glass') || mName.includes('window')) {
+          mat.color?.setHex?.(0x0b1524);
+          mat.metalness = 0.35;
+          mat.roughness = 0.08;
+          mat.envMapIntensity = 2.2;
+        } else if (mName.includes('headlight') || mName.includes('white') || mName.includes('lamp')) {
           mat.color?.setHex?.(0xfffbeb);
-          if (mat.emissive) {
-            mat.emissive.setHex(0xfef08a);
-            mat.emissiveIntensity = 2.4;
-          }
-        } else if (mName === 'lightAmber') {
-          if (mat.emissive) {
-            mat.emissive.setHex(0xf59e0b);
-            mat.emissiveIntensity = 1.4;
-          }
-        } else if (mName === 'lightRed') {
-          if (mat.emissive) {
-            mat.emissive.setHex(0xef4444);
-            mat.emissiveIntensity = 1.3;
-          }
-        } else if (mName === 'interior') {
-          if (mat.emissive) {
-            mat.emissive.setHex(0xd97706);
-            mat.emissiveIntensity = 0.35;
-          }
+          if (mat.emissive) { mat.emissive.setHex(0xfef08a); mat.emissiveIntensity = 2.6; }
+        } else if (mName.includes('tail') || mName.includes('red')) {
+          if (mat.emissive) { mat.emissive.setHex(0xef4444); mat.emissiveIntensity = 1.8; }
         }
-      }
+      });
+      const normalized = normalizeModelToGround(cloned, { targetSpan: 4.55, castShadow: true, receiveShadow: true });
+      carRigGroup.add(normalized);
     });
 
-    // Warm car cabin dashboard glow + twin headlight pools on rain-slick asphalt
-    addWarmPointLight(2.8, 1.05, 19.2, 0xffb74d, 0.95, 5.5, 2.0);
+    // Twin warm headlight cones + asphalt light pool attached right to `carRigGroup` so they sweep during driving!
     const hlPoolMat = new THREE.MeshBasicMaterial({
-      color: 0xfef08a,
+      color: 0xfef3c7,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.28,
       depthWrite: false,
       blending: SAFE_ADDITIVE_BLENDING
     });
-    const hlPool = new THREE.Mesh(new THREE.CircleGeometry(2.6, 24), hlPoolMat);
-    hlPool.rotation.x = -Math.PI / 2;
-    hlPool.scale.set(0.85, 1.85, 1);
-    hlPool.rotation.z = carRotY;
-    hlPool.position.set(2.8 + Math.sin(carRotY) * 3.4, 0.052, 19.2 + Math.cos(carRotY) * 3.4);
-    scene.add(hlPool);
+    carHeadlightPool = new THREE.Mesh(new THREE.CircleGeometry(2.8, 24), hlPoolMat);
+    carHeadlightPool.rotation.x = -Math.PI / 2;
+    carHeadlightPool.scale.set(0.85, 2.2, 1);
+    carHeadlightPool.position.set(0, 0.02, 4.1);
+    carRigGroup.add(carHeadlightPool);
+
+    const carCabinLight = new THREE.PointLight(0xffb74d, 1.3, 8.5, 1.8);
+    carCabinLight.position.set(0, 1.25, 0.2);
+    carRigGroup.add(carCabinLight);
 
     /* ---------------------------------------------------------------------- */
     /* 3. Chai & Kokum Bazaar Lane ({ x: 0, z: 4 }) + Swaying Paper Lanterns  */
@@ -2396,22 +2667,25 @@ export function createCampusWorld({
       addWarmPointLight((x1 + x2) * 0.5, 3.5, (z1 + z2) * 0.5, 0xffbe76, 1.85, 15);
     });
 
+    const lanternPalette = [0xfbbf24, 0xfb7185, 0x2dd4bf, 0xc084fc, 0xf97316];
     loadGlbOnce(MODEL_URLS.lantern).then((gltf) => {
       if (!gltf?.scene || state.disposed) return;
       swayingLanterns.forEach((item, idx) => {
         const cloned = gltf.scene.clone(true);
+        const hueHex = lanternPalette[idx % lanternPalette.length];
         customizeMeshMaterials(cloned, (mat) => {
           const mName = String(mat.name || '');
           if (mName === 'cream' || mName === 'vermilion') {
+            mat.color?.setHex?.(hueHex);
             if (mat.emissive) {
-              mat.emissive.setHex(mName === 'vermilion' || idx % 3 === 0 ? 0xf97316 : 0xfbbf24);
-              mat.emissiveIntensity = isSunlitMood(state.mood) ? 0.35 : 1.45;
+              mat.emissive.setHex(hueHex);
+              mat.emissiveIntensity = isSunlitMood(state.mood) ? 0.45 : 1.75;
             }
             lanternLightMats.push(mat);
           }
         });
-        const norm = normalizeModelToGround(cloned, { targetHeight: 0.42, castShadow: false, receiveShadow: false });
-        norm.position.y = -0.42;
+        const norm = normalizeModelToGround(cloned, { targetHeight: 0.46, castShadow: false, receiveShadow: false });
+        norm.position.y = -0.46;
         item.pivot.children.forEach((c) => { c.visible = false; });
         item.pivot.add(norm);
       });
@@ -2910,29 +3184,394 @@ export function createCampusWorld({
     });
 
     /* ---------------------------------------------------------------------- */
-    /* 7. Banyan Trees, Cafe Sets, Benches, Planters & Monsoon Flora          */
+    /* 7. Graffiti Art Walls, Sculptures, Lamps, Flower Pots & Coastal Flora  */
     /* ---------------------------------------------------------------------- */
-    const banyanSpecs = [
-      { x: -6.8, z: 6.8, h: 7.4, rot: 0.4 },
-      { x: 11.4, z: 5.4, h: 6.9, rot: 2.2 }
-    ];
-    banyanSpecs.forEach((b, idx) => {
-      const anchor = placeGlbProp({
-        url: MODEL_URLS.banyanTree,
-        x: b.x,
-        z: b.z,
-        rotY: b.rot,
-        targetHeight: b.h
+    // High-resolution artistic street-art / graffiti concrete mural walls
+    const buildGraffitiWall = ({ x, z, rotY, title, subtitle, accentA, accentB, accentC, motif }) => {
+      const wallGroup = new THREE.Group();
+      wallGroup.position.set(x, getSurfaceElevation(x, z), z);
+      wallGroup.rotation.y = rotY;
+      scene.add(wallGroup);
+
+      // Architectural concrete frame + base plinth
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.28, 0.52), stonePlazaMat);
+      plinth.position.y = 0.14;
+      safeShadowProps(plinth, true, true);
+      wallGroup.add(plinth);
+
+      const wallBody = new THREE.Mesh(new THREE.BoxGeometry(5.2, 2.85, 0.32), stonePlazaMat);
+      wallBody.position.y = 1.66;
+      safeShadowProps(wallBody, true, true);
+      wallGroup.add(wallBody);
+
+      // Paint 1024x512 crisp artistic street mural canvas
+      const canvas = document.createElement('canvas');
+      canvas.width = 1024;
+      canvas.height = 512;
+      const ctx = canvas.getContext('2d');
+      const bg = ctx.createLinearGradient(0, 0, 1024, 512);
+      bg.addColorStop(0, '#10172a');
+      bg.addColorStop(0.55, '#1d1b3a');
+      bg.addColorStop(1, '#13262f');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, 1024, 512);
+
+      // Textured spray-paint color clouds
+      for (const [cx, cy, cr, col] of [
+        [220, 260, 240, accentA],
+        [540, 190, 260, accentB],
+        [810, 310, 230, accentC]
+      ]) {
+        const g = ctx.createRadialGradient(cx, cy, 18, cx, cy, cr);
+        g.addColorStop(0, col + '99');
+        g.addColorStop(1, col + '00');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, 1024, 512);
+      }
+
+      // Crisp geometric street-art motifs (monsoon waves / sunburst lotus / soundwaves)
+      ctx.save();
+      if (motif === 'lotus') {
+        ctx.strokeStyle = accentA;
+        ctx.lineWidth = 8;
+        for (let k = 0; k < 7; k++) {
+          ctx.beginPath();
+          ctx.ellipse(230, 310, 42 + k * 24, 125 - k * 8, (k - 3) * 0.24, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = accentC;
+        ctx.lineWidth = 6;
+        for (let row = 0; row < 4; row++) {
+          ctx.beginPath();
+          for (let px = 40; px <= 984; px += 20) {
+            const py = 375 + row * 24 + Math.sin(px * 0.025 + row) * 18;
+            if (px === 40) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+      } else if (motif === 'soundwave') {
+        for (let bx = 90; bx <= 930; bx += 28) {
+          const bh = 45 + Math.abs(Math.sin(bx * 0.017)) * 185;
+          ctx.fillStyle = bx % 56 === 0 ? accentA : accentB;
+          ctx.fillRect(bx, 256 - bh * 0.5, 16, bh);
+        }
+      } else {
+        // Geometric mountain & sunset rings
+        ctx.fillStyle = accentA;
+        ctx.beginPath();
+        ctx.arc(760, 170, 96, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        ctx.beginPath();
+        ctx.moveTo(60, 460); ctx.lineTo(290, 180); ctx.lineTo(520, 460); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = accentC + 'cc';
+        ctx.beginPath();
+        ctx.moveTo(390, 460); ctx.lineTo(660, 140); ctx.lineTo(960, 460); ctx.closePath(); ctx.fill();
+      }
+      ctx.restore();
+
+      // Spray paint splatters & drips
+      for (let i = 0; i < 42; i++) {
+        ctx.fillStyle = i % 3 === 0 ? accentA : i % 3 === 1 ? accentB : accentC;
+        ctx.globalAlpha = 0.65;
+        const sx = (i * 97) % 980 + 20;
+        const sy = (i * 53) % 450 + 30;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 4 + (i % 7) * 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1.0;
+
+      // Bold street-art typography with drop shadow
+      ctx.font = '900 58px "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#050814';
+      ctx.fillText(title, 517, 232);
+      ctx.fillStyle = '#fffbeb';
+      ctx.fillText(title, 512, 226);
+
+      ctx.font = '700 26px ui-monospace, Menlo, monospace';
+      ctx.fillStyle = accentA;
+      ctx.fillText(subtitle, 512, 280);
+
+      const muralTex = new THREE.CanvasTexture(canvas);
+      muralTex.colorSpace = THREE.SRGBColorSpace;
+      loadedTextures.push(muralTex);
+
+      const muralMat = new THREE.MeshStandardMaterial({
+        map: muralTex,
+        emissiveMap: muralTex,
+        emissive: new THREE.Color(0xffffff),
+        emissiveIntensity: 0.24,
+        roughness: 0.72,
+        metalness: 0.05
       });
-      swayingTrees.push({ group: anchor, phase: idx * 1.1 });
-      addWarmPointLight(b.x + 1.2, 2.6, b.z - 0.8, 0xffbe76, 1.4, 12);
+      const muralPlane = new THREE.Mesh(new THREE.PlaneGeometry(4.9, 2.55), muralMat);
+      muralPlane.position.set(0, 1.66, 0.17);
+      wallGroup.add(muralPlane);
+
+      // Warm gallery uplight washing the street-art mural
+      const uplight = new THREE.PointLight(0xffcb77, 1.65, 11, 1.8);
+      uplight.position.set(0, 2.9, 1.15);
+      wallGroup.add(uplight);
+    };
+
+    buildGraffitiWall({
+      x: -9.6, z: 10.6, rotY: 0.58,
+      title: 'MONSOON SOUND',
+      subtitle: 'ONE LAKE · ONE LIVE SET · DUSK TO DAWN',
+      accentA: '#fbbf24', accentB: '#fb7185', accentC: '#2dd4bf',
+      motif: 'lotus'
+    });
+    buildGraffitiWall({
+      x: 11.4, z: -17.6, rotY: -0.52,
+      title: 'NO CLOUD NEEDED',
+      subtitle: 'PLAY LOUD · RECONCILE HONESTLY',
+      accentA: '#38bdf8', accentB: '#c084fc', accentC: '#34d399',
+      motif: 'soundwave'
+    });
+    buildGraffitiWall({
+      x: 13.8, z: -13.4, rotY: -0.25,
+      title: 'LAKE & LANTERNS',
+      subtitle: 'CASH · CARDS · COMPLICATED FEELINGS',
+      accentA: '#f97316', accentB: '#ec4899', accentC: '#5eead4',
+      motif: 'peaks'
+    });
+
+    // Prominent Illuminated 3D Venue Marquee Signs so every landmark is unmistakable from across Monsoon Lake!
+    const buildLandmarkSign = ({ x, y, z, rotY, title, subtitle, accentHex }) => {
+      const group = new THREE.Group();
+      group.position.set(x, y, z);
+      group.rotation.y = rotY;
+      scene.add(group);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = 1024;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#090f1d';
+      ctx.fillRect(0, 0, 1024, 256);
+      ctx.strokeStyle = accentHex;
+      ctx.lineWidth = 14;
+      ctx.strokeRect(12, 12, 1000, 232);
+
+      ctx.font = '900 66px "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(title, 512, 126);
+
+      ctx.font = '700 34px ui-monospace, Menlo, monospace';
+      ctx.fillStyle = accentHex;
+      ctx.fillText(subtitle, 512, 194);
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      loadedTextures.push(tex);
+
+      const signMat = new THREE.MeshStandardMaterial({
+        map: tex,
+        emissiveMap: tex,
+        emissive: new THREE.Color(0xffffff),
+        emissiveIntensity: 0.72,
+        roughness: 0.35,
+        metalness: 0.1
+      });
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.38, 0.2), bronzeSteelMat);
+      group.add(frame);
+
+      const front = new THREE.Mesh(new THREE.PlaneGeometry(5.4, 1.24), signMat);
+      front.position.z = 0.11;
+      const back = new THREE.Mesh(new THREE.PlaneGeometry(5.4, 1.24), signMat);
+      back.position.z = -0.11;
+      back.rotation.y = Math.PI;
+      group.add(front, back);
+    };
+
+    buildLandmarkSign({
+      x: 5.4, y: 4.95, z: -17.4, rotY: 0,
+      title: '⚡ CONTROL TENT',
+      subtitle: 'SERVER RACKS · REPLAY DESK · PACKING TABLE',
+      accentHex: '#38bdf8'
+    });
+    buildLandmarkSign({
+      x: -5.4, y: 4.85, z: -18.2, rotY: 0.12,
+      title: '🎸 HILLSIDE STAGE',
+      subtitle: 'MIRA LIVE SOUNDCHECK',
+      accentHex: '#c084fc'
+    });
+    buildLandmarkSign({
+      x: 14.8, y: 4.35, z: -8.0, rotY: -Math.PI * 0.5,
+      title: '🎟️ TICKET GATE',
+      subtitle: 'NORTH GATE SCANNERS · DEV',
+      accentHex: '#fb7185'
+    });
+    buildLandmarkSign({
+      x: -16.8, y: 3.85, z: -8.0, rotY: Math.PI * 0.5,
+      title: '🌊 LAKE PONTOON',
+      subtitle: 'BANK RECEIPTS & FINANCE · IRA',
+      accentHex: '#5eead4'
+    });
+    buildLandmarkSign({
+      x: -2.0, y: 3.55, z: 5.2, rotY: 0.25,
+      title: '☕ CHAI BAZAAR',
+      subtitle: 'LEELA’S STALL · ORDER O17',
+      accentHex: '#fbbf24'
+    });
+
+    // Long-range translucent floating landmark signs visible across the whole park (fade out when up close!)
+    const landmarkWaypoints = [
+      { id: 'lm_bazaar', label: '☕ Chai Bazaar', sub: 'Leela’s Stall', color: '#fbbf24', pos: { x: -2.0, y: 4.8, z: 5.0 } },
+      { id: 'lm_pontoon', label: '🌊 Lake Pontoon', sub: 'Receipts · Ira', color: '#5eead4', pos: { x: -20.0, y: 4.6, z: -8.0 } },
+      { id: 'lm_gate', label: '🎟️ Ticket Gate', sub: 'Scanners · Dev', color: '#fb7185', pos: { x: 20.0, y: 5.0, z: -8.0 } },
+      { id: 'lm_tent', label: '⚡ Control Tent', sub: 'Servers & Replay', color: '#38bdf8', pos: { x: 4.0, y: 5.8, z: -21.5 } },
+      { id: 'lm_stage', label: '🎸 Live Stage', sub: 'Mira', color: '#c084fc', pos: { x: -6.0, y: 5.6, z: -21.5 } }
+    ];
+    for (const lm of landmarkWaypoints) {
+      const el = document.createElement('div');
+      el.className = 'world-label landmark-sign';
+      el.style.setProperty('--tag-color', lm.color);
+      el.innerHTML = `<span class="wl-badge">${lm.label}</span><span class="wl-name">${lm.sub}</span>`;
+      labelLayer.appendChild(el);
+      labelItems.push({ id: lm.id, el, isLandmark: true, worldPosFn: () => lm.pos });
+    }
+
+    // Illuminated Art Installations & Gallery Sculptures
+    // 1. Brushed-Bronze Abstract Sculpture on Plinth at Bazaar Art Corner
+    placeGlbProp({ url: MODEL_URLS.artPlinth, x: 7.4, z: 10.6, rotY: 0.4, targetHeight: 1.05 });
+    placeGlbProp({
+      url: MODEL_URLS.sculptureAbstract,
+      x: 7.4, y: 1.08, z: 10.6, rotY: 0.4, targetHeight: 1.45,
+      materialMutator: (m) => {
+        m.color?.setHex?.(0xd99b4e);
+        m.metalness = 0.85;
+        m.roughness = 0.22;
+        m.envMapIntensity = 2.0;
+      }
+    });
+    addWarmPointLight(7.4, 2.8, 10.6, 0xfcd34d, 1.9, 12);
+
+    // 2. Glowing Blown-Glass Art Sculpture on Plinth at Lake Promenade
+    placeGlbProp({ url: MODEL_URLS.artPlinth, x: -11.2, z: 0.2, rotY: 0.8, targetHeight: 1.0 });
+    placeGlbProp({
+      url: MODEL_URLS.sculptureGlass,
+      x: -11.2, y: 1.03, z: 0.2, rotY: 0.8, targetHeight: 0.92,
+      materialMutator: (m) => {
+        m.color?.setHex?.(0x38bdf8);
+        if (m.emissive) { m.emissive.setHex(0x0ea5e9); m.emissiveIntensity = 0.65; }
+        m.roughness = 0.1;
+        m.metalness = 0.25;
+      }
+    });
+    addWarmPointLight(-11.2, 2.3, 0.2, 0x38bdf8, 1.5, 11);
+
+    // 3. Kinetic Luminous Soundwave Ring Sculpture overlooking Monsoon Lake & Stage
+    const kineticBase = new THREE.Group();
+    kineticBase.position.set(-10.8, getSurfaceElevation(-10.8, -16.6), -16.6);
+    scene.add(kineticBase);
+    const kPedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.82, 0.9, 20), slateFloorMat);
+    kPedestal.position.y = 0.45;
+    safeShadowProps(kPedestal, true, true);
+    kineticBase.add(kPedestal);
+    const ringSpecs = [
+      { r: 1.35, tube: 0.045, hex: 0xfbbf24, speedX: 0.28, speedY: 0.42 },
+      { r: 1.02, tube: 0.038, hex: 0x38bdf8, speedX: -0.36, speedY: 0.31 },
+      { r: 0.68, tube: 0.032, hex: 0xf472b6, speedX: 0.48, speedY: -0.38 }
+    ];
+    ringSpecs.forEach((rs) => {
+      const rMat = new THREE.MeshStandardMaterial({
+        color: rs.hex, emissive: rs.hex, emissiveIntensity: 0.85, metalness: 0.8, roughness: 0.18
+      });
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(rs.r, rs.tube, 12, 42), rMat);
+      ring.position.y = 2.45;
+      kineticBase.add(ring);
+      kineticRings.push({ mesh: ring, speedX: rs.speedX, speedY: rs.speedY });
+    });
+    addWarmPointLight(-10.8, 2.8, -16.6, 0xfbbf24, 1.7, 14);
+
+    // Vintage Wrought-Iron Street Lamps lining the Scenic Road & Promenade
+    const lampPositions = [
+      [-24.0, 17.6, 0], [-14.0, 17.6, 0], [-4.5, 17.6, 0], [8.5, 17.6, 0],
+      [18.5, 17.6, 0], [-8.8, 4.8, 1.2], [9.2, 1.8, -1.2], [11.5, -6.2, -1.4]
+    ];
+    for (const [lx, lz, lrot] of lampPositions) {
+      placeGlbProp({
+        url: MODEL_URLS.streetLamp,
+        x: lx, z: lz, rotY: lrot, targetHeight: 3.65,
+        materialMutator: (m) => {
+          const n = String(m.name || '').toLowerCase();
+          if (n.includes('glass') || n.includes('lamp') || n.includes('glow') || n.includes('bulb')) {
+            if (m.emissive) { m.emissive.setHex(0xfde68a); m.emissiveIntensity = 2.4; }
+          }
+        }
+      });
+      addWarmPointLight(lx, 3.35, lz, 0xffd180, 1.65, 14);
+    }
+
+    // Glowing Standing Paper Lamps framing the Pontoon, Art Walls & Stage Steps
+    const standLampCoords = [
+      [-10.4, -5.4, 0], [-10.4, -10.4, 0], [-6.8, -16.2, 0], [2.4, -16.2, 0],
+      [-5.2, 7.6, 0.3], [1.4, 7.6, -0.3]
+    ];
+    for (const [px, pz, prot] of standLampCoords) {
+      placeGlbProp({
+        url: MODEL_URLS.paperLampStand,
+        x: px, z: pz, rotY: prot, targetHeight: 1.15,
+        materialMutator: (m) => {
+          const n = String(m.name || '').toLowerCase();
+          if (n.includes('paper') || n.includes('shade') || n.includes('light') || n.includes('warm')) {
+            if (m.emissive) { m.emissive.setHex(0xffb74d); m.emissiveIntensity = 1.6; }
+          }
+        }
+      });
+      addWarmPointLight(px, 0.95, pz, 0xffbe76, 0.85, 8);
+    }
+
+    // Lush Indian Bazaar Terracotta Flower Pots, Potted Plants & Marigold Blossoms
+    const bazaarPotCoords = [
+      [-0.2, 6.2, 0.4], [-4.4, 4.2, 1.1], [-7.6, 9.2, 0.6], [5.8, 9.2, -0.5],
+      [9.4, 9.8, -0.8], [-9.2, -3.5, 0.9], [-2.0, -16.6, 0], [6.4, -16.6, 0.3],
+      [15.8, -4.8, -0.6], [15.8, -11.2, 0.4]
+    ];
+    bazaarPotCoords.forEach(([fx, fz, frot], idx) => {
+      const url = idx % 3 === 0 ? MODEL_URLS.flowerPotsBazaar : idx % 3 === 1 ? MODEL_URLS.flowerPotsTerracotta : MODEL_URLS.plantTall;
+      placeGlbProp({ url, x: fx, z: fz, rotY: frot, targetHeight: idx % 3 === 2 ? 1.45 : 0.95 });
+    });
+
+    // Colorful Marigold & Bougainvillea Flower Clusters around Bazaar & Art Plinths
+    const blossomCols = [0xf59e0b, 0xfb7185, 0xec4899, 0xfbbf24, 0xc084fc];
+    const flowerBedCoords = [
+      [-7.8, 10.4], [-6.8, 11.2], [6.4, 11.4], [8.6, 9.8], [-10.6, 1.2], [-4.0, 15.8], [4.0, 15.8]
+    ];
+    flowerBedCoords.forEach(([bx, bz], i) => {
+      const cluster = new THREE.Group();
+      cluster.position.set(bx, getSurfaceElevation(bx, bz), bz);
+      const foliageMat = new THREE.MeshStandardMaterial({ color: 0x1e5134, roughness: 0.82 });
+      const mound = new THREE.Mesh(new THREE.SphereGeometry(0.62, 12, 10), foliageMat);
+      mound.scale.set(1.25, 0.52, 1.05);
+      mound.position.y = 0.22;
+      cluster.add(mound);
+      for (let b = 0; b < 7; b++) {
+        const bloom = new THREE.Mesh(
+          new THREE.SphereGeometry(0.11, 8, 8),
+          new THREE.MeshStandardMaterial({
+            color: blossomCols[(i + b) % blossomCols.length],
+            emissive: blossomCols[(i + b) % blossomCols.length],
+            emissiveIntensity: 0.25,
+            roughness: 0.6
+          })
+        );
+        const a = (b / 7) * Math.PI * 2;
+        bloom.position.set(Math.cos(a) * 0.42, 0.36 + (b % 2) * 0.12, Math.sin(a) * 0.34);
+        cluster.add(bloom);
+      }
+      scene.add(cluster);
     });
 
     const benchCoords = [
-      [-4.2, 1.4, 0.78],
-      [4.4, 6.8, -0.68],
-      [0.0, 11.8, Math.PI],
-      [-8.8, 0.8, 1.35],
+      [-5.2, 1.0, 0.78],
+      [4.8, 6.8, -0.68],
+      [0.0, 12.2, Math.PI],
+      [-8.8, -1.8, 1.35],
       [10.4, -3.8, -0.46]
     ];
     for (const [bx, bz, brot] of benchCoords) {
@@ -2942,7 +3581,7 @@ export function createCampusWorld({
     const cafeCoords = [
       [3.2, 4.8, -0.4],
       [7.6, 3.6, -0.6],
-      [-7.2, 2.6, 0.5]
+      [-7.2, 2.2, 0.5]
     ];
     for (const [cx, cz, crot] of cafeCoords) {
       placeGlbProp({ url: MODEL_URLS.cafeSet, x: cx, z: cz, rotY: crot, targetHeight: 0.95 });
@@ -2955,20 +3594,18 @@ export function createCampusWorld({
       [12.8, -11.6, -Math.PI * 0.5],
       [-3.8, -16.2, 0],
       [3.8, -16.2, 0],
-      [-2.6, 13.8, 0],
-      [2.6, 13.8, 0]
+      [-2.8, 13.8, 0],
+      [2.8, 13.8, 0]
     ];
     for (const [px, pz, prot] of planterCoords) {
       placeGlbProp({ url: MODEL_URLS.planter, x: px, z: pz, rotY: prot, targetHeight: 0.9 });
     }
 
+    // Crisp Evergreen Pines & Coastal Cypress (zero blocky PS1 trees!)
     const treeSpecs = [
-      { url: MODEL_URLS.treeBlossom, h: 5.0, x: -8.6, z: 12.2 },
-      { url: MODEL_URLS.treeBlossom, h: 5.1, x: 10.6, z: 11.2 },
-      { url: MODEL_URLS.treeBlossom, h: 4.9, x: 9.8, z: -13.8 },
       { url: MODEL_URLS.treeCypress, h: 5.8, x: 13.8, z: 1.8 },
-      { url: MODEL_URLS.treeCypress, h: 5.7, x: -6.4, z: 16.8 },
-      { url: MODEL_URLS.treeCypress, h: 5.8, x: 7.4, z: 16.8 },
+      { url: MODEL_URLS.treeCypress, h: 5.6, x: -7.8, z: 16.6 },
+      { url: MODEL_URLS.treeCypress, h: 5.8, x: 8.2, z: 16.6 },
       { url: MODEL_URLS.treeCypress, h: 6.0, x: 13.4, z: -17.6 },
       { url: MODEL_URLS.treePine, h: 6.8, x: 28.5, z: 2.5 },
       { url: MODEL_URLS.treePine, h: 7.0, x: 28.5, z: -16.8 },
@@ -2977,7 +3614,10 @@ export function createCampusWorld({
       { url: MODEL_URLS.treePine, h: 6.8, x: 19.5, z: 15.2 },
       { url: MODEL_URLS.treePine, h: 7.2, x: 31.5, z: -7.5 },
       { url: MODEL_URLS.treePine, h: 7.3, x: 0.0, z: -31.8 },
-      { url: MODEL_URLS.treePine, h: 7.0, x: -7.2, z: -30.5 }
+      { url: MODEL_URLS.treePine, h: 7.0, x: -7.2, z: -30.5 },
+      { url: MODEL_URLS.treePine, h: 6.8, x: -24.5, z: 25.5 },
+      { url: MODEL_URLS.treeCypress, h: 5.9, x: -12.5, z: 24.8 },
+      { url: MODEL_URLS.treePine, h: 7.2, x: 14.5, z: 25.5 }
     ];
     treeSpecs.forEach((spec, idx) => {
       const scaleJitter = 0.94 + (idx % 5) * 0.035;
@@ -3259,6 +3899,230 @@ export function createCampusWorld({
       }
     });
   });
+
+  // Live Concert Audience NPCs — 14 diverse music lovers grooving, clapping & enjoying Mira's lakeside set!
+  const audienceEntities = [];
+  if (state.webgl) {
+    const AUDIENCE_SPECS = [
+      // Hillside Stage amphitheater lawn crowd facing Mira onstage (-4.5, -21.5)
+      { x: -10.8, z: -15.6, gender: 'female', skin: '#c68642', outfit: '#f43f5e', hair: 'long_waves', speed: 1.04 },
+      { x: -9.2, z: -14.8, gender: 'male', skin: '#8d5524', outfit: '#0ea5e9', hair: 'short_fade', speed: 0.96 },
+      { x: -7.5, z: -15.4, gender: 'female', skin: '#f1c27d', outfit: '#f59e0b', hair: 'high_bun', speed: 1.08 },
+      { x: -5.8, z: -14.5, gender: 'male', skin: '#e0ac69', outfit: '#10b981', hair: 'curly_crop', speed: 1.0 },
+      { x: -3.9, z: -15.2, gender: 'female', skin: '#6b3e26', outfit: '#a855f7', hair: 'braid', speed: 0.94 },
+      { x: -2.1, z: -14.7, gender: 'male', skin: '#f5d0a9', outfit: '#ec4899', hair: 'swept_part', speed: 1.05 },
+      { x: -0.4, z: -15.8, gender: 'female', skin: '#c68642', outfit: '#14b8a6', hair: 'bob', speed: 0.98 },
+      { x: 1.2, z: -15.1, gender: 'male', skin: '#a5694f', outfit: '#eab308', hair: 'short_fade', speed: 1.02 },
+      { x: -8.2, z: -13.1, gender: 'female', skin: '#e6b89c', outfit: '#fb7185', hair: 'ponytail', speed: 0.92 },
+      { x: -4.8, z: -12.8, gender: 'male', skin: '#7c4727', outfit: '#38bdf8', hair: 'curly_crop', speed: 1.06 },
+      // Casual festivalgoers grooving near Chai Bazaar & Lake Pontoon
+      { x: 5.8, z: 3.4, gender: 'female', skin: '#c68642', outfit: '#f97316', hair: 'long_waves', speed: 0.88, lookX: -4.5, lookZ: -21.5 },
+      { x: 7.1, z: 4.3, gender: 'male', skin: '#f1c27d', outfit: '#6366f1', hair: 'swept_part', speed: 0.91, lookX: 5.8, lookZ: 3.4 },
+      { x: -13.6, z: -4.6, gender: 'female', skin: '#8d5524', outfit: '#22c55e', hair: 'high_bun', speed: 0.95, lookX: -4.5, lookZ: -21.5 },
+      { x: -12.3, z: -5.4, gender: 'male', skin: '#e0ac69', outfit: '#ef4444', hair: 'short_fade', speed: 0.98, lookX: -4.5, lookZ: -21.5 }
+    ];
+    AUDIENCE_SPECS.forEach((a, idx) => {
+      const rig = buildHumanRig({
+        id: `audience_${idx}`,
+        index: 20 + idx,
+        appearance: { gender: a.gender, skinColor: a.skin, hairStyle: a.hair },
+        outfitColor: a.outfit,
+        accentColor: a.outfit,
+        phaseOffset: idx * 0.73
+      });
+      const ay = getSurfaceElevation(a.x, a.z);
+      rig.root.position.set(a.x, ay, a.z);
+      const tx = a.lookX ?? -4.5;
+      const tz = a.lookZ ?? -21.5;
+      rig.root.rotation.y = Math.atan2(tx - a.x, tz - a.z);
+      rig.setLocomotion('groove', a.speed);
+      scene.add(rig.root);
+      audienceEntities.push({ rig, baseX: a.x, baseZ: a.z, baseY: ay, phase: idx * 0.73 });
+    });
+  }
+
+  // Real-Time 3D Cutscene Props (steaming cutting-chai glasses, glowing phone/checkout screens,
+  // animated North Gate barrier + flowing guests, concert encore soundwave rings + sky lanterns)
+  const cutsceneProps = {
+    root: null,
+    chaiGroup: null,
+    cupA: null,
+    cupB: null,
+    steamPuffs: [],
+    phoneScreenMat: null,
+    checkoutScreenMat: null,
+    phoneGroup: null,
+    checkoutGroup: null,
+    clinkBurst: [],
+    gateGroup: null,
+    gateBarrierArm: null,
+    gateBeaconMats: [],
+    gateGuests: [],
+    encoreGroup: null,
+    soundwaveRings: [],
+    skyLanterns: []
+  };
+
+  if (state.webgl) {
+    const csRoot = new THREE.Group();
+    csRoot.visible = false;
+    scene.add(csRoot);
+    cutsceneProps.root = csRoot;
+
+    // 1. Chai Stall Props (2 steaming cutting-chai glasses + phone + checkout tablet + clink sparks)
+    const chaiGroup = new THREE.Group();
+    chaiGroup.visible = false;
+    csRoot.add(chaiGroup);
+    cutsceneProps.chaiGroup = chaiGroup;
+
+    const buildChaiGlass = () => {
+      const g = new THREE.Group();
+      const glassOuter = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.055, 0.042, 0.135, 16, 1, true),
+        new THREE.MeshStandardMaterial({ color: 0xfef9c3, transparent: true, opacity: 0.42, roughness: 0.15, metalness: 0.1 })
+      );
+      glassOuter.position.y = 0.068;
+      g.add(glassOuter);
+      const chaiLiquid = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.049, 0.039, 0.105, 16),
+        new THREE.MeshStandardMaterial({ color: 0xd97706, emissive: 0x92400e, emissiveIntensity: 0.55, roughness: 0.3 })
+      );
+      chaiLiquid.position.y = 0.054;
+      g.add(chaiLiquid);
+      const foam = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.05, 0.05, 0.012, 16),
+        new THREE.MeshStandardMaterial({ color: 0xfef3c7, emissive: 0xfde68a, emissiveIntensity: 0.25, roughness: 0.7 })
+      );
+      foam.position.y = 0.11;
+      g.add(foam);
+      // 3 rising translucent steam puffs per glass
+      for (let s = 0; s < 3; s++) {
+        const puff = new THREE.Mesh(
+          new THREE.SphereGeometry(0.036 + s * 0.01, 10, 10),
+          new THREE.MeshBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.42, depthWrite: false })
+        );
+        puff.position.set(0, 0.15 + s * 0.08, 0);
+        g.add(puff);
+        cutsceneProps.steamPuffs.push({ mesh: puff, offset: s * 0.33 });
+      }
+      return g;
+    };
+
+    cutsceneProps.cupA = buildChaiGlass();
+    cutsceneProps.cupB = buildChaiGlass();
+    chaiGroup.add(cutsceneProps.cupA, cutsceneProps.cupB);
+
+    // Glowing 3D Smartphone & Counter Checkout Tablet (flip Amber Pending -> Emerald Paid C9!)
+    const phoneGroup = new THREE.Group();
+    const phoneBody = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, 0.20, 0.018),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.3, metalness: 0.6 })
+    );
+    const phoneScreenMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+    const phoneScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.092, 0.175), phoneScreenMat);
+    phoneScreen.position.z = 0.011;
+    phoneGroup.add(phoneBody, phoneScreen);
+    chaiGroup.add(phoneGroup);
+    cutsceneProps.phoneGroup = phoneGroup;
+    cutsceneProps.phoneScreenMat = phoneScreenMat;
+
+    const checkoutGroup = new THREE.Group();
+    const stand = new THREE.Mesh(
+      new THREE.BoxGeometry(0.32, 0.22, 0.024),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.5 })
+    );
+    const checkoutScreenMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+    const checkoutScreen = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.18), checkoutScreenMat);
+    checkoutScreen.position.z = 0.014;
+    checkoutGroup.add(stand, checkoutScreen);
+    chaiGroup.add(checkoutGroup);
+    cutsceneProps.checkoutGroup = checkoutGroup;
+    cutsceneProps.checkoutScreenMat = checkoutScreenMat;
+
+    // Golden clink celebration sparkles
+    for (let k = 0; k < 10; k++) {
+      const spark = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.032, 0),
+        new THREE.MeshBasicMaterial({ color: k % 2 === 0 ? 0xfbbf24 : 0x5eead4, transparent: true, opacity: 0 })
+      );
+      chaiGroup.add(spark);
+      cutsceneProps.clinkBurst.push({ mesh: spark, angle: (k / 10) * Math.PI * 2, speed: 0.55 + (k % 3) * 0.22 });
+    }
+
+    // 2. North Gate Animated Barrier + 5 Walking Festival Guests (`gate_queue_flow`)
+    const gateGroup = new THREE.Group();
+    gateGroup.visible = false;
+    csRoot.add(gateGroup);
+    cutsceneProps.gateGroup = gateGroup;
+
+    const gateY = getSurfaceElevation(20.0, -8.5);
+    const barrierPivot = new THREE.Group();
+    barrierPivot.position.set(17.8, gateY + 1.05, -8.2);
+    const barrierBar = new THREE.Mesh(
+      new THREE.BoxGeometry(4.2, 0.12, 0.12),
+      new THREE.MeshStandardMaterial({ color: 0xfbbf24, emissive: 0x78350f, emissiveIntensity: 0.35, roughness: 0.4 })
+    );
+    barrierBar.position.x = 2.1;
+    barrierPivot.add(barrierBar);
+    gateGroup.add(barrierPivot);
+    cutsceneProps.gateBarrierArm = barrierPivot;
+
+    for (let b = 0; b < 2; b++) {
+      const beaconMat = new THREE.MeshBasicMaterial({ color: 0x34d399 });
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.24, 14, 14), beaconMat);
+      beacon.position.set(17.8 + b * 4.4, gateY + 2.55, -8.2);
+      gateGroup.add(beacon);
+      cutsceneProps.gateBeaconMats.push(beaconMat);
+    }
+
+    const GUEST_COLORS = ['#f43f5e', '#38bdf8', '#a855f7', '#fbbf24', '#10b981'];
+    for (let gIdx = 0; gIdx < 5; gIdx++) {
+      const guestRig = buildHumanRig({
+        id: `gate_guest_${gIdx}`,
+        index: 40 + gIdx,
+        appearance: { gender: gIdx % 2 === 0 ? 'female' : 'male' },
+        outfitColor: GUEST_COLORS[gIdx],
+        accentColor: GUEST_COLORS[gIdx],
+        phaseOffset: gIdx * 0.9
+      });
+      guestRig.setLocomotion('walk', 1.15);
+      gateGroup.add(guestRig.root);
+      cutsceneProps.gateGuests.push({ rig: guestRig, laneOffset: (gIdx % 2 === 0 ? -0.9 : 0.9), phase: gIdx * 0.2 });
+    }
+
+    // 3. Concert Encore Soundwave Rings + Rising Glowing Sky Lanterns (`concert_encore`)
+    const encoreGroup = new THREE.Group();
+    encoreGroup.visible = false;
+    csRoot.add(encoreGroup);
+    cutsceneProps.encoreGroup = encoreGroup;
+
+    for (let r = 0; r < 4; r++) {
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: r % 2 === 0 ? 0xfbbf24 : 0x5eead4,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false
+      });
+      const ring = new THREE.Mesh(new THREE.RingGeometry(1.1, 1.38, 48), ringMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(-4.5, getSurfaceElevation(-4.5, -21.5) + 0.65, -21.5);
+      encoreGroup.add(ring);
+      cutsceneProps.soundwaveRings.push({ mesh: ring, mat: ringMat, offset: r * 0.25 });
+    }
+
+    for (let l = 0; l < 10; l++) {
+      const lantern = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.18, 0.44, 12),
+        new THREE.MeshBasicMaterial({ color: l % 2 === 0 ? 0xfde047 : 0xfb923c, transparent: true, opacity: 0.92 })
+      );
+      const lx = -16 + (l % 5) * 5.2 + Math.sin(l) * 1.4;
+      const lz = -10 - Math.floor(l / 5) * 9.5;
+      lantern.position.set(lx, 2.2 + (l % 4) * 1.6, lz);
+      encoreGroup.add(lantern);
+      cutsceneProps.skyLanterns.push({ mesh: lantern, baseX: lx, baseZ: lz, speed: 0.65 + (l % 3) * 0.25, phase: l * 0.8 });
+    }
+  }
 
   // Lakeside Dogs (`dog_lab.glb` for Biscuit, `dog_golden.glb` for Mochi)
   (wildlife.dogs || []).forEach((dog, idx) => {
@@ -3696,11 +4560,36 @@ export function createCampusWorld({
     initialized: false,
     curPos: { x: 0, y: 5.5, z: 24.5 },
     curLook: { x: 0, y: 1.35, z: 16.5 },
-    returnBlend: 0
+    returnBlend: 0,
+    startedAt: 0
   };
 
+  function restoreCutsceneActors() {
+    if (carRigGroup) {
+      carRigGroup.position.set(2.8, 0.045, 19.2);
+      carRigGroup.rotation.set(0, -1.32, 0);
+    }
+    if (carHeadlightPool?.material) carHeadlightPool.material.opacity = 0.24;
+    if (cutsceneProps.root) cutsceneProps.root.visible = false;
+    if (cutsceneProps.chaiGroup) cutsceneProps.chaiGroup.visible = false;
+    if (cutsceneProps.gateGroup) cutsceneProps.gateGroup.visible = false;
+    if (cutsceneProps.encoreGroup) cutsceneProps.encoreGroup.visible = false;
+    if (playerRig) {
+      playerRig.root.visible = true;
+      playerRig.setLocomotion?.('idle', 1.0);
+    }
+    for (const npcId of ['kabir', 'leela', 'dev', 'mira']) {
+      const npc = interactables.find(it => it.id === npcId);
+      if (npc?.rig) {
+        npc.rig.root.position.set(npc.data.position.x, getSurfaceElevation(npc.data.position.x, npc.data.position.z), npc.data.position.z);
+        npc.rig.root.rotation.y = npc.data.facingYaw ?? 0;
+        npc.rig.setLocomotion?.('idle', 1.0);
+      }
+    }
+  }
+
   function setCutsceneShot(shot) {
-    if (shot && typeof shot === 'object' && shot.position && shot.lookAt) {
+    if (shot && typeof shot === 'object' && (shot.mode || (shot.position && shot.lookAt))) {
       if (!state.cutsceneShot && camera?.position) {
         camDirector.curPos.x = camera.position.x || state.player.x;
         camDirector.curPos.y = camera.position.y || (state.player.y + 3.2);
@@ -3710,25 +4599,45 @@ export function createCampusWorld({
         camDirector.curLook.z = state.player.z;
         camDirector.initialized = true;
       }
+      camDirector.startedAt = performance.now() * 0.001;
       state.cutsceneShot = {
-        position: {
-          x: Number(shot.position.x) || 0,
-          y: Number(shot.position.y) || 2.5,
-          z: Number(shot.position.z) || 0
-        },
-        lookAt: {
-          x: Number(shot.lookAt.x) || 0,
-          y: Number(shot.lookAt.y) || 1.2,
-          z: Number(shot.lookAt.z) || 0
-        },
-        lerpSpeed: Number.isFinite(Number(shot.lerpSpeed)) && Number(shot.lerpSpeed) > 0
-          ? Number(shot.lerpSpeed)
-          : 2.8
+        mode: shot.mode || 'static',
+        position: shot.position ? { x: Number(shot.position.x) || 0, y: Number(shot.position.y) || 2.5, z: Number(shot.position.z) || 0 } : null,
+        lookAt: shot.lookAt ? { x: Number(shot.lookAt.x) || 0, y: Number(shot.lookAt.y) || 1.2, z: Number(shot.lookAt.z) || 0 } : null,
+        fromPos: shot.fromPos || null,
+        toPos: shot.toPos || null,
+        fromLook: shot.fromLook || null,
+        toLook: shot.toLook || null,
+        durationSec: Number(shot.durationSec) || 6.5,
+        lerpSpeed: Number.isFinite(Number(shot.lerpSpeed)) && Number(shot.lerpSpeed) > 0 ? Number(shot.lerpSpeed) : 3.2
       };
+      if (cutsceneProps.root) cutsceneProps.root.visible = false;
+      if (shot.mode === 'step_out_and_greet') {
+        state.player.x = 0.7;
+        state.player.z = 18.0;
+        state.player.y = getSurfaceElevation(0.7, 18.0);
+      } else if (shot.mode === 'bazaar_walk_greet') {
+        state.player.x = 1.6;
+        state.player.z = 13.5;
+        state.player.y = getSurfaceElevation(1.6, 13.5);
+      } else if (shot.mode === 'chai_confrontation') {
+        state.player.x = -1.8;
+        state.player.z = 7.8;
+        state.player.y = getSurfaceElevation(-1.8, 7.8);
+      }
       dragging = false;
       state.keys.clear();
     } else {
       if (state.cutsceneShot) {
+        const wasOpening = ['drive_in', 'step_out_and_greet', 'bazaar_walk_greet', 'stage_sweep'].includes(state.cutsceneShot.mode);
+        restoreCutsceneActors();
+        if (wasOpening) {
+          state.player.x = 1.4;
+          state.player.z = 11.4;
+          state.player.y = getSurfaceElevation(1.4, 11.4);
+          state.player.yaw = Math.PI;
+          state.camera.yaw = 0;
+        }
         camDirector.returnBlend = 1.0;
       }
       state.cutsceneShot = null;
@@ -4074,8 +4983,24 @@ export function createCampusWorld({
         d.mesh.position.set(Math.cos(d.angle) * r, 1.48 + Math.sin(t * Math.PI) * 0.48 - t * 0.98, Math.sin(d.angle) * r);
       });
 
+      if (skyDomeMat?.uniforms?.uTime) {
+        skyDomeMat.uniforms.uTime.value = elapsed;
+      }
+      if (lakeShaderMat?.uniforms?.uTime) {
+        lakeShaderMat.uniforms.uTime.value = elapsed;
+      }
+      kineticRings.forEach((kr) => {
+        kr.mesh.rotation.x = elapsed * kr.speedX;
+        kr.mesh.rotation.y = elapsed * kr.speedY;
+      });
+
       if (waterMesh) {
         waterMesh.position.y = 0.45 + Math.sin(elapsed * 2.4) * 0.008;
+      }
+
+      // Tick grooving concert audience NPCs around the stage & bazaar!
+      for (const a of audienceEntities) {
+        a.rig.update(dt);
       }
 
       swayingTrees.forEach((t) => {
@@ -4156,27 +5081,331 @@ export function createCampusWorld({
 
       if (state.cutsceneShot) {
         const shot = state.cutsceneShot;
-        const alpha = 1 - Math.exp(-shot.lerpSpeed * dt);
-        const orbitBreathX = Math.sin(elapsed * 0.58) * 0.28;
-        const orbitBreathY = Math.sin(elapsed * 0.82) * 0.09;
-        const orbitBreathZ = Math.cos(elapsed * 0.52) * 0.24;
+        const ct = Math.max(0, elapsed - camDirector.startedAt);
+        let goalPos = { x: 0, y: 3.5, z: 14 };
+        let goalLook = { x: 0, y: 1.4, z: 4 };
 
+        if (shot.mode === 'drive_in') {
+          // ACT 1: Smoothly drive the HD Sedan along the scenic lakeside mountain road!
+          const u = clamp(ct / 10.5, 0, 1);
+          const ease = 1 - Math.pow(1 - u, 2.4);
+          const cx = lerp(-34.0, 2.8, ease);
+          const cz = 22.8 - Math.sin(ease * Math.PI * 0.65) * 3.6;
+          const nextCx = lerp(-34.0, 2.8, Math.min(1, ease + 0.02));
+          const nextCz = 22.8 - Math.sin(Math.min(1, ease + 0.02) * Math.PI * 0.65) * 3.6;
+          const heading = u < 0.98 ? Math.atan2(nextCx - cx, nextCz - cz) : -1.32;
+
+          if (carRigGroup) {
+            carRigGroup.position.set(cx, 0.045 + Math.sin(elapsed * 9.5) * 0.012 * (1 - ease), cz);
+            carRigGroup.rotation.y = heading;
+          }
+          if (carHeadlightPool?.material) carHeadlightPool.material.opacity = 0.36;
+          if (playerRig) playerRig.root.visible = false;
+
+          goalPos = { x: cx - 5.2 + ease * 2.5, y: 2.35 + ease * 1.1, z: cz + 4.8 };
+          goalLook = { x: cx + 4.5, y: 1.35, z: cz - 6.5 };
+        } else if (shot.mode === 'step_out_and_greet') {
+          // ACT 2: Car parked; Player steps out beside driver door & walks toward the glowing bazaar!
+          if (carRigGroup) {
+            carRigGroup.position.set(2.8, 0.045, 19.2);
+            carRigGroup.rotation.set(0, -1.32, 0);
+          }
+          if (carHeadlightPool?.material) carHeadlightPool.material.opacity = 0.16;
+          if (playerRig) {
+            playerRig.root.visible = true;
+            const walkU = clamp(ct / 5.5, 0, 1);
+            const px = lerp(0.7, 1.9, walkU);
+            const pz = lerp(18.0, 13.0, walkU);
+            state.player.x = px;
+            state.player.z = pz;
+            state.player.y = getSurfaceElevation(px, pz);
+            state.player.yaw = Math.atan2(1.9 - 0.7, 13.0 - 18.0);
+            playerRig.root.position.set(px, state.player.y, pz);
+            playerRig.root.rotation.y = state.player.yaw;
+            playerRig.setLocomotion?.(walkU < 0.96 ? 'walk' : 'idle', 1.0);
+            playerRig.update?.(dt);
+          }
+          const panU = clamp(ct / 7.0, 0, 1);
+          goalPos = { x: lerp(4.8, -1.8, panU), y: lerp(2.6, 4.4, panU), z: lerp(21.4, 15.6, panU) };
+          goalLook = { x: lerp(1.0, -4.5, panU), y: lerp(1.4, 1.8, panU), z: lerp(14.5, -8.0, panU) };
+        } else if (shot.mode === 'bazaar_walk_greet') {
+          // ACT 3: Player walks past graffiti wall & bronze sculpture right up to Kabir, who turns & greets!
+          const walkU = clamp(ct / 4.2, 0, 1);
+          const px = lerp(1.6, 2.7, walkU);
+          const pz = lerp(13.5, 10.3, walkU);
+          state.player.x = px;
+          state.player.z = pz;
+          state.player.y = getSurfaceElevation(px, pz);
+          state.player.yaw = Math.atan2(4.2 - px, 9.2 - pz);
+          if (playerRig) {
+            playerRig.root.visible = true;
+            playerRig.root.position.set(px, state.player.y, pz);
+            playerRig.root.rotation.y = state.player.yaw;
+            playerRig.setLocomotion?.(walkU < 0.95 ? 'walk' : 'idle', 1.0);
+            playerRig.update?.(dt);
+          }
+          const kabir = interactables.find(it => it.id === 'kabir');
+          if (kabir?.rig) {
+            kabir.rig.root.rotation.y = lerpAngle(kabir.rig.root.rotation.y, Math.atan2(px - 4.2, pz - 9.2), dt * 5);
+          }
+          const orbit = Math.sin(ct * 0.45) * 1.4;
+          goalPos = { x: 0.4 + orbit, y: 2.25, z: 13.8 - walkU * 1.2 };
+          goalLook = { x: 3.4, y: 1.48, z: 9.7 };
+        } else if (shot.mode === 'stage_sweep') {
+          // ACT 4: Aerial cinema sweep over colorful lanterns, sculptures & lake right up to Mira strumming onstage!
+          const u = clamp(ct / 6.5, 0, 1);
+          const ease = u * u * (3 - 2 * u);
+          goalPos = { x: lerp(-1.5, -10.2, ease), y: lerp(3.4, 3.2, ease), z: lerp(8.5, -13.2, ease) };
+          goalLook = { x: lerp(-3.5, -5.8, ease), y: lerp(1.8, 1.85, ease), z: lerp(-4.0, -21.0, ease) };
+        } else if (shot.mode === 'chai_confrontation') {
+          // Live 3D Chai Stall confrontation: 2 steaming chai cups on counter, Kabir holding amber Pending phone,
+          // Leela gesturing at her amber Waiting checkout screen!
+          const stallY = getSurfaceElevation(-2.4, 6.2);
+          if (cutsceneProps.root) cutsceneProps.root.visible = true;
+          if (cutsceneProps.chaiGroup) cutsceneProps.chaiGroup.visible = true;
+          if (cutsceneProps.gateGroup) cutsceneProps.gateGroup.visible = false;
+          if (cutsceneProps.encoreGroup) cutsceneProps.encoreGroup.visible = false;
+
+          if (playerRig) {
+            playerRig.root.visible = true;
+            state.player.x = -2.2;
+            state.player.z = 7.9;
+            state.player.y = getSurfaceElevation(-2.2, 7.9);
+            state.player.yaw = Math.atan2(-3.1 - (-2.2), 6.2 - 7.9);
+            playerRig.root.position.set(state.player.x, state.player.y, state.player.z);
+            playerRig.root.rotation.y = state.player.yaw;
+            playerRig.setLocomotion?.('idle', 1.0);
+          }
+          const kabir = interactables.find(it => it.id === 'kabir');
+          if (kabir?.rig) {
+            const ky = getSurfaceElevation(-0.95, 7.75);
+            kabir.rig.root.position.set(-0.95, ky, 7.75);
+            kabir.rig.root.rotation.y = Math.atan2(-3.1 - (-0.95), 6.2 - 7.75);
+            kabir.rig.setLocomotion?.('cheers', 0.8);
+          }
+          const leela = interactables.find(it => it.id === 'leela');
+          if (leela?.rig) {
+            const ly = getSurfaceElevation(-3.0, 6.2);
+            leela.rig.root.position.set(-3.0, ly, 6.2);
+            leela.rig.root.rotation.y = Math.atan2(-1.6 - (-3.0), 7.8 - 6.2);
+            leela.rig.setLocomotion?.('idle', 1.0);
+          }
+          if (cutsceneProps.cupA && cutsceneProps.cupB) {
+            cutsceneProps.cupA.position.set(-2.45, stallY + 1.02, 6.8);
+            cutsceneProps.cupB.position.set(-2.15, stallY + 1.02, 6.9);
+          }
+          if (cutsceneProps.phoneGroup) {
+            cutsceneProps.phoneGroup.position.set(-1.25, stallY + 1.38 + Math.sin(ct * 2.4) * 0.03, 7.45);
+            cutsceneProps.phoneGroup.rotation.set(-0.2, -0.5, 0);
+          }
+          if (cutsceneProps.checkoutGroup) {
+            cutsceneProps.checkoutGroup.position.set(-2.65, stallY + 1.15, 6.55);
+            cutsceneProps.checkoutGroup.rotation.set(-0.25, 0.55, 0);
+          }
+          if (cutsceneProps.phoneScreenMat) cutsceneProps.phoneScreenMat.color.setHex(0xf59e0b);
+          if (cutsceneProps.checkoutScreenMat) cutsceneProps.checkoutScreenMat.color.setHex(0xf59e0b);
+          for (const sp of cutsceneProps.clinkBurst) sp.mesh.material.opacity = 0;
+          for (const puff of cutsceneProps.steamPuffs) {
+            const p = (ct * 0.65 + puff.offset) % 1;
+            puff.mesh.position.y = 0.14 + p * 0.34;
+            puff.mesh.scale.setScalar(0.7 + p * 1.1);
+            puff.mesh.material.opacity = (1 - p) * 0.48;
+          }
+          const ang = ct * 0.24;
+          goalPos = { x: -1.7 + Math.sin(ang) * 2.6, y: 2.15, z: 9.8 + Math.cos(ang) * 0.8 };
+          goalLook = { x: -2.2, y: 1.35, z: 6.9 };
+        } else if (shot.mode === 'chai_handover') {
+          // REAL-TIME 3D CHAI HANDOVER! Leela reaches across holding 2 steaming hot cutting-chai glasses,
+          // hands one to Player and one to Kabir, they CLINK glasses with golden sparkles as BOTH screens turn EMERALD PAID (C9)!
+          const stallY = getSurfaceElevation(-2.4, 6.4);
+          if (cutsceneProps.root) cutsceneProps.root.visible = true;
+          if (cutsceneProps.chaiGroup) cutsceneProps.chaiGroup.visible = true;
+          if (cutsceneProps.gateGroup) cutsceneProps.gateGroup.visible = false;
+          if (cutsceneProps.encoreGroup) cutsceneProps.encoreGroup.visible = false;
+
+          const cycle = ct % 5.4;
+          const handT = clamp((cycle - 0.5) / 1.9, 0, 1);
+          const handEase = handT * handT * (3 - 2 * handT);
+          const clinkPhase = clamp((cycle - 2.6) / 1.1, 0, 1);
+          const clinkPulse = Math.sin(clinkPhase * Math.PI);
+
+          const leela = interactables.find(it => it.id === 'leela');
+          if (leela?.rig) {
+            const ly = getSurfaceElevation(-2.95, 6.35);
+            leela.rig.root.position.set(-2.95, ly, 6.35);
+            leela.rig.root.rotation.y = Math.atan2(-1.65 - (-2.95), 7.65 - 6.35);
+            leela.rig.setLocomotion?.(cycle < 2.5 ? 'offer_chai' : 'cheers', 1.0);
+          }
+          if (playerRig) {
+            playerRig.root.visible = true;
+            state.player.x = -2.25;
+            state.player.z = 7.75;
+            state.player.y = getSurfaceElevation(-2.25, 7.75);
+            state.player.yaw = Math.atan2(-2.95 - (-2.25), 6.35 - 7.75);
+            playerRig.root.position.set(state.player.x, state.player.y, state.player.z);
+            playerRig.root.rotation.y = state.player.yaw;
+            playerRig.setLocomotion?.(cycle > 1.8 ? 'cheers' : 'idle', 1.0);
+          }
+          const kabir = interactables.find(it => it.id === 'kabir');
+          if (kabir?.rig) {
+            const ky = getSurfaceElevation(-1.15, 7.55);
+            kabir.rig.root.position.set(-1.15, ky, 7.55);
+            kabir.rig.root.rotation.y = Math.atan2(-2.95 - (-1.15), 6.35 - 7.55);
+            kabir.rig.setLocomotion?.(cycle > 1.8 ? 'cheers' : 'idle', 1.0);
+          }
+
+          // Interpolate the two steaming hot chai glasses from Leela's outstretched hands -> Player & Kabir -> Clink!
+          if (cutsceneProps.cupA && cutsceneProps.cupB) {
+            const aX = lerp(-2.72, -2.02, handEase) + clinkPulse * 0.22;
+            const aZ = lerp(6.72, 7.42, handEase) - clinkPulse * 0.05;
+            const aY = stallY + 1.18 + Math.sin(handEase * Math.PI) * 0.14 + clinkPulse * 0.24;
+            cutsceneProps.cupA.position.set(aX, aY, aZ);
+            cutsceneProps.cupA.rotation.z = -clinkPulse * 0.22;
+
+            const bX = lerp(-2.42, -1.42, handEase) - clinkPulse * 0.22;
+            const bZ = lerp(6.62, 7.36, handEase) - clinkPulse * 0.05;
+            const bY = stallY + 1.18 + Math.sin(handEase * Math.PI) * 0.14 + clinkPulse * 0.24;
+            cutsceneProps.cupB.position.set(bX, bY, bZ);
+            cutsceneProps.cupB.rotation.z = clinkPulse * 0.22;
+          }
+          // Both phone & checkout screen glow bright EMERALD GREEN (Paid C9)!
+          if (cutsceneProps.phoneGroup) {
+            cutsceneProps.phoneGroup.position.set(-1.45, stallY + 1.28, 7.12);
+            cutsceneProps.phoneGroup.rotation.set(-0.15, -0.35, 0);
+          }
+          if (cutsceneProps.checkoutGroup) {
+            cutsceneProps.checkoutGroup.position.set(-2.72, stallY + 1.14, 6.72);
+            cutsceneProps.checkoutGroup.rotation.set(-0.22, 0.52, 0);
+          }
+          if (cutsceneProps.phoneScreenMat) cutsceneProps.phoneScreenMat.color.setHex(0x34d399);
+          if (cutsceneProps.checkoutScreenMat) cutsceneProps.checkoutScreenMat.color.setHex(0x34d399);
+
+          // Golden clink sparkles burst when glasses meet!
+          const clinkCenterX = -1.72;
+          const clinkCenterY = stallY + 1.48;
+          const clinkCenterZ = 7.35;
+          for (const sp of cutsceneProps.clinkBurst) {
+            if (clinkPhase > 0.15 && clinkPhase < 0.95) {
+              const p = (clinkPhase - 0.15) / 0.8;
+              const rad = p * 0.55 * sp.speed;
+              sp.mesh.position.set(
+                clinkCenterX + Math.cos(sp.angle) * rad,
+                clinkCenterY + Math.sin(p * Math.PI) * 0.35 + (sp.angle % 0.3),
+                clinkCenterZ + Math.sin(sp.angle) * rad
+              );
+              sp.mesh.rotation.y = ct * 4;
+              sp.mesh.material.opacity = (1 - p) * 0.95;
+            } else {
+              sp.mesh.material.opacity = 0;
+            }
+          }
+          for (const puff of cutsceneProps.steamPuffs) {
+            const p = (ct * 0.72 + puff.offset) % 1;
+            puff.mesh.position.y = 0.14 + p * 0.36;
+            puff.mesh.scale.setScalar(0.75 + p * 1.15);
+            puff.mesh.material.opacity = (1 - p) * 0.52;
+          }
+
+          const orbit = clamp(ct / 6.0, 0, 1);
+          goalPos = { x: lerp(0.6, -0.9, orbit), y: 2.05, z: lerp(9.3, 9.0, orbit) };
+          goalLook = { x: -2.05, y: stallY + 1.32, z: 7.05 };
+        } else if (shot.mode === 'gate_queue_flow') {
+          // REAL-TIME 3D NORTH GATE CLEARING! Barrier arm lifts open, beacons glow emerald green,
+          // Dev cheers beside the scanner, and 5 festival guests walk smoothly through into the concert!
+          if (cutsceneProps.root) cutsceneProps.root.visible = true;
+          if (cutsceneProps.chaiGroup) cutsceneProps.chaiGroup.visible = false;
+          if (cutsceneProps.gateGroup) cutsceneProps.gateGroup.visible = true;
+          if (cutsceneProps.encoreGroup) cutsceneProps.encoreGroup.visible = false;
+
+          const lift = clamp(ct / 1.4, 0, 1);
+          const liftEase = lift * lift * (3 - 2 * lift);
+          if (cutsceneProps.gateBarrierArm) {
+            cutsceneProps.gateBarrierArm.rotation.z = liftEase * 1.38;
+          }
+          const dev = interactables.find(it => it.id === 'dev');
+          if (dev?.rig) {
+            dev.rig.setLocomotion?.('cheers', 1.1);
+          }
+          for (const guest of cutsceneProps.gateGuests) {
+            const p = (ct * 0.18 + guest.phase) % 1;
+            const gx = 20.0 + guest.laneOffset - p * 4.2;
+            const gz = lerp(-4.2, -13.5, p);
+            const gy = getSurfaceElevation(gx, gz);
+            guest.rig.root.position.set(gx, gy, gz);
+            guest.rig.root.rotation.y = Math.atan2(-4.2, -9.3);
+            guest.rig.update(dt);
+          }
+          const u = clamp(ct / 6.0, 0, 1);
+          goalPos = { x: lerp(14.5, 16.4, u), y: lerp(3.4, 2.7, u), z: lerp(-2.5, -5.0, u) };
+          goalLook = { x: 19.6, y: 1.55, z: -8.6 };
+        } else if (shot.mode === 'concert_encore') {
+          // REAL-TIME 3D CONCERT ENCORE! Mira strums onstage, golden/cyan soundwave rings radiate over the lake,
+          // glowing paper sky lanterns float upward into the starry dusk sky while the crowd grooves!
+          if (cutsceneProps.root) cutsceneProps.root.visible = true;
+          if (cutsceneProps.chaiGroup) cutsceneProps.chaiGroup.visible = false;
+          if (cutsceneProps.gateGroup) cutsceneProps.gateGroup.visible = false;
+          if (cutsceneProps.encoreGroup) cutsceneProps.encoreGroup.visible = true;
+
+          const mira = interactables.find(it => it.id === 'mira');
+          if (mira?.rig) mira.rig.setLocomotion?.('groove', 0.9);
+
+          for (const ring of cutsceneProps.soundwaveRings) {
+            const p = (ct * 0.36 + ring.offset) % 1;
+            const s = 1 + p * 9.5;
+            ring.mesh.scale.set(s, s, 1);
+            ring.mat.opacity = (1 - p) * 0.52;
+          }
+          for (const lan of cutsceneProps.skyLanterns) {
+            const p = (ct * 0.09 * lan.speed + lan.phase * 0.12) % 1;
+            lan.mesh.position.set(
+              lan.baseX + Math.sin(ct * 0.7 + lan.phase) * 0.85,
+              1.8 + p * 12.5,
+              lan.baseZ + Math.cos(ct * 0.6 + lan.phase) * 0.65
+            );
+          }
+          const u = clamp(ct / 8.0, 0, 1);
+          const ease = u * u * (3 - 2 * u);
+          goalPos = { x: lerp(-12.5, -2.0, ease), y: lerp(3.4, 5.2, ease), z: lerp(-8.5, -10.0, ease) };
+          goalLook = { x: -4.5, y: 2.3, z: -21.2 };
+        } else if (shot.mode === 'camera_dolly' && shot.fromPos && shot.toPos) {
+          const u = clamp(ct / shot.durationSec, 0, 1);
+          const ease = u * u * (3 - 2 * u);
+          goalPos = {
+            x: lerp(shot.fromPos.x, shot.toPos.x, ease) + Math.sin(elapsed * 0.5) * 0.25,
+            y: lerp(shot.fromPos.y, shot.toPos.y, ease) + Math.sin(elapsed * 0.7) * 0.08,
+            z: lerp(shot.fromPos.z, shot.toPos.z, ease)
+          };
+          goalLook = {
+            x: lerp(shot.fromLook.x, shot.toLook.x, ease),
+            y: lerp(shot.fromLook.y, shot.toLook.y, ease),
+            z: lerp(shot.fromLook.z, shot.toLook.z, ease)
+          };
+        } else if (shot.position && shot.lookAt) {
+          goalPos = {
+            x: shot.position.x + Math.sin(elapsed * 0.58) * 0.28,
+            y: shot.position.y + Math.sin(elapsed * 0.82) * 0.09,
+            z: shot.position.z + Math.cos(elapsed * 0.52) * 0.24
+          };
+          goalLook = shot.lookAt;
+        }
+
+        const alpha = 1 - Math.exp(-shot.lerpSpeed * dt);
         if (!camDirector.initialized) {
-          camDirector.curPos.x = followPosX;
-          camDirector.curPos.y = followPosY;
-          camDirector.curPos.z = followPosZ;
-          camDirector.curLook.x = followLookX;
-          camDirector.curLook.y = followLookY;
-          camDirector.curLook.z = followLookZ;
+          camDirector.curPos.x = goalPos.x;
+          camDirector.curPos.y = goalPos.y;
+          camDirector.curPos.z = goalPos.z;
+          camDirector.curLook.x = goalLook.x;
+          camDirector.curLook.y = goalLook.y;
+          camDirector.curLook.z = goalLook.z;
           camDirector.initialized = true;
         }
 
-        camDirector.curPos.x = lerp(camDirector.curPos.x, shot.position.x + orbitBreathX, alpha);
-        camDirector.curPos.y = lerp(camDirector.curPos.y, shot.position.y + orbitBreathY, alpha);
-        camDirector.curPos.z = lerp(camDirector.curPos.z, shot.position.z + orbitBreathZ, alpha);
-        camDirector.curLook.x = lerp(camDirector.curLook.x, shot.lookAt.x, alpha);
-        camDirector.curLook.y = lerp(camDirector.curLook.y, shot.lookAt.y, alpha);
-        camDirector.curLook.z = lerp(camDirector.curLook.z, shot.lookAt.z, alpha);
+        camDirector.curPos.x = lerp(camDirector.curPos.x, goalPos.x, alpha);
+        camDirector.curPos.y = lerp(camDirector.curPos.y, goalPos.y, alpha);
+        camDirector.curPos.z = lerp(camDirector.curPos.z, goalPos.z, alpha);
+        camDirector.curLook.x = lerp(camDirector.curLook.x, goalLook.x, alpha);
+        camDirector.curLook.y = lerp(camDirector.curLook.y, goalLook.y, alpha);
+        camDirector.curLook.z = lerp(camDirector.curLook.z, goalLook.z, alpha);
 
         camera.position.set(camDirector.curPos.x, camDirector.curPos.y, camDirector.curPos.z);
         camera.lookAt(camDirector.curLook.x, camDirector.curLook.y, camDirector.curLook.z);
@@ -4221,6 +5450,22 @@ export function createCampusWorld({
         }
         const wp = item.worldPosFn();
         const distToPlayer = Math.hypot(wp.x - state.player.x, wp.z - state.player.z);
+        if (item.isLandmark) {
+          if (distToPlayer < 8.5 || distToPlayer > 54) {
+            item.el.style.display = 'none';
+            continue;
+          }
+          projVec.set(wp.x, wp.y, wp.z).project(camera);
+          if (projVec.z > 1 || projVec.z < -1) {
+            item.el.style.display = 'none';
+            continue;
+          }
+          const sx = (projVec.x * 0.5 + 0.5) * cw;
+          const sy = (-projVec.y * 0.5 + 0.5) * ch;
+          item.el.style.display = 'inline-flex';
+          item.el.style.transform = `translate(-50%, -100%) translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+          continue;
+        }
         const isGuided = Boolean(state.guidedTargetId && item.id === state.guidedTargetId);
         item.el.classList.toggle('is-guided', isGuided);
 
@@ -4423,7 +5668,7 @@ export function createCampusWorld({
       }
     },
     teleportNear: (x, z) => {
-      const safe = constrainToWalkableTerrain(x, z + 1.9, x, z + 1.9);
+      const safe = constrainToWalkableTerrain(x, z + 1.15, x, z + 1.15);
       state.player.x = safe.x;
       state.player.z = safe.z;
       state.player.y = getSurfaceElevation(state.player.x, state.player.z);

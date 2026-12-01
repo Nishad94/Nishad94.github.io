@@ -63,14 +63,10 @@
       <div class="hud-pill brand-pill">
         <a class="back-home" href="/" title="Back to nishad.ai">← nishad.ai</a>
         <span class="sep">·</span>
-        <span class="rank-badge" id="mission-badge">M1</span>
+        <span class="rank-badge" id="mission-badge">LVL 1.1</span>
         <span class="game-title">Monsoon Lake</span>
         <span class="zone-chip" id="zone-indicator">Bazaar Lane</span>
         <span class="zone-chip" id="presence-badge" hidden title="Live players & persistent total views">🟢 1 live</span>
-      </div>
-      <div class="objective-whisper" id="objective-whisper" aria-live="polite">
-        <span class="ow-dot"></span>
-        <span id="objective-text">Start at Leela’s chai stall: the ₹100 order O17 is stuck on Pending.</span>
       </div>
     </div>
 
@@ -105,6 +101,19 @@
     </div>
   </header>
 
+  <!-- Linear Guided "Next Step" Pop-Up Card (appears after NPC/station interactions telling you exactly what to explore next!) -->
+  <aside class="next-step-card" id="next-step-card" hidden aria-live="polite">
+    <div class="nsc-head">
+      <span class="nsc-badge" id="nsc-badge">📍 NEXT STEP</span>
+      <button type="button" class="nsc-close" id="nsc-close" aria-label="Dismiss">✕</button>
+    </div>
+    <div class="nsc-title" id="nsc-title">Head to the Control Tent Replay Desk</div>
+    <div class="nsc-takeaway" id="nsc-takeaway" hidden></div>
+    <div class="nsc-actions">
+      <button type="button" class="btn-hud primary" id="nsc-go">🧭 Walk There →</button>
+    </div>
+  </aside>
+
   <!-- Subtle single-line Radio / Environmental Subtitle Whisper -->
   <div class="radio-whisper" id="radio-whisper" hidden aria-live="polite">
     <span class="rw-dot"></span>
@@ -116,7 +125,7 @@
     <div class="joystick-knob" id="joystick-knob"></div>
   </div>
 
-  <!-- Center-Bottom Contextual Interaction & Feedback Dock -->
+  <!-- Center-Bottom Prominent Goal & Contextual Interaction Dock -->
   <div class="action-dock">
     <div class="points-pop" id="points-pop" hidden></div>
     <div class="toast-banner" id="toast-banner" hidden></div>
@@ -124,6 +133,18 @@
       <kbd>E</kbd>
       <span id="action-label">Interact</span>
     </button>
+    <div class="objective-whisper" id="objective-whisper" hidden aria-live="polite">
+      <div class="ow-row">
+        <span class="ow-dot"></span>
+        <span class="ow-tag" id="objective-tag">🎯 CURRENT GOAL</span>
+        <span class="ow-dist" id="objective-dist"></span>
+      </div>
+      <div class="ow-body" id="objective-text">Step 1 — What went wrong? Check the customer’s phone and Leela’s checkout screen at ☕ Chai Bazaar.</div>
+      <div class="ow-actions">
+        <button type="button" class="ow-btn" id="btn-goal-hint" title="Get a gentle hint from Kabir">💡 Hint</button>
+        <button type="button" class="ow-btn ow-btn-primary" id="btn-goal-guide" title="Walk directly to this goal">🧭 Guide Me →</button>
+      </div>
+    </div>
   </div>
 
   <!-- Shared Modal / Encounter / Terminal / Notebook Sheet -->

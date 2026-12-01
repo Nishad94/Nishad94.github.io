@@ -21,35 +21,88 @@ import {
 import {
   createSimulatorForMission,
   replayCommandLog,
-  ARCHITECTURE_OPTIONS
+  ARCHITECTURE_OPTIONS,
+  MISSION3_FAULTS
 } from './sim.js';
 import { createCampusWorld } from './world.js';
 import { createSoundEngine } from './audio.js';
 
 const SAVE_KEY = 'nishad_monsoon_lake_v1';
 
-// Scripted in-engine 3D camera keyframes for cinematic cutscenes
+// Choreographed real-time 3D cinema sequences (moving car, stepping out, walking to greet NPCs, sweeping dolly shots!)
 const CUTSCENE_SHOTS = {
   opening_drive: [
-    { position: { x: 6.2, y: 2.3, z: 23.2 }, lookAt: { x: 1.5, y: 1.2, z: 16.5 }, sound: '♪ [rain stops · warm amp hum · Mira’s 4-note guitar phrase leaks through the car radio]' },
-    { position: { x: -4.5, y: 4.8, z: 14.5 }, lookAt: { x: -6.0, y: 2.0, z: -18.0 }, sound: '♪ [crest of the hill · stage lights shimmer across Monsoon Lake · radio crossfades into live mix]' },
-    { position: { x: -1.5, y: 2.6, z: 12.0 }, lookAt: { x: -3.5, y: 1.4, z: 5.5 }, sound: '♪ [warm dusk breeze · lanterns swaying above bazaar rugs · Mira waves from the hillside stage]' }
+    {
+      mode: 'drive_in',
+      sound: '♪ [rain clears over the valley · HD sedan cruises the wet mountain road · Mira’s 4-note guitar leaks through the car radio]'
+    },
+    {
+      mode: 'step_out_and_greet',
+      sound: '♪ [car parks beside vintage lamps · headlights dim · you step out onto the stone lane as radio crossfades into the live band]'
+    },
+    {
+      mode: 'bazaar_walk_greet',
+      sound: '♪ [walking past street-art murals, terracotta flowers & swaying lanterns · Kabir waves you over]'
+    },
+    {
+      mode: 'stage_sweep',
+      sound: '♪ [camera glides across the shimmering lake & glowing sculptures toward Mira strumming on the hillside stage]'
+    }
   ],
   chai_cliffhanger: [
-    { position: { x: 2.4, y: 2.1, z: 8.6 }, lookAt: { x: -3.2, y: 1.3, z: 5.5 }, sound: '♪ [brass kettle hisses · phone freezes on Pending · till reads Awaiting confirmation]' },
-    { position: { x: 4.0, y: 2.0, z: 11.2 }, lookAt: { x: 2.2, y: 1.4, z: 7.5 }, sound: '♪ [distant guitar riff · Kabir laughs deadpan beside the banyan tree]' }
+    {
+      mode: 'chai_confrontation',
+      sound: '♪ [brass kettle hisses · phone freezes on Pending · checkout screen reads Awaiting confirmation]'
+    },
+    {
+      mode: 'camera_dolly',
+      fromPos: { x: 4.6, y: 2.2, z: 11.4 },
+      toPos: { x: 1.6, y: 2.4, z: 9.2 },
+      fromLook: { x: -2.2, y: 1.4, z: 5.8 },
+      toLook: { x: -3.8, y: 1.4, z: 5.8 },
+      durationSec: 6.5,
+      sound: '♪ [distant guitar riff · Kabir steps up beside you under the swaying lanterns]'
+    }
   ],
   mission1_victory: [
-    { position: { x: 1.2, y: 2.0, z: 8.2 }, lookAt: { x: -3.6, y: 1.3, z: 5.8 }, sound: '♪ [two hot chai glasses clink · phone & till both show Paid (C9)]' },
-    { position: { x: 15.0, y: 3.4, z: -1.5 }, lookAt: { x: 20.0, y: 1.8, z: -8.5 }, sound: '♪ [radio crackles from North Gate · Mira starts the next song]' }
+    {
+      mode: 'chai_handover',
+      sound: '♪ [two hot chai glasses clink · phone & checkout screen both show Paid (C9)]'
+    },
+    {
+      mode: 'camera_dolly',
+      fromPos: { x: 8.0, y: 4.5, z: 2.0 },
+      toPos: { x: 15.8, y: 3.1, z: -2.0 },
+      fromLook: { x: 18.5, y: 1.8, z: -8.0 },
+      toLook: { x: 20.5, y: 1.6, z: -9.0 },
+      durationSec: 6.5,
+      sound: '♪ [radio crackles from North Gate · Mira launches into the next song]'
+    }
   ],
   mission2_victory: [
-    { position: { x: 15.5, y: 3.5, z: -2.0 }, lookAt: { x: 21.0, y: 1.6, z: -9.0 }, sound: '♪ [lantern-lit North Gate clears · scanners chime steadily on the local store]' },
-    { position: { x: -12.0, y: 5.2, z: -10.0 }, lookAt: { x: 0.0, y: 2.2, z: -22.0 }, sound: '♪ [sunrise breaks over Monsoon Lake · Mira leads the team toward tomorrow’s cloud-free stage]' }
+    {
+      mode: 'gate_queue_flow',
+      sound: '♪ [lantern-lit North Gate clears · scanners chime green as the crowd flows smoothly through]'
+    },
+    {
+      mode: 'camera_dolly',
+      fromPos: { x: -16.0, y: 6.2, z: -6.0 },
+      toPos: { x: -7.5, y: 4.2, z: -14.5 },
+      fromLook: { x: 0.0, y: 2.0, z: -22.0 },
+      toLook: { x: 2.5, y: 1.6, z: -23.0 },
+      durationSec: 7.0,
+      sound: '♪ [sunrise illuminates Monsoon Lake · Mira leads the crew to the offline packing table]'
+    }
   ],
   closing_lake: [
-    { position: { x: 2.2, y: 2.3, z: 9.2 }, lookAt: { x: -3.5, y: 1.3, z: 5.5 }, sound: '♪ [local till printer hums · four chais paid in cash · calm dawn water lapping]' },
-    { position: { x: -14.0, y: 4.5, z: 2.0 }, lookAt: { x: -20.0, y: 1.2, z: -10.0 }, sound: '♪ [Mira plays the final warm four-note resolution across Monsoon Lake]' }
+    {
+      mode: 'chai_handover',
+      sound: '♪ [local receipt printer hums · four chais paid in cash · dawn water lapping]'
+    },
+    {
+      mode: 'concert_encore',
+      sound: '♪ [Mira plays the final warm four-note resolution across Monsoon Lake as sky lanterns rise]'
+    }
   ]
 };
 
@@ -183,7 +236,143 @@ const mbSub = document.getElementById('mb-sub');
 const hudTop = document.getElementById('hud-top');
 const missionBadge = document.getElementById('mission-badge');
 const zoneIndicator = document.getElementById('zone-indicator');
+const objectiveWhisper = document.getElementById('objective-whisper');
+const objectiveTag = document.getElementById('objective-tag');
 const objectiveText = document.getElementById('objective-text');
+const objectiveDist = document.getElementById('objective-dist');
+const btnGoalHint = document.getElementById('btn-goal-hint');
+const btnGoalGuide = document.getElementById('btn-goal-guide');
+const nextStepCard = document.getElementById('next-step-card');
+const nsBadge = document.getElementById('nsc-badge');
+const nsTitle = document.getElementById('nsc-title');
+const nsLearned = document.getElementById('nsc-takeaway');
+const nsWalk = document.getElementById('nsc-go');
+const nsDismiss = document.getElementById('nsc-close');
+let latestGuidance = null;
+let lastInteractionTakeaway = '';
+let hadInteractiveProgress = false;
+
+// Quick 2–5 min Mini-Level Checkpoints for instant dopamine wins & steady progression
+const MINI_CHECKPOINTS = [
+  {
+    id: 'cp_1_1',
+    missionId: 'm1_chai_100',
+    badge: 'LVL 1.1',
+    title: 'LEVEL 1.1 CLEARED · THE SILENT REPLY',
+    triggerNoteId: 'm1_pending_screens',
+    points: 120,
+    takeaway: 'A “Pending” screen does NOT mean the payment failed — the network may have dropped the reply after the money already moved!'
+  },
+  {
+    id: 'cp_1_2',
+    missionId: 'm1_chai_100',
+    badge: 'LVL 1.2',
+    title: 'LEVEL 1.2 CLEARED · SOURCE OF TRUTH',
+    triggerNoteId: 'm1_processor_has_c9',
+    points: 160,
+    takeaway: 'Always check the bank’s official payment record (the Source of Truth) before letting a customer pay twice!'
+  },
+  {
+    id: 'cp_2_1',
+    missionId: 'm2_frozen_gates',
+    badge: 'LVL 2.1',
+    title: 'LEVEL 2.1 CLEARED · ROAD VS DESTINATION',
+    triggerNoteId: 'm2_cloud_healthy',
+    points: 160,
+    takeaway: 'Checking both sides proved the internet cable broke while the cloud is healthy — adding more cloud servers cannot fix a broken road!'
+  },
+  {
+    id: 'cp_3_1',
+    missionId: 'm3_offline_stage',
+    badge: 'LVL 3.1',
+    title: 'LEVEL 3.1 CLEARED · HONEST OFFLINE BOUNDARIES',
+    triggerNoteId: 'm3_money_boundary',
+    points: 180,
+    takeaway: 'Offline systems can keep checking tickets locally, but must NEVER pretend a bank approved money without reaching the bank!'
+  }
+];
+
+function getCurrentMiniLevelLabel() {
+  const m = currentMission();
+  if (m.id === 'm1_chai_100') {
+    if (game.completedMissions.has(m.id)) return 'LVL 1 ✓';
+    if (game.notebook.has('m1_processor_has_c9')) return 'LVL 1.3';
+    if (game.notebook.has('m1_pending_screens')) return 'LVL 1.2';
+    return 'LVL 1.1';
+  }
+  if (m.id === 'm2_frozen_gates') {
+    if (game.completedMissions.has(m.id)) return 'LVL 2 ✓';
+    if (game.notebook.has('m2_cloud_healthy')) return 'LVL 2.2';
+    return 'LVL 2.1';
+  }
+  if (game.completedMissions.has(m.id)) return 'LVL 3 ✓';
+  if (game.notebook.has('m3_money_boundary') || game.notebook.has('m3_import_dedupe')) return 'LVL 3.2';
+  return 'LVL 3.1';
+}
+
+function checkMiniCheckpoints(unlockedNoteId) {
+  if (!unlockedNoteId) return;
+  for (const cp of MINI_CHECKPOINTS) {
+    if (cp.triggerNoteId !== unlockedNoteId) continue;
+    const key = `mini:${cp.id}`;
+    if (game.awardedActions.has(key)) continue;
+    awardPoints(key, cp.points, cp.badge);
+    audio.playCodexUnlock?.();
+    showMissionBanner(`✓ ${cp.title}`, `Learned: ${cp.takeaway.slice(0, 68)}${cp.takeaway.length > 68 ? '…' : ''}`, `+${cp.points} INTUITION`);
+    lastInteractionTakeaway = cp.takeaway;
+  }
+}
+
+let nextStepTimer = null;
+function hideNextStepCard() {
+  if (nextStepCard) nextStepCard.hidden = true;
+  clearTimeout(nextStepTimer);
+}
+
+function showNextStepCard(learnedText = '') {
+  if (!nextStepCard || !game.started || !modalBackdrop.hidden || !cutsceneOverlay.hidden) return;
+  const g = latestGuidance;
+  if (!g) return;
+  const target = getTargetEntityCoords(g.targetEntityId);
+  const lvl = getCurrentMiniLevelLabel();
+  if (nsBadge) {
+    nsBadge.textContent = target ? `📍 NEXT STEP · ${lvl}` : `✨ ${lvl}`;
+  }
+  if (nsTitle) {
+    nsTitle.textContent = g.whisper;
+  }
+  if (nsLearned) {
+    if (learnedText) {
+      nsLearned.textContent = `💡 Learned: ${learnedText}`;
+      nsLearned.hidden = false;
+    } else {
+      nsLearned.hidden = true;
+    }
+  }
+  if (nsWalk) {
+    nsWalk.hidden = !target;
+    nsWalk.textContent = target ? `🧭 Walk to ${target.name} →` : '🧭 Walk There →';
+  }
+  nextStepCard.hidden = false;
+  clearTimeout(nextStepTimer);
+  nextStepTimer = setTimeout(() => { if (nextStepCard) nextStepCard.hidden = true; }, 16000);
+}
+
+nsDismiss?.addEventListener('click', () => {
+  audio.unlock();
+  hideNextStepCard();
+});
+
+nsWalk?.addEventListener('click', () => {
+  audio.unlock();
+  audio.playUiClick();
+  const target = getTargetEntityCoords(latestGuidance?.targetEntityId);
+  hideNextStepCard();
+  if (!target) return;
+  world.teleportNear(target.x, target.z);
+  updateGoalDistance();
+  showToast(`🧭 Walked right up to ${target.name} — press E to interact!`);
+});
 const kpiStability = document.getElementById('kpi-stability');
 const stabFill = document.getElementById('stab-fill');
 const statStability = document.getElementById('stat-stability');
@@ -286,7 +475,7 @@ const world = createCampusWorld({
 
 world.setMood(game.mood);
 world.setBotCount(game.botCount);
-world.setLabelsMinimal?.(true);
+world.setLabelsMinimal?.(!game.powerUps.has('signal_lens'));
 world.setFamilyFriendly?.(game.familyFriendly);
 if (game.powerUps.has('chai_sprint')) world.setSpeedMultiplier?.(1.4);
 
@@ -299,9 +488,17 @@ function updateHud() {
   });
 
   const persona = PLAYER_PERSONAS.find(p => p.id === game.personaId) || PLAYER_PERSONAS[0];
-  missionBadge.textContent = `M${m.number} · ${persona.shortLabel}`;
+  const lvl = getCurrentMiniLevelLabel();
+  missionBadge.textContent = `${lvl} · ${persona.shortLabel}`;
+  latestGuidance = guidance;
+  if (objectiveTag) objectiveTag.textContent = `🎯 CURRENT GOAL · ${lvl}`;
   objectiveText.textContent = guidance.whisper;
-  world.setGuidedTarget?.(game.powerUps.has('trace_lens') ? guidance.targetEntityId : null);
+  if (objectiveWhisper) {
+    objectiveWhisper.hidden = !cutsceneOverlay.hidden || !modalBackdrop.hidden;
+  }
+  // Always highlight the next mission target with a golden 3D waypoint beacon so players never get lost!
+  world.setGuidedTarget?.(guidance.targetEntityId || null);
+  updateGoalDistance();
 
   // Packet-alert fiber glow inside Control Tent / Bazaar when an unresolved fault is live
   const alertZone = currentSim().isWon()
@@ -336,6 +533,9 @@ function awardNotebookAndCodex({ notebookId, codexId }) {
     triggerFeedback('positive');
     awardPoints(`nb:${notebookId}`, POINTS_RULES.notebookClaim, entry.title);
     notices.push(`📓 Notebook: ${entry.title}`);
+    lastInteractionTakeaway = entry.summary || entry.title;
+    hadInteractiveProgress = true;
+    checkMiniCheckpoints(notebookId);
     if (entry.codexId && !codexId) codexId = entry.codexId;
   }
   if (codexId && !game.codex.has(codexId)) {
@@ -345,6 +545,8 @@ function awardNotebookAndCodex({ notebookId, codexId }) {
       audio.playCodexUnlock();
       awardPoints(`codex:${codexId}`, POINTS_RULES.codexMastery, `Codex #${card.number}`);
       notices.push(`📘 Codex #${card.number}: ${card.title}`);
+      if (!lastInteractionTakeaway) lastInteractionTakeaway = card.mentalModel || card.title;
+      hadInteractiveProgress = true;
     }
   }
   if (notices.length) {
@@ -375,6 +577,7 @@ function playCutscene(cutsceneId, onComplete) {
   closeModal();
   world.setPaused(true);
   hudTop.hidden = true;
+  if (objectiveWhisper) objectiveWhisper.hidden = true;
   actionBtn.hidden = true;
   radioWhisper.hidden = true;
   cutsceneOverlay.hidden = false;
@@ -388,6 +591,7 @@ function playCutscene(cutsceneId, onComplete) {
   let beatIdx = 0;
   let lineIdx = 0;
   let choiceReply = null;
+  let lastShotBeatIdx = -1;
   const shots = CUTSCENE_SHOTS[cutsceneId] || [];
 
   activeCutscene = { cutsceneId, finish };
@@ -405,12 +609,19 @@ function playCutscene(cutsceneId, onComplete) {
     updateHud();
     persistState();
     onComplete?.();
+    if (modalBackdrop.hidden && cutsceneOverlay.hidden) {
+      showNextStepCard(cutsceneId === 'opening_drive'
+        ? 'Start quick: Level 1.1 takes ~2 minutes. Follow the golden beacon!'
+        : '');
+    }
   }
 
   function renderBeat() {
     const beat = cs.beats[beatIdx];
-    const shot = shots[Math.min(beatIdx, Math.max(0, shots.length - 1))];
-    if (shot) {
+    const shotIdx = Math.min(beatIdx, Math.max(0, shots.length - 1));
+    const shot = shots[shotIdx];
+    if (shot && beatIdx !== lastShotBeatIdx) {
+      lastShotBeatIdx = beatIdx;
       world.setCutsceneShot?.(shot);
       csSoundCaption.textContent = shot.sound || '♪ [Monsoon Lake dusk ambience]';
     }
@@ -431,6 +642,27 @@ function playCutscene(cutsceneId, onComplete) {
     } else {
       audio.stopVoice?.();
     }
+
+    // Background-prefetch upcoming cutscene character lines & choice replies for instant (<50ms) playback!
+    const upcomingVoiceLines = [];
+    for (let li = lineIdx + 1; li < beat.lines.length; li++) {
+      const l = beat.lines[li];
+      if (l?.speaker && l.speaker !== 'narrator') upcomingVoiceLines.push({ specialistId: l.speaker, text: l.text });
+    }
+    if (Array.isArray(beat.choices)) {
+      for (const ch of beat.choices) {
+        if (ch?.reply?.speaker && ch.reply.speaker !== 'narrator') {
+          upcomingVoiceLines.push({ specialistId: ch.reply.speaker, text: ch.reply.text });
+        }
+      }
+    }
+    const nextBeat = cs.beats[beatIdx + 1];
+    if (nextBeat?.lines) {
+      for (const l of nextBeat.lines) {
+        if (l?.speaker && l.speaker !== 'narrator') upcomingVoiceLines.push({ specialistId: l.speaker, text: l.text });
+      }
+    }
+    audio.prefetchNpcLines?.(upcomingVoiceLines);
 
     const isLastLineOfBeat = lineIdx >= beat.lines.length - 1;
     const hasChoices = isLastLineOfBeat && !choiceReply && Array.isArray(beat.choices) && beat.choices.length > 0;
@@ -561,9 +793,72 @@ actionBtn.addEventListener('click', () => {
   world.triggerNearestInteract();
 });
 
+function getTargetEntityCoords(entityId) {
+  if (!entityId) return null;
+  const st = STATIONS.find(s => s.id === entityId);
+  if (st) return { x: st.position.x, z: st.position.z, name: st.name };
+  const person = CAST.find(c => c.id === entityId);
+  if (person) return { x: person.position.x, z: person.position.z, name: person.name };
+  return null;
+}
+
+function compassDirection(dx, dz) {
+  const ang = Math.atan2(dx, -dz) * (180 / Math.PI);
+  if (ang >= -22.5 && ang < 22.5) return 'North';
+  if (ang >= 22.5 && ang < 67.5) return 'NE';
+  if (ang >= 67.5 && ang < 112.5) return 'East';
+  if (ang >= 112.5 && ang < 157.5) return 'SE';
+  if (ang >= 157.5 || ang < -157.5) return 'South';
+  if (ang >= -157.5 && ang < -112.5) return 'SW';
+  if (ang >= -112.5 && ang < -67.5) return 'West';
+  return 'NW';
+}
+
+function updateGoalDistance() {
+  if (!objectiveDist) return;
+  const target = getTargetEntityCoords(latestGuidance?.targetEntityId);
+  if (!target) {
+    objectiveDist.textContent = '✓ Explore freely';
+    if (btnGoalGuide) btnGoalGuide.hidden = true;
+    return;
+  }
+  const pos = world.getPlayerPosition();
+  const dx = target.x - pos.x;
+  const dz = target.z - pos.z;
+  const meters = Math.round(Math.hypot(dx, dz));
+  const dir = compassDirection(dx, dz);
+  objectiveDist.textContent = meters <= 3
+    ? `✨ Right here (${target.name})`
+    : `🧭 ${meters}m ${dir} · ${target.name}`;
+  if (btnGoalGuide) btnGoalGuide.hidden = meters <= 3;
+}
+
+btnGoalHint?.addEventListener('click', () => {
+  audio.unlock();
+  audio.playUiClick();
+  const target = getTargetEntityCoords(latestGuidance?.targetEntityId);
+  const hint = target
+    ? `Kabir (Radio Hint): Follow the golden beacon to ${target.name} — ${latestGuidance.whisper}`
+    : `Kabir (Radio Hint): ${latestGuidance?.whisper || 'Explore the bazaar, pontoon, or stage!'}`;
+  showToast(hint);
+  pushComms(hint);
+  audio.speakNpcLine?.('kabir', target ? `Follow the golden beacon to ${target.name}. ${latestGuidance.whisper}` : latestGuidance?.whisper);
+});
+
+btnGoalGuide?.addEventListener('click', () => {
+  audio.unlock();
+  audio.playUiClick();
+  const target = getTargetEntityCoords(latestGuidance?.targetEntityId);
+  if (!target) return;
+  world.teleportNear(target.x, target.z);
+  updateGoalDistance();
+  showToast(`🧭 Walked right up to ${target.name} — press E to interact!`);
+});
+
 let lakeHealTicks = 0;
 setInterval(() => {
   const pos = world.getPlayerPosition();
+  updateGoalDistance();
   let currentZone = ZONES.bazaar;
   let minDist = Infinity;
   for (const z of Object.values(ZONES)) {
@@ -637,8 +932,10 @@ function openModal(renderFn, extraClass = '') {
   activeAiAbort?.abort();
   activeAiAbort = null;
   audio.stopVoice?.();
+  hideNextStepCard();
   world.setPaused(true);
   actionBtn.hidden = true;
+  if (objectiveWhisper) objectiveWhisper.hidden = true;
   radioWhisper.hidden = true;
   modalSheet.className = 'sheet' + (extraClass ? ` ${extraClass}` : '');
   modalBackdrop.hidden = false;
@@ -654,10 +951,17 @@ function closeModal() {
   modalSheet.innerHTML = '';
   if (cutsceneOverlay.hidden) {
     world.setPaused(false);
+    if (objectiveWhisper) objectiveWhisper.hidden = false;
     const near = world.getNearestInteractable();
     if (near) {
       actionLabel.textContent = near.prompt;
       actionBtn.hidden = false;
+    }
+    if (hadInteractiveProgress) {
+      const learned = lastInteractionTakeaway;
+      lastInteractionTakeaway = '';
+      hadInteractiveProgress = false;
+      showNextStepCard(learned);
     }
   }
 }
@@ -769,6 +1073,7 @@ function handleInteract(item) {
 function openCastModal(person) {
   let currentReply = person.greeting;
   let unlockedBanner = '';
+  let lastTakeaway = '';
   let encounterToken = 0;
 
   function render(tokenFromOpen) {
@@ -779,6 +1084,18 @@ function openCastModal(person) {
     const showKabirHint = game.powerUps.has('kabir_ping') && person.blindSpotHint;
     const persona = PLAYER_PERSONAS.find(p => p.id === game.personaId) || PLAYER_PERSONAS[0];
     const personaNote = getPersonaCompanionNote(game.personaId, currentReply);
+    const topics = person.topics || [];
+    const recommendedTopic =
+      topics.find(t => {
+        const reqId = t.requiresNotebookId || t.requiresClueId;
+        const locked = reqId && !game.notebook.has(reqId);
+        const unlocksId = t.unlocksNotebookId || t.unlocksClueId;
+        return !locked && unlocksId && !game.notebook.has(unlocksId);
+      }) ||
+      topics.find(t => {
+        const reqId = t.requiresNotebookId || t.requiresClueId;
+        return (!reqId || game.notebook.has(reqId)) && !game.awardedActions.has(`topic:${person.id}:${t.id}`);
+      });
 
     modalSheet.innerHTML = `
       <div class="sheet-head">
@@ -794,25 +1111,27 @@ function openCastModal(person) {
       <p style="margin:0 0 10px;font-size:12px;color:var(--muted)">${escapeHtml(person.specialtySummary)}</p>
       ${showKabirHint ? `<div class="slot-card" style="margin-bottom:10px;border-color:rgba(94,234,212,0.38);font-size:12px;color:var(--mint)"><strong>📻 Kabir’s Field Hint:</strong> ${escapeHtml(person.blindSpotHint)}</div>` : ''}
       <div class="dialogue-box" id="sp-reply-box">${escapeHtml(currentReply)}</div>
+      ${lastTakeaway ? `<div class="takeaway-callout"><strong>💡 Key Takeaway:</strong> ${escapeHtml(lastTakeaway)}</div>` : ''}
       ${personaNote ? `<div class="slot-card" style="margin-bottom:12px;border-color:rgba(251,191,36,0.35);font-size:12.5px;color:#fef3c7"><strong>${persona.icon} ${escapeHtml(persona.label)} Lens:</strong> ${escapeHtml(personaNote)}</div>` : ''}
       ${unlockedBanner ? `<div class="debrief-banner" style="margin-bottom:12px">${escapeHtml(unlockedBanner)}</div>` : ''}
       <div class="eyebrow" style="margin-bottom:7px">Ask ${escapeHtml(person.name)}</div>
       <div class="topic-grid">
-        ${(person.topics || []).map((t) => {
+        ${topics.map((t) => {
           const reqId = t.requiresNotebookId || t.requiresClueId;
           const locked = reqId && !game.notebook.has(reqId);
           const reqTitle = locked ? NOTEBOOK_ENTRIES[reqId]?.title || reqId : '';
           const asked = game.awardedActions.has(`topic:${person.id}:${t.id}`);
+          const isRec = recommendedTopic && recommendedTopic.id === t.id;
           return `
-            <button type="button" class="topic-btn" data-topic-id="${escapeHtml(t.id)}" ${locked ? 'disabled' : ''}>
-              <span>${asked ? '✓ ' : ''}${escapeHtml(t.label)}</span>
-              <span class="count-pill">${locked ? `Needs note: ${escapeHtml(reqTitle)}` : asked ? 'Asked' : `+${POINTS_RULES.topicInsight} pts`}</span>
+            <button type="button" class="topic-btn ${isRec ? 'recommended' : ''}" data-topic-id="${escapeHtml(t.id)}" ${locked ? 'disabled' : ''}>
+              <span>${asked ? '✓ ' : isRec ? '★ ' : ''}${escapeHtml(t.label)}</span>
+              <span class="count-pill">${locked ? `Needs note: ${escapeHtml(reqTitle)}` : isRec ? '★ Recommended' : asked ? 'Asked' : `+${POINTS_RULES.topicInsight} pts`}</span>
             </button>
           `;
         }).join('')}
       </div>
       ${presentableNotes.length ? `
-        <div class="eyebrow" style="margin-bottom:6px;color:var(--amber)">Show a Pocket Notebook Finding</div>
+        <div class="eyebrow" style="margin-bottom:6px;color:var(--amber)">Show ${escapeHtml(person.name)} Something From Your Notebook</div>
         <div class="clue-present-row">
           ${presentableNotes.map(nid => `
             <button type="button" class="clue-pill-btn" data-present-note="${escapeHtml(nid)}">
@@ -822,9 +1141,9 @@ function openCastModal(person) {
         </div>
       ` : ''}
       <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border)">
-        <div class="eyebrow" style="color:var(--sky)">⚡ Ask ${escapeHtml(person.name)} in Your Own Words (Live Cloudflare AI · +${POINTS_RULES.liveAiIntuition} pts for sharp intuition)</div>
+        <div class="eyebrow" style="color:var(--sky)">⚡ Or Ask ${escapeHtml(person.name)} Anything in Your Own Words (Live AI · +${POINTS_RULES.liveAiIntuition} pts for sharp thinking)</div>
         <form class="ai-ask-form" id="sp-ai-form">
-          <input type="text" id="sp-ai-input" maxlength="280" placeholder="Ask about a term, hypothesis, or what they saw..." autocomplete="off">
+          <input type="text" id="sp-ai-input" maxlength="280" placeholder="Ask what a word means, or what you think is going on..." autocomplete="off">
           <button type="submit" class="btn-hud primary" id="sp-ai-submit">Ask</button>
         </form>
       </div>
@@ -838,15 +1157,19 @@ function openCastModal(person) {
 
     modalSheet.querySelectorAll('[data-topic-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        audio.unlock();
         const topic = person.topics.find(t => t.id === btn.dataset.topicId);
         if (!topic) return;
         currentReply = topic.response;
         audio.speakNpcLine?.(person.id, currentReply);
         awardPoints(`topic:${person.id}:${topic.id}`, POINTS_RULES.topicInsight, `${person.name}`);
+        const noteId = topic.unlocksNotebookId || topic.unlocksClueId;
         const notices = awardNotebookAndCodex({
-          notebookId: topic.unlocksNotebookId || topic.unlocksClueId,
+          notebookId: noteId,
           codexId: topic.unlocksCodexId
         });
+        lastTakeaway = (noteId && NOTEBOOK_ENTRIES[noteId]?.summary) || '';
+        hadInteractiveProgress = true;
         unlockedBanner = notices.join(' · ');
         render();
       });
@@ -854,6 +1177,7 @@ function openCastModal(person) {
 
     modalSheet.querySelectorAll('[data-present-note]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        audio.unlock();
         const nid = btn.dataset.presentNote;
         const reactions = person.evidenceReactions || person.clueReactions || {};
         const reaction = reactions[nid];
@@ -861,10 +1185,13 @@ function openCastModal(person) {
         currentReply = reaction.response;
         audio.speakNpcLine?.(person.id, currentReply);
         awardPoints(`cross:${person.id}:${nid}`, POINTS_RULES.crossExamAha, 'Cross-check');
+        const noteId = reaction.unlocksNotebookId || reaction.unlocksClueId;
         const notices = awardNotebookAndCodex({
-          notebookId: reaction.unlocksNotebookId || reaction.unlocksClueId,
+          notebookId: noteId,
           codexId: reaction.unlocksCodexId
         });
+        lastTakeaway = (noteId && NOTEBOOK_ENTRIES[noteId]?.summary) || '';
+        hadInteractiveProgress = true;
         unlockedBanner = notices.join(' · ');
         render();
       });
@@ -928,8 +1255,14 @@ function openCastModal(person) {
   }
 
   openModal(render);
-  // Start realistic Deepgram Aura-2 greeting AFTER openModal clears any prior voice!
+  // Start realistic Deepgram Aura-2 greeting AFTER openModal clears any prior voice,
+  // and prefetch this character's unlocked topic responses so clicking a prompt plays instantaneously!
   audio.speakNpcLine?.(person.id, person.greeting);
+  const unlockedTopics = (person.topics || [])
+    .filter(t => !(t.requiresNotebookId || t.requiresClueId) || game.notebook.has(t.requiresNotebookId || t.requiresClueId))
+    .slice(0, 3)
+    .map(t => ({ specialistId: person.id, text: t.response }));
+  audio.prefetchNpcLines?.(unlockedTopics);
 }
 
 // 2. Interactive H4cker Station / Deterministic Simulator Terminal Modal
@@ -945,11 +1278,11 @@ function renderLiveScreensForStation(stationId) {
           <div class="sb-val ${s1.views.phone?.startsWith('Paid') ? 'ok' : ''}">${escapeHtml(s1.views.phone)}</div>
         </div>
         <div class="screen-box">
-          <div class="sb-label">Leela’s Till</div>
+          <div class="sb-label">Leela’s Checkout Screen</div>
           <div class="sb-val ${s1.views.till?.startsWith('Paid') ? 'ok' : ''}">${escapeHtml(s1.views.till)}</div>
         </div>
         <div class="screen-box">
-          <div class="sb-label">Processor (${capturesCount} capture${capturesCount === 1 ? '' : 's'})</div>
+          <div class="sb-label">Bank’s Record (${capturesCount} charge${capturesCount === 1 ? '' : 's'})</div>
           <div class="sb-val ${capturesCount > 1 ? 'bad' : procLabel.includes('C9') ? 'ok' : ''}">${escapeHtml(procLabel)}</div>
         </div>
       </div>
@@ -964,12 +1297,12 @@ function renderLiveScreensForStation(stationId) {
           <div class="sb-val ${s2.queue === 0 ? 'ok' : 'bad'}">${s2.queue} waiting</div>
         </div>
         <div class="screen-box">
-          <div class="sb-label">Link State</div>
-          <div class="sb-val ${s2.wanUp ? 'ok' : 'bad'}">WAN: ${s2.wanUp ? 'UP' : 'DOWN'} · LAN: ${s2.lanUp ? 'UP' : 'DOWN'}</div>
+          <div class="sb-label">Connections</div>
+          <div class="sb-val ${s2.wanUp ? 'ok' : 'bad'}">Outside internet (WAN): ${s2.wanUp ? 'UP' : 'DOWN'}<br>Camp Wi-Fi (LAN): ${s2.lanUp ? 'UP' : 'DOWN'}</div>
         </div>
         <div class="screen-box">
-          <div class="sb-label">Integrity</div>
-          <div class="sb-val ${s2.integrityBreached ? 'bad' : 'ok'}">${s2.integrityBreached ? 'DUPLICATE ADMITTED' : 'CLEAN'}</div>
+          <div class="sb-label">Ticket Check</div>
+          <div class="sb-val ${s2.integrityBreached ? 'bad' : 'ok'}">${s2.integrityBreached ? 'A COPY GOT IN' : 'ALL CLEAR'}</div>
         </div>
       </div>
     `;
@@ -980,15 +1313,15 @@ function renderLiveScreensForStation(stationId) {
     return `
       <div class="screens-trio">
         <div class="screen-box">
-          <div class="sb-label">WAN Uplink</div>
-          <div class="sb-val bad">PHYSICALLY UNPLUGGED</div>
+          <div class="sb-label">Outside Internet (WAN)</div>
+          <div class="sb-val bad">CABLE UNPLUGGED</div>
         </div>
         <div class="screen-box">
           <div class="sb-label">Stage Boot</div>
-          <div class="sb-val ${s3.booted ? 'ok' : ''}">${s3.booted ? 'COLD-BOOT READY' : 'POWERED OFF'}</div>
+          <div class="sb-val ${s3.booted ? 'ok' : ''}">${s3.booted ? 'BOOTED OK' : 'POWERED OFF'}</div>
         </div>
         <div class="screen-box">
-          <div class="sb-label">Fault Trials</div>
+          <div class="sb-label">Offline Trials</div>
           <div class="sb-val ${passed >= 6 ? 'ok' : ''}">${passed} / 6 passed</div>
         </div>
       </div>
@@ -1001,20 +1334,119 @@ function openStationModal(station) {
   let activeResult = null;
   let lastSimOutput = null;
   let unlockedBanner = '';
+  let lastTakeaway = '';
+  let allowChapterPreview = false;
 
   function render() {
     const relevantActions = station.inspectActions.filter(a => !a.missionId || a.missionId === game.missionId);
     const otherActions = station.inspectActions.filter(a => a.missionId && a.missionId !== game.missionId);
+
+    // Linear chapter gating: keep future-chapter terminals cleanly locked until their chapter starts
+    // so players never stumble into confusing Mission 2/3 screens while solving Mission 1!
+    if (relevantActions.length === 0 && otherActions.length > 0 && !allowChapterPreview) {
+      const ownerMission = MISSIONS.find(m => m.id === otherActions[0].missionId);
+      const curTarget = getTargetEntityCoords(latestGuidance?.targetEntityId);
+      modalSheet.innerHTML = `
+        <div class="sheet-head">
+          <div>
+            <div class="eyebrow">🔒 OPENS IN CHAPTER ${ownerMission ? ownerMission.number : ''} · ${escapeHtml(ownerMission ? ownerMission.title : 'Later Chapter')}</div>
+            <h2 id="modal-title">${escapeHtml(station.name)}</h2>
+          </div>
+          <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
+        </div>
+        <div class="dialogue-box" style="margin-bottom:14px">
+          <strong>Not active yet!</strong><br>
+          Right now you’re solving <strong>${escapeHtml(currentMission().title)}</strong> (${escapeHtml(getCurrentMiniLevelLabel())}).
+          Finish your current mystery first so every concept clicks in order — then you’ll come right back here for <strong>${escapeHtml(ownerMission ? ownerMission.title : 'the next chapter')}</strong>!
+        </div>
+        <div class="takeaway-callout">
+          <strong>📍 Your Current Step:</strong> ${escapeHtml(latestGuidance?.whisper || currentMission().objective)}
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+          ${curTarget ? `<button type="button" class="btn-hud primary" id="btn-gate-walk">🧭 Walk to ${escapeHtml(curTarget.name)} →</button>` : ''}
+          <button type="button" class="btn-hud" id="btn-gate-peek">Peek anyway</button>
+        </div>
+      `;
+      modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
+      modalSheet.querySelector('#btn-gate-walk')?.addEventListener('click', () => {
+        audio.unlock();
+        audio.playUiClick();
+        closeModal();
+        if (curTarget) {
+          world.teleportNear(curTarget.x, curTarget.z);
+          updateGoalDistance();
+          showToast(`🧭 Walked right up to ${curTarget.name} — press E to interact!`);
+        }
+      });
+      modalSheet.querySelector('#btn-gate-peek')?.addEventListener('click', () => {
+        allowChapterPreview = true;
+        render();
+      });
+      return;
+    }
+
     const actionsToShow = relevantActions.length ? relevantActions : station.inspectActions;
+    const isRiskyAction = (id) => /scan_again|wave_everyone|paint|replicas|cloud_habit/i.test(id);
+    const isRewindAction = (act) => Boolean(act.simCommands?.some(c => c.method === 'rewind'));
+    const isOptionalExplore = (id) => /save_checkpoint|try_scan_again|try_changed_amount|replay_webhooks|honest_unresolved|paint|replicas|wave_everyone|cloud_habit|race_two_scanners|isolated_lane/i.test(id);
+
+    const needsM1Rewind = game.missionId === 'm1_chai_100' && sims.m1_chai_100.getState().captures.length > 1;
+    const needsM2Rewind = game.missionId === 'm2_frozen_gates' && Boolean(sims.m2_frozen_gates.getState().integrityBreached);
+    const needsTimelineRewind = needsM1Rewind || needsM2Rewind;
+    const m3NeedsArch = game.missionId === 'm3_offline_stage' && !sims.m3_offline_stage.getState().architecture;
+
+    const unlockedActions = actionsToShow.filter(act => {
+      const reqId = act.requiresNotebookId || act.requiresClueId;
+      return !reqId || game.notebook.has(reqId) || (needsTimelineRewind && isRewindAction(act));
+    });
+    const lockedActions = actionsToShow.filter(act => !unlockedActions.includes(act));
+
+    const primaryActions = unlockedActions.filter(act =>
+      !isOptionalExplore(act.id) || (needsTimelineRewind && isRewindAction(act))
+    );
+    const deepDiveActions = unlockedActions.filter(act => !primaryActions.includes(act));
+
+    const recommendedAct =
+      (needsTimelineRewind ? unlockedActions.find(isRewindAction) : null) ||
+      (m3NeedsArch ? primaryActions.find(act => act.simCommands?.some(c => c.method === 'configureArchitecture')) : null) ||
+      primaryActions.find(act => {
+        const unlocksId = act.unlocksNotebookId || act.unlocksClueId;
+        return !isRewindAction(act) && unlocksId && !game.notebook.has(unlocksId);
+      }) ||
+      primaryActions.find(act => !isRewindAction(act) && !game.doneActions.has(`${station.id}:${act.id}`)) ||
+      unlockedActions.find(act => !isRiskyAction(act.id) && !game.doneActions.has(`${station.id}:${act.id}`));
+
+    // Visual KISS linear step trail for the current chapter so players always see where they are
+    const curM = currentMission();
+    const stepDots = (curM.steps || []).slice(0, 6).map((st, idx) => {
+      const done = game.notebook.has(st.doneWhenNotebookId);
+      const active = latestGuidance?.stage === st.id;
+      return `<span class="step-pill ${done ? 'done' : active ? 'active' : ''}">${done ? '✓' : idx + 1}</span>`;
+    }).join('<span class="step-arrow">→</span>');
+
+    const renderActionButton = (act) => {
+      const reqId = act.requiresNotebookId || act.requiresClueId;
+      const locked = reqId && !game.notebook.has(reqId);
+      const done = game.doneActions.has(`${station.id}:${act.id}`);
+      const isRisky = isRiskyAction(act.id);
+      const isRec = recommendedAct && recommendedAct.id === act.id;
+      return `
+        <button type="button" class="topic-btn ${isRisky ? 'danger-opt' : isRec ? 'recommended' : ''}" data-act-id="${escapeHtml(act.id)}" ${locked ? 'disabled' : ''}>
+          <span>${done ? '✓ ' : isRec ? '★ ' : '▶ '}${escapeHtml(act.label)}</span>
+          <span class="count-pill">${locked ? `Unlocks after: ${escapeHtml(NOTEBOOK_ENTRIES[reqId]?.title || reqId)}` : isRec ? '★ Next Step' : done ? 'Done' : `+${POINTS_RULES.stationProbe} pts`}</span>
+        </button>
+      `;
+    };
 
     modalSheet.innerHTML = `
       <div class="sheet-head">
         <div>
-          <div class="eyebrow">⚡ MONSOON LAKE TERMINAL · ${escapeHtml(currentMission().title)}</div>
+          <div class="eyebrow">⚡ ${escapeHtml(getCurrentMiniLevelLabel())} · ${escapeHtml(curM.title)}</div>
           <h2 id="modal-title">${escapeHtml(station.name)}</h2>
         </div>
         <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
       </div>
+      ${stepDots ? `<div class="step-trail" aria-label="Chapter progress">${stepDots}</div>` : ''}
       <p style="margin:0 0 8px;font-size:13px;color:#cbd5e1">${escapeHtml(station.summary)}</p>
       ${renderLiveScreensForStation(station.id)}
       <pre class="telemetry-pre">${escapeHtml(station.telemetryLines.join('\n'))}</pre>
@@ -1026,29 +1458,36 @@ function openStationModal(station) {
           ${activeResult.codeSnippet ? `<pre class="code-snippet">${escapeHtml(activeResult.codeSnippet)}</pre>` : ''}
           ${lastSimOutput ? `<div style="margin-top:8px;font:600 12px/1.45 var(--font-mono);color:var(--sky)">Simulator → ${escapeHtml(lastSimOutput)}</div>` : ''}
         </div>
+        ${lastTakeaway ? `<div class="takeaway-callout"><strong>💡 Key Takeaway:</strong> ${escapeHtml(lastTakeaway)}</div>` : ''}
         ${(() => {
           const p = PLAYER_PERSONAS.find(x => x.id === game.personaId);
           const note = getPersonaCompanionNote(game.personaId, `${activeResult.resultTitle} ${activeResult.resultBody}`);
           return note && p ? `<div class="slot-card" style="margin-bottom:12px;border-color:rgba(251,191,36,0.35);font-size:12.5px;color:#fef3c7"><strong>${p.icon} ${escapeHtml(p.label)} Lens:</strong> ${escapeHtml(note)}</div>` : '';
         })()}
       ` : ''}
-      <div class="eyebrow" style="margin-bottom:7px">Available Actions &amp; Experiments</div>
-      <div class="topic-grid">
-        ${actionsToShow.map((act) => {
-          const reqId = act.requiresNotebookId || act.requiresClueId;
-          const locked = reqId && !game.notebook.has(reqId);
-          const done = game.doneActions.has(`${station.id}:${act.id}`);
-          const isRisky = /scan_again|wave_everyone|paint|replicas|cloud_habit/i.test(act.id);
-          return `
-            <button type="button" class="topic-btn ${isRisky ? 'danger-opt' : ''}" data-act-id="${escapeHtml(act.id)}" ${locked ? 'disabled' : ''}>
-              <span>${done ? '✓ ' : '▶ '}${escapeHtml(act.label)}</span>
-              <span class="count-pill">${locked ? `Needs: ${escapeHtml(NOTEBOOK_ENTRIES[reqId]?.title || reqId)}` : done ? 'Run again' : `+${POINTS_RULES.stationProbe} pts`}</span>
-            </button>
-          `;
-        }).join('')}
-      </div>
+      ${primaryActions.length ? `
+        <div class="eyebrow" style="margin-bottom:7px;color:var(--amber)">Your Next Step Here</div>
+        <div class="topic-grid">
+          ${primaryActions.map(renderActionButton).join('')}
+        </div>
+      ` : ''}
+      ${deepDiveActions.length ? `
+        <details class="deep-dive-drawer" ${primaryActions.length === 0 ? 'open' : ''}>
+          <summary>🧪 Optional Experiments &amp; Deep Dives (${deepDiveActions.length})</summary>
+          <div class="topic-grid" style="margin-top:8px">
+            ${deepDiveActions.map(renderActionButton).join('')}
+          </div>
+        </details>
+      ` : ''}
+      ${lockedActions.length ? `
+        <details class="deep-dive-drawer locked-drawer">
+          <summary>🔒 ${lockedActions.length} upcoming step${lockedActions.length === 1 ? '' : 's'} unlock as you investigate</summary>
+          <div class="topic-grid" style="margin-top:8px">
+            ${lockedActions.map(renderActionButton).join('')}
+          </div>
+        </details>
+      ` : ''}
       ${station.id === 'packing_table' && game.missionId === 'm3_offline_stage' ? renderPackingTableControls() : ''}
-      ${otherActions.length && relevantActions.length === 0 ? '<p style="font-size:12px;color:var(--muted)">This station belongs to another chapter — switch chapters in ≡ Menu anytime.</p>' : ''}
     `;
 
     modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
@@ -1101,16 +1540,27 @@ function openStationModal(station) {
           triggerFeedback('damage');
           game.stabilityRevealed = true;
           game.stability = Math.max(20, game.stability - 20);
-          showPointsPop('-20% STABILITY · Unsafe production effect! Rewind or adjust policy', true);
+          showPointsPop('-20% STABILITY · Ouch, that would hurt in production. Rewind or change course', true);
         } else {
           awardPoints(`probe:${station.id}:${act.id}`, POINTS_RULES.stationProbe, 'Field evidence');
         }
 
         lastSimOutput = simRes?.message || simRes?.reason || simRes?.outcome || (simRes?.passed === true ? 'Trial passed!' : '');
-        const notices = awardNotebookAndCodex({
-          notebookId: act.unlocksNotebookId || act.unlocksClueId,
-          codexId: act.unlocksCodexId
-        });
+        const blockedBySetupOrBrokenTimeline = Boolean(
+          simRes?.needsArchitecture ||
+          (isRewind && simRes?.ok === false) ||
+          (act.id === 'retry_same_key' && sims.m1_chai_100.getState().captures.length > 1) ||
+          (act.id === 'open_gate_and_run' && sims.m2_frozen_gates.getState().integrityBreached)
+        );
+        const noteId = blockedBySetupOrBrokenTimeline ? null : (act.unlocksNotebookId || act.unlocksClueId);
+        const notices = noteId || (!blockedBySetupOrBrokenTimeline && act.unlocksCodexId)
+          ? awardNotebookAndCodex({
+              notebookId: noteId,
+              codexId: blockedBySetupOrBrokenTimeline ? null : act.unlocksCodexId
+            })
+          : [];
+        lastTakeaway = (noteId && NOTEBOOK_ENTRIES[noteId]?.summary) || '';
+        if (notices.length || !blockedBySetupOrBrokenTimeline) hadInteractiveProgress = true;
         unlockedBanner = notices.join(' · ');
 
         updateHud();
@@ -1126,7 +1576,7 @@ function openStationModal(station) {
       for (const key of Object.keys(ARCHITECTURE_OPTIONS)) {
         const sel = modalSheet.querySelector(`#arch-${key}`);
         if (!sel || !sel.value) {
-          showToast('Choose a design for all 6 offline layers before booting the stage.');
+          showToast('Pick a design for all six layers before you boot the stage.');
           return;
         }
         config[key] = sel.value;
@@ -1135,8 +1585,8 @@ function openStationModal(station) {
       const outcome = sims.m3_offline_stage.runAllTrials();
       if (outcome.allPassed) {
         activeResult = {
-          resultTitle: 'All 6 Air-Gap Fault Trials Passed!',
-          resultBody: 'Tomorrow’s hillside stage booted cleanly with WAN physically unplugged and survived every seeded fault honestly.'
+          resultTitle: 'All 6 Offline Trials Passed!',
+          resultBody: 'Tomorrow’s hillside stage booted cleanly with the internet cable unplugged, and it came through all six trials without telling a single lie.'
         };
         checkMissionCompletion('m3_offline_stage');
       } else {
@@ -1144,10 +1594,11 @@ function openStationModal(station) {
         triggerFeedback('damage');
         game.stabilityRevealed = true;
         game.stability = Math.max(20, game.stability - 20);
-        const failedNames = Object.values(outcome.results || {}).filter(r => !r.passed).map(r => `${r.faultId}: ${r.symptom}`).join(' · ');
+        const faultTitle = id => MISSION3_FAULTS.find(f => f.id === id)?.title || String(id).replace(/_/g, ' ');
+        const failedNames = Object.values(outcome.results || {}).filter(r => !r.passed).map(r => `${faultTitle(r.faultId)}: ${r.symptom}`).join(' · ');
         activeResult = {
-          resultTitle: 'Offline Stage Faults Exposed',
-          resultBody: failedNames || 'One or more cloud dependencies broke when WAN stayed unplugged. Adjust your packing table and retry.'
+          resultTitle: 'Offline Trials Found Weak Spots',
+          resultBody: failedNames || 'Something on your packing table still leans on the cloud. Adjust the design and try again.'
         };
         updateHud();
         persistState();
@@ -1161,15 +1612,23 @@ function openStationModal(station) {
 
 function renderPackingTableControls() {
   const curArch = sims.m3_offline_stage.getState().architecture || {};
+  const layerLabels = {
+    powerAndDns: 'Power, names & clock',
+    offlineRegistry: 'Where software comes from',
+    localAuth: 'Who gets backstage',
+    durableStore: 'Where data waits safely',
+    opsAndBackup: 'Backups & disk space',
+    moneyBoundary: 'Taking payment'
+  };
   return `
     <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
-      <div class="eyebrow" style="margin-bottom:8px;color:var(--mint)">🛠️ Interactive Air-Gap Packing Table (Custom Design)</div>
+      <div class="eyebrow" style="margin-bottom:8px;color:var(--mint)">🛠️ Build Your No-Cloud Stage (Packing Table)</div>
       <div class="slot-grid">
         ${Object.entries(ARCHITECTURE_OPTIONS).map(([key, spec]) => `
           <div class="slot-card">
-            <label for="arch-${escapeHtml(key)}">${escapeHtml(key)} (${escapeHtml(spec.faultId)})</label>
+            <label for="arch-${escapeHtml(key)}">${escapeHtml(layerLabels[key] || key)}</label>
             <select id="arch-${escapeHtml(key)}">
-              <option value="">— Select an offline design —</option>
+              <option value="">— Pick a design —</option>
               ${Object.entries(spec.options).map(([optId, opt]) => `
                 <option value="${escapeHtml(optId)}" ${curArch[key] === optId ? 'selected' : ''}>${escapeHtml(opt.label)}</option>
               `).join('')}
@@ -1178,7 +1637,7 @@ function renderPackingTableControls() {
         `).join('')}
       </div>
       <button type="button" class="btn-hud primary" id="btn-run-custom-arch" style="width:100%;justify-content:center;padding:12px">
-        ⚡ Cold-Boot Stage &amp; Run All 6 Offline Fault Trials
+        ⚡ Boot the Stage &amp; Run All 6 Offline Trials
       </button>
     </div>
   `;
@@ -1191,19 +1650,19 @@ function openNotebookModal() {
     modalSheet.innerHTML = `
       <div class="sheet-head">
         <div>
-          <div class="eyebrow">POCKET NOTEBOOK · CLAIM / EVIDENCE / REMAINING DOUBT (TAB)</div>
+          <div class="eyebrow">POCKET NOTEBOOK · WHAT WE THINK / WHAT WE SAW / STILL UNSURE (TAB)</div>
           <h2 id="modal-title">📓 Field Notes (${entries.length})</h2>
         </div>
         <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
       </div>
       ${entries.length === 0
-        ? '<div class="dialogue-box">Your notebook is empty. Walk over to Leela’s chai stall or talk to Kabir to log your first observation.</div>'
+        ? '<div class="dialogue-box">Your notebook is empty. Wander over to Leela’s chai stall or have a chat with Kabir to jot down your first clue.</div>'
         : `<div class="notebook-grid">${entries.map(e => `
           <div class="nb-card">
             <div class="eyebrow">${escapeHtml(e.missionId)} · ${escapeHtml(e.title)}</div>
-            <p style="margin:6px 0 4px;font-size:13px"><strong>Claim:</strong> ${escapeHtml(e.claim)}</p>
-            <p style="margin:0 0 4px;font-size:12.5px;color:var(--mint)"><strong>Evidence:</strong> ${escapeHtml(e.evidence)}</p>
-            <p style="margin:0;font-size:12px;color:var(--amber)"><strong>Remaining doubt:</strong> ${escapeHtml(e.remainingDoubt)}</p>
+            <p style="margin:6px 0 4px;font-size:13px"><strong>What we think:</strong> ${escapeHtml(e.claim)}</p>
+            <p style="margin:0 0 4px;font-size:12.5px;color:var(--mint)"><strong>What we saw:</strong> ${escapeHtml(e.evidence)}</p>
+            <p style="margin:0;font-size:12px;color:var(--amber)"><strong>Still wondering:</strong> ${escapeHtml(e.remainingDoubt)}</p>
           </div>
         `).join('')}</div>`
       }
@@ -1240,7 +1699,7 @@ function openMenuModal() {
       <div class="eyebrow" style="margin-bottom:7px">Quick-Walk Around Monsoon Lake</div>
       <div class="quick-jump-grid">
         <button type="button" class="topic-btn" data-jump="bazaar"><span>🏮 Bazaar &amp; Chai Lane</span><span class="count-pill">Leela &amp; Kabir</span></button>
-        <button type="button" class="topic-btn" data-jump="pontoon"><span>🌊 Lake Pontoon</span><span class="count-pill">Ira &amp; Receipts</span></button>
+        <button type="button" class="topic-btn" data-jump="pontoon"><span>🌊 Lake Pontoon</span><span class="count-pill">Ira &amp; Payments</span></button>
         <button type="button" class="topic-btn" data-jump="north_gate"><span>🚧 North Gate</span><span class="count-pill">Dev &amp; Scanners</span></button>
         <button type="button" class="topic-btn" data-jump="control_tent"><span>🎸 Stage &amp; Control Tent</span><span class="count-pill">Mira &amp; Maya</span></button>
       </div>
@@ -1380,6 +1839,7 @@ function openPowerUpsModal() {
         game.spentPoints += pu.cost;
         game.powerUps.add(pu.id);
         if (pu.id === 'chai_sprint') world.setSpeedMultiplier?.(1.4);
+        if (pu.id === 'signal_lens') world.setLabelsMinimal?.(false);
         audio.playPowerUp();
         triggerFeedback('positive');
         updateHud();
@@ -1464,14 +1924,20 @@ function openDebriefModal() {
   });
 }
 
-// Unlock Web Audio & Neural Voices on ANY first user gesture (click, tap, or WASD keypress)
-function unlockOnFirstGesture() {
-  audio.unlock();
-  window.removeEventListener('pointerdown', unlockOnFirstGesture);
-  window.removeEventListener('keydown', unlockOnFirstGesture);
+// Unlock Web Audio & Neural Voices on iPhone Safari (touchend/click) and Desktop (pointerdown/keydown),
+// and keep a lightweight recovery hook so iOS Safari's 'interrupted' audio state resumes seamlessly on the next tap.
+function ensureAudioUnlockedOnGesture() {
+  if (!audio.isMuted()) audio.unlock();
 }
-window.addEventListener('pointerdown', unlockOnFirstGesture, { passive: true });
-window.addEventListener('keydown', unlockOnFirstGesture, { passive: true });
+window.addEventListener('touchend', ensureAudioUnlockedOnGesture, { passive: true });
+window.addEventListener('click', ensureAudioUnlockedOnGesture, { passive: true });
+window.addEventListener('pointerdown', ensureAudioUnlockedOnGesture, { passive: true });
+window.addEventListener('keydown', ensureAudioUnlockedOnGesture, { passive: true });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && !audio.isMuted()) {
+    audio.unlock();
+  }
+});
 
 // Top HUD Listeners
 kpiScoreBtn.addEventListener('click', () => { audio.unlock(); audio.playUiClick(); openPowerUpsModal(); });
@@ -1492,6 +1958,7 @@ if (!game.seenCutscenes.has('opening_drive')) {
   world.setPaused(true);
   world.setCutsceneShot?.(firstShot);
   hudTop.hidden = true;
+  if (objectiveWhisper) objectiveWhisper.hidden = true;
   actionBtn.hidden = true;
   cutsceneOverlay.hidden = false;
   csTime.textContent = '00:00';
@@ -1518,6 +1985,9 @@ if (!game.seenCutscenes.has('opening_drive')) {
   csActions.innerHTML = `
     <button type="button" class="btn-hud primary" id="cs-start-sound">🎧 Turn On Radio &amp; Drive In →</button>
   `;
+  // Pre-warm Kabir's first spoken line while the arrival card is onscreen so it plays with zero lag!
+  const firstKabir = cs.beats?.[0]?.lines?.find(l => l.speaker === 'kabir');
+  if (firstKabir) audio.prefetchNpcLines?.([{ specialistId: 'kabir', text: firstKabir.text }]);
   csActions.querySelector('#cs-start-sound').addEventListener('click', () => {
     audio.unlock();
     audio.setPerformanceMix?.('radio');

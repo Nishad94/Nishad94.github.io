@@ -9,7 +9,9 @@ export class Scene { constructor(){this.background=null;this.environment=null;} 
 export class PerspectiveCamera { constructor(){this.position=new Vector3();} updateProjectionMatrix(){} lookAt(){} }
 export class Group { constructor(){this.position=new Vector3();this.rotation={x:0,y:0,z:0};this.scale={setScalar(){},set(){},multiplyScalar(){}};this.visible=true;this.children=[];} add(){} traverse(){} }
 export class Mesh { constructor(g,m){this.geometry=g||{dispose(){}};this.material=m||{dispose(){},opacity:1};this.position=new Vector3();this.rotation={x:0,y:0,z:0};this.scale={setScalar(){},set(){}};this.castShadow=false;this.receiveShadow=false;} clone(){return new Mesh(this.geometry,this.material);} }
-class Geo { dispose(){} computeBoundingSphere(){this.boundingSphere={radius:1};} }
+class Geo { dispose(){} computeBoundingSphere(){this.boundingSphere={radius:1};} computeVertexNormals(){} setAttribute(){return this;} setIndex(){return this;} }
+export class BufferGeometry extends Geo {}
+export class Float32BufferAttribute { constructor(){} }
 export class CircleGeometry extends Geo {}
 export class CapsuleGeometry extends Geo {}
 export class BoxGeometry extends Geo {}
@@ -95,7 +97,7 @@ test('Soundcheck at Monsoon Lake: opening cutscene, Mission 1 ₹100 Chai rewind
     await route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({
-        reply: 'One paid order, two hot cups of chai. My till still says Awaiting confirmation for O17.',
+        reply: 'One paid order, two hot cups of chai. My checkout screen still says Awaiting confirmation for O17.',
         specialistId: 'leela',
         model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast'
       })
@@ -113,13 +115,16 @@ test('Soundcheck at Monsoon Lake: opening cutscene, Mission 1 ₹100 Chai rewind
   await expect(page.locator('#mission-badge')).toContainText('Musician');
   await expect(page.locator('#presence-badge')).toContainText('3 live · 142 views');
 
-  // Progressive minimal HUD: KPI pills start hidden until earned!
+  // Progressive minimal HUD: KPI pills start hidden until earned, while clear GOAL card + Hint/Guide Me are visible!
   await expect(page.locator('#action-btn')).toBeHidden();
   await expect(page.locator('#kpi-score-btn')).toBeHidden();
   await expect(page.locator('#kpi-notebook-btn')).toBeHidden();
+  await expect(page.locator('#objective-whisper')).toBeVisible();
+  await expect(page.locator('#btn-goal-hint')).toBeVisible();
+  await expect(page.locator('#btn-goal-guide')).toBeVisible();
 
-  // 2. Walk to Leela's Chai Stall -> triggers cliffhanger cutscene -> inspect phone & till
-  await page.evaluate(() => window.__monsoonLake.teleportNear(-2.0, 5.0));
+  // 2. Click "Guide Me" to walk straight to Leela's Chai Stall -> triggers cliffhanger cutscene -> inspect phone & till
+  await page.click('#btn-goal-guide');
   await expect(page.locator('#action-btn')).toBeVisible();
   await page.click('#action-btn');
   await expect(page.locator('#cutscene-overlay')).toBeVisible();
@@ -131,9 +136,9 @@ test('Soundcheck at Monsoon Lake: opening cutscene, Mission 1 ₹100 Chai rewind
   await page.click('#sheet-close');
 
   // 3. Talk to Leela & test live Cloudflare Workers AI interrogation
-  await page.evaluate(() => window.__monsoonLake.teleportNear(-4.8, 6.2));
+  await page.evaluate(() => window.__monsoonLake.teleportNear(-3.2, 6.8));
   await page.click('#action-btn');
-  await page.fill('#sp-ai-input', 'What does order O17 show on your till?');
+  await page.fill('#sp-ai-input', 'What does order O17 show on your checkout screen?');
   await page.click('#sp-ai-submit');
   await expect(page.locator('#sp-reply-box')).toContainText('two hot cups of chai');
   await page.click('#sheet-close');
@@ -144,17 +149,21 @@ test('Soundcheck at Monsoon Lake: opening cutscene, Mission 1 ₹100 Chai rewind
   await page.click('[data-act-id="read_request_journal"]');
   await page.click('#sheet-close');
 
-  // 5. Ira's Pontoon Ledger -> discover Capture C9 for K17
+  // 5. Ira's Pontoon Ledger -> discover Capture C9 for K17 -> triggers Next-Step pop-up on close!
   await page.evaluate(() => window.__monsoonLake.teleportNear(-22.2, -9.8));
   await page.click('#action-btn');
   await page.click('[data-act-id="read_processor_receipt"]');
   await expect(page.locator('#btn-open-codex')).toBeVisible();
   await page.click('#sheet-close');
+  await expect(page.locator('#next-step-card')).toBeVisible();
+  await expect(page.locator('#objective-whisper')).toBeVisible();
 
-  // 6. Replay Desk -> save checkpoint -> try Kabir's "scan again" (double-charge -> Stability hit!) -> Rewind -> Pet Pixel heal -> Retry same key K17 -> Mission 1 WON!
+  // 6. Replay Desk -> optional experiment (save checkpoint + Kabir's "scan again" double-charge -> Stability hit -> Rewind) -> Pet Nimbus heal -> Retry same key K17 -> Mission 1 WON!
   await page.evaluate(() => window.__monsoonLake.teleportNear(-2.8, -23.5));
   await page.click('#action-btn');
+  await page.locator('details.deep-dive-drawer:not(.locked-drawer) summary').click();
   await page.click('[data-act-id="save_checkpoint"]');
+  await page.locator('details.deep-dive-drawer:not(.locked-drawer) summary').click();
   await page.click('[data-act-id="try_scan_again"]');
   await expect(page.locator('#kpi-stability')).toBeVisible();
   await expect(page.locator('#stat-stability')).toHaveText('80%');

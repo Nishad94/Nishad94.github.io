@@ -398,8 +398,43 @@ export function createSoundEngine() {
   let musicBus = null;
   let ambienceBus = null;
   let sfxBus = null;
+  let voiceBus = null;
   let reverbSend = null;
   let springSend = null;
+  let iosSilentPrimerAudio = null;
+  let iosPrimerDone = false;
+
+  // Tiny 46-byte silent WAV data URI — primes iOS Safari into the 'playback' audio category
+  // so both Web Audio music/SFX and neural voices remain audible even with the iPhone silent switch on.
+  const IOS_SILENT_WAV =
+    'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+  function activateIosAudioSession() {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.audioSession) {
+        if (navigator.audioSession.type !== 'playback') {
+          navigator.audioSession.type = 'playback';
+        }
+      }
+    } catch (_) {}
+
+    if (iosPrimerDone || typeof Audio === 'undefined') return;
+    try {
+      if (!iosSilentPrimerAudio) {
+        iosSilentPrimerAudio = new Audio(IOS_SILENT_WAV);
+        iosSilentPrimerAudio.setAttribute?.('playsinline', 'true');
+        iosSilentPrimerAudio.setAttribute?.('webkit-playsinline', 'true');
+        iosSilentPrimerAudio.preload = 'auto';
+        iosSilentPrimerAudio.volume = 0.01;
+      }
+      const p = iosSilentPrimerAudio.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => { iosPrimerDone = true; }).catch(() => {});
+      } else {
+        iosPrimerDone = true;
+      }
+    } catch (_) {}
+  }
   let performanceSourceBus = null;
   let performanceNodes = null;
   let ambienceNodes = null;
@@ -1676,6 +1711,9 @@ export function createSoundEngine() {
     sfxBus = ctx.createGain();
     sfxBus.gain.value = GAIN_LEVELS.sfx;
 
+    voiceBus = ctx.createGain();
+    voiceBus.gain.value = 1.15;
+
     // Warm stereo Monsoon Lake reflection reverb shared by live stage, crickets, and SFX
     reverbSend = ctx.createGain();
     reverbSend.gain.value = 1.0;
@@ -1691,6 +1729,7 @@ export function createSoundEngine() {
     musicBus.connect(limiter);
     ambienceBus.connect(limiter);
     sfxBus.connect(limiter);
+    voiceBus.connect(limiter);
 
     limiter.connect(masterGain);
     masterGain.connect(ctx.destination);
@@ -1703,10 +1742,11 @@ export function createSoundEngine() {
     buildAmbienceBed();
     applySceneMixTargets(0, true);
 
-    // Kick off first bar immediately once context enters 'running'
+    // Kick off first bar & recover gain immediately whenever iOS transitions from suspended/interrupted -> running
     ctx.onstatechange = () => {
-      if (!disposed && !muted && ctx && ctx.state === 'running' && barCounter === 0) {
-        scheduleMusicBar();
+      if (!disposed && !muted && ctx && ctx.state === 'running') {
+        if (masterGain) rampParam(masterGain.gain, ctx, GAIN_LEVELS.master, 0.22);
+        if (barCounter === 0) scheduleMusicBar();
       }
     };
 
@@ -1737,10 +1777,11 @@ export function createSoundEngine() {
     unlocked = true;
     // Defer creating AudioContext while mute is saved until user unmutes
     if (muted && !ctx) return true;
+    activateIosAudioSession();
     const ready = initAudioGraph();
     if (!ready || !ctx) return false;
 
-    // iOS Safari gesture unlock: play a 1-frame silent buffer + resume context
+    // iOS Safari gesture unlock: play a 1-frame silent buffer + resume from 'suspended' or iOS 'interrupted'
     try {
       if (ctx.state !== 'running') {
         const silentBuf = ctx.createBuffer(1, 1, ctx.sampleRate || 22050);
@@ -2600,15 +2641,87 @@ export function createSoundEngine() {
 
   // Realistic Neural Human NPC Voices via Deepgram Aura-2 (/tts on Cloudflare Workers AI)
   // Never falls back to robotic browser speechSynthesis; stays cleanly subtitled if muted/offline.
+  // Plays decoded MP3 buffers directly through the unlocked Web Audio AudioContext so iPhone Safari
+  // NEVER blocks voice playback after async fetch() or when the hardware ringer switch is muted!
   const TTS_ENDPOINT_DEFAULT = 'https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/tts';
   const VOICE_STORAGE_KEY = 'nishad_sev1_voice_enabled';
-  const voiceCache = new Map();
+  const voiceCache = new Map(); // cacheKey -> { bytes: ArrayBuffer, blobUrl: string | null }
+  const voiceInFlight = new Map();
   let voiceEnabled = (() => {
     try { return localStorage.getItem(VOICE_STORAGE_KEY) !== '0'; } catch (_) { return true; }
   })();
   let currentVoiceAudio = null;
-  let currentVoiceAbort = null;
+  let currentVoiceSource = null;
+  let reusableHtmlVoice = null;
   let voiceRequestSeq = 0;
+
+  function normalizeSpeechText(text) {
+    const clean = String(text || '').replace(/\s+/g, ' ').trim();
+    if (clean.length <= 210) return clean;
+    // Clip cleanly at a natural sentence boundary for snappy low-latency synthesis
+    const slice = clean.slice(0, 210);
+    const sentenceEnd = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('? '), slice.lastIndexOf('! '));
+    return sentenceEnd >= 60 ? slice.slice(0, sentenceEnd + 1).trim() : slice.trim();
+  }
+
+  function getTtsEndpoint() {
+    try { return localStorage.getItem('nishad_sev1_tts_url') || TTS_ENDPOINT_DEFAULT; }
+    catch (_) { return TTS_ENDPOINT_DEFAULT; }
+  }
+
+  function fetchVoiceEntry(specialistId, rawText) {
+    const clean = normalizeSpeechText(rawText);
+    if (!specialistId || clean.length < 2) return Promise.resolve(null);
+    const cacheKey = `${specialistId}:${clean}`;
+    if (voiceCache.has(cacheKey)) return Promise.resolve(voiceCache.get(cacheKey));
+    if (voiceInFlight.has(cacheKey)) return voiceInFlight.get(cacheKey);
+
+    const promise = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const res = await fetch(getTtsEndpoint(), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ specialistId, text: clean }),
+          signal: controller.signal
+        });
+        if (!res.ok) return null;
+        const bytes = await res.arrayBuffer();
+        if (disposed || !bytes || bytes.byteLength < 16) return null;
+        const blobUrl = (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function')
+          ? URL.createObjectURL(new Blob([bytes], { type: res.headers?.get?.('content-type') || 'audio/mpeg' }))
+          : null;
+        const entry = { bytes, blobUrl };
+        if (voiceCache.size >= 60) {
+          const oldestKey = voiceCache.keys().next().value;
+          const oldest = voiceCache.get(oldestKey);
+          voiceCache.delete(oldestKey);
+          if (oldest?.blobUrl) URL.revokeObjectURL(oldest.blobUrl);
+        }
+        voiceCache.set(cacheKey, entry);
+        return entry;
+      } catch (_) {
+        return null;
+      } finally {
+        clearTimeout(timer);
+        voiceInFlight.delete(cacheKey);
+      }
+    })();
+
+    voiceInFlight.set(cacheKey, promise);
+    return promise;
+  }
+
+  function prefetchNpcLines(items) {
+    if (disposed || muted || !voiceEnabled || !Array.isArray(items)) return;
+    // Prefetch up to 3 upcoming lines in parallel so clicking a choice plays instantaneously
+    for (const item of items.slice(0, 3)) {
+      if (item && item.specialistId && item.text) {
+        fetchVoiceEntry(item.specialistId, item.text);
+      }
+    }
+  }
 
   function duckMusicForVoice(ducking) {
     if (!ctx || !musicBus || disposed) return;
@@ -2623,9 +2736,13 @@ export function createSoundEngine() {
 
   function stopVoice() {
     voiceRequestSeq += 1;
-    if (currentVoiceAbort) {
-      try { currentVoiceAbort.abort(); } catch (_) {}
-      currentVoiceAbort = null;
+    if (currentVoiceSource) {
+      try {
+        currentVoiceSource.onended = null;
+        currentVoiceSource.stop();
+        currentVoiceSource.disconnect();
+      } catch (_) {}
+      currentVoiceSource = null;
     }
     if (currentVoiceAudio) {
       try {
@@ -2651,51 +2768,60 @@ export function createSoundEngine() {
   }
 
   async function speakNpcLine(specialistId, text) {
-    if (disposed || muted || !voiceEnabled || typeof Audio === 'undefined') return false;
-    const clean = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    if (disposed || muted || !voiceEnabled) return false;
+    const clean = normalizeSpeechText(text);
     if (!specialistId || clean.length < 2) return false;
 
     stopVoice();
     const seq = voiceRequestSeq;
-    const cacheKey = `${specialistId}:${clean}`;
-    let blobUrl = voiceCache.get(cacheKey);
+    const entry = await fetchVoiceEntry(specialistId, clean);
+    if (!entry || seq !== voiceRequestSeq || disposed || muted || !voiceEnabled) return false;
 
-    if (!blobUrl) {
-      const controller = new AbortController();
-      currentVoiceAbort = controller;
-      const timer = setTimeout(() => controller.abort(), 9000);
+    // Primary path (100% iOS Safari & Desktop safe): decode MP3 bytes into unlocked AudioContext!
+    // Unlike `new Audio().play()`, Web Audio never loses user-gesture activation across `await fetch()`.
+    if (ctx && voiceBus && typeof ctx.decodeAudioData === 'function') {
       try {
-        const endpoint = (() => {
-          try { return localStorage.getItem('nishad_sev1_tts_url') || TTS_ENDPOINT_DEFAULT; } catch (_) { return TTS_ENDPOINT_DEFAULT; }
-        })();
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ specialistId, text: clean }),
-          signal: controller.signal
-        });
-        if (!res.ok) return false;
-        const blob = await res.blob();
-        if (seq !== voiceRequestSeq || disposed || muted || !voiceEnabled) return false;
-        blobUrl = URL.createObjectURL(blob);
-        if (voiceCache.size >= 40) {
-          const oldestKey = voiceCache.keys().next().value;
-          const oldestUrl = voiceCache.get(oldestKey);
-          voiceCache.delete(oldestKey);
-          if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+        if (ctx.state !== 'running' && typeof ctx.resume === 'function') {
+          await ctx.resume().catch(() => {});
         }
-        voiceCache.set(cacheKey, blobUrl);
+        if (seq !== voiceRequestSeq || disposed || muted || !voiceEnabled) return false;
+        const decoded = await new Promise((resolve, reject) => {
+          const copy = entry.bytes.slice(0);
+          const maybePromise = ctx.decodeAudioData(copy, resolve, reject);
+          if (maybePromise && typeof maybePromise.then === 'function') {
+            maybePromise.then(resolve, reject);
+          }
+        });
+        if (!decoded || seq !== voiceRequestSeq || disposed || muted || !voiceEnabled || !ctx) return false;
+        const src = ctx.createBufferSource();
+        src.buffer = decoded;
+        src.connect(voiceBus);
+        currentVoiceSource = src;
+        duckMusicForVoice(true);
+        src.onended = () => {
+          if (currentVoiceSource === src) currentVoiceSource = null;
+          duckMusicForVoice(false);
+        };
+        src.start(0);
+        return true;
       } catch (_) {
-        return false;
-      } finally {
-        clearTimeout(timer);
-        if (currentVoiceAbort === controller) currentVoiceAbort = null;
+        // Fall through to reusable HTMLAudioElement fallback
       }
     }
 
+    if (!entry.blobUrl || typeof Audio === 'undefined') return false;
+    
     if (seq !== voiceRequestSeq || disposed || muted || !voiceEnabled) return false;
+    
     try {
-      const el = new Audio(blobUrl);
+      if (!reusableHtmlVoice) {
+        reusableHtmlVoice = new Audio();
+        reusableHtmlVoice.setAttribute?.('playsinline', 'true');
+        reusableHtmlVoice.setAttribute?.('webkit-playsinline', 'true');
+      }
+      const el = reusableHtmlVoice;
+      el.src = entry.blobUrl;
+      el.preload = 'auto';
       el.volume = 1.0;
       currentVoiceAudio = el;
       duckMusicForVoice(true);
@@ -2767,8 +2893,8 @@ export function createSoundEngine() {
   // Keep voice audio cleanly cleaned up inside dispose()
   function disposeAll() {
     stopVoice();
-    for (const url of voiceCache.values()) {
-      try { URL.revokeObjectURL(url); } catch (_) {}
+    for (const entry of voiceCache.values()) {
+      try { if (entry?.blobUrl) URL.revokeObjectURL(entry.blobUrl); } catch (_) {}
     }
     voiceCache.clear();
     dispose();
@@ -2781,6 +2907,7 @@ export function createSoundEngine() {
     toggleMute: () => { const next = toggleMute(); if (next) stopVoice(); return next; },
     setVoiceEnabled,
     isVoiceEnabled,
+    prefetchNpcLines,
     speakNpcLine,
     stopVoice,
     setPerformanceMix,
