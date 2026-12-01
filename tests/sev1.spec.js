@@ -149,14 +149,14 @@ test('Soundcheck at Monsoon Lake: opening cutscene, Mission 1 ₹100 Chai rewind
   await page.click('[data-act-id="read_request_journal"]');
   await page.click('#sheet-close');
 
-  // 5. Ira's Pontoon Ledger -> discover Capture C9 for K17 -> triggers Next-Step pop-up on close!
+  // 5. Ira's Pontoon Ledger -> discover Capture C9 for K17 -> pulses single bottom-center Goal Dock with takeaway!
   await page.evaluate(() => window.__monsoonLake.teleportNear(-22.2, -9.8));
   await page.click('#action-btn');
   await page.click('[data-act-id="read_processor_receipt"]');
   await expect(page.locator('#btn-open-codex')).toBeVisible();
   await page.click('#sheet-close');
-  await expect(page.locator('#next-step-card')).toBeVisible();
   await expect(page.locator('#objective-whisper')).toBeVisible();
+  await expect(page.locator('#insight-card')).toBeVisible();
 
   // 6. Replay Desk -> optional experiment (save checkpoint + Kabir's "scan again" double-charge -> Stability hit -> Rewind) -> Pet Nimbus heal -> Retry same key K17 -> Mission 1 WON!
   await page.evaluate(() => window.__monsoonLake.teleportNear(-2.8, -23.5));

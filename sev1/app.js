@@ -34,19 +34,15 @@ const CUTSCENE_SHOTS = {
   opening_drive: [
     {
       mode: 'drive_in',
-      sound: '♪ [rain clears over the valley · HD sedan cruises the wet mountain road · Mira’s 4-note guitar leaks through the car radio]'
+      sound: '♪ [rain clears over the valley · car cruises the lakeside road · Mira’s 4-note guitar plays on the radio]'
     },
     {
       mode: 'step_out_and_greet',
-      sound: '♪ [car parks beside vintage lamps · headlights dim · you step out onto the stone lane as radio crossfades into the live band]'
-    },
-    {
-      mode: 'bazaar_walk_greet',
-      sound: '♪ [walking past street-art murals, terracotta flowers & swaying lanterns · Kabir waves you over]'
+      sound: '♪ [car parks under warm lanterns · you step out into Chai Bazaar as the radio fades into the live band]'
     },
     {
       mode: 'stage_sweep',
-      sound: '♪ [camera glides across the shimmering lake & glowing sculptures toward Mira strumming on the hillside stage]'
+      sound: '♪ [camera glides across the shimmering lake & dancing crowd toward Mira onstage]'
     }
   ],
   chai_cliffhanger: [
@@ -125,8 +121,7 @@ function loadSavedState() {
   }
 }
 
-const saved = loadSavedState();
-
+// Always start fresh on every page refresh; users can explicitly Save & Load anytime from ≡ Menu!
 const MISSION_SEEDS = { m1_chai_100: 42, m2_frozen_gates: 77, m3_offline_stage: 99 };
 const sims = {
   m1_chai_100: createSimulatorForMission('m1_chai_100', MISSION_SEEDS.m1_chai_100),
@@ -134,36 +129,26 @@ const sims = {
   m3_offline_stage: createSimulatorForMission('m3_offline_stage', MISSION_SEEDS.m3_offline_stage)
 };
 
-// Replay persisted deterministic command logs so save/reload reproduces exact simulator state!
-if (saved?.simLogs && typeof saved.simLogs === 'object') {
-  for (const [mid, entries] of Object.entries(saved.simLogs)) {
-    if (!sims[mid] || !Array.isArray(entries) || entries.length === 0) continue;
-    try {
-      sims[mid] = replayCommandLog(mid, MISSION_SEEDS[mid], entries);
-    } catch (_) {}
-  }
-}
-
 const game = {
-  started: Boolean(saved?.started),
-  missionId: MISSIONS.some(m => m.id === saved?.missionId) ? saved.missionId : 'm1_chai_100',
-  completedMissions: new Set(Array.isArray(saved?.completedMissions) ? saved.completedMissions : []),
-  seenCutscenes: new Set(Array.isArray(saved?.seenCutscenes) ? saved.seenCutscenes : []),
-  stability: Number.isFinite(saved?.stability) ? saved.stability : 100,
-  stabilityRevealed: Boolean(saved?.stabilityRevealed),
-  score: Number.isFinite(saved?.score) ? saved.score : 0,
-  spentPoints: Number.isFinite(saved?.spentPoints) ? saved.spentPoints : 0,
-  awardedActions: new Set(Array.isArray(saved?.awardedActions) ? saved.awardedActions : []),
-  powerUps: new Set(Array.isArray(saved?.powerUps) ? saved.powerUps : []),
-  notebook: new Set(Array.isArray(saved?.notebook) ? saved.notebook.filter(id => NOTEBOOK_ENTRIES[id]) : []),
-  discardedNotes: Array.isArray(saved?.discardedNotes) ? saved.discardedNotes.slice(0, 12) : [],
-  codex: new Set(Array.isArray(saved?.codex) ? saved.codex.filter(id => CODEX_CARDS.some(c => c.id === id)) : []),
-  doneActions: new Set(Array.isArray(saved?.doneActions) ? saved.doneActions : []),
-  botCount: Number.isFinite(saved?.botCount) ? saved.botCount : 1,
-  personaId: PLAYER_PERSONAS.some(p => p.id === saved?.personaId) ? saved.personaId : 'engineer',
-  mood: saved?.mood === 'golden' ? 'golden' : 'dusk',
-  familyFriendly: Boolean(saved?.familyFriendly),
-  highContrast: Boolean(saved?.highContrast),
+  started: false,
+  missionId: 'm1_chai_100',
+  completedMissions: new Set(),
+  seenCutscenes: new Set(),
+  stability: 100,
+  stabilityRevealed: false,
+  score: 0,
+  spentPoints: 0,
+  awardedActions: new Set(),
+  powerUps: new Set(),
+  notebook: new Set(),
+  discardedNotes: [],
+  codex: new Set(),
+  doneActions: new Set(),
+  botCount: 1,
+  personaId: 'engineer',
+  mood: 'dusk',
+  familyFriendly: false,
+  highContrast: false,
   aiHistoryByCast: {},
   commsLog: []
 };
@@ -180,14 +165,18 @@ function availablePoints() {
   return Math.max(0, game.score - game.spentPoints);
 }
 
-function persistState() {
+// Auto-save is intentionally disabled so every refresh starts fresh; use saveGameManually() from ≡ Menu.
+function persistState() {}
+
+function saveGameManually() {
   try {
     const simLogs = {};
     for (const [mid, sim] of Object.entries(sims)) {
       const log = Array.isArray(sim.commandLog) ? sim.commandLog : [];
       simLogs[mid] = log.map(c => ({ command: c.command, args: c.args }));
     }
-    localStorage.setItem(SAVE_KEY, JSON.stringify({
+    const payload = {
+      savedAt: new Date().toISOString(),
       started: game.started,
       missionId: game.missionId,
       completedMissions: [...game.completedMissions],
@@ -208,8 +197,61 @@ function persistState() {
       familyFriendly: game.familyFriendly,
       highContrast: game.highContrast,
       simLogs
-    }));
-  } catch (_) {}
+    };
+    localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
+    return payload;
+  } catch (_) {
+    return null;
+  }
+}
+
+function loadGameManually() {
+  const data = loadSavedState();
+  if (!data) return false;
+
+  // Replay persisted deterministic simulator command logs from clean seeds
+  for (const mid of Object.keys(MISSION_SEEDS)) {
+    const entries = data.simLogs?.[mid];
+    if (Array.isArray(entries) && entries.length > 0) {
+      try {
+        sims[mid] = replayCommandLog(mid, MISSION_SEEDS[mid], entries);
+      } catch (_) {
+        sims[mid] = createSimulatorForMission(mid, MISSION_SEEDS[mid]);
+      }
+    } else {
+      sims[mid] = createSimulatorForMission(mid, MISSION_SEEDS[mid]);
+    }
+  }
+
+  game.started = true;
+  game.missionId = MISSIONS.some(m => m.id === data.missionId) ? data.missionId : 'm1_chai_100';
+  game.completedMissions = new Set(Array.isArray(data.completedMissions) ? data.completedMissions : []);
+  game.seenCutscenes = new Set(Array.isArray(data.seenCutscenes) ? data.seenCutscenes : ['opening_drive']);
+  game.stability = Number.isFinite(data.stability) ? data.stability : 100;
+  game.stabilityRevealed = Boolean(data.stabilityRevealed);
+  game.score = Number.isFinite(data.score) ? data.score : 0;
+  game.spentPoints = Number.isFinite(data.spentPoints) ? data.spentPoints : 0;
+  game.awardedActions = new Set(Array.isArray(data.awardedActions) ? data.awardedActions : []);
+  game.powerUps = new Set(Array.isArray(data.powerUps) ? data.powerUps : []);
+  game.notebook = new Set(Array.isArray(data.notebook) ? data.notebook.filter(id => NOTEBOOK_ENTRIES[id]) : []);
+  game.discardedNotes = Array.isArray(data.discardedNotes) ? data.discardedNotes.slice(0, 12) : [];
+  game.codex = new Set(Array.isArray(data.codex) ? data.codex.filter(id => CODEX_CARDS.some(c => c.id === id)) : []);
+  game.doneActions = new Set(Array.isArray(data.doneActions) ? data.doneActions : []);
+  game.botCount = Number.isFinite(data.botCount) ? data.botCount : 1;
+  game.personaId = PLAYER_PERSONAS.some(p => p.id === data.personaId) ? data.personaId : 'engineer';
+  game.mood = data.mood === 'golden' ? 'golden' : 'dusk';
+  game.familyFriendly = Boolean(data.familyFriendly);
+  game.highContrast = Boolean(data.highContrast);
+
+  if (csPersona) csPersona.value = game.personaId;
+  document.body.classList.toggle('high-contrast', game.highContrast);
+  world.setMood(game.mood);
+  world.setBotCount(game.botCount);
+  world.setLabelsMinimal?.(!game.powerUps.has('signal_lens'));
+  world.setFamilyFriendly?.(game.familyFriendly);
+  world.setSpeedMultiplier?.(game.powerUps.has('chai_sprint') ? 1.4 : 1.0);
+  updateHud();
+  return true;
 }
 
 // Audio + Neural Human Voices Engine
@@ -238,17 +280,18 @@ const missionBadge = document.getElementById('mission-badge');
 const zoneIndicator = document.getElementById('zone-indicator');
 const objectiveWhisper = document.getElementById('objective-whisper');
 const objectiveTag = document.getElementById('objective-tag');
+const objectiveLearned = document.getElementById('objective-learned');
 const objectiveText = document.getElementById('objective-text');
 const objectiveDist = document.getElementById('objective-dist');
 const btnGoalHint = document.getElementById('btn-goal-hint');
 const btnGoalGuide = document.getElementById('btn-goal-guide');
-const nextStepCard = document.getElementById('next-step-card');
-const nsBadge = document.getElementById('nsc-badge');
-const nsTitle = document.getElementById('nsc-title');
-const nsLearned = document.getElementById('nsc-takeaway');
-const nsWalk = document.getElementById('nsc-go');
-const nsDismiss = document.getElementById('nsc-close');
+const insightCard = document.getElementById('insight-card');
+const icBadge = document.getElementById('ic-badge');
+const icTitle = document.getElementById('ic-title');
+const icBody = document.getElementById('ic-body');
+const icClose = document.getElementById('ic-close');
 let latestGuidance = null;
+let lastInteractionTitle = '';
 let lastInteractionTakeaway = '';
 let hadInteractiveProgress = false;
 
@@ -324,54 +367,53 @@ function checkMiniCheckpoints(unlockedNoteId) {
 }
 
 let nextStepTimer = null;
+let fadeStepTimer = null;
 function hideNextStepCard() {
-  if (nextStepCard) nextStepCard.hidden = true;
+  if (objectiveLearned) objectiveLearned.hidden = true;
+  if (objectiveWhisper) objectiveWhisper.classList.remove('pulse-new');
+  if (insightCard) {
+    insightCard.classList.remove('fading');
+    insightCard.hidden = true;
+  }
   clearTimeout(nextStepTimer);
+  clearTimeout(fadeStepTimer);
 }
 
-function showNextStepCard(learnedText = '') {
-  if (!nextStepCard || !game.started || !modalBackdrop.hidden || !cutsceneOverlay.hidden) return;
-  const g = latestGuidance;
-  if (!g) return;
-  const target = getTargetEntityCoords(g.targetEntityId);
-  const lvl = getCurrentMiniLevelLabel();
-  if (nsBadge) {
-    nsBadge.textContent = target ? `📍 NEXT STEP · ${lvl}` : `✨ ${lvl}`;
-  }
-  if (nsTitle) {
-    nsTitle.textContent = g.whisper;
-  }
-  if (nsLearned) {
-    if (learnedText) {
-      nsLearned.textContent = `💡 Learned: ${learnedText}`;
-      nsLearned.hidden = false;
-    } else {
-      nsLearned.hidden = true;
-    }
-  }
-  if (nsWalk) {
-    nsWalk.hidden = !target;
-    nsWalk.textContent = target ? `🧭 Walk to ${target.name} →` : '🧭 Walk There →';
-  }
-  nextStepCard.hidden = false;
+// Complementary, zero-redundancy feedback:
+// - Bottom-center Goal Dock stays strictly for WHERE to go next (step + compass + Guide Me).
+// - Right-side Insight Card shows ONLY WHAT technical concept you just unlocked, then slowly fades out (~7.5s) to free screen space!
+function showNextStepCard(learnedText = '', learnedTitle = '') {
+  if (!objectiveWhisper || !game.started || !modalBackdrop.hidden || !cutsceneOverlay.hidden) return;
+  if (objectiveLearned) objectiveLearned.hidden = true;
+  objectiveWhisper.classList.add('pulse-new');
   clearTimeout(nextStepTimer);
-  nextStepTimer = setTimeout(() => { if (nextStepCard) nextStepCard.hidden = true; }, 16000);
+  clearTimeout(fadeStepTimer);
+
+  if (insightCard && learnedText) {
+    if (icBadge) icBadge.textContent = `💡 CONCEPT LEARNED · ${getCurrentMiniLevelLabel()}`;
+    if (icTitle) icTitle.textContent = learnedTitle || 'Field Insight';
+    if (icBody) icBody.textContent = learnedText;
+    insightCard.classList.remove('fading');
+    insightCard.hidden = false;
+    // Stay crisp for 5.5s, then fade gently out over 1.8s so it never clutters the screen!
+    fadeStepTimer = setTimeout(() => {
+      insightCard.classList.add('fading');
+    }, 5500);
+    nextStepTimer = setTimeout(() => {
+      insightCard.hidden = true;
+      insightCard.classList.remove('fading');
+      objectiveWhisper.classList.remove('pulse-new');
+    }, 7400);
+  } else {
+    nextStepTimer = setTimeout(() => {
+      objectiveWhisper.classList.remove('pulse-new');
+    }, 3500);
+  }
 }
 
-nsDismiss?.addEventListener('click', () => {
+icClose?.addEventListener('click', () => {
   audio.unlock();
   hideNextStepCard();
-});
-
-nsWalk?.addEventListener('click', () => {
-  audio.unlock();
-  audio.playUiClick();
-  const target = getTargetEntityCoords(latestGuidance?.targetEntityId);
-  hideNextStepCard();
-  if (!target) return;
-  world.teleportNear(target.x, target.z);
-  updateGoalDistance();
-  showToast(`🧭 Walked right up to ${target.name} — press E to interact!`);
 });
 const kpiStability = document.getElementById('kpi-stability');
 const stabFill = document.getElementById('stab-fill');
@@ -533,6 +575,7 @@ function awardNotebookAndCodex({ notebookId, codexId }) {
     triggerFeedback('positive');
     awardPoints(`nb:${notebookId}`, POINTS_RULES.notebookClaim, entry.title);
     notices.push(`📓 Notebook: ${entry.title}`);
+    lastInteractionTitle = entry.title;
     lastInteractionTakeaway = entry.summary || entry.title;
     hadInteractiveProgress = true;
     checkMiniCheckpoints(notebookId);
@@ -545,7 +588,10 @@ function awardNotebookAndCodex({ notebookId, codexId }) {
       audio.playCodexUnlock();
       awardPoints(`codex:${codexId}`, POINTS_RULES.codexMastery, `Codex #${card.number}`);
       notices.push(`📘 Codex #${card.number}: ${card.title}`);
-      if (!lastInteractionTakeaway) lastInteractionTakeaway = card.mentalModel || card.title;
+      if (!lastInteractionTakeaway) {
+        lastInteractionTitle = `Codex #${card.number}: ${card.title}`;
+        lastInteractionTakeaway = card.mentalModel || card.title;
+      }
       hadInteractiveProgress = true;
     }
   }
@@ -959,9 +1005,11 @@ function closeModal() {
     }
     if (hadInteractiveProgress) {
       const learned = lastInteractionTakeaway;
+      const learnedTitle = lastInteractionTitle;
+      lastInteractionTitle = '';
       lastInteractionTakeaway = '';
       hadInteractiveProgress = false;
-      showNextStepCard(learned);
+      showNextStepCard(learned, learnedTitle);
     }
   }
 }
@@ -1680,13 +1728,29 @@ function openNotebookModal() {
 // 4. Unified Menu (Chapters, Quick-Walk, Voices, Family-Friendly Preset, Accessibility, Cutscenes)
 function openMenuModal() {
   openModal(() => {
+    const existingSave = loadSavedState();
+    const saveMission = existingSave ? MISSIONS.find(m => m.id === existingSave.missionId) : null;
+    const saveSummary = existingSave
+      ? `Saved: Ch. ${saveMission?.number || 1} (${saveMission?.title || 'Monsoon Lake'}) · ${Array.isArray(existingSave.notebook) ? existingSave.notebook.length : 0} notes · ${existingSave.score || 0} pts`
+      : 'Refreshing starts a brand-new run. Save manually here anytime to resume later.';
+
     modalSheet.innerHTML = `
       <div class="sheet-head">
         <div>
           <div class="eyebrow">SOUNDCHECK AT MONSOON LAKE · MENU</div>
-          <h2 id="modal-title">Chapters, Map &amp; Comfort</h2>
+          <h2 id="modal-title">Save, Chapters &amp; Map</h2>
         </div>
         <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
+      </div>
+
+      <div class="slot-card" style="margin-bottom:14px;border-color:rgba(251,191,36,0.45)">
+        <div class="eyebrow" style="margin-bottom:6px;color:var(--amber)">💾 Manual Save &amp; Load</div>
+        <div style="font-size:12.5px;color:#cbd5e1;margin-bottom:10px">${escapeHtml(saveSummary)}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn-hud primary" id="menu-save-game">💾 Save Progress</button>
+          <button type="button" class="btn-hud" id="menu-load-game" ${existingSave ? '' : 'disabled'}>📂 Load Saved Game</button>
+          <button type="button" class="btn-hud" id="menu-reset">↺ Restart Fresh</button>
+        </div>
       </div>
 
       <div class="slot-card" style="margin-bottom:14px">
@@ -1725,6 +1789,11 @@ function openMenuModal() {
       </div>
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <button type="button" class="btn-hud" id="menu-gfx-mode">${(() => {
+          const m = (() => { try { return localStorage.getItem('nishad_sev1_gfx_mode'); } catch (_) { return null; } })()
+            || ((window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820) ? 'phone' : 'desktop');
+          return m === 'phone' ? '📱 Graphics: Phone (Fast · Full Textures)' : '🖥️ Graphics: Desktop (Full Density)';
+        })()}</button>
         <button type="button" class="btn-hud" id="menu-voices">${audio.isVoiceEnabled?.() ? '🎙️ Human Voices: ON' : '🎙️ Human Voices: OFF'}</button>
         <button type="button" class="btn-hud" id="menu-family">${game.familyFriendly ? '🌿 Family-Friendly: ON' : '🍸 Ambient Dusk Props: Default'}</button>
         <button type="button" class="btn-hud" id="menu-sky">${game.mood === 'dusk' ? '🌅 Switch to Sunrise' : '🌙 Switch to Dusk'}</button>
@@ -1733,11 +1802,29 @@ function openMenuModal() {
         <button type="button" class="btn-hud" id="menu-notebook">📓 Notebook</button>
         <button type="button" class="btn-hud" id="menu-powerups">⚡ Power-Ups (${availablePoints()} pts)</button>
         <button type="button" class="btn-hud" id="menu-debrief">📊 Staff Rubric</button>
-        <button type="button" class="btn-hud" id="menu-reset">↺ Reset Save</button>
       </div>
     `;
 
     modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
+    modalSheet.querySelector('#menu-save-game').addEventListener('click', () => {
+      audio.unlock();
+      audio.playUiClick();
+      const savedOk = saveGameManually();
+      if (savedOk) {
+        showToast('💾 Progress saved! Use “Load Saved Game” in Menu anytime.');
+        openMenuModal();
+      } else {
+        showToast('Could not save to browser storage.');
+      }
+    });
+    modalSheet.querySelector('#menu-load-game').addEventListener('click', () => {
+      audio.unlock();
+      audio.playUiClick();
+      if (loadGameManually()) {
+        closeModal();
+        showToast(`📂 Loaded saved game — ${currentMission().title} (${getCurrentMiniLevelLabel()})!`);
+      }
+    });
     modalSheet.querySelector('#menu-persona').addEventListener('change', (e) => {
       game.personaId = e.target.value;
       if (csPersona) csPersona.value = game.personaId;
@@ -1768,6 +1855,13 @@ function openMenuModal() {
         showToast(`Active chapter: ${currentMission().title}`);
       });
     });
+    modalSheet.querySelector('#menu-gfx-mode').addEventListener('click', () => {
+      const cur = (() => { try { return localStorage.getItem('nishad_sev1_gfx_mode'); } catch (_) { return null; } })()
+        || ((window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820) ? 'phone' : 'desktop');
+      const next = cur === 'phone' ? 'desktop' : 'phone';
+      try { localStorage.setItem('nishad_sev1_gfx_mode', next); } catch (_) {}
+      window.location.reload();
+    });
     modalSheet.querySelector('#menu-voices').addEventListener('click', () => {
       audio.setVoiceEnabled?.(!audio.isVoiceEnabled?.());
       openMenuModal();
@@ -1795,7 +1889,6 @@ function openMenuModal() {
     modalSheet.querySelector('#menu-powerups').addEventListener('click', openPowerUpsModal);
     modalSheet.querySelector('#menu-debrief').addEventListener('click', openDebriefModal);
     modalSheet.querySelector('#menu-reset').addEventListener('click', () => {
-      localStorage.removeItem(SAVE_KEY);
       window.location.reload();
     });
   });

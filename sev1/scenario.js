@@ -1155,45 +1155,26 @@ export const CUTSCENES = {
     beats: [
       {
         id: 'rain_stops',
-        time: '00:00',
-        location: 'Inside a borrowed hatchback on the lake road',
+        time: '18:10',
+        location: 'Lake road · Inside the car',
         lines: [
-          { speaker: 'narrator', text: 'The rain stops all at once, the way it does here. Wipers squeak across dry glass. The borrowed hatchback smells of wet banyan leaves and someone else’s cardamom.' },
-          { speaker: 'narrator', text: 'The radio crackles, and then a guitar leaks through: four notes, the third one bending and hanging in the air before it lets go. It is not a song you know. It is a phrase somebody is still working out.' },
-          { speaker: 'kabir', text: 'If you say Pink Floyd, you owe me a chai.' }
-        ],
-        choices: [
-          { id: 'guess_the_band', label: 'Pink Floyd?', reply: { speaker: 'kabir', text: 'Bold. Wrong, but bold. That is one chai, and the receipt is on the honour system.' } },
-          { id: 'admit_unknown', label: 'No idea. What is it?', reply: { speaker: 'kabir', text: 'Good answer. Asking is how anyone gets good at anything. It is not a cover; it is an original, and she is still finishing it.' } },
-          { id: 'ringtone', label: 'It sounds like a ringtone.', reply: { speaker: 'kabir', text: 'I am going to pretend I did not hear that, for the sake of the car’s morale. One chai, discounted for honesty.' } }
+          { speaker: 'kabir', text: 'Rain just stopped. The radio is leaking four notes—her four-note phrase—and Leela has the ₹100 chai waiting before we hit soundcheck.' }
         ]
       },
       {
-        id: 'crest_reveal',
-        time: '00:04',
-        location: 'Pulling into Monsoon Lake · Stepping out of the car',
+        id: 'bazaar_payment',
+        time: '18:14',
+        location: 'Chai Bazaar entrance',
         lines: [
-          { speaker: 'narrator', text: 'The car eases over the rain-washed crest and glides past vintage street lamps into the lakeside turnout. Below, stage lights wake up across Monsoon Lake — gold, teal, and violet doubled in the rippling dark water.' },
-          { speaker: 'narrator', text: 'You kill the headlights, push open the door, and step onto the warm stone path as the car radio crossfades into the real live band echoing off the mountains.' },
-          { speaker: 'kabir', text: 'Welcome to Monsoon Lake! Four engineers, one hillside stage, street-art walls still wet from this afternoon, and a very large amount of other people’s weekend.' }
+          { speaker: 'kabir', text: 'You stepped out into the festival. Your ₹100 chai payment froze on Pending. Leela\'s checkout says Waiting. Don\'t pay twice before we figure out what happened.' }
         ]
       },
       {
-        id: 'meet_kabir_bazaar',
-        time: '00:06',
-        location: 'Walking into the Lantern Bazaar & Art Promenade',
+        id: 'mira_welcome',
+        time: '18:16',
+        location: 'Overlooking Monsoon Lake & Hillside Stage',
         lines: [
-          { speaker: 'narrator', text: 'You walk past terracotta flower pots, painted mural walls, and swaying silk lanterns until Kabir waves you over beneath the gallery sculpture.' },
-          { speaker: 'kabir', text: 'Leela’s chai stall is straight ahead, under the hand-painted sign. Grab two glasses before soundcheck wraps up. Everything in the Control Tent is humming along nicely, which, in my experience, is when it picks its moment.' }
-        ]
-      },
-      {
-        id: 'mira_greets',
-        time: '00:07',
-        location: 'The Lakeside Stage & Control Tent',
-        lines: [
-          { speaker: 'mira', text: 'First set is for you. Second set depends on your uptime.' },
-          { speaker: 'narrator', text: 'Mira lifts her guitar beneath the glowing stage canopy and bends the four-note phrase across the water. Back in the bazaar, a payment terminal starts to beep.' }
+          { speaker: 'mira', text: 'Welcome back. Hear that four-note phrase in soundcheck? Check Leela\'s stall first—the festival runs on rhythm, and yours starts tonight.' }
         ]
       }
     ]

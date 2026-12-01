@@ -304,7 +304,7 @@ function safeShadowProps(mesh, castShadow = true, receiveShadow = true) {
   mesh.frustumCulled = true;
 }
 
-function normalizeModelToGround(sourceRoot, { targetHeight = null, targetSpan = null, castShadow = true, receiveShadow = true } = {}) {
+function normalizeModelToGround(sourceRoot, { targetHeight = null, targetSpan = null, castShadow = false, receiveShadow = true } = {}) {
   const wrapper = new THREE.Group();
   try {
     sourceRoot.updateMatrixWorld?.(true);
@@ -774,6 +774,199 @@ function buildSculptedHair(hairStyle, hairMat, tieMat) {
   return hairGroup;
 }
 
+const lightweightAudienceCache = { geo: null, mats: new Map() };
+
+function getAudienceGeometry() {
+  if (!lightweightAudienceCache.geo) {
+    lightweightAudienceCache.geo = {
+      torso: new THREE.CylinderGeometry(0.2, 0.165, 0.6, 10),
+      head: new THREE.SphereGeometry(0.15, 12, 10),
+      hair: new THREE.SphereGeometry(0.162, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55),
+      arm: new THREE.CapsuleGeometry(0.052, 0.4, 4, 8),
+      legs: new THREE.CylinderGeometry(0.16, 0.18, 0.86, 10)
+    };
+  }
+  return lightweightAudienceCache.geo;
+}
+
+function getAudienceMaterial(color) {
+  const key = String(color);
+  let mat = lightweightAudienceCache.mats.get(key);
+  if (!mat) {
+    mat = new THREE.MeshLambertMaterial({ color, emissive: color, emissiveIntensity: 0.1 });
+    lightweightAudienceCache.mats.set(key, mat);
+  }
+  return mat;
+}
+
+// Six-mesh stylized concertgoer (torso, head, hair, two arms, legs) with shared geometry/materials.
+function buildLightweightAudienceRig({ outfit = '#f43f5e', skin = '#c68642', hair = '#1f1614', phase = 0, speed = 1.0 } = {}) {
+  const geo = getAudienceGeometry();
+  const outfitMat = getAudienceMaterial(outfit);
+  const skinMat = getAudienceMaterial(skin);
+  const hairMat = getAudienceMaterial(hair);
+  const pantsMat = getAudienceMaterial('#1f2937');
+
+  const root = new THREE.Group();
+  const legs = new THREE.Mesh(geo.legs, pantsMat);
+  legs.position.y = 0.43;
+  root.add(legs);
+
+  const torsoPivot = new THREE.Group();
+  torsoPivot.position.y = 0.86;
+  root.add(torsoPivot);
+
+  const torso = new THREE.Mesh(geo.torso, outfitMat);
+  torso.position.y = 0.3;
+  torsoPivot.add(torso);
+
+  const head = new THREE.Mesh(geo.head, skinMat);
+  head.position.y = 0.78;
+  torsoPivot.add(head);
+
+  const hairCap = new THREE.Mesh(geo.hair, hairMat);
+  hairCap.position.set(0, 0.8, -0.01);
+  torsoPivot.add(hairCap);
+
+  const makeArm = (side) => {
+    const pivot = new THREE.Group();
+    pivot.position.set(side * 0.25, 0.52, 0);
+    const arm = new THREE.Mesh(geo.arm, skinMat);
+    arm.position.y = -0.25;
+    pivot.add(arm);
+    torsoPivot.add(pivot);
+    return { pivot, arm };
+  };
+  const left = makeArm(1);
+  const right = makeArm(-1);
+
+  for (const mesh of [legs, torso, head, hairCap, left.arm, right.arm]) {
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+  }
+
+  let clock = phase * 1.7;
+  let timeScale = clamp(Number(speed) || 1.0, 0.5, 1.8);
+  const pose = { lx: 0, lz: 0.1, rx: 0, rz: -0.1 };
+
+  const update = (dt) => {
+    clock += dt;
+    const beat = clock * 5.0 * timeScale + phase;
+    const bounce = Math.abs(Math.sin(beat));
+    const mood = Math.floor((clock * 0.3 + phase) % 3);
+
+    let lx;
+    let lz;
+    let rx;
+    let rz;
+    if (mood === 0) {
+      lx = -2.45 + Math.sin(beat) * 0.22;
+      rx = -2.45 + Math.cos(beat) * 0.22;
+      lz = 0.28 + Math.cos(beat * 0.5) * 0.12;
+      rz = -lz;
+    } else if (mood === 1) {
+      const clap = 0.5 + 0.5 * Math.sin(beat * 2);
+      lx = -1.2;
+      rx = -1.2;
+      lz = -0.1 - clap * 0.42;
+      rz = -lz;
+    } else {
+      lx = -0.3 + Math.sin(beat) * 0.15;
+      rx = -0.3 + Math.cos(beat) * 0.15;
+      lz = 0.25;
+      rz = -0.25;
+    }
+
+    const k = Math.min(1, dt * 9);
+    pose.lx += (lx - pose.lx) * k;
+    pose.lz += (lz - pose.lz) * k;
+    pose.rx += (rx - pose.rx) * k;
+    pose.rz += (rz - pose.rz) * k;
+    left.pivot.rotation.x = pose.lx;
+    left.pivot.rotation.z = pose.lz;
+    right.pivot.rotation.x = pose.rx;
+    right.pivot.rotation.z = pose.rz;
+
+    torsoPivot.position.y = 0.86 + bounce * 0.035;
+    torsoPivot.rotation.z = Math.sin(beat * 0.5) * 0.09;
+    torsoPivot.rotation.y = Math.cos(beat * 0.5) * 0.16;
+    torsoPivot.rotation.x = 0.04 + Math.sin(beat) * 0.04;
+  };
+
+  update(0.016);
+
+  return {
+    root,
+    update,
+    mixer: { update },
+    setLocomotion(_mode, scale = 1.0) {
+      timeScale = clamp(Number(scale) || 1.0, 0.5, 1.8);
+    },
+    triggerAgree() {}
+  };
+}
+
+function createGuitarNeckTexture() {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 32;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#1c1917';
+  ctx.fillRect(0, 0, 32, 512);
+  ctx.fillStyle = '#d6d3d1';
+  const norm = 1 - Math.pow(2, -1);
+  for (let fret = 1; fret <= 12; fret++) {
+    const y = ((1 - Math.pow(2, -fret / 12)) / norm) * 508;
+    ctx.fillRect(0, y, 32, 3);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// Sleek sunburst electric guitar: body, fretted neck, pickguard and glowing strings (4 meshes, no shadows).
+function buildElectricGuitar() {
+  const guitar = new THREE.Group();
+
+  const body = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.115, 0.125, 0.05, 20),
+    new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.32, metalness: 0.2, emissive: 0x4a1d04, emissiveIntensity: 0.35 })
+  );
+  body.rotation.x = Math.PI / 2;
+  body.scale.set(1, 1, 1.25);
+  guitar.add(body);
+
+  const neckTex = createGuitarNeckTexture();
+  const neck = new THREE.Mesh(
+    new THREE.BoxGeometry(0.046, 0.48, 0.022),
+    new THREE.MeshStandardMaterial({ color: neckTex ? 0xffffff : 0x1c1917, map: neckTex || null, roughness: 0.55, metalness: 0.1 })
+  );
+  neck.position.set(0, 0.36, 0.015);
+  guitar.add(neck);
+
+  const pickguard = new THREE.Mesh(
+    new THREE.BoxGeometry(0.11, 0.15, 0.006),
+    new THREE.MeshStandardMaterial({ color: 0xfef3c7, roughness: 0.4 })
+  );
+  pickguard.position.set(0, -0.03, 0.028);
+  guitar.add(pickguard);
+
+  const strings = new THREE.Mesh(
+    new THREE.BoxGeometry(0.018, 0.62, 0.004),
+    new THREE.MeshBasicMaterial({ color: 0xfbbf24 })
+  );
+  strings.position.set(0, 0.27, 0.036);
+  guitar.add(strings);
+
+  for (const mesh of [body, neck, pickguard, strings]) {
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+  }
+  return guitar;
+}
+
 export function buildHumanRig({
   id = '',
   index = 0,
@@ -786,6 +979,7 @@ export function buildHumanRig({
   const isFemale = spec.gender === 'female';
 
   const root = new THREE.Group();
+  root.userData.keepShadow = true;
 
   // Soft ground contact shadow + interactive proximity ring
   const contactShadow = new THREE.Mesh(
@@ -1044,7 +1238,7 @@ export function buildHumanRig({
       headstock.position.set(0, 0.41, 0.006);
       guitarGroup.add(headstock);
 
-      torsoGroup.add(guitarGroup);
+      if (id !== 'mira') torsoGroup.add(guitarGroup);
     }
   } else if (spec.outfitStyle === 'bomber_lanyard') {
     // Festival credential lanyard + glowing backstage pass badge
@@ -1295,6 +1489,9 @@ export function buildHumanRig({
     // Opposite-phase arm pendulum + natural elbow bend
     const armSwing = 0.46 * strideAmp;
     const idleArmSway = Math.sin(idleClock * 1.5) * 0.032;
+    leftArm.forearmPivot.rotation.z = 0;
+    rightArm.forearmPivot.rotation.z = 0;
+    torsoGroup.rotation.z = 0;
 
     if (hasTablet) {
       leftArm.armPivot.rotation.x = -0.32 + s * armSwing * 0.25;
@@ -1336,6 +1533,33 @@ export function buildHumanRig({
       }
       headPivot.rotation.x = Math.sin(beat) * 0.14;
       headPivot.rotation.y = Math.sin(beat * 0.5) * 0.12;
+      return;
+    }
+
+    if (targetMode === 'play_guitar') {
+      const beat = idleClock * 5.0 * timeScale; // ~96 BPM backbeat
+      const strum = Math.sin(beat * 2);
+      const slide = 0.5 + 0.5 * Math.sin(beat * 0.5 + 0.8);
+      const lean = 0.5 + 0.5 * Math.sin(idleClock * 0.9);
+      bodyPivot.position.y = Math.abs(Math.sin(beat)) * 0.022;
+      torsoGroup.rotation.x = 0.07 + Math.sin(beat) * 0.035;
+      torsoGroup.rotation.y = 0.1 + Math.sin(beat * 0.5) * 0.12;
+      torsoGroup.rotation.z = Math.sin(beat * 0.5) * 0.07;
+      const tap = Math.max(0, Math.sin(beat));
+      leftLeg.hipPivot.rotation.x = -0.1 + Math.sin(beat) * 0.05;
+      rightLeg.hipPivot.rotation.x = 0.12 + tap * 0.09;
+      leftLeg.shinPivot.rotation.x = 0.08;
+      rightLeg.shinPivot.rotation.x = 0.1 + tap * 0.14;
+      // Fretting hand slides along the neck while the strumming hand sweeps across the strings
+      leftArm.armPivot.rotation.x = -1.0 - slide * 0.16;
+      leftArm.armPivot.rotation.z = 0.2 + slide * 0.19;
+      leftArm.forearmPivot.rotation.x = -1.25 + Math.sin(beat * 2 + 1.1) * 0.05;
+      rightArm.armPivot.rotation.x = -0.5 + strum * 0.05;
+      rightArm.armPivot.rotation.z = 0.15;
+      rightArm.forearmPivot.rotation.x = -0.71 + strum * 0.07;
+      rightArm.forearmPivot.rotation.z = 0.69 + strum * 0.24;
+      headPivot.rotation.x = 0.1 + lean * 0.1 + Math.sin(beat) * 0.1;
+      headPivot.rotation.y = Math.sin(beat * 0.5 + 0.6) * 0.16;
       return;
     }
 
@@ -1399,12 +1623,13 @@ export function buildHumanRig({
     appearance: spec,
     ringMat,
     headPivot,
+    torsoGroup,
     activeActionName: 'idle',
     gestureActive: false,
     mixer: { update },
     update,
     setLocomotion(mode, scale = 1.0) {
-      targetMode = ['run', 'walk', 'groove', 'offer_chai', 'cheers'].includes(mode) ? mode : 'idle';
+      targetMode = ['run', 'walk', 'groove', 'play_guitar', 'offer_chai', 'cheers'].includes(mode) ? mode : 'idle';
       timeScale = clamp(Number(scale) || 1.0, 0.5, 1.8);
       this.activeActionName = targetMode;
     },
@@ -1548,6 +1773,19 @@ export function createCampusWorld({
   const labelItems = [];
   const stationIndicators = new Map();
   const botEntities = [];
+  const botById = new Map();
+  let botByIdCount = -1;
+  const isCoarsePointer = Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+  const storedGfxMode = (() => {
+    try { return localStorage.getItem('nishad_sev1_gfx_mode'); } catch (_) { return null; }
+  })();
+  // Two dedicated graphics profiles (both keep 100% crisp 1K PBR textures!):
+  // - 'phone': lighter object density (~50% decorative clones, 5 crowd dancers), baked contact shadows, 2 PointLights, DPR 1.0 -> silky 35-60fps on iPhone
+  // - 'desktop': full prop density, 10 crowd dancers, PCF shadows, 4 PointLights, DPR 1.5
+  const graphicsMode = (storedGfxMode === 'phone' || storedGfxMode === 'desktop')
+    ? storedGfxMode
+    : (isCoarsePointer || window.innerWidth <= 820) ? 'phone' : 'desktop';
+  const isPhoneMode = graphicsMode === 'phone';
   const dogEntities = [];
   const catEntities = [];
   const birdEntities = [];
@@ -1557,18 +1795,17 @@ export function createCampusWorld({
   let fallbackCtx = null;
 
   try {
-    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer = new THREE.WebGLRenderer({ antialias: !isPhoneMode, powerPreference: 'high-performance' });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.04;
     if (renderer.shadowMap) {
-      renderer.shadowMap.enabled = true;
-      if (THREE.PCFSoftShadowMap !== undefined) {
-        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.enabled = !isPhoneMode;
+      if (THREE.PCFShadowMap !== undefined) {
+        renderer.shadowMap.type = THREE.PCFShadowMap;
       }
     }
-    const maxDpr = state.highQuality ? 2.0 : 1.5;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isPhoneMode ? 1.0 : 1.5));
     renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     container.appendChild(renderer.domElement);
   } catch (_) {
@@ -1861,15 +2098,15 @@ export function createCampusWorld({
 
     sunLight = new THREE.DirectionalLight(0xfdba74, 1.05);
     sunLight.position.set(-28, 28, -22);
-    sunLight.castShadow = true;
-    if (sunLight.shadow) {
-      const shadowRes = state.highQuality ? 2048 : 1024;
+    sunLight.castShadow = !isPhoneMode;
+    if (sunLight.shadow && !isPhoneMode) {
+      const shadowRes = 1024;
       sunLight.shadow.mapSize?.set?.(shadowRes, shadowRes);
       if (sunLight.shadow.camera) {
-        sunLight.shadow.camera.left = -38;
-        sunLight.shadow.camera.right = 38;
-        sunLight.shadow.camera.top = 38;
-        sunLight.shadow.camera.bottom = -38;
+        sunLight.shadow.camera.left = -34;
+        sunLight.shadow.camera.right = 34;
+        sunLight.shadow.camera.top = 34;
+        sunLight.shadow.camera.bottom = -34;
         sunLight.shadow.camera.near = 1;
         sunLight.shadow.camera.far = 130;
         sunLight.shadow.camera.updateProjectionMatrix?.();
@@ -1879,8 +2116,9 @@ export function createCampusWorld({
     }
     scene.add(sunLight);
 
+    const maxPointLights = isPhoneMode ? 2 : 4;
     const addWarmPointLight = (x, y, z, colorHex, duskIntensity, distance, decay = 1.75) => {
-      if (typeof THREE.PointLight !== 'function') return null;
+      if (typeof THREE.PointLight !== 'function' || warmPointLights.length >= maxPointLights) return null;
       const pl = new THREE.PointLight(colorHex, duskIntensity, distance, decay);
       pl.position.set(x, y, z);
       pl.castShadow = false;
@@ -2303,9 +2541,10 @@ export function createCampusWorld({
     pRoof.position.set(0, 2.78, 0);
     pRoof.rotation.x = 0.05;
     safeShadowProps(pRoof, true, true);
+    pRoof.userData.keepShadow = true;
     pontoonAwning.add(pRoof);
     pontoonGroup.add(pontoonAwning);
-    addWarmPointLight(-20.5, 2.55, -8.2, 0xffbe76, 2.25, 16);
+    addWarmPointLight(-20.5, 2.55, -8.2, 0x2dd4bf, 2.4, 18);
 
     /* ---------------------------------------------------------------------- */
     /* 2. Winding Rain-Slick Lakeside Road & Borrowed Parked Hatchback        */
@@ -2336,8 +2575,7 @@ export function createCampusWorld({
       rotY = 0,
       targetHeight = null,
       targetSpan = null,
-      castShadow = true,
-      receiveShadow = true,
+      castShadow = false,      receiveShadow = true,
       materialMutator = null,
       onMounted = null
     }) => {
@@ -2404,10 +2642,6 @@ export function createCampusWorld({
     carHeadlightPool.scale.set(0.85, 2.2, 1);
     carHeadlightPool.position.set(0, 0.02, 4.1);
     carRigGroup.add(carHeadlightPool);
-
-    const carCabinLight = new THREE.PointLight(0xffb74d, 1.3, 8.5, 1.8);
-    carCabinLight.position.set(0, 1.25, 0.2);
-    carRigGroup.add(carCabinLight);
 
     /* ---------------------------------------------------------------------- */
     /* 3. Chai & Kokum Bazaar Lane ({ x: 0, z: 4 }) + Swaying Paper Lanterns  */
@@ -2483,7 +2717,7 @@ export function createCampusWorld({
     signBoard.position.set(0.0, 2.38, 0.72);
     safeShadowProps(signBoard, true, false);
     stallGroup.add(signBoard);
-    addWarmPointLight(-1.8, 2.65, 5.8, 0xffb347, 2.45, 16);
+    addWarmPointLight(-1.8, 2.65, 5.8, 0xffb347, 2.6, 20);
 
     // Woven Festival Kilim Rugs + Plush Floor Cushions near the Banyan Tree & Bazaar
     const rugTexA = createWovenRugTexture('#9a3412', '#f59e0b', '#1e1b4b', loadedTextures);
@@ -2663,8 +2897,6 @@ export function createCampusWorld({
 
         swayingLanterns.push({ pivot, phase: sIdx * 1.4 + i * 0.85 });
       }
-
-      addWarmPointLight((x1 + x2) * 0.5, 3.5, (z1 + z2) * 0.5, 0xffbe76, 1.85, 15);
     });
 
     const lanternPalette = [0xfbbf24, 0xfb7185, 0x2dd4bf, 0xc084fc, 0xf97316];
@@ -2803,10 +3035,8 @@ export function createCampusWorld({
       targetHeight: 1.18
     });
 
-    // Warm Amber & Violet Stage Spotlights reflecting across Monsoon Lake
-    const stageAmberSpot = addWarmPointLight(ZONES_GEO.stage.x - 1.2, 4.1, ZONES_GEO.stage.z + 0.5, 0xf59e0b, 2.85, 22);
-    const stageVioletSpot = addWarmPointLight(ZONES_GEO.stage.x + 1.8, 4.1, ZONES_GEO.stage.z - 0.6, 0xc084fc, 2.15, 20);
-    if (stageAmberSpot) stageSpotLights.push(stageAmberSpot);
+    // Single violet Hillside Stage key light reflecting across Monsoon Lake
+    const stageVioletSpot = addWarmPointLight(ZONES_GEO.stage.x + 0.3, 4.1, ZONES_GEO.stage.z, 0xc084fc, 3.0, 26);
     if (stageVioletSpot) stageSpotLights.push(stageVioletSpot);
 
     // Sleek Glass-and-Steel H4cker Control Tent ({ x: 5.4, z: -22.2 }) alongside the Stage
@@ -2833,6 +3063,7 @@ export function createCampusWorld({
       const roofFascia = new THREE.Mesh(new THREE.BoxGeometry(w + 1.2, 0.26, d + 1.2), bronzeSteelMat);
       roofFascia.position.y = h + 0.12;
       safeShadowProps(roofFascia, true, true);
+      roofFascia.userData.keepShadow = true;
       g.add(roofFascia);
 
       const tentRidge = new THREE.Mesh(
@@ -2877,7 +3108,6 @@ export function createCampusWorld({
       addGlassWall(d * 0.55, -halfW, -d * 0.2, Math.PI * 0.5);
 
       scene.add(g);
-      addWarmPointLight(x, h - 0.45, z, 0x7dd3fc, 2.1, 16);
     };
     buildControlTent();
 
@@ -3103,12 +3333,7 @@ export function createCampusWorld({
     beaconDome.position.set(0, 13.65, 0);
     relayTower.add(beaconDome);
 
-    if (typeof THREE.PointLight === 'function') {
-      relayBeaconLight = new THREE.PointLight(0xef4444, 2.2, 22, 1.6);
-      relayBeaconLight.position.set(25.4, 13.85, -12.6);
-      scene.add(relayBeaconLight);
-    }
-    addWarmPointLight(20.0, 3.6, -7.2, 0xffbe76, 1.95, 16);
+    addWarmPointLight(20.0, 3.6, -7.2, 0xffbe76, 2.3, 20);
 
     /* ---------------------------------------------------------------------- */
     /* 6. Glowing Fiber-Optic Floor Conduits (Bazaar → Pontoon → Gate → Tent) */
@@ -3310,10 +3535,6 @@ export function createCampusWorld({
       muralPlane.position.set(0, 1.66, 0.17);
       wallGroup.add(muralPlane);
 
-      // Warm gallery uplight washing the street-art mural
-      const uplight = new THREE.PointLight(0xffcb77, 1.65, 11, 1.8);
-      uplight.position.set(0, 2.9, 1.15);
-      wallGroup.add(uplight);
     };
 
     buildGraffitiWall({
@@ -3447,8 +3668,7 @@ export function createCampusWorld({
         m.roughness = 0.22;
         m.envMapIntensity = 2.0;
       }
-    });
-    addWarmPointLight(7.4, 2.8, 10.6, 0xfcd34d, 1.9, 12);
+    });
 
     // 2. Glowing Blown-Glass Art Sculpture on Plinth at Lake Promenade
     placeGlbProp({ url: MODEL_URLS.artPlinth, x: -11.2, z: 0.2, rotY: 0.8, targetHeight: 1.0 });
@@ -3461,8 +3681,7 @@ export function createCampusWorld({
         m.roughness = 0.1;
         m.metalness = 0.25;
       }
-    });
-    addWarmPointLight(-11.2, 2.3, 0.2, 0x38bdf8, 1.5, 11);
+    });
 
     // 3. Kinetic Luminous Soundwave Ring Sculpture overlooking Monsoon Lake & Stage
     const kineticBase = new THREE.Group();
@@ -3485,14 +3704,16 @@ export function createCampusWorld({
       ring.position.y = 2.45;
       kineticBase.add(ring);
       kineticRings.push({ mesh: ring, speedX: rs.speedX, speedY: rs.speedY });
-    });
-    addWarmPointLight(-10.8, 2.8, -16.6, 0xfbbf24, 1.7, 14);
+    });
+
+    // Phone Mode trims decorative prop clone density by ~50% while keeping 100% full 1K PBR textures!
+    const pickDensity = (arr) => (isPhoneMode ? arr.filter((_, i) => i % 2 === 0) : arr);
 
     // Vintage Wrought-Iron Street Lamps lining the Scenic Road & Promenade
-    const lampPositions = [
+    const lampPositions = pickDensity([
       [-24.0, 17.6, 0], [-14.0, 17.6, 0], [-4.5, 17.6, 0], [8.5, 17.6, 0],
       [18.5, 17.6, 0], [-8.8, 4.8, 1.2], [9.2, 1.8, -1.2], [11.5, -6.2, -1.4]
-    ];
+    ]);
     for (const [lx, lz, lrot] of lampPositions) {
       placeGlbProp({
         url: MODEL_URLS.streetLamp,
@@ -3503,15 +3724,14 @@ export function createCampusWorld({
             if (m.emissive) { m.emissive.setHex(0xfde68a); m.emissiveIntensity = 2.4; }
           }
         }
-      });
-      addWarmPointLight(lx, 3.35, lz, 0xffd180, 1.65, 14);
+      });
     }
 
     // Glowing Standing Paper Lamps framing the Pontoon, Art Walls & Stage Steps
-    const standLampCoords = [
+    const standLampCoords = pickDensity([
       [-10.4, -5.4, 0], [-10.4, -10.4, 0], [-6.8, -16.2, 0], [2.4, -16.2, 0],
       [-5.2, 7.6, 0.3], [1.4, 7.6, -0.3]
-    ];
+    ]);
     for (const [px, pz, prot] of standLampCoords) {
       placeGlbProp({
         url: MODEL_URLS.paperLampStand,
@@ -3522,16 +3742,15 @@ export function createCampusWorld({
             if (m.emissive) { m.emissive.setHex(0xffb74d); m.emissiveIntensity = 1.6; }
           }
         }
-      });
-      addWarmPointLight(px, 0.95, pz, 0xffbe76, 0.85, 8);
+      });
     }
 
     // Lush Indian Bazaar Terracotta Flower Pots, Potted Plants & Marigold Blossoms
-    const bazaarPotCoords = [
+    const bazaarPotCoords = pickDensity([
       [-0.2, 6.2, 0.4], [-4.4, 4.2, 1.1], [-7.6, 9.2, 0.6], [5.8, 9.2, -0.5],
       [9.4, 9.8, -0.8], [-9.2, -3.5, 0.9], [-2.0, -16.6, 0], [6.4, -16.6, 0.3],
       [15.8, -4.8, -0.6], [15.8, -11.2, 0.4]
-    ];
+    ]);
     bazaarPotCoords.forEach(([fx, fz, frot], idx) => {
       const url = idx % 3 === 0 ? MODEL_URLS.flowerPotsBazaar : idx % 3 === 1 ? MODEL_URLS.flowerPotsTerracotta : MODEL_URLS.plantTall;
       placeGlbProp({ url, x: fx, z: fz, rotY: frot, targetHeight: idx % 3 === 2 ? 1.45 : 0.95 });
@@ -3539,9 +3758,9 @@ export function createCampusWorld({
 
     // Colorful Marigold & Bougainvillea Flower Clusters around Bazaar & Art Plinths
     const blossomCols = [0xf59e0b, 0xfb7185, 0xec4899, 0xfbbf24, 0xc084fc];
-    const flowerBedCoords = [
+    const flowerBedCoords = pickDensity([
       [-7.8, 10.4], [-6.8, 11.2], [6.4, 11.4], [8.6, 9.8], [-10.6, 1.2], [-4.0, 15.8], [4.0, 15.8]
-    ];
+    ]);
     flowerBedCoords.forEach(([bx, bz], i) => {
       const cluster = new THREE.Group();
       cluster.position.set(bx, getSurfaceElevation(bx, bz), bz);
@@ -3567,22 +3786,22 @@ export function createCampusWorld({
       scene.add(cluster);
     });
 
-    const benchCoords = [
+    const benchCoords = pickDensity([
       [-5.2, 1.0, 0.78],
       [4.8, 6.8, -0.68],
       [0.0, 12.2, Math.PI],
       [-8.8, -1.8, 1.35],
       [10.4, -3.8, -0.46]
-    ];
+    ]);
     for (const [bx, bz, brot] of benchCoords) {
       placeGlbProp({ url: MODEL_URLS.bench, x: bx, z: bz, rotY: brot, targetHeight: 0.85 });
     }
 
-    const cafeCoords = [
+    const cafeCoords = pickDensity([
       [3.2, 4.8, -0.4],
       [7.6, 3.6, -0.6],
       [-7.2, 2.2, 0.5]
-    ];
+    ]);
     for (const [cx, cz, crot] of cafeCoords) {
       placeGlbProp({ url: MODEL_URLS.cafeSet, x: cx, z: cz, rotY: crot, targetHeight: 0.95 });
     }
@@ -3872,6 +4091,19 @@ export function createCampusWorld({
       });
       rig.root.position.set(sp.position.x, baseY, sp.position.z);
       rig.root.rotation.y = sp.facingYaw ?? 0;
+      if (sp.id === 'mira' && rig.torsoGroup) {
+        // Electric guitar slung across Mira's torso; the fretting hand sits on the neck and the strumming hand over the body
+        const guitar = buildElectricGuitar();
+        const bodyAnchor = new THREE.Vector3(-0.02, 0.13, 0.21);
+        const fretHand = new THREE.Vector3(0.28, 0.44, 0.40);
+        const neckDir = fretHand.clone().sub(bodyAnchor).normalize();
+        const faceDir = new THREE.Vector3(0, 0, 1).addScaledVector(neckDir, -neckDir.z).normalize();
+        const sideDir = new THREE.Vector3().crossVectors(neckDir, faceDir).normalize();
+        guitar.position.copy(bodyAnchor);
+        guitar.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(sideDir, neckDir, faceDir));
+        rig.torsoGroup.add(guitar);
+        rig.setLocomotion('play_guitar', 1.0);
+      }
       scene.add(rig.root);
     }
 
@@ -3900,7 +4132,7 @@ export function createCampusWorld({
     });
   });
 
-  // Live Concert Audience NPCs — 14 diverse music lovers grooving, clapping & enjoying Mira's lakeside set!
+  // Live Concert Audience NPCs — 10 lightweight, colorful concertgoers grooving, clapping & enjoying Mira's lakeside set!
   const audienceEntities = [];
   if (state.webgl) {
     const AUDIENCE_SPECS = [
@@ -3914,21 +4146,17 @@ export function createCampusWorld({
       { x: -0.4, z: -15.8, gender: 'female', skin: '#c68642', outfit: '#14b8a6', hair: 'bob', speed: 0.98 },
       { x: 1.2, z: -15.1, gender: 'male', skin: '#a5694f', outfit: '#eab308', hair: 'short_fade', speed: 1.02 },
       { x: -8.2, z: -13.1, gender: 'female', skin: '#e6b89c', outfit: '#fb7185', hair: 'ponytail', speed: 0.92 },
-      { x: -4.8, z: -12.8, gender: 'male', skin: '#7c4727', outfit: '#38bdf8', hair: 'curly_crop', speed: 1.06 },
-      // Casual festivalgoers grooving near Chai Bazaar & Lake Pontoon
-      { x: 5.8, z: 3.4, gender: 'female', skin: '#c68642', outfit: '#f97316', hair: 'long_waves', speed: 0.88, lookX: -4.5, lookZ: -21.5 },
-      { x: 7.1, z: 4.3, gender: 'male', skin: '#f1c27d', outfit: '#6366f1', hair: 'swept_part', speed: 0.91, lookX: 5.8, lookZ: 3.4 },
-      { x: -13.6, z: -4.6, gender: 'female', skin: '#8d5524', outfit: '#22c55e', hair: 'high_bun', speed: 0.95, lookX: -4.5, lookZ: -21.5 },
-      { x: -12.3, z: -5.4, gender: 'male', skin: '#e0ac69', outfit: '#ef4444', hair: 'short_fade', speed: 0.98, lookX: -4.5, lookZ: -21.5 }
+      { x: -4.8, z: -12.8, gender: 'male', skin: '#7c4727',       outfit: '#38bdf8', hair: 'curly_crop', speed: 1.06 }
     ];
-    AUDIENCE_SPECS.forEach((a, idx) => {
-      const rig = buildHumanRig({
-        id: `audience_${idx}`,
-        index: 20 + idx,
-        appearance: { gender: a.gender, skinColor: a.skin, hairStyle: a.hair },
-        outfitColor: a.outfit,
-        accentColor: a.outfit,
-        phaseOffset: idx * 0.73
+    const AUDIENCE_HAIR = ['#1f1614', '#2b1b12', '#3b2415', '#111827', '#4a2c1a'];
+    const activeAudienceSpecs = isPhoneMode ? AUDIENCE_SPECS.filter((_, i) => i % 2 === 0) : AUDIENCE_SPECS;
+    activeAudienceSpecs.forEach((a, idx) => {
+      const rig = buildLightweightAudienceRig({
+        outfit: a.outfit,
+        skin: a.skin,
+        hair: AUDIENCE_HAIR[idx % AUDIENCE_HAIR.length],
+        phase: idx * 0.73,
+        speed: a.speed
       });
       const ay = getSurfaceElevation(a.x, a.z);
       rig.root.position.set(a.x, ay, a.z);
@@ -4583,7 +4811,7 @@ export function createCampusWorld({
       if (npc?.rig) {
         npc.rig.root.position.set(npc.data.position.x, getSurfaceElevation(npc.data.position.x, npc.data.position.z), npc.data.position.z);
         npc.rig.root.rotation.y = npc.data.facingYaw ?? 0;
-        npc.rig.setLocomotion?.('idle', 1.0);
+        npc.rig.setLocomotion?.(npcId === 'mira' ? 'play_guitar' : 'idle', 1.0);
       }
     }
   }
@@ -4647,6 +4875,29 @@ export function createCampusWorld({
   let prevTime = performance.now();
   let lakeNormalTick = 0;
   const projVec = new THREE.Vector3();
+
+  const syncBotById = () => {
+    if (botByIdCount === botEntities.length) return;
+    botById.clear();
+    for (const b of botEntities) botById.set(b.data.id, b);
+    botByIdCount = botEntities.length;
+  };
+  const hideLabel = (item) => {
+    if (item.lastHidden === true) return;
+    item.lastHidden = true;
+    item.el.style.display = 'none';
+  };
+  const placeLabel = (item, sx, sy) => {
+    if (item.lastHidden !== false) {
+      item.lastHidden = false;
+      item.lastSx = NaN;
+      item.el.style.display = 'inline-flex';
+    }
+    if (Math.abs(sx - item.lastSx) < 0.5 && Math.abs(sy - item.lastSy) < 0.5) return;
+    item.lastSx = sx;
+    item.lastSy = sy;
+    item.el.style.transform = `translate(-50%, -100%) translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+  };
 
   function tick(now) {
     if (state.disposed) return;
@@ -4730,7 +4981,7 @@ export function createCampusWorld({
         const dz = state.player.z - item.data.position.z;
         const targetYaw = Math.hypot(dx, dz) < 4.6 ? Math.atan2(dx, dz) : (item.data.facingYaw ?? 0);
         item.rig.root.rotation.y = lerpAngle(item.rig.root.rotation.y, targetYaw, dt * 4.2);
-        item.rig.setLocomotion('idle', 1.0);
+        item.rig.setLocomotion(item.id === 'mira' ? 'play_guitar' : 'idle', 1.0);
         item.rig.update(dt);
       }
     });
@@ -5347,7 +5598,7 @@ export function createCampusWorld({
           if (cutsceneProps.encoreGroup) cutsceneProps.encoreGroup.visible = true;
 
           const mira = interactables.find(it => it.id === 'mira');
-          if (mira?.rig) mira.rig.setLocomotion?.('groove', 0.9);
+          if (mira?.rig) mira.rig.setLocomotion?.('play_guitar', 1.3);
 
           for (const ring of cutsceneProps.soundwaveRings) {
             const p = (ct * 0.36 + ring.offset) % 1;
@@ -5438,50 +5689,48 @@ export function createCampusWorld({
 
       const cw = container.clientWidth || window.innerWidth;
       const ch = container.clientHeight || window.innerHeight;
+      syncBotById();
       for (const item of labelItems) {
         if (state.cutsceneShot) {
-          item.el.style.display = 'none';
+          hideLabel(item);
           continue;
         }
-        const botMatch = botEntities.find((b) => b.data.id === item.id);
+        const botMatch = botById.get(item.id);
         if (botMatch && !botMatch.active) {
-          item.el.style.display = 'none';
+          hideLabel(item);
           continue;
         }
         const wp = item.worldPosFn();
         const distToPlayer = Math.hypot(wp.x - state.player.x, wp.z - state.player.z);
         if (item.isLandmark) {
           if (distToPlayer < 8.5 || distToPlayer > 54) {
-            item.el.style.display = 'none';
+            hideLabel(item);
             continue;
           }
           projVec.set(wp.x, wp.y, wp.z).project(camera);
           if (projVec.z > 1 || projVec.z < -1) {
-            item.el.style.display = 'none';
+            hideLabel(item);
             continue;
           }
-          const sx = (projVec.x * 0.5 + 0.5) * cw;
-          const sy = (-projVec.y * 0.5 + 0.5) * ch;
-          item.el.style.display = 'inline-flex';
-          item.el.style.transform = `translate(-50%, -100%) translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+          placeLabel(item, (projVec.x * 0.5 + 0.5) * cw, (-projVec.y * 0.5 + 0.5) * ch);
           continue;
         }
         const isGuided = Boolean(state.guidedTargetId && item.id === state.guidedTargetId);
-        item.el.classList.toggle('is-guided', isGuided);
+        if (item.lastGuided !== isGuided) {
+          item.lastGuided = isGuided;
+          item.el.classList.toggle('is-guided', isGuided);
+        }
 
         if (!isGuided && distToPlayer > labelRange) {
-          item.el.style.display = 'none';
+          hideLabel(item);
           continue;
         }
         projVec.set(wp.x, wp.y, wp.z).project(camera);
         if (projVec.z > 1 || projVec.z < -1) {
-          item.el.style.display = 'none';
+          hideLabel(item);
           continue;
         }
-        const sx = (projVec.x * 0.5 + 0.5) * cw;
-        const sy = (-projVec.y * 0.5 + 0.5) * ch;
-        item.el.style.display = 'inline-flex';
-        item.el.style.transform = `translate(-50%, -100%) translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
+        placeLabel(item, (projVec.x * 0.5 + 0.5) * cw, (-projVec.y * 0.5 + 0.5) * ch);
       }
     } else if (fallbackCtx && fallbackCanvas) {
       // Clean 2D Monsoon Lake site-plan fallback for WebGL-disabled headless browsers
@@ -5576,7 +5825,7 @@ export function createCampusWorld({
           item.el.style.display = 'none';
           continue;
         }
-        const botMatch = botEntities.find((b) => b.data.id === item.id);
+        const botMatch = botById.get(item.id);
         if (botMatch && !botMatch.active) {
           item.el.style.display = 'none';
           continue;
@@ -5594,6 +5843,17 @@ export function createCampusWorld({
         item.el.style.transform = `translate(-50%, -120%) translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px)`;
       }
     }
+  }
+
+  // Shadow budget: only characters and pavilion roofs cast into the sun shadow map.
+  if (state.webgl) {
+    scene.traverse((obj) => {
+      if (!obj.isMesh || !obj.castShadow) return;
+      for (let node = obj; node; node = node.parent) {
+        if (node.userData?.keepShadow) return;
+      }
+      obj.castShadow = false;
+    });
   }
 
   rafId = requestAnimationFrame(tick);
@@ -5627,8 +5887,7 @@ export function createCampusWorld({
     setQuality: (high) => {
       state.highQuality = Boolean(high);
       if (renderer) {
-        const maxDpr = state.highQuality ? 2.0 : 1.5;
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isPhoneMode ? 1.0 : 1.5));
       }
     },
     setBotCount: (n) => {

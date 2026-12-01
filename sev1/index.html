@@ -101,17 +101,14 @@
     </div>
   </header>
 
-  <!-- Linear Guided "Next Step" Pop-Up Card (appears after NPC/station interactions telling you exactly what to explore next!) -->
-  <aside class="next-step-card" id="next-step-card" hidden aria-live="polite">
-    <div class="nsc-head">
-      <span class="nsc-badge" id="nsc-badge">📍 NEXT STEP</span>
-      <button type="button" class="nsc-close" id="nsc-close" aria-label="Dismiss">✕</button>
+  <!-- Transient "Concept Unlocked / Just Learned" Insight Card (distinct from bottom-center Goal Dock; slowly fades out after 7s!) -->
+  <aside class="insight-card" id="insight-card" hidden aria-live="polite">
+    <div class="ic-head">
+      <span class="ic-badge" id="ic-badge">💡 CONCEPT UNLOCKED</span>
+      <button type="button" class="nsc-close" id="ic-close" aria-label="Dismiss">✕</button>
     </div>
-    <div class="nsc-title" id="nsc-title">Head to the Control Tent Replay Desk</div>
-    <div class="nsc-takeaway" id="nsc-takeaway" hidden></div>
-    <div class="nsc-actions">
-      <button type="button" class="btn-hud primary" id="nsc-go">🧭 Walk There →</button>
-    </div>
+    <div class="ic-title" id="ic-title"></div>
+    <div class="ic-body" id="ic-body"></div>
   </aside>
 
   <!-- Subtle single-line Radio / Environmental Subtitle Whisper -->
@@ -125,7 +122,7 @@
     <div class="joystick-knob" id="joystick-knob"></div>
   </div>
 
-  <!-- Center-Bottom Prominent Goal & Contextual Interaction Dock -->
+  <!-- Center-Bottom Prominent Goal & Contextual Interaction Dock (single source of truth for goal + learned takeaway) -->
   <div class="action-dock">
     <div class="points-pop" id="points-pop" hidden></div>
     <div class="toast-banner" id="toast-banner" hidden></div>
@@ -139,6 +136,7 @@
         <span class="ow-tag" id="objective-tag">🎯 CURRENT GOAL</span>
         <span class="ow-dist" id="objective-dist"></span>
       </div>
+      <div class="ow-learned" id="objective-learned" hidden></div>
       <div class="ow-body" id="objective-text">Step 1 — What went wrong? Check the customer’s phone and Leela’s checkout screen at ☕ Chai Bazaar.</div>
       <div class="ow-actions">
         <button type="button" class="ow-btn" id="btn-goal-hint" title="Get a gentle hint from Kabir">💡 Hint</button>

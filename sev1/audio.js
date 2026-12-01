@@ -6,10 +6,52 @@ const LIVE_CROSSFADE_SEC = 1.6;
 
 const GAIN_LEVELS = {
   master: 0.92,
-  music: 0.62,
+  music: 0.66,
   ambience: 0.38,
   sfx: 0.78
 };
+
+// Original neo-psych groove material (no borrowed melodies): a soaring upper-octave answer to Mira's
+// motif, plus syncopated 8th-note bass patterns built from per-chord tone sets.
+const MIRA_SOARING_ANSWER = [
+  { beatOffset: 0.10, midi: 74, durBeats: 1.10, vel: 0.62, pan: -0.14, bendSemitones: 0, vibrato: false },
+  { beatOffset: 1.00, midi: 77, durBeats: 0.90, vel: 0.60, pan: 0.10, bendSemitones: 0, vibrato: false },
+  { beatOffset: 1.90, midi: 81, durBeats: 1.55, vel: 0.70, pan: -0.06, bendSemitones: 2.0, vibrato: true },
+  { beatOffset: 3.20, midi: 79, durBeats: 1.95, vel: 0.62, pan: 0.16, bendSemitones: 1.0, vibrato: true, harmonicMidi: 86 }
+];
+
+// Bass tones per chord: [root, fifth, octave, colour tone, stepwise approach into the next chord]
+const BASS_TONES = {
+  Dm9: [38, 45, 50, 48, 43],
+  'Bbmaj7#11': [34, 41, 46, 48, 45],
+  Gm9: [43, 50, 55, 53, 46],
+  Asus4add9: [45, 52, 57, 55, 40],
+  Fmaj9: [41, 48, 53, 45, 43],
+  'C6/9': [40, 43, 52, 48, 45],
+  G6sus4: [43, 50, 55, 48, 40]
+};
+
+// b = beat offset in the bar, i = BASS_TONES index, d = duration in beats, v = velocity scale
+const BASS_PATTERNS = [
+  [
+    { b: 0, i: 0, d: 0.85, v: 1.0 },
+    { b: 1.0, i: 2, d: 0.35, v: 0.60 },
+    { b: 1.5, i: 0, d: 0.45, v: 0.92 },
+    { b: 2.0, i: 1, d: 0.45, v: 0.84 },
+    { b: 2.5, i: 3, d: 0.40, v: 0.66 },
+    { b: 3.0, i: 2, d: 0.45, v: 0.78 },
+    { b: 3.5, i: 4, d: 0.45, v: 0.72 }
+  ],
+  [
+    { b: 0, i: 0, d: 0.70, v: 1.0 },
+    { b: 0.5, i: 0, d: 0.30, v: 0.50 },
+    { b: 1.5, i: 1, d: 0.40, v: 0.88 },
+    { b: 2.0, i: 0, d: 0.45, v: 0.94 },
+    { b: 2.5, i: 2, d: 0.40, v: 0.68 },
+    { b: 3.0, i: 3, d: 0.40, v: 0.74 },
+    { b: 3.5, i: 4, d: 0.45, v: 0.72 }
+  ]
+];
 
 const CONTROL_TENT_ZONES = new Set([
   'control_tent',
@@ -1289,9 +1331,274 @@ export function createSoundEngine() {
     }
   }
 
+  let rhythmBus = null;
+  let padBus = null;
+  let guitarBus = null;
+
   /**
-   * Adaptive 4-beat soundcheck bar:
-   * Warm modal Rhodes/harmonium pad cushion + Mira's recurring 4-note psychedelic-folk guitar motif
+   * Warm vintage kick: sine thump with a fast pitch drop plus a soft felt-beater click.
+   */
+  function triggerVintageKick({ startTime, velocity = 0.3, destination = rhythmBus }) {
+    if (!canPlayVoices() || !destination) return;
+
+    const body = registerSource(ctx.createOscillator());
+    const click = registerSource(ctx.createOscillator());
+    const bodyEnv = ctx.createGain();
+    const clickEnv = ctx.createGain();
+    const warmth = ctx.createBiquadFilter();
+    const panner = createSafePanner(ctx, -0.02);
+
+    body.type = 'sine';
+    body.frequency.setValueAtTime(128, startTime);
+    body.frequency.exponentialRampToValueAtTime(52, startTime + 0.085);
+    body.frequency.exponentialRampToValueAtTime(42, startTime + 0.26);
+
+    bodyEnv.gain.setValueAtTime(0.0001, startTime);
+    bodyEnv.gain.linearRampToValueAtTime(velocity, startTime + 0.006);
+    bodyEnv.gain.exponentialRampToValueAtTime(0.0004, startTime + 0.30);
+    bodyEnv.gain.linearRampToValueAtTime(0, startTime + 0.32);
+
+    click.type = 'triangle';
+    click.frequency.setValueAtTime(190, startTime);
+    click.frequency.exponentialRampToValueAtTime(70, startTime + 0.022);
+    clickEnv.gain.setValueAtTime(0.0001, startTime);
+    clickEnv.gain.linearRampToValueAtTime(velocity * 0.42, startTime + 0.002);
+    clickEnv.gain.exponentialRampToValueAtTime(0.0003, startTime + 0.03);
+    clickEnv.gain.linearRampToValueAtTime(0, startTime + 0.036);
+
+    warmth.type = 'lowpass';
+    warmth.frequency.value = 780;
+    warmth.Q.value = 0.7;
+
+    body.connect(bodyEnv);
+    click.connect(clickEnv);
+    bodyEnv.connect(warmth);
+    clickEnv.connect(warmth);
+    warmth.connect(panner);
+    panner.connect(destination);
+
+    body.start(startTime);
+    click.start(startTime);
+    body.stop(startTime + 0.34);
+    click.stop(startTime + 0.045);
+  }
+
+  /**
+   * Damped tape snare: band-limited noise crack + short triangle body, with a touch of spring-tank tail.
+   */
+  function triggerTapeSnare({ startTime, velocity = 0.2, pan = 0.05, destination = rhythmBus, springAmount = 0.4 }) {
+    if (!canPlayVoices() || !destination || !pinkNoiseBuffer) return;
+
+    const noise = registerSource(ctx.createBufferSource());
+    noise.buffer = pinkNoiseBuffer;
+    const offset = Math.random() * Math.max(0.1, pinkNoiseBuffer.duration - 0.3);
+    const body = registerSource(ctx.createOscillator());
+    const hp = ctx.createBiquadFilter();
+    const lp = ctx.createBiquadFilter();
+    const noiseEnv = ctx.createGain();
+    const bodyEnv = ctx.createGain();
+    const panner = createSafePanner(ctx, pan);
+
+    hp.type = 'highpass';
+    hp.frequency.value = 620;
+    hp.Q.value = 0.7;
+    lp.type = 'lowpass';
+    lp.frequency.value = 4800;
+    lp.Q.value = 0.6;
+
+    const noisePeak = velocity * 1.4;
+    noiseEnv.gain.setValueAtTime(0.0001, startTime);
+    noiseEnv.gain.linearRampToValueAtTime(noisePeak, startTime + 0.0025);
+    noiseEnv.gain.exponentialRampToValueAtTime(0.0003, startTime + 0.17);
+    noiseEnv.gain.linearRampToValueAtTime(0, startTime + 0.19);
+
+    body.type = 'triangle';
+    body.frequency.setValueAtTime(214, startTime);
+    body.frequency.exponentialRampToValueAtTime(150, startTime + 0.07);
+    bodyEnv.gain.setValueAtTime(0.0001, startTime);
+    bodyEnv.gain.linearRampToValueAtTime(velocity * 0.55, startTime + 0.002);
+    bodyEnv.gain.exponentialRampToValueAtTime(0.0003, startTime + 0.1);
+    bodyEnv.gain.linearRampToValueAtTime(0, startTime + 0.11);
+
+    noise.connect(hp);
+    hp.connect(lp);
+    lp.connect(noiseEnv);
+    noiseEnv.connect(panner);
+    body.connect(bodyEnv);
+    bodyEnv.connect(panner);
+    panner.connect(destination);
+
+    if (springSend && springAmount > 0) {
+      const wet = ctx.createGain();
+      wet.gain.value = springAmount;
+      panner.connect(wet);
+      wet.connect(springSend);
+    }
+
+    noise.start(startTime, offset, 0.22);
+    body.start(startTime);
+    body.stop(startTime + 0.13);
+  }
+
+  /**
+   * Soft brushed hi-hat: high-passed noise with a slightly slower attack so it shimmers instead of ticking.
+   */
+  function triggerBrushedHat({ startTime, velocity = 0.05, open = false, pan = 0.16, destination = rhythmBus }) {
+    if (!canPlayVoices() || !destination || !pinkNoiseBuffer) return;
+
+    const dur = open ? 0.22 : 0.055;
+    const src = registerSource(ctx.createBufferSource());
+    src.buffer = pinkNoiseBuffer;
+    const offset = Math.random() * Math.max(0.1, pinkNoiseBuffer.duration - 0.3);
+    const hp = ctx.createBiquadFilter();
+    const lp = ctx.createBiquadFilter();
+    const env = ctx.createGain();
+    const panner = createSafePanner(ctx, pan);
+
+    hp.type = 'highpass';
+    hp.frequency.value = 4200;
+    hp.Q.value = 0.6;
+    lp.type = 'lowpass';
+    lp.frequency.value = 9500;
+    lp.Q.value = 0.5;
+
+    const peak = velocity * 2.6;
+    env.gain.setValueAtTime(0.0001, startTime);
+    env.gain.linearRampToValueAtTime(peak, startTime + 0.007);
+    env.gain.exponentialRampToValueAtTime(0.0003, startTime + dur);
+    env.gain.linearRampToValueAtTime(0, startTime + dur + 0.01);
+
+    src.connect(hp);
+    hp.connect(lp);
+    lp.connect(env);
+    env.connect(panner);
+    panner.connect(destination);
+
+    src.start(startTime, offset, dur + 0.03);
+  }
+
+  /**
+   * Round Hofner/Moog-style bass: triangle + sine with a resonant lowpass envelope and a tiny pitch scoop.
+   */
+  function triggerAnalogBass({
+    freq,
+    startTime,
+    duration = 0.5,
+    velocity = 0.22,
+    pan = 0,
+    destination = rhythmBus
+  }) {
+    if (!canPlayVoices() || !destination) return;
+
+    const dur = Math.max(0.2, duration);
+    const endTime = startTime + dur;
+    const stopAt = endTime + 0.05;
+
+    const tri = registerSource(ctx.createOscillator());
+    const sub = registerSource(ctx.createOscillator());
+    const triGain = ctx.createGain();
+    const subGain = ctx.createGain();
+    const filter = ctx.createBiquadFilter();
+    const env = ctx.createGain();
+    const panner = createSafePanner(ctx, pan);
+
+    tri.type = 'triangle';
+    tri.frequency.setValueAtTime(freq * 0.972, startTime);
+    tri.frequency.exponentialRampToValueAtTime(freq, startTime + 0.035);
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(freq, startTime);
+    triGain.gain.value = 0.62;
+    subGain.gain.value = 0.58;
+
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(Math.min(1500, freq * 9), startTime);
+    filter.frequency.exponentialRampToValueAtTime(Math.max(190, freq * 2.4), startTime + Math.min(0.26, dur * 0.8));
+    filter.Q.value = 2.6;
+
+    const peak = clamp(velocity, 0.01, 0.4);
+    env.gain.setValueAtTime(0.0001, startTime);
+    env.gain.linearRampToValueAtTime(peak, startTime + 0.014);
+    env.gain.exponentialRampToValueAtTime(Math.max(0.0006, peak * 0.58), startTime + Math.min(0.2, dur * 0.5));
+    env.gain.exponentialRampToValueAtTime(0.0004, endTime - 0.012);
+    env.gain.linearRampToValueAtTime(0, endTime);
+
+    tri.connect(triGain);
+    sub.connect(subGain);
+    triGain.connect(filter);
+    subGain.connect(filter);
+    filter.connect(env);
+    env.connect(panner);
+    panner.connect(destination);
+
+    tri.start(startTime);
+    sub.start(startTime);
+    tri.stop(stopAt);
+    sub.stop(stopAt);
+  }
+
+  /**
+   * One bar of live-band rhythm: kick on beats 1 / 2.5 / 3, tape snare on 2 and 4,
+   * swung 8th/16th brushed hats, and the syncopated analog bass line.
+   */
+  function scheduleRhythmSection(barStart, beatSec, barNum, bar) {
+    if (!canPlayVoices() || !rhythmBus) return;
+
+    const inRadio = performanceMode === 'radio';
+    const drumScale = inRadio ? 0.82 : 1.0;
+    const floor = ctx.currentTime + 0.004;
+    const at = (beats, extra = 0) => Math.max(floor, barStart + beats * beatSec + extra + (Math.random() * 0.012 - 0.006));
+
+    const kicks = [
+      { b: 0, v: 0.34 },
+      { b: 1.5, v: 0.26 },
+      { b: 2, v: 0.30 }
+    ];
+    if (barNum % 2 === 1) kicks.push({ b: 3.5, v: 0.18 });
+    for (const k of kicks) {
+      triggerVintageKick({ startTime: at(k.b), velocity: k.v * drumScale });
+    }
+
+    triggerTapeSnare({ startTime: at(1), velocity: 0.20 * drumScale });
+    triggerTapeSnare({ startTime: at(3), velocity: 0.23 * drumScale });
+    if (barNum % 8 === 7) {
+      triggerTapeSnare({ startTime: at(3.5), velocity: 0.10 * drumScale, pan: -0.04, springAmount: 0.2 });
+      triggerTapeSnare({ startTime: at(3.75), velocity: 0.13 * drumScale, pan: -0.04, springAmount: 0.2 });
+    }
+
+    const hatAccents = [0.062, 0.034, 0.050, 0.038, 0.056, 0.034, 0.050, 0.042];
+    for (let s = 0; s < 8; s++) {
+      const offBeat = s % 2 === 1;
+      const open = s === 7 && barNum % 4 === 3;
+      const pan = 0.18 - (offBeat ? 0.10 : 0);
+      triggerBrushedHat({
+        startTime: at(s * 0.5, offBeat ? beatSec * 0.035 : 0),
+        velocity: hatAccents[s] * drumScale,
+        open,
+        pan
+      });
+      if (offBeat && !open && barNum % 2 === 1) {
+        triggerBrushedHat({ startTime: at(s * 0.5 + 0.25), velocity: 0.02 * drumScale, pan: -0.12 });
+      }
+    }
+
+    const root = bar.chord[0];
+    const tones = BASS_TONES[bar.name] || [root, root + 7, root + 12, root + 10, root - 2];
+    const pattern = BASS_PATTERNS[barNum % BASS_PATTERNS.length];
+    for (const n of pattern) {
+      triggerAnalogBass({
+        freq: midiToFreq(tones[n.i]),
+        startTime: at(n.b),
+        duration: n.d * beatSec,
+        velocity: 0.25 * n.v * (inRadio ? 0.9 : 1.0),
+        pan: -0.04
+      });
+    }
+  }
+
+  /**
+   * Adaptive 4-beat soundcheck bar (~100 BPM, 3.6s):
+   * Phaser-swept modal Rhodes pad + live drum pocket + syncopated analog bass
+   * + Mira's recurring 4-note guitar motif (soaring upper-octave answer every other 4 bars, through stereo tape echo)
    * + delicate lakeside shimmer + synced bazaar kokum-shaker pulse.
    */
   function scheduleMusicBar() {
@@ -1310,10 +1617,10 @@ export function createSoundEngine() {
     chordStep = (chordStep + 1) % progression.length;
     const currentBarNum = barCounter++;
 
-    const beatSec = 1.25; // 4 beats = 5.00s seamless bar cycle
+    const beatSec = 0.90; // 4 beats = 3.60s seamless bar cycle (~100 BPM)
     const now = ctx.currentTime + 0.04;
 
-    // 1. Warm rolled modal chord cushion underneath Mira's guitar
+    // 1. Warm rolled modal chord cushion, breathing through the phaser-swept pad bus
     const chordScale = performanceMode === 'radio' ? 0.72 : (currentBarNum % 8 === 7 ? 0.80 : 0.92);
     const count = bar.chord.length;
     bar.chord.forEach((midi, idx) => {
@@ -1326,28 +1633,33 @@ export function createSoundEngine() {
         duration: beatSec * 3.88,
         velocity: Math.max(0.05, voiceVel),
         pan,
-        destination: performanceSourceBus
+        destination: padBus || performanceSourceBus
       });
     });
 
-    // 2. Mira's Recurring 4-Note Psychedelic-Folk Guitar Phrase:
-    // Plays every bar in 'radio' mode so the 00:00 car cutscene stereo immediately carries her riff,
-    // and flows across the lakeside soundcheck with subtle human phrasing & 4th-bar harmonic bloom.
-    const motif = stepIdx === 3 ? MIRA_TURNAROUND_MOTIF : MIRA_PRIMARY_MOTIF;
+    // 2. Live drum pocket + syncopated analog bass
+    scheduleRhythmSection(now, beatSec, currentBarNum, bar);
+
+    // 3. Mira's recurring 4-note guitar phrase. Bars 4-7 of each 8-bar cycle answer the call with a
+    // soaring upper-octave phrase (wide bend, long sustain); 'radio' keeps the original riff every bar.
+    const soaring = performanceMode !== 'radio' && currentBarNum % 8 >= 4 && currentBarNum % 2 === 0;
+    const motif = soaring
+      ? MIRA_SOARING_ANSWER
+      : (stepIdx === 3 ? MIRA_TURNAROUND_MOTIF : MIRA_PRIMARY_MOTIF);
     const guitarVelScale = performanceMode === 'radio'
       ? 1.06
-      : (stepIdx % 2 === 1 ? 0.90 : 1.02);
+      : (soaring ? 0.98 : (stepIdx % 2 === 1 ? 0.90 : 1.02));
 
     scheduleMiraPhrase({
       baseTime: now,
       beatSec,
       motif,
       velScale: guitarVelScale,
-      destination: performanceSourceBus,
-      springAmount: performanceMode === 'radio' ? 0.34 : 0.48
+      destination: guitarBus || performanceSourceBus,
+      springAmount: 0
     });
 
-    // 3. Delicate lakeside harmonic shimmer accents
+    // 4. Delicate lakeside harmonic shimmer accents
     const pattern = SHIMMER_PATTERNS[currentBarNum % SHIMMER_PATTERNS.length];
     for (const noteSpec of pattern) {
       const midi = bar.shimmer[noteSpec.idx % bar.shimmer.length];
@@ -1363,7 +1675,7 @@ export function createSoundEngine() {
       });
     }
 
-    // 4. Synced festival bazaar kokum-shaker pulse when near `bazaar`
+    // 5. Synced festival bazaar kokum-shaker pulse when near `bazaar`
     scheduleBazaarShakerBar(now, beatSec);
   }
 
@@ -1387,6 +1699,91 @@ export function createSoundEngine() {
     springSend.connect(springConvolver);
     springConvolver.connect(springReturn);
     springReturn.connect(performanceSourceBus);
+
+    // Drums + bass share the band bus so radio/stage/distance treatment applies to the whole groove
+    rhythmBus = ctx.createGain();
+    rhythmBus.gain.value = 0.9;
+    rhythmBus.connect(performanceSourceBus);
+
+    // Phaser-swept pad: dry signal + four LFO-swept all-pass stages (moving notches) + a slow bandpass bloom
+    padBus = ctx.createGain();
+    padBus.gain.value = 1.0;
+    padBus.connect(performanceSourceBus);
+
+    const phaserLfo = registerSource(ctx.createOscillator());
+    phaserLfo.type = 'sine';
+    phaserLfo.frequency.value = 0.19;
+    const phaserWet = ctx.createGain();
+    phaserWet.gain.value = 0.6;
+    let phaserTap = padBus;
+    for (const base of [520, 900, 1500, 2400]) {
+      const stage = ctx.createBiquadFilter();
+      stage.type = 'allpass';
+      stage.frequency.value = base;
+      stage.Q.value = 0.8;
+      const depth = ctx.createGain();
+      depth.gain.value = base * 0.55;
+      phaserLfo.connect(depth);
+      depth.connect(stage.frequency);
+      phaserTap.connect(stage);
+      phaserTap = stage;
+    }
+    phaserTap.connect(phaserWet);
+    phaserWet.connect(performanceSourceBus);
+
+    const bloomLfo = registerSource(ctx.createOscillator());
+    bloomLfo.type = 'sine';
+    bloomLfo.frequency.value = 0.083;
+    const bloomDepth = ctx.createGain();
+    bloomDepth.gain.value = 650;
+    const bloomBand = ctx.createBiquadFilter();
+    bloomBand.type = 'bandpass';
+    bloomBand.frequency.value = 1500;
+    bloomBand.Q.value = 1.1;
+    const bloomGain = ctx.createGain();
+    bloomGain.gain.value = 0.22;
+    bloomLfo.connect(bloomDepth);
+    bloomDepth.connect(bloomBand.frequency);
+    padBus.connect(bloomBand);
+    bloomBand.connect(bloomGain);
+    bloomGain.connect(performanceSourceBus);
+
+    // Lead guitar bus: spring tank + stereo dotted-eighth tape echo (0.33s left / 0.45s right, damped 0.36 feedback)
+    guitarBus = ctx.createGain();
+    guitarBus.gain.value = 1.0;
+    guitarBus.connect(performanceSourceBus);
+    const guitarSpring = ctx.createGain();
+    guitarSpring.gain.value = 0.46;
+    guitarBus.connect(guitarSpring);
+    guitarSpring.connect(springSend);
+
+    const echoSend = ctx.createGain();
+    echoSend.gain.value = 0.42;
+    const echoReturn = ctx.createGain();
+    echoReturn.gain.value = 0.62;
+    guitarBus.connect(echoSend);
+    for (const [delaySec, echoPanValue] of [[0.33, -0.65], [0.45, 0.65]]) {
+      const delay = ctx.createDelay(1.0);
+      delay.delayTime.value = delaySec;
+      const damp = ctx.createBiquadFilter();
+      damp.type = 'lowpass';
+      damp.frequency.value = 2600;
+      damp.Q.value = 0.5;
+      const feedback = ctx.createGain();
+      feedback.gain.value = 0.36;
+      const echoPan = createSafePanner(ctx, echoPanValue);
+      echoSend.connect(delay);
+      delay.connect(damp);
+      damp.connect(feedback);
+      feedback.connect(delay);
+      damp.connect(echoPan);
+      echoPan.connect(echoReturn);
+    }
+    echoReturn.connect(performanceSourceBus);
+
+    const modT0 = ctx.currentTime;
+    phaserLfo.start(modT0);
+    bloomLfo.start(modT0);
 
     // Subtle warm analog guitar tube-amp hum (50 Hz Indian mains + 100 Hz soft harmonic + gentle hiss)
     const ampHumOut = ctx.createGain();
@@ -1755,7 +2152,7 @@ export function createSoundEngine() {
     }, 140);
     trackInterval(() => {
       scheduleMusicBar();
-    }, 5000);
+    }, 3600);
     trackInterval(() => {
       playLakesideLapTick();
     }, 1050);
@@ -2727,7 +3124,7 @@ export function createSoundEngine() {
     if (!ctx || !musicBus || disposed) return;
     try {
       const now = ctx.currentTime;
-      const target = ducking ? GAIN_LEVELS.music * 0.42 : GAIN_LEVELS.music;
+      const target = ducking ? GAIN_LEVELS.music * 0.34 : GAIN_LEVELS.music;
       musicBus.gain.cancelScheduledValues(now);
       musicBus.gain.setValueAtTime(Number.isFinite(musicBus.gain.value) ? musicBus.gain.value : GAIN_LEVELS.music, now);
       musicBus.gain.linearRampToValueAtTime(target, now + (ducking ? 0.14 : 0.45));

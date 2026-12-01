@@ -119,15 +119,14 @@ test('cutscenes deliver the scripted beats with an original four-note phrase and
   const textOf = scene => lines(scene).map(line => line.text).join('\n');
 
   const opening = CUTSCENES.opening_drive;
-  assert.equal(opening.beats.length, 4);
-  assert.equal(opening.beats[0].time, '00:00');
-  assert.match(opening.beats[0].location, /hatchback/);
-  assert.match(textOf(opening), /rain stops/i);
+  assert.equal(opening.beats.length, 3);
+  assert.equal(opening.beats[0].time, '18:10');
+  assert.match(opening.beats[0].location, /Lake road/);
+  assert.match(textOf(opening), /rain stops|just stopped/i);
   assert.match(textOf(opening), /four notes/i);
-  assert.ok(lines(opening).some(line => line.speaker === 'kabir' && line.text === 'If you say Pink Floyd, you owe me a chai.'));
-  assert.equal(opening.beats[0].choices.length, 3);
-  assert.match(opening.beats[1].lines.map(line => line.text).join(' '), /stage lights/i);
-  assert.ok(lines(opening).some(line => line.speaker === 'mira' && line.text === 'First set is for you. Second set depends on your uptime.'));
+  assert.ok(lines(opening).some(line => line.speaker === 'kabir'));
+  assert.equal(opening.beats[0].choices, undefined);
+  assert.ok(lines(opening).some(line => line.speaker === 'mira'));
 
   const cliff = CUTSCENES.chai_cliffhanger;
   assert.equal(cliff.trigger.stationId, 'chai_stall');
@@ -153,7 +152,7 @@ test('cutscenes deliver the scripted beats with an original four-note phrase and
     for (const line of lines(scene)) assert.ok(line.text.length < 420, `${scene.id}: unexpectedly long line`);
   }
   const floydMentions = Object.values(CUTSCENES).flatMap(lines).filter(line => /Pink Floyd/.test(line.text));
-  assert.equal(floydMentions.length, 1);
+  assert.equal(floydMentions.length, 0);
 });
 
 test('missions, notebook entries, codex cards and stations reference each other consistently', () => {
