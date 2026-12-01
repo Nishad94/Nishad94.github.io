@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <title>Root Cause Wilds · Sev-1 Distributed Systems Adventure | nishad.ai</title>
-  <meta name="description" content="Explore a sunlit 3D fintech campus with glass pavilions, trees, cats, dogs, and AI specialist engineers to untangle a $1.8M/min Kafka-Payments Sev-1 incident.">
+  <title>Root Cause Wilds · Interactive Engineering Incident World | nishad.ai</title>
+  <meta name="description" content="Explore a sunlit SF + Seattle architectural tech campus with realistic 3D graphics, h4cker server stacks, ambient music, cats, dogs, and AI specialist engineers as you level up from SWE-1 to Staff.">
   <link rel="stylesheet" href="/sev1/styles.css">
   <script type="importmap">
   {
     "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
     }
   }
   </script>
@@ -18,73 +19,85 @@
   <div id="viewport" aria-label="Root Cause Wilds 3D Campus"></div>
   <div id="label-layer" aria-hidden="false"></div>
 
+  <!-- Visceral GTA/COD Feedback Vignette (red hit flash on bad prod push, emerald hit/heal glow on discovery/pet) -->
+  <div class="feedback-vignette" id="feedback-vignette" aria-hidden="true"></div>
+
+  <!-- GTA-style Mission Passed / Promotion Banner -->
+  <div class="mission-banner" id="mission-banner" hidden aria-live="assertive">
+    <div class="mb-eyebrow" id="mb-eyebrow">INCIDENT CONTAINED</div>
+    <div class="mb-title" id="mb-title">PROMOTED TO SWE-2</div>
+    <div class="mb-sub" id="mb-sub">+500 INTUITION · NEXT CASE UNLOCKED</div>
+  </div>
+
+  <!-- Minimal Progressive Top Bar -->
   <header class="hud-top">
-    <div class="hud-card brand-strip">
-      <div class="brand-row">
-        <a class="back-home" href="/">← nishad.ai</a>
+    <div class="hud-left">
+      <div class="hud-pill brand-pill">
+        <a class="back-home" href="/" title="Back to nishad.ai">← nishad.ai</a>
+        <span class="sep">·</span>
+        <span class="rank-badge" id="rank-badge">SWE-1</span>
         <span class="game-title">Root Cause Wilds</span>
+        <span class="zone-chip" id="zone-indicator">Courtyard</span>
       </div>
-      <div class="zone-pill" id="zone-indicator">📍 Willow Courtyard &amp; Fountain Plaza</div>
-    </div>
-
-    <div class="hud-card metrics-cluster" aria-live="polite">
-      <div class="stat-chip">
-        <span class="stat-label" id="exposure-label">Exposure (Calm)</span>
-        <span class="stat-val danger" id="stat-exposure">$3.6M</span>
-      </div>
-      <div class="stat-chip">
-        <span class="stat-label">Clues</span>
-        <span class="stat-val warn" id="stat-clues">0 / 8</span>
-      </div>
-      <div class="stat-chip">
-        <span class="stat-label">Codex</span>
-        <span class="stat-val good" id="stat-codex">0 / 6</span>
-      </div>
-      <div class="stat-chip">
-        <span class="stat-label">Calm</span>
-        <span class="stat-val good" id="stat-calm">🌿 0</span>
+      <div class="objective-whisper" id="objective-whisper" aria-live="polite">
+        <span class="ow-dot"></span>
+        <span id="objective-text">Walk to Priya by the fountain or check the Merchant Kiosk</span>
       </div>
     </div>
 
-    <div class="hud-actions">
-      <button type="button" class="btn-hud primary" id="btn-open-board">
-        🧩 Mitigate <span class="count-pill" id="board-ready-pill">0/3</span>
-      </button>
-      <button type="button" class="btn-hud" id="btn-open-codex">
-        📘 Codex
-      </button>
-      <button type="button" class="btn-hud" id="btn-toggle-mood" title="Switch Golden Hour / Twilight">
-        ☀️ Sky
-      </button>
-      <button type="button" class="btn-hud" id="btn-open-briefing">
-        ⚙️ Squad
-      </button>
+    <!-- Progressive KPI Dock: stats appear ONLY as earned/triggered -->
+    <div class="hud-right">
+      <div class="kpi-dock" id="kpi-dock" aria-live="polite">
+        <div class="kpi-pill kpi-stability" id="kpi-stability" hidden title="System Stability — recovers by taking cover at the fountain or petting campus animals">
+          <span class="kpi-k">Stability</span>
+          <div class="stab-track"><div class="stab-fill" id="stab-fill" style="width:100%"></div></div>
+          <strong class="kpi-v good" id="stat-stability">100%</strong>
+        </div>
+        <button type="button" class="kpi-pill kpi-score" id="kpi-score-btn" hidden title="Open Power-Ups & Intuition Scoreboard">
+          <span class="kpi-k">Intuition</span>
+          <strong class="kpi-v good" id="stat-score">0 pts</strong>
+        </button>
+        <div class="kpi-pill" id="kpi-clues" hidden>
+          <span class="kpi-k">Clues</span>
+          <strong class="kpi-v warn" id="stat-clues">0 / 3</strong>
+        </div>
+        <div class="kpi-pill" id="kpi-exposure" hidden>
+          <span class="kpi-k" id="exposure-label">Exposure</span>
+          <strong class="kpi-v danger" id="stat-exposure">$3.6M</strong>
+        </div>
+      </div>
+
+      <div class="hud-controls">
+        <button type="button" class="btn-hud primary" id="btn-open-board" hidden>
+          🧩 Mitigate <span class="count-pill" id="board-ready-pill">0/2</span>
+        </button>
+        <button type="button" class="btn-hud" id="btn-open-codex" hidden>
+          📘 <span class="btn-label">Codex</span> <span class="count-pill" id="stat-codex">0</span>
+        </button>
+        <button type="button" class="btn-hud icon-only" id="btn-toggle-audio" aria-label="Toggle Sound Score" title="Toggle Sound Score">
+          🔊
+        </button>
+        <button type="button" class="btn-hud" id="btn-open-menu" aria-label="Campus Menu" title="Levels, Map, Squad & Settings">
+          ≡ <span class="btn-label">Menu</span>
+        </button>
+      </div>
     </div>
   </header>
 
-  <aside class="side-rail" aria-label="Squad Comms and Campus Navigation">
-    <div class="comms-box">
-      <div class="comms-head">
-        <span>📡 Campus &amp; Squad Feed</span>
-        <span id="squad-count-badge">2 AI Bots</span>
-      </div>
-      <ul class="comms-list" id="comms-list">
-        <li>Sev-1 declared: duplicate card holds reported across flash-sale checkouts.</li>
-      </ul>
-    </div>
-    <div class="quick-jump" aria-label="Quick Walk">
-      <button type="button" class="jump-chip" data-jump="courtyard">🌳 Courtyard</button>
-      <button type="button" class="jump-chip" data-jump="kafka_pavilion">💠 Kafka</button>
-      <button type="button" class="jump-chip" data-jump="payments_pavilion">💳 Payments</button>
-      <button type="button" class="jump-chip" data-jump="command_terrace">🛡️ Command</button>
-    </div>
-  </aside>
+  <!-- Subtle single-line live Squad Radio whisper -->
+  <div class="radio-whisper" id="radio-whisper" hidden aria-live="polite">
+    <span class="rw-dot"></span>
+    <span id="radio-whisper-text"></span>
+  </div>
 
+  <!-- Mobile / iPhone Touch Thumbstick -->
   <div class="touch-joystick" id="touch-joystick" aria-label="Movement Thumbstick">
     <div class="joystick-knob" id="joystick-knob"></div>
   </div>
 
+  <!-- Center-Bottom Contextual Interaction & Floating Points/Affirmation Dock -->
   <div class="action-dock">
+    <div class="points-pop" id="points-pop" hidden></div>
     <div class="toast-banner" id="toast-banner" hidden></div>
     <button type="button" class="action-btn" id="action-btn" hidden>
       <kbd>E</kbd>
@@ -92,6 +105,7 @@
     </button>
   </div>
 
+  <!-- Shared Modal / Encounter Sheet -->
   <div class="modal-backdrop" id="modal-backdrop" hidden>
     <section class="sheet" id="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-title"></section>
   </div>

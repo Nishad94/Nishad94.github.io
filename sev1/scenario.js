@@ -866,3 +866,557 @@ export function evaluateResolution({ triggerClueId, amplificationClueId, sideEff
     failedDimension
   };
 }
+
+export const POINTS_RULES = {
+  topicInsight: 100,
+  crossExamAha: 175,
+  stationProbe: 110,
+  liveAiIntuition: 135,
+  codexMastery: 125,
+  petCalm: 25,
+  sRankResolution: 500
+};
+
+export const POWER_UPS = [
+  {
+    id: 'espresso_sprint',
+    name: 'SF Pour-Over Sprint',
+    icon: '☕',
+    cost: 150,
+    summary: 'Permanent +40% movement speed across the campus.',
+    effectTag: 'speed'
+  },
+  {
+    id: 'trace_lens',
+    name: 'Distributed Trace Lens',
+    icon: '🔭',
+    cost: 200,
+    summary: 'Highlights the exact station or specialist holding your next missing causal link.',
+    effectTag: 'beacon'
+  },
+  {
+    id: 'staff_whisper',
+    name: 'Staff Intuition Ping',
+    icon: '🧠',
+    cost: 250,
+    summary: 'Reveals a sharp Staff-level follow-up clue hint inside every specialist conversation.',
+    effectTag: 'hint'
+  }
+];
+
+// Patterns describe a line of engineering reasoning, never the answer itself, so nothing here leaks the root cause.
+const AI_INTUITION_PATTERNS = {
+  maya_kafka: [
+    { tag: 'poll_timeout_intuition', pattern: /max\.?poll|poll\s*interval|heartbeat|session\.?timeout|batch/i, focus: 'consumer poll-loop timing' },
+    { tag: 'delivery_semantics_intuition', pattern: /at.?least.?once|redeliver|replay|offset|commit|rebalance/i, focus: 'delivery semantics and replay' }
+  ],
+  devon_payments: [
+    { tag: 'idempotency_intuition', pattern: /idempoten|dedup|uuid|salt|key|pr\s*#?4812|hotfix/i, focus: 'idempotency and deduplication' },
+    { tag: 'gateway_retry_intuition', pattern: /retry|retries|duplicate\s*charge|capture|stripenet|latency/i, focus: 'gateway retries and captures' }
+  ],
+  priya_pm: [
+    { tag: 'blast_radius_intuition', pattern: /kill.?switch|shut\s*down|gmv|sla|revenue|refund|reconcil/i, focus: 'blast radius and business cost of containment' },
+    { tag: 'symptom_paradox_intuition', pattern: /5xx|error\s*rate|ticket|complaint|hold/i, focus: 'symptoms that contradict the error rate' }
+  ],
+  carlos_sre: [
+    { tag: 'pool_saturation_intuition', pattern: /pool|pgbouncer|scan|index|slow\s*quer|connection|queue|4\.2/i, focus: 'database pool saturation' },
+    { tag: 'ledger_invariant_intuition', pattern: /unique|constraint|ledger|outbox|schema|duplicate\s*row/i, focus: 'ledger invariants and schema guards' }
+  ]
+};
+
+export function evaluateAiIntuition(specialistId, question, awardedTagsSet = new Set()) {
+  const none = { matched: false, tag: null, points: 0, reason: '' };
+  const patterns = AI_INTUITION_PATTERNS[specialistId];
+  if (!patterns || typeof question !== 'string' || !question.trim()) return none;
+  const awarded = new Set(awardedTagsSet || []);
+  const hit = patterns.find(({ tag, pattern }) => !awarded.has(tag) && pattern.test(question));
+  if (!hit) return none;
+  return {
+    matched: true,
+    tag: hit.tag,
+    points: POINTS_RULES.liveAiIntuition,
+    reason: `Sharp Staff intuition on ${hit.focus}.`
+  };
+}
+
+const asIdSet = value => new Set(Array.isArray(value) || value instanceof Set ? value : []);
+const hasAnyClue = (clues, slot) => slot.validClueIds.some(clueId => clues.has(clueId));
+
+export function getNextGuidance({ clues, solved, talkedToPriya } = {}) {
+  const found = asIdSet(clues);
+  if (solved) {
+    return {
+      stage: 'solved',
+      whisper: 'Sev-1 contained (S-Rank). Explore the campus, finish your Codex, or pet Biscuit!',
+      targetEntityId: null,
+      targetZoneId: 'courtyard'
+    };
+  }
+  if (found.size === 0) {
+    return talkedToPriya
+      ? {
+        stage: 'start',
+        whisper: 'Priya briefed you. Now check the Merchant Kiosk by the fountain for hard evidence',
+        targetEntityId: 'merchant_kiosk',
+        targetZoneId: 'courtyard'
+      }
+      : {
+        stage: 'start',
+        whisper: 'Walk to Priya by the fountain or check the Merchant Kiosk',
+        targetEntityId: 'priya_pm',
+        targetZoneId: 'courtyard'
+      };
+  }
+  if (!hasAnyClue(found, HYPOTHESIS_SLOTS.trigger)) {
+    return {
+      stage: HYPOTHESIS_SLOTS.trigger.id,
+      whisper: 'Head west to the Kafka Pavilion and inspect the Broker Rack',
+      targetEntityId: 'kafka_rack',
+      targetZoneId: 'kafka_pavilion'
+    };
+  }
+  if (!hasAnyClue(found, HYPOTHESIS_SLOTS.amplification)) {
+    return {
+      stage: HYPOTHESIS_SLOTS.amplification.id,
+      whisper: 'Visit Payments Hall east of the park — inspect traces & talk to Devon',
+      targetEntityId: 'gateway_trace',
+      targetZoneId: 'payments_pavilion'
+    };
+  }
+  if (!hasAnyClue(found, HYPOTHESIS_SLOTS.sideEffect)) {
+    const canInspectLedger = found.has('dual_capture_trace');
+    return canInspectLedger
+      ? {
+        stage: HYPOTHESIS_SLOTS.sideEffect.id,
+        whisper: 'Climb to the north Command Terrace and check the Ledger Console with Carlos',
+        targetEntityId: 'ledger_console',
+        targetZoneId: 'command_terrace'
+      }
+      : {
+        stage: HYPOTHESIS_SLOTS.sideEffect.id,
+        whisper: 'Climb to the north Command Terrace and show your Payments clue to Carlos',
+        targetEntityId: 'carlos_sre',
+        targetZoneId: 'command_terrace'
+      };
+  }
+  return {
+    stage: 'ready',
+    whisper: 'All 3 causal layers found! Open the Mitigation Deck on the north terrace to contain the Sev-1',
+    targetEntityId: 'mitigation_deck',
+    targetZoneId: 'command_terrace'
+  };
+}
+
+// Career Ladder: Level 1 reuses the campus (zones, stations, specialists) with a beginner-sized incident.
+// Station probes and specialist topics are keyed by the existing station/specialist ids and share the
+// shape of STATIONS[].inspectActions and SPECIALISTS[].topics.
+const SWE1_LEVEL = {
+  id: 'swe1_cache_stampede',
+  rankTitle: 'SWE-1',
+  nextRankTitle: 'SWE-2',
+  title: 'Level 1 (SWE-1) · The Disappearing Cache',
+  subtitle: 'Checkout p99 jumped to 3.4s and database CPU hit 98% right after a routine config deploy — even though user traffic is completely normal.',
+  playable: true,
+  difficulty: 'Beginner · 3–5 min',
+  concepts: ['Redis Caching', 'TTL & Cache Stampede', 'Config Drift'],
+  startingStability: 100,
+  clues: {
+    l1_normal_traffic: {
+      id: 'l1_normal_traffic',
+      title: 'Normal Traffic, Overloaded Database',
+      slotTag: 'symptom',
+      category: 'symptom',
+      summary: 'Traffic is flat at 1,200 req/s, yet database CPU is 98%. The database is doing far more reads per request than normal, so something that used to absorb those reads has stopped doing its job.',
+      takeaway: 'If load is normal but a resource is saturated, look for what changed in how each request uses that resource.'
+    },
+    l1_zero_ttl_typo: {
+      id: 'l1_zero_ttl_typo',
+      title: 'The Renamed Env Var Left the TTL at 0',
+      slotTag: 'cause',
+      category: 'config',
+      summary: 'The last deploy renamed the env var REDIS_TTL_SEC to CACHE_TTL_SECONDS, but the config still sets the old name. The new name is unset, the code falls back to 0, and every product lookup misses Redis and slams PostgreSQL.',
+      takeaway: 'A silent default turns a typo into an outage: fail fast when required config is missing instead of falling back to 0.'
+    },
+    l1_jitter_guard: {
+      id: 'l1_jitter_guard',
+      title: 'Jitter Stops Keys Expiring Together',
+      slotTag: 'fix',
+      category: 'caching',
+      summary: 'Restoring a 300s TTL with ±15% random jitter spreads expirations out, so hot keys never all expire in the same instant and trigger a repeat stampede.',
+      takeaway: 'A TTL decides how long data is reused; jitter decides whether the misses arrive one at a time or all at once.'
+    }
+  },
+  codex: [
+    {
+      id: 'cache_aside_ttl',
+      number: 'L1-01',
+      title: 'Cache-Aside & TTL',
+      domain: 'Caching',
+      level: 'SWE-1',
+      mentalModel: 'Checkout asks Redis first. On a hit it returns instantly; on a miss it reads PostgreSQL and stores the answer in Redis for the TTL. A healthy cache means the database only sees a small fraction of reads.',
+      productionTrap: 'A TTL of 0 (or a missing value silently defaulting to 0) quietly turns the cache off. Everything still works, just slowly, until the database falls over.',
+      interviewSoundbite: 'With cache-aside, the database load is the miss rate times the request rate. When load is flat and the database is hot, I check the hit rate first.'
+    },
+    {
+      id: 'cache_stampede_jitter',
+      number: 'L1-02',
+      title: 'Cache Stampede & TTL Jitter',
+      domain: 'Caching',
+      level: 'SWE-1',
+      mentalModel: 'If many hot keys share one TTL they expire together, and thousands of requests miss at once and hit the database in the same instant. Adding ±15% random jitter to each TTL spreads the expirations over time.',
+      productionTrap: 'Fixing the TTL value but warming every key at the same moment with the same TTL. You have rebuilt the stampede on a 300 second timer.',
+      interviewSoundbite: 'TTL controls freshness, jitter controls blast radius. I add random jitter and warm hot keys gradually so expirations never line up.'
+    }
+  ],
+  stationProbes: {
+    merchant_kiosk: [
+      {
+        id: 'l1_read_traffic_graph',
+        label: 'Read the checkout traffic graph',
+        unlocksClueId: 'l1_normal_traffic',
+        resultTitle: 'Flat Traffic, Slow Checkout',
+        resultBody: 'Traffic is a steady 1,200 req/s: no flash sale, no bot spike. Yet checkout p99 jumped from about 70 ms to 3.4s and database CPU sits at 98%. The users did not change, so something inside our own stack did.'
+      },
+      {
+        id: 'l1_check_deploy_log',
+        label: 'Check what deployed recently',
+        requiresClueId: 'l1_normal_traffic',
+        resultTitle: 'A Routine Config Deploy',
+        resultBody: 'Fourteen minutes before the slowdown a routine config change shipped: "rename cache env var". Nothing looked risky, but the timing lines up exactly. Devon at the Payments Hall can tell you what that change touched.'
+      }
+    ],
+    gateway_trace: [
+      {
+        id: 'l1_check_hit_rate',
+        label: 'Check the Redis hit rate',
+        resultTitle: 'Hit Rate Fell to 0%',
+        resultBody: 'The product-lookup cache normally answers about 96% of reads. Right now it answers none of them, so every lookup falls through to PostgreSQL. A cache that never hits is the same as no cache.'
+      },
+      {
+        id: 'l1_diff_env_config',
+        label: 'Diff the env config from the last deploy',
+        requiresClueId: 'l1_normal_traffic',
+        unlocksClueId: 'l1_zero_ttl_typo',
+        unlocksCodexId: 'cache_aside_ttl',
+        resultTitle: 'REDIS_TTL_SEC Became CACHE_TTL_SECONDS',
+        resultBody: 'The code now reads CACHE_TTL_SECONDS, but the deployed config still only sets the old REDIS_TTL_SEC. The new variable is unset, so the code falls back to 0 and Redis entries expire immediately. Every lookup misses and goes to PostgreSQL.',
+        codeSnippet: '- const ttl = Number(process.env.REDIS_TTL_SEC ?? 300);\n+ const ttl = Number(process.env.CACHE_TTL_SECONDS ?? 0);   // config never defined this name'
+      }
+    ],
+    ledger_console: [
+      {
+        id: 'l1_check_db_cpu',
+        label: 'Check PostgreSQL CPU',
+        unlocksClueId: 'l1_normal_traffic',
+        resultTitle: 'CPU 98% on Normal Traffic',
+        resultBody: 'PostgreSQL CPU is pinned at 98% while request volume is the usual 1,200 req/s. The database is doing far more work per request than it should.'
+      },
+      {
+        id: 'l1_inspect_hot_query',
+        label: 'Find the hottest query',
+        requiresClueId: 'l1_normal_traffic',
+        resultTitle: 'The Same Product Rows, Over and Over',
+        resultBody: 'One query dominates: a product lookup by id, running about 38,000 times a second instead of the usual 1,500. It is reading the same few hot products repeatedly, which is exactly what a cache is meant to absorb.',
+        codeSnippet: 'SELECT * FROM products WHERE id = $1   -- 38,400 calls/s (normal ~1,500/s)'
+      }
+    ],
+    mitigation_deck: [
+      {
+        id: 'l1_read_triage_runbook',
+        label: 'Read the triage runbook',
+        resultTitle: 'Symptom, Then Change, Then Smallest Fix',
+        resultBody: 'Confirm the symptom, find what changed, and pick the smallest reversible fix. Be wary of big levers like restarting the database or multiplying servers: they have a large blast radius and may not touch the cause.'
+      },
+      {
+        id: 'l1_open_cache_playbook',
+        label: 'Open the cache TTL playbook',
+        requiresClueId: 'l1_zero_ttl_typo',
+        unlocksClueId: 'l1_jitter_guard',
+        unlocksCodexId: 'cache_stampede_jitter',
+        resultTitle: 'Restore the TTL, Add Jitter',
+        resultBody: 'Set CACHE_TTL_SECONDS=300 and randomize each key by ±15% so keys do not all expire together. Warm the hottest product keys first so the first minute after the fix is not a wall of misses.',
+        codeSnippet: 'ttl = 300 * (1 + (Math.random() * 0.3 - 0.15))   // 255–345 s per key'
+      }
+    ]
+  },
+  specialistTopics: {
+    priya_pm: [
+      {
+        id: 'l1_checkout_slowdown',
+        label: 'What are customers seeing?',
+        unlocksClueId: 'l1_normal_traffic',
+        response: 'Checkout is crawling: p99 jumped to 3.4 seconds. But traffic is flat at 1,200 requests a second, so this is not a sale or a bot. Whatever changed is inside our own systems. The Merchant Kiosk has the live graph if you want to see it.'
+      },
+      {
+        id: 'l1_restart_cost',
+        label: 'Should we just restart something?',
+        requiresClueId: 'l1_normal_traffic',
+        response: 'I cannot tell you what is broken, but I can tell you what a restart costs. Bouncing the database means checkout is fully down while it comes back. Please check with Devon and Carlos about the cause before we pull a big lever.'
+      }
+    ],
+    devon_payments: [
+      {
+        id: 'l1_how_lookups_work',
+        label: 'How does checkout look up a product?',
+        unlocksCodexId: 'cache_aside_ttl',
+        response: 'Redis first, always. If the product is there (a hit) we return it instantly. If not (a miss) we read PostgreSQL and save the answer in Redis for the TTL, the time-to-live. A healthy cache means PostgreSQL only sees a handful of reads.'
+      },
+      {
+        id: 'l1_last_deploy',
+        label: 'What changed in the last deploy?',
+        requiresClueId: 'l1_normal_traffic',
+        unlocksClueId: 'l1_zero_ttl_typo',
+        response: 'We tidied up some config names: REDIS_TTL_SEC became CACHE_TTL_SECONDS in the code. Oh no. The deployed config still sets the old name. The new one is empty, so my code falls back to 0 and nothing stays in Redis. That is my typo.'
+      },
+      {
+        id: 'l1_scale_servers',
+        label: 'Could we add more checkout servers?',
+        requiresClueId: 'l1_zero_ttl_typo',
+        response: 'More servers would make it worse. Every server misses Redis on every request, so ten times the servers means ten times the reads hammering a database that is already at 98%.'
+      }
+    ],
+    carlos_sre: [
+      {
+        id: 'l1_db_cpu_view',
+        label: 'What is PostgreSQL doing right now?',
+        unlocksClueId: 'l1_normal_traffic',
+        response: 'CPU is at 98% and it is almost all one product lookup repeated tens of thousands of times a second. Traffic is perfectly normal, so this is not load. Something stopped caching those reads.'
+      },
+      {
+        id: 'l1_restart_db',
+        label: 'Should I restart PostgreSQL?',
+        requiresClueId: 'l1_normal_traffic',
+        response: 'Tempting, but no. A restart empties the warm buffer pool so the first queries get slower, and checkout is fully down while it recovers. The cache would still be missing everything, so the load would come straight back.'
+      },
+      {
+        id: 'l1_prevent_repeat',
+        label: 'How do we stop this from coming back?',
+        requiresClueId: 'l1_zero_ttl_typo',
+        unlocksClueId: 'l1_jitter_guard',
+        unlocksCodexId: 'cache_stampede_jitter',
+        response: 'Fix the TTL to 300 seconds, but add about ±15% random jitter to each key. Otherwise all your hot keys expire at the same moment and every request misses together, a cache stampede. Jitter spreads those misses out.'
+      }
+    ],
+    maya_kafka: [
+      {
+        id: 'l1_kafka_rule_out',
+        label: 'Is Kafka part of this slowdown?',
+        response: 'Kafka is calm: no lag and no rebalances. This is a read-path slowdown, so a streaming problem is not what we are looking at. Try the Payments Hall or the ledger console instead. Good engineers rule things out quickly.'
+      },
+      {
+        id: 'l1_config_drift_lesson',
+        label: 'Have you seen a config rename go wrong before?',
+        requiresClueId: 'l1_zero_ttl_typo',
+        response: 'All the time. Config drift is when code and deployed config quietly disagree, like a renamed setting. It bites streaming too, with something like max.poll.records. Fail fast on missing config and it gets caught in staging. Stick around for Level 2, my consumers are the story there.'
+      }
+    ]
+  },
+  hypothesisSlots: {
+    symptom: {
+      id: 'symptom',
+      slotTag: 'symptom',
+      label: '1. What Happened Under Normal Traffic?',
+      validClueIds: ['l1_normal_traffic'],
+      missingHint: 'Slot 1 is empty. Describe what is odd: how can the database be overloaded when user traffic is completely normal?',
+      wrongHint: 'Slot 1 needs the symptom: normal traffic but a 98% busy database. The clue you placed describes something else.'
+    },
+    cause: {
+      id: 'cause',
+      slotTag: 'cause',
+      label: '2. Why Did Every Request Hit PostgreSQL?',
+      validClueIds: ['l1_zero_ttl_typo'],
+      missingHint: 'Slot 2 is empty. Explain why requests stopped being served from Redis after the deploy.',
+      wrongHint: 'Slot 2 needs the cause: the deploy left the Redis TTL at 0, so every lookup misses. The clue you placed does not explain why the cache stopped working.'
+    }
+  },
+  mitigationPlans: [
+    {
+      id: 'l1_restart_db',
+      label: 'Restart PostgreSQL immediately',
+      isCorrect: false,
+      trap: 'Wipes the warm buffer pool and causes downtime without fixing the TTL',
+      failureTitle: 'The Restart Made It Worse',
+      failureFeedback: 'Restarting PostgreSQL empties its warm buffer pool and takes checkout fully offline while it recovers. The TTL is still 0, so every request still misses Redis and the database is overloaded again within seconds of coming back.',
+      failureHint: 'Fix the reason the cache is empty (the TTL) instead of rebooting the thing that is merely suffering from it.'
+    },
+    {
+      id: 'l1_scale_app_10x',
+      label: 'Auto-scale checkout servers 10×',
+      isCorrect: false,
+      trap: 'Adds 10× more cache misses hitting the saturated database',
+      failureTitle: 'Ten Times the Misses',
+      failureFeedback: 'With a TTL of 0 every request is a cache miss, so ten times the checkout servers send ten times the reads to a PostgreSQL that is already at 98% CPU. Latency gets worse and you pay for servers that cannot help.',
+      failureHint: 'Scaling the callers does not help when the shared dependency is the bottleneck. Restore the cache first.'
+    },
+    {
+      id: 'l1_restore_ttl_jitter',
+      label: 'Fix `CACHE_TTL_SECONDS=300` with ±15% jitter & warm hot product keys',
+      isCorrect: true,
+      trap: null,
+      failureTitle: null,
+      failureFeedback: null,
+      failureHint: null
+    }
+  ]
+};
+
+const STAFF_PHANTOM_CHARGE_LEVEL = {
+  id: 'staff_phantom_charge',
+  rankTitle: 'SWE-2 → Senior/Staff',
+  nextRankTitle: 'Staff Engineer',
+  title: 'Level 2 (Senior/Staff) · The $1.8M/Min Phantom Charge',
+  subtitle: 'Flash-sale shoppers are being double-charged while HTTP 5xx stays at 0.2%. Uncover the PgBouncer → Kafka Rebalance → Idempotency chain.',
+  playable: true,
+  difficulty: 'Senior / Staff · 8–12 min',
+  concepts: ['Kafka Rebalances', 'At-Least-Once Delivery', 'Idempotency Keys', 'Ledger Guards']
+};
+
+const UPCOMING_LEVELS = [
+  {
+    id: 'staff_hot_partition',
+    rankTitle: 'Staff Engineer',
+    nextRankTitle: 'Senior Staff Engineer',
+    title: 'Level 3 (Staff) · The Hot Partition',
+    subtitle: 'One Kafka partition holds nearly all of the consumer lag while eleven others sit idle. Find the skewed key before the group melts down.',
+    playable: false,
+    difficulty: 'Staff · 10–15 min',
+    concepts: ['Partition Skew', 'Key Design', 'Consumer Lag']
+  },
+  {
+    id: 'staff_split_brain',
+    rankTitle: 'Senior Staff Engineer',
+    nextRankTitle: 'Principal Engineer',
+    title: 'Level 4 (Senior Staff) · The Split-Brain Primary',
+    subtitle: 'After a network partition two database nodes both believe they are primary, and orders are landing in two different versions of reality.',
+    playable: false,
+    difficulty: 'Senior Staff · 12–18 min',
+    concepts: ['Leader Election', 'Fencing Tokens', 'Quorum']
+  },
+  {
+    id: 'principal_llm_storm',
+    rankTitle: 'Principal Engineer',
+    nextRankTitle: 'Distinguished Engineer',
+    title: 'Level 5 (Principal) · The LLM Retry Storm',
+    subtitle: 'A flaky model endpoint triggers synchronized retries from hundreds of agents, and the token bill is climbing faster than the error rate.',
+    playable: false,
+    difficulty: 'Principal · 15–20 min',
+    concepts: ['Retry Budgets', 'Backpressure', 'Circuit Breakers', 'Cost Guardrails']
+  }
+];
+
+export const CAREER_LEVELS = [SWE1_LEVEL, STAFF_PHANTOM_CHARGE_LEVEL, ...UPCOMING_LEVELS];
+
+const SWE1_CORRECT_PLAN_ID = 'l1_restore_ttl_jitter';
+const SWE1_STABILITY_PENALTY = -25;
+
+export function evaluateSwe1Resolution({ symptomClueId, causeClueId, planId } = {}) {
+  const { symptom, cause } = SWE1_LEVEL.hypothesisSlots;
+  const problems = [
+    { slot: symptom, clueId: symptomClueId },
+    { slot: cause, clueId: causeClueId }
+  ].filter(({ slot, clueId }) => !slotHolds(slot, clueId));
+  const hypothesisCorrect = problems.length === 0;
+  const planCorrect = planId === SWE1_CORRECT_PLAN_ID;
+  const plan = SWE1_LEVEL.mitigationPlans.find(candidate => candidate.id === planId) || null;
+
+  if (hypothesisCorrect && planCorrect) {
+    return {
+      solved: true,
+      hypothesisCorrect: true,
+      planCorrect: true,
+      rank: 'S',
+      promotedTo: SWE1_LEVEL.nextRankTitle,
+      stabilityDelta: 0,
+      title: 'PROMOTED TO SWE-2 · Cache Stampede Contained!',
+      summary: 'Checkout is fast again and the database has room to breathe. You noticed that normal traffic could not explain a 98% busy database, traced it to a renamed env var that left the Redis TTL at 0, and fixed it with a jittered TTL so it cannot stampede later.',
+      metricsAfter: {
+        dbCpu: '18%',
+        cacheHitRate: '96.4%',
+        checkoutP99: '74 ms'
+      },
+      staffDebrief: [
+        'Symptom: traffic was flat at 1,200 req/s but database CPU hit 98%, so each request was causing far more database reads than before.',
+        'Cause: the deploy renamed REDIS_TTL_SEC to CACHE_TTL_SECONDS without updating the config. The unset value defaulted to 0, so every product lookup missed Redis and went to PostgreSQL.',
+        'Fix: CACHE_TTL_SECONDS=300 with ±15% jitter, plus warming the hot product keys, so expirations never line up into a repeat stampede.',
+        'Traps avoided: restarting PostgreSQL (lost warm buffers and downtime, TTL still 0) and scaling checkout 10× (ten times the misses against a saturated database).',
+        'Next time: fail fast on missing config instead of defaulting to 0, and alert on cache hit rate so this is caught in minutes.'
+      ]
+    };
+  }
+
+  let failedDimension;
+  if (!hypothesisCorrect && !planCorrect) failedDimension = 'both';
+  else if (!hypothesisCorrect) failedDimension = 'hypothesis';
+  else failedDimension = 'plan';
+
+  const hypothesisFeedback = problems.map(({ slot, clueId }) => describeSlotProblem(slot, clueId)).join(' ');
+  const planFeedback = plan && !plan.isCorrect
+    ? plan.failureFeedback
+    : 'No fix was selected. Pick a plan on the Mitigation Deck that restores the cache without taking checkout down.';
+  const planHint = plan && !plan.isCorrect
+    ? plan.failureHint
+    : 'Choose the plan that restores a 300 second TTL with jitter and warms the hot keys.';
+
+  let title;
+  let feedback;
+  let coachingHint;
+  if (failedDimension === 'hypothesis') {
+    title = 'Hypothesis Board Incomplete';
+    feedback = `Your fix is on target, but the explanation behind it is not complete yet. ${hypothesisFeedback}`;
+    coachingHint = 'Visit the Merchant Kiosk, Payments Hall and ledger console, or ask Priya, Devon and Carlos, to collect the missing evidence.';
+  } else if (failedDimension === 'plan') {
+    title = plan && plan.failureTitle ? plan.failureTitle : 'Mitigation Missing';
+    feedback = planFeedback;
+    coachingHint = planHint;
+  } else {
+    title = plan && plan.failureTitle ? `Evidence Gap and ${plan.failureTitle}` : 'Evidence Gap and Mitigation Missing';
+    feedback = `${hypothesisFeedback} ${planFeedback}`;
+    coachingHint = `${planHint} Then fill both slots on the Hypothesis Board with your evidence.`;
+  }
+
+  return {
+    solved: false,
+    hypothesisCorrect,
+    planCorrect,
+    rank: 'RETRY',
+    stabilityDelta: SWE1_STABILITY_PENALTY,
+    title,
+    feedback,
+    coachingHint,
+    failedDimension
+  };
+}
+
+export function getSwe1Guidance({ clues, solved } = {}) {
+  const found = asIdSet(clues);
+  if (solved) {
+    return {
+      stage: 'solved',
+      whisper: 'Cache stampede contained and SWE-2 unlocked! Explore the campus, finish your Codex, or take on Level 2.',
+      targetEntityId: null,
+      targetZoneId: 'courtyard'
+    };
+  }
+  if (!hasAnyClue(found, SWE1_LEVEL.hypothesisSlots.symptom)) {
+    return {
+      stage: 'symptom',
+      whisper: 'Walk to the Merchant Kiosk or Priya to see why checkout slowed down',
+      targetEntityId: 'priya_pm',
+      targetZoneId: 'courtyard'
+    };
+  }
+  if (!hasAnyClue(found, SWE1_LEVEL.hypothesisSlots.cause)) {
+    return {
+      stage: 'cause',
+      whisper: 'Head east to Payments Hall and inspect the Gateway/Cache desk with Devon',
+      targetEntityId: 'gateway_trace',
+      targetZoneId: 'payments_pavilion'
+    };
+  }
+  return {
+    stage: 'ready',
+    whisper: 'Head north to the Mitigation Deck to fix the cache and earn your SWE-2 promotion!',
+    targetEntityId: 'mitigation_deck',
+    targetZoneId: 'command_terrace'
+  };
+}

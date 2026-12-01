@@ -76,6 +76,40 @@ Each specialist agent holds **strictly domain-bounded truth**:
 
 ## 6. Commercialization Roadmap (Path to Paid Product)
 
+1. **Phase 1 — Free Flagship Episodes on `nishad.ai/sev1/` (Current):**
+   - Prove the career-ladder fun + learning loop across L1 (SWE-1) and L2 (Senior/Staff).
+2. **Phase 2 — Dedicated Domain & Entitlements (`rootcausewilds.com` on Cloudflare Pages):**
+   - Move the paid product off GitHub Pages onto **Cloudflare Pages + Workers** with Stripe entitlements.
+   - Free Tier: L1 (SWE-1) + L2 (Phantom Charge).
+   - Paid Season Pass ($19–$29 one-time or $9/mo): L3–L5 Incident Worlds + Variant A/B anti-memorization seeds + Live AI Staff Bar-Raiser Debrief.
+
+## 7. v2 Upgrades: Photoreal SF+Seattle Campus, H4cker NOC Vibes, Sound, Points & Career Ladder
+
+### Visual & Audio Direction
+- **SF + Seattle Architectural Hybrid:** Real Poly Haven CC0 1K HDRI lighting (`coastal_day.hdr`, `twilight_dusk.hdr`), real photographed PBR normal/roughness materials (concrete pavers, lush coastal grass, Japanese cedar decking, architectural slate), soft cast shadows, and real CC0 `.glb` botanical trees, stone fountain, benches, 42U server racks, curved monitors, laptops, dogs, cats, soaring animated birds, and rigged 1.81m animated humanoids (`human_xbot.glb`).
+- **H4cker NOC Contrast:** Sunlit open-air nature outside contrasts with sleek dark-glass server stacks, glowing fiber-optic packet conduits, and crisp monospace telemetry terminals inside the pavilions.
+- **Adaptive Web Audio Score (`sev1/audio.js`):** Zero-dependency procedural Rhodes ambient soundtrack (shifting between Golden Day and Coastal Dusk), outdoor breeze + songbirds, proximity-based fountain shimmer, subtle interior server-room hum, surface-aware footsteps, and tactile reward/alert SFX.
+
+### Progressive-Disclosure Minimal HUD (Casual-Gamer Friendly)
+- **Zero clutter at spawn:** Only the compact title/rank pill, one gentle current objective whisper, `🔊` sound toggle, and `≡ Menu`.
+- **Organic KPI unlocks:** `Intuition Points` appears on first insight; `Clues` on first clue; `Stability` on first production test; `Exposure` after learning business impact; `Codex` on first CS card; `Mitigate` once enough clues are gathered.
+
+### GTA / COD Visceral Feedback Cycle & Intuition Economy
+- **Negative Feedback ("Under Fire"):** Bad production pushes trigger a crimson edge vignette flash, micro screen-shake, low-mid alarm thud, and `-25% Stability` with an actionable coaching nudge pointing toward evidence.
+- **Take Cover & Heal:** Walking to the sunlit fountain or petting Biscuit/Mochi/Pixel/Nimbus restores `+15% Stability` with a soft emerald glow.
+- **Positive Feedback ("Hitmarker & Promotion"):** Sharp probable-cause questions (structured OR free-form live AI!), diagnostic probes, and cross-domain clue presentations pop **`+100–175 INTUITION`**, flash a subtle cyan/emerald pulse, and chime cleanly. Resolving an incident triggers a GTA-style **Mission Contained / Promoted** banner.
+- **Spendable Power-Ups:** `☕ SF Pour-Over Sprint` (150 pts, +40% speed), `🔭 Distributed Trace Lens` (200 pts, golden beacon beam on next missing causal link), `🧠 Staff Intuition Ping` (250 pts, unlocks specialist blind-spot hints).
+
+### Career Ladder & Anti-Memorization Style (Adapted from Facilitated Incident Transcripts)
+- **Playable Ladder:** Start at **Level 1 (SWE-1 · The Disappearing Cache — Redis TTL=0 Stampede)** → graduate to **Level 2 (Senior/Staff · The $1.8M/Min Phantom Charge — PgBouncer → Kafka Rebalance → Broken Idempotency Key)**, with direct level switching in `≡ Menu`.
+- **Upcoming Levels (Commercial Season Pass):** L3 *Whale-Merchant Hot Partition*, L4 *Split-Brain Ledger Failover*, L5 *Multi-Tenant LLM Queue Collapse*.
+- **Replayable Transcript Mechanics:**
+  - **Variant A / B Mystery Seeds:** Same green dashboard, two genuinely distinct root causes rolled on replay so players must inspect distinguishing evidence (never generic CPU graphs).
+  - **Dual Play Modes:** *Incident Mystery* (explore & fix) + *Staff Architecture Review* (end-of-level 2-question live AI Bar-Raiser debrief).
+  - **Evidence-Based 0/1/2 Rubric:** Scores unaided intuition vs. hinted recovery across Diagnosis, Correctness/Recovery, Containment, and Communication—never buzzwords.
+  - **Final Verification Probe:** Injects a live curveball (e.g., a duplicate event arriving 5 seconds post-fix) so players watch their mitigation survive real fire.
+
+
 1. **Phase 1 — Free Flagship Episode on `nishad.ai/sev1/` (Current):**
    - Prove core fun + learning loop: *"Can players explain why Kafka redelivery alone didn't cause double charges, and do they want Episode 2?"*
 2. **Phase 2 — Dedicated Domain & Entitlements (`rootcausewilds.com` on Cloudflare Pages):**
