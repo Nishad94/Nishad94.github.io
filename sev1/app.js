@@ -17,15 +17,15 @@ import {
   evaluateAiIntuition,
   evaluateBehaviouralRubric,
   getMissionGuidance
-} from './scenario.js?v=43';
+} from './scenario.js?v=44';
 import {
   createSimulatorForMission,
   replayCommandLog,
   ARCHITECTURE_OPTIONS,
   MISSION3_FAULTS
-} from './sim.js?v=43';
-import { createCampusWorld } from './world.js?v=43';
-import { createSoundEngine } from './audio.js?v=43';
+} from './sim.js?v=44';
+import { createCampusWorld } from './world.js?v=44';
+import { createSoundEngine } from './audio.js?v=44';
 
 const SAVE_KEY = 'nishad_monsoon_lake_v1';
 

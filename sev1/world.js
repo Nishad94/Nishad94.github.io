@@ -1797,17 +1797,19 @@ export function createCampusWorld({
   let fallbackCtx = null;
 
   try {
-    renderer = new THREE.WebGLRenderer({ antialias: !isPhoneMode, powerPreference: 'high-performance' });
+    // Apple Silicon TBDR GPUs execute MSAA antialiasing inside on-chip tile memory nearly for free,
+    // and DPR 1.5 (vs 3x native Retina) keeps textures & edges desktop-crisp while saving 4x pixel fill rate!
+    renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.04;
+    renderer.toneMappingExposure = isPhoneMode ? 1.14 : 1.08;
     if (renderer.shadowMap) {
       renderer.shadowMap.enabled = !isPhoneMode;
       if (THREE.PCFShadowMap !== undefined) {
         renderer.shadowMap.type = THREE.PCFShadowMap;
       }
     }
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isPhoneMode ? 1.0 : 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     container.appendChild(renderer.domElement);
   } catch (_) {
@@ -1888,13 +1890,16 @@ export function createCampusWorld({
     const urls = TEXTURE_SETS[setKey];
     if (!texLoader || !urls) return mat;
 
-    const maxAniso = Math.min(4, renderer?.capabilities?.getMaxAnisotropy?.() || 1);
+    const maxAniso = Math.min(8, renderer?.capabilities?.getMaxAnisotropy?.() || 1);
     const configureTex = (tex, isSrgb) => {
       if (!tex) return;
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
       tex.repeat?.set?.(repeatX, repeatY);
       tex.anisotropy = maxAniso;
+      if (THREE.LinearMipmapLinearFilter !== undefined) {
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+      }
       if (isSrgb) {
         tex.colorSpace = THREE.SRGBColorSpace;
       } else if (THREE.NoColorSpace !== undefined) {
@@ -2002,7 +2007,7 @@ export function createCampusWorld({
               const stillMatches = isSunlitMood(state.mood) === (canonical === 'golden');
               if (stillMatches && pmremTarget?.texture) {
                 scene.environment = pmremTarget.texture;
-                if (hemiLight) hemiLight.intensity = canonical === 'dusk' ? 0.52 : 0.62;
+                if (hemiLight) hemiLight.intensity = isPhoneMode ? (canonical === 'dusk' ? 0.76 : 0.84) : (canonical === 'dusk' ? 0.58 : 0.68);
               }
               resolve(pmremTarget);
             } catch (_) {
@@ -2093,12 +2098,15 @@ export function createCampusWorld({
 
     try { texLoader = new THREE.TextureLoader(); } catch (_) { texLoader = null; }
     try { gltfLoader = new GLTFLoader(); } catch (_) { gltfLoader = null; }
-    try { rgbeLoader = new RGBELoader(); } catch (_) { rgbeLoader = null; }
+    try {
+      rgbeLoader = new RGBELoader();
+      if (THREE.HalfFloatType !== undefined) rgbeLoader.setDataType?.(THREE.HalfFloatType);
+    } catch (_) { rgbeLoader = null; }
 
-    hemiLight = new THREE.HemisphereLight(0x818cf8, 0x1e1b2e, 0.62);
+    hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x3b273c, isPhoneMode ? 0.82 : 0.68);
     scene.add(hemiLight);
 
-    sunLight = new THREE.DirectionalLight(0xfdba74, 1.05);
+    sunLight = new THREE.DirectionalLight(0xfdba74, isPhoneMode ? 1.24 : 1.10);
     sunLight.position.set(-28, 28, -22);
     sunLight.castShadow = !isPhoneMode;
     if (sunLight.shadow && !isPhoneMode) {
@@ -2118,9 +2126,16 @@ export function createCampusWorld({
     }
     scene.add(sunLight);
 
-    const maxPointLights = isPhoneMode ? 2 : 4;
+    // Zero-shadow warm festival rim fill light (gives crisp 3D sculpting & lantern sheen across all zones at near-zero GPU cost!)
+    const rimFillLight = new THREE.DirectionalLight(0xfb923c, isPhoneMode ? 0.54 : 0.36);
+    rimFillLight.position.set(24, 14, 22);
+    rimFillLight.castShadow = false;
+    scene.add(rimFillLight);
+
+    // Keep all 4 key zone PointLights on BOTH Phone and Desktop (Bazaar, Pontoon, Stage, North Gate)
+    // so Stage & North Gate stay richly lit on iPhone while still staying 4x leaner than the old 16 lights!
     const addWarmPointLight = (x, y, z, colorHex, duskIntensity, distance, decay = 1.75) => {
-      if (typeof THREE.PointLight !== 'function' || warmPointLights.length >= maxPointLights) return null;
+      if (typeof THREE.PointLight !== 'function' || warmPointLights.length >= 4) return null;
       const pl = new THREE.PointLight(colorHex, duskIntensity, distance, decay);
       pl.position.set(x, y, z);
       pl.castShadow = false;
@@ -5989,7 +6004,7 @@ export function createCampusWorld({
     setQuality: (high) => {
       state.highQuality = Boolean(high);
       if (renderer) {
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isPhoneMode ? 1.0 : 1.5));
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
       }
     },
     setBotCount: (n) => {
