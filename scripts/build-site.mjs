@@ -306,7 +306,7 @@ export async function buildSite() {
   await rm(output, { recursive: true, force: true });
   await mkdir(output, { recursive: true });
   for (const path of ['index.html', 'ontology.js', 'spotify.js', 'spotify-ui.js', 'report-client.js',
-    'spotify-callback.html', 'spotify-privacy.html', 'preview.html', 'pipeline-smoke.html', 'assets', 'CNAME', '.nojekyll',
+    'spotify-callback.html', 'spotify-privacy.html', 'preview.html', 'pipeline-smoke.html', 'assets', 'night-shift', 'CNAME', '.nojekyll',
     'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'ads.txt', 'metrics', 'shell']) {
     await cp(join(root, path), join(output, path), { recursive: true });
   }
