@@ -19,6 +19,7 @@ function setup(){
  button("Start shift",()=>{crew=Object.fromEntries(stations.map((s,i)=>[s.id,Number(inputs[i].value)]));start()},"primary");
 }
 function start(){
+ for(const s of sites.filter(s=>s.kind==="person")){s.unstaffed=crew[s.id]===2;const st=stations.find(st=>st.id===s.id);s.name=s.unstaffed?st.role+" · desk handover":st.person+" · "+st.role}
  found.clear();contacts.clear();solved=false;player.x=0;player.z=8;player.walk=0;active=true;district.close=innerWidth<700;
  document.body.classList.remove("lobby");$("cover").hidden=true;$("hud").hidden=false;$("field").hidden=false;
  show("DISPATCH  /  02:14 UTC","Where is settlement P-047?");
@@ -98,7 +99,7 @@ function notebook(){
  findings.filter(s=>found.has(s.id)).forEach(s=>note(s.title,s.raw));
  for(const [id,lines] of contacts)note(stations.find(s=>s.id===id).role,lines.join(" "));
  body.append(el("h3","District directory"));
- sites.forEach(s=>button(s.kind==="person"&&crew[s.id]===2?s.name.split(" · ")[1]+" · desk handover":s.name,()=>{close();go(s)}));
+ sites.forEach(s=>button(s.name,()=>{close();go(s)}));
 }
 function go(s){
  // Search the walkable grid so a tap never takes the player through a building.
