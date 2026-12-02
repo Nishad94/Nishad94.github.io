@@ -119,6 +119,21 @@ Enable-ScheduledTask -TaskName 'Nishad Local Inference'
 Start-ScheduledTask -TaskName 'Nishad Local Inference'
 ```
 
+## Game AI failover (`/sev2/` & `/sev1/`) and macOS quick recovery
+
+- `/sev2/` (*The Sovereign Clearinghouse*) uses Cloudflare Workers AI
+  (`nishad-sev1-ai`: `/sev2/chat`, `/sev2/code-review`, `/sev2/design-review`,
+  `/sev2/interviewer-ask`) as primary and **automatically fails over** to
+  `INFERENCE_CHAT_ENDPOINT` (the self-hosted Qwen gateway using `{ mode: "chat", messages }` SSE streaming) whenever Workers AI hits Cloudflare's
+  10,000 free Neurons/day limit (error `4006` → HTTP `502`).
+- Keep TTS strictly on-demand in `/sev2/` (no blind `prefetchNpcLines` on modal
+  open) so Deepgram Aura-2 does not drain the 10k/day free neuron pool.
+- **Quick local LLM startup — Windows:** Run `.\inference\windows\Bootstrap-Inference.ps1`
+  in PowerShell 7 (or `Start-ScheduledTask -TaskName 'Nishad Local Inference'`).
+- **Quick local LLM startup — macOS:** Run locally on the Mac per
+  `inference/macos/README.md` (`llama-server` with `-ngl 99` on Apple Silicon or
+  `-ngl 0` on Intel + `INFERENCE_BACKEND=llama.cpp python3 -u inference/gateway.py`).
+
 Recovery does not wake a sleeping laptop, prevent sleep, bypass Windows sign-in,
 or make the API available while powered off.
 

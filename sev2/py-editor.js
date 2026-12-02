@@ -41,12 +41,61 @@ function escapeHtml(text) {
     .replace(/>/g, '&gt;');
 }
 
-// Single-pass lexical Python 3 syntax highlighter (handles triple-quoted docstrings, f-strings, comments, decorators, defs, numbers, keywords, builtins)
+// Single-pass lexical Python 3 tokenizer (strings, comments, decorators, numbers, identifiers, and brackets)
 const PY_TOKEN_RE =
-  /(#[^\n]*)|([fFrRbBuU]{0,2}"""[\s\S]*?(?:"""|$)|[fFrRbBuU]{0,2}'''[\s\S]*?(?:'''|$)|[fFrRbBuU]{0,2}"(?:\\.|[^"\\\n])*"|[fFrRbBuU]{0,2}'(?:\\.|[^'\\\n])*')|(@[A-Za-z_]\w*)|(\b(?:0[xXbBoO][\da-fA-F_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?)\b)|(\b[A-Za-z_]\w*\b)/g;
+  /(#[^\n]*)|([fFrRbBuU]{0,2}"""[\s\S]*?(?:"""|$)|[fFrRbBuU]{0,2}'''[\s\S]*?(?:'''|$)|[fFrRbBuU]{0,2}"(?:\\.|[^"\\\n])*"|[fFrRbBuU]{0,2}'(?:\\.|[^'\\\n])*')|(@[A-Za-z_]\w*)|(\b(?:0[xXbBoO][\da-fA-F_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?\d+)?)\b)|(\b[A-Za-z_]\w*\b)|([()[\]{}])/g;
 
-export function highlightPython(source) {
+const OPEN_TO_CLOSE = { '(': ')', '[': ']', '{': '}' };
+const CLOSE_TO_OPEN = { ')': '(', ']': '[', '}': '{' };
+
+function analyzeBrackets(code) {
+  const depthByPos = new Map();
+  const matchByPos = new Map();
+  const errPos = new Set();
+  const stack = [];
+  PY_TOKEN_RE.lastIndex = 0;
+
+  let m;
+  while ((m = PY_TOKEN_RE.exec(code)) !== null) {
+    const br = m[6];
+    if (!br) continue;
+    const pos = m.index;
+    if (OPEN_TO_CLOSE[br]) {
+      depthByPos.set(pos, stack.length % 3);
+      stack.push({ ch: br, pos });
+    } else if (CLOSE_TO_OPEN[br]) {
+      const top = stack[stack.length - 1];
+      if (top && top.ch === CLOSE_TO_OPEN[br]) {
+        stack.pop();
+        const depth = stack.length % 3;
+        depthByPos.set(pos, depth);
+        matchByPos.set(top.pos, pos);
+        matchByPos.set(pos, top.pos);
+      } else {
+        errPos.add(pos);
+      }
+    }
+  }
+  for (const unclosed of stack) errPos.add(unclosed.pos);
+  return { depthByPos, matchByPos, errPos };
+}
+
+export function highlightPython(source, cursorPos = -1) {
   const code = String(source ?? '');
+  const { depthByPos, matchByPos, errPos } = analyzeBrackets(code);
+
+  // Determine active matching pair if caret sits immediately before or after a bracket
+  const activeMatchSet = new Set();
+  if (typeof cursorPos === 'number' && cursorPos >= 0) {
+    for (const probe of [cursorPos - 1, cursorPos]) {
+      if (matchByPos.has(probe)) {
+        activeMatchSet.add(probe);
+        activeMatchSet.add(matchByPos.get(probe));
+        break;
+      }
+    }
+  }
+
   let out = '';
   let lastIndex = 0;
   let prevKeyword = '';
@@ -57,7 +106,7 @@ export function highlightPython(source) {
     if (m.index > lastIndex) {
       out += escapeHtml(code.slice(lastIndex, m.index));
     }
-    const [full, comment, str, decorator, num, ident] = m;
+    const [full, comment, str, decorator, num, ident, bracket] = m;
     if (comment) {
       out += `<span class="tok-cmt">${escapeHtml(comment)}</span>`;
       prevKeyword = '';
@@ -69,6 +118,13 @@ export function highlightPython(source) {
       prevKeyword = '';
     } else if (num) {
       out += `<span class="tok-num">${escapeHtml(num)}</span>`;
+      prevKeyword = '';
+    } else if (bracket) {
+      const isErr = errPos.has(m.index);
+      const depth = depthByPos.get(m.index) ?? 0;
+      const matchCls = activeMatchSet.has(m.index) ? ' tok-br-match' : '';
+      const cls = isErr ? `tok-br-err${matchCls}` : `tok-br-${depth}${matchCls}`;
+      out += `<span class="${cls}">${escapeHtml(bracket)}</span>`;
       prevKeyword = '';
     } else if (ident) {
       if (prevKeyword === 'def' || prevKeyword === 'class') {
@@ -192,13 +248,25 @@ export function attachPythonEditor({ textarea, highlightEl, gutterEl, acPopupEl,
   let acState = null;
   let acIdx = 0;
 
+  let lastCursorPos = -1;
+
   function syncVisuals() {
     const val = textarea.value;
-    highlightEl.innerHTML = highlightPython(val);
+    const caret = textarea.selectionStart === textarea.selectionEnd ? textarea.selectionStart : -1;
+    lastCursorPos = caret;
+    highlightEl.innerHTML = highlightPython(val, caret);
     const lines = Math.max(1, val.split('\n').length);
     let nums = '';
     for (let i = 1; i <= lines; i++) nums += i + '\n';
     gutterEl.textContent = nums;
+    syncScroll();
+  }
+
+  function refreshBraceMatch() {
+    const caret = textarea.selectionStart === textarea.selectionEnd ? textarea.selectionStart : -1;
+    if (caret === lastCursorPos) return;
+    lastCursorPos = caret;
+    highlightEl.innerHTML = highlightPython(textarea.value, caret);
     syncScroll();
   }
 
@@ -282,6 +350,13 @@ export function attachPythonEditor({ textarea, highlightEl, gutterEl, acPopupEl,
   textarea.addEventListener('scroll', () => {
     syncScroll();
     if (acState) positionAcPopup();
+  });
+
+  textarea.addEventListener('click', refreshBraceMatch);
+  textarea.addEventListener('keyup', (e) => {
+    if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
+      refreshBraceMatch();
+    }
   });
 
   textarea.addEventListener('blur', () => {

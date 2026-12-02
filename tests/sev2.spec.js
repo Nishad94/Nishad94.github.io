@@ -121,6 +121,14 @@ test('SEV-2 gameplay loop: briefing, Python IDE + Staff Review, Chaos Lab, Trivi
   const indented = await page.locator('#py-code-editor').inputValue();
   expect(indented).toBe('def helper(x):\n    y = x + 1\n    return y\n');
 
+  // Verify rainbow bracket colorization & active matching brace pair highlight!
+  await page.evaluate(() => {
+    const ed = document.getElementById('py-code-editor');
+    ed.selectionStart = ed.selectionEnd = 11; // right after '(' in 'def helper(x):'
+    ed.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+  await expect(page.locator('#py-code-highlight .tok-br-match')).toHaveCount(2);
+
   await page.evaluate(() => {
     const ed = document.getElementById('py-code-editor');
     ed.value += 'ret';

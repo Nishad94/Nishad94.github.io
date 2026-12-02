@@ -205,6 +205,40 @@ GitHub Pages Actions auto-rebuilds on push after manual source setup. Verify liv
 - **Batch & target verification**: Read/edit independent files in parallel. Run fastest checks first (`npm run test:syntax` + relevant `node --test` + single Playwright spec), reserve full suite for final ship.
 - **Reuse proven commands**: Keep the ARM64 Node + x64 Wrangler deploy one-liner and Playwright offline Three.js stub fast without re-discovering paths.
 
+## Game AI Fallback & Cross-Platform Local LLM Runbook (`/sev1/` & `/sev2/`)
+
+Interactive 3D games live at `/sev1/` (*Soundcheck at Monsoon Lake*) and `/sev2/`
+(*The Sovereign Clearinghouse* — Revolut/FinTech Senior SWE prep with Pyodide
+Python 3.12 Web Worker, 4 locked security gates, Chaos Labs, and Staff AI review).
+
+### Two-Tier AI Routing & Quota Failover
+1. **Primary:** Cloudflare Workers AI (`worker/sev1-ai-worker.js`, deployed as
+   `nishad-sev1-ai` via x64 Wrangler `--config worker/sev1-wrangler.toml`) serving
+   `/chat`, `/tts`, `/presence`, `/sev2/chat`, `/sev2/code-review`,
+   `/sev2/design-review`, and `/sev2/interviewer-ask`.
+2. **Automatic Failover (`sev2/app.js`):** Cloudflare Workers AI free tier caps
+   at **10,000 Neurons/day** (error code `4006` → HTTP `502 ai_failed`; blind TTS
+   prefetching burns neurons fast, so keep TTS on-demand in `/sev2/`). Whenever
+   `/sev2/*` returns non-2xx, `callSev2Ai()` automatically streams SSE deltas from
+   the self-hosted laptop gateway (`INFERENCE_CHAT_ENDPOINT` in `deployment.js`,
+   `{ mode: 'chat', messages }`) with zero daily quota cap.
+3. **Debugging checklist:** If in-game AI text boxes stop replying, first probe
+   `POST /sev2/chat` on `nishad-sev1-ai` (check for Cloudflare `4006` neuron cap),
+   then verify `https://nishad-ai-laptop.nishad-dawkhar94.workers.dev/metrics`
+   shows both `Python gateway` and `Model API` `up: true`.
+
+### Starting / Recovering the Local LLM (Windows OR macOS)
+- **Windows 11 (ARM64 / x64, PowerShell 7.2+):**
+  - Check health (read-only): `.\inference\windows\Bootstrap-Inference.ps1 -CheckOnly`
+  - One-command bootstrap / start: `.\inference\windows\Bootstrap-Inference.ps1`
+  - Resume existing task: `Enable-ScheduledTask -TaskName 'Nishad Local Inference'; Start-ScheduledTask -TaskName 'Nishad Local Inference'`
+  - Runtime lives in `%LOCALAPPDATA%\nishad-ai` (supports `ModelProfile: "qwen3.5-9b"` or `"qwen3-4b"`).
+- **macOS (Apple Silicon Metal `-ngl 99` or Intel CPU `-ngl 0`):**
+  - Follow `inference/macos/README.md` locally on the Mac (never probe or SSH into the Mac from another host without permission).
+  - Terminal 1 (model): `llama-server -m "$HOME/.local/share/nishad-ai/models/Qwen3-4B-Q4_K_M.gguf" --host 127.0.0.1 --port 8082 -c 8192 -np 2 -t 6 -ngl 99 --jinja --cache-prompt --log-disable`
+  - Terminal 2 (gateway from repo root): `INFERENCE_BACKEND='llama.cpp' LLAMA_BASE_URL='http://127.0.0.1:8082' LISTEN='127.0.0.1:8095' ALLOWED_ORIGINS='https://nishad.ai,http://127.0.0.1:8000' python3 -u inference/gateway.py`
+  - Verify both loopback endpoints (`http://127.0.0.1:8082/health` and `http://127.0.0.1:8095/healthz`) before exposing via an authorized Cloudflare tunnel.
+
 ## AI inference gateway
 
 For laptop onboarding, recovery and new-machine setup, read root `MEMORY.md`
