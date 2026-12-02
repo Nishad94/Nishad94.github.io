@@ -107,11 +107,23 @@ test('SEV-2 gameplay loop: briefing, Python IDE + Staff Review, Chaos Lab, Trivi
   await expect(page.locator('#py-code-editor')).toBeVisible();
   await expect(page.locator('#py-code-highlight .tok-kw').first()).toBeVisible();
   await expect(page.locator('#py-code-highlight .tok-def').first()).toBeVisible();
-  // Trigger autocomplete for Python keyword/local identifier & accept via Tab
+  // Trigger autocomplete for Python keyword/local identifier & test smart Python auto-indentation
   await page.locator('#py-code-editor').focus();
   await page.evaluate(() => {
     const ed = document.getElementById('py-code-editor');
-    ed.value += '\nret';
+    ed.value = 'def helper(x):\n    y = x + 1';
+    ed.selectionStart = ed.selectionEnd = ed.value.length;
+    ed.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('return y');
+  await page.keyboard.press('Enter');
+  const indented = await page.locator('#py-code-editor').inputValue();
+  expect(indented).toBe('def helper(x):\n    y = x + 1\n    return y\n');
+
+  await page.evaluate(() => {
+    const ed = document.getElementById('py-code-editor');
+    ed.value += 'ret';
     ed.selectionStart = ed.selectionEnd = ed.value.length;
     ed.dispatchEvent(new Event('input', { bubbles: true }));
   });

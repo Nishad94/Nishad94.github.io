@@ -332,16 +332,28 @@ export function attachPythonEditor({ textarea, highlightEl, gutterEl, acPopupEl,
       const start = textarea.selectionStart;
       const end = textarea.selectionEnd;
       const val = textarea.value;
-      if (e.shiftKey) {
-        // Shift+Tab outdent current line by up to 4 spaces
-        const lineStart = val.lastIndexOf('\n', start - 1) + 1;
-        const linePrefix = val.slice(lineStart, lineStart + 4);
-        const spaces = linePrefix.match(/^ {1,4}/)?.[0]?.length || 0;
-        if (spaces > 0) {
-          textarea.value = val.slice(0, lineStart) + val.slice(lineStart + spaces);
-          textarea.selectionStart = Math.max(lineStart, start - spaces);
-          textarea.selectionEnd = Math.max(lineStart, end - spaces);
-        }
+      const hasMultiLine = start !== end && val.slice(start, end).includes('\n');
+
+      if (hasMultiLine || e.shiftKey) {
+        const blockStart = val.lastIndexOf('\n', start - 1) + 1;
+        const blockText = val.slice(blockStart, end);
+        const lines = blockText.split('\n');
+        let firstDelta = 0;
+        let totalDelta = 0;
+        const updated = lines.map((ln, idx) => {
+          if (e.shiftKey) {
+            const spaces = ln.match(/^ {1,4}/)?.[0]?.length || 0;
+            if (idx === 0) firstDelta = -spaces;
+            totalDelta -= spaces;
+            return ln.slice(spaces);
+          }
+          if (idx === 0) firstDelta = 4;
+          totalDelta += 4;
+          return '    ' + ln;
+        }).join('\n');
+        textarea.value = val.slice(0, blockStart) + updated + val.slice(end);
+        textarea.selectionStart = Math.max(blockStart, start + firstDelta);
+        textarea.selectionEnd = Math.max(textarea.selectionStart, end + totalDelta);
       } else {
         textarea.value = val.slice(0, start) + '    ' + val.slice(end);
         textarea.selectionStart = textarea.selectionEnd = start + 4;
@@ -351,6 +363,35 @@ export function attachPythonEditor({ textarea, highlightEl, gutterEl, acPopupEl,
       return;
     }
 
+    if (e.key === 'Backspace' && textarea.selectionStart === textarea.selectionEnd) {
+      const pos = textarea.selectionStart;
+      const val = textarea.value;
+      const lineStart = val.lastIndexOf('\n', pos - 1) + 1;
+      const beforeOnLine = val.slice(lineStart, pos);
+      // Smart dedent Backspace: if only spaces precede the cursor on this line, delete back to the previous 4-space tab stop!
+      if (beforeOnLine.length > 0 && /^ +$/.test(beforeOnLine)) {
+        e.preventDefault();
+        const rem = beforeOnLine.length % 4;
+        const delCount = rem === 0 ? 4 : rem;
+        textarea.value = val.slice(0, pos - delCount) + val.slice(pos);
+        textarea.selectionStart = textarea.selectionEnd = pos - delCount;
+        onChange?.(textarea.value);
+        syncVisuals();
+        return;
+      }
+      // Smart pair Backspace: deleting opening of empty `()` / `[]` / `{}` / `""` / `''` removes both
+      const prevCh = val[pos - 1];
+      const nextCh = val[pos];
+      if ((prevCh === '(' && nextCh === ')') || (prevCh === '[' && nextCh === ']') || (prevCh === '{' && nextCh === '}') || (prevCh === '"' && nextCh === '"') || (prevCh === "'" && nextCh === "'")) {
+        e.preventDefault();
+        textarea.value = val.slice(0, pos - 1) + val.slice(pos + 1);
+        textarea.selectionStart = textarea.selectionEnd = pos - 1;
+        onChange?.(textarea.value);
+        syncVisuals();
+        return;
+      }
+    }
+
     if (e.key === 'Enter') {
       e.preventDefault();
       const start = textarea.selectionStart;
@@ -358,13 +399,47 @@ export function attachPythonEditor({ textarea, highlightEl, gutterEl, acPopupEl,
       const val = textarea.value;
       const lineStart = val.lastIndexOf('\n', start - 1) + 1;
       const curLine = val.slice(lineStart, start);
-      const baseIndent = curLine.match(/^[ \t]*/)?.[0] || '';
-      const extra = /:\s*(#.*)?$/.test(curLine.trimEnd()) ? '    ' : '';
-      const insert = '\n' + baseIndent + extra;
+      const baseIndent = (curLine.match(/^[ \t]*/)?.[0] || '').replace(/\t/g, '    ');
+      const codePart = curLine.replace(/#.*$/, '').trimEnd();
+      const trimmed = codePart.trim();
+
+      let nextIndent = baseIndent;
+      if (codePart.endsWith(':') || /[\(\[\{]\s*$/.test(codePart)) {
+        nextIndent = baseIndent + '    ';
+      } else if (/^(?:return\b|pass\b|break\b|continue\b|raise\b)/.test(trimmed) && baseIndent.length >= 4) {
+        nextIndent = baseIndent.slice(0, -4);
+      }
+
+      const insert = '\n' + nextIndent;
       textarea.value = val.slice(0, start) + insert + val.slice(end);
       textarea.selectionStart = textarea.selectionEnd = start + insert.length;
       onChange?.(textarea.value);
       syncVisuals();
+      return;
+    }
+
+    // Auto-close brackets & skip over matching closing character cleanly
+    const PAIRS = { '(': ')', '[': ']', '{': '}' };
+    const CLOSERS = new Set([')', ']', '}']);
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      const val = textarea.value;
+      if (PAIRS[e.key]) {
+        e.preventDefault();
+        const selected = val.slice(start, end);
+        textarea.value = val.slice(0, start) + e.key + selected + PAIRS[e.key] + val.slice(end);
+        textarea.selectionStart = start + 1;
+        textarea.selectionEnd = end + 1;
+        onChange?.(textarea.value);
+        syncVisuals();
+        return;
+      }
+      if (CLOSERS.has(e.key) && start === end && val[start] === e.key) {
+        e.preventDefault();
+        textarea.selectionStart = textarea.selectionEnd = start + 1;
+        return;
+      }
     }
   });
 
