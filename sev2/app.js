@@ -16,6 +16,7 @@ import {
 import { createCitadelWorld } from './world.js?v=1';
 import { createSoundEngine as createCitadelAudio } from './audio.js?v=1';
 import { preloadPythonRuntime, isPythonReady, runPythonChallenge } from './py-runner.js?v=1';
+import { attachPythonEditor } from './py-editor.js?v=1';
 import { INFERENCE_CHAT_ENDPOINT } from '../deployment.js';
 
 const SAVE_KEY = 'nishad_sev2_citadel_save_v1';
@@ -759,7 +760,11 @@ function openCodingIdeModal(challenge) {
 
           <div class="editor-shell">
             <pre class="editor-gutter" id="editor-gutter"></pre>
-            <textarea class="code-editor" id="py-code-editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off">${escapeHtml(currentCode)}</textarea>
+            <div class="editor-stage">
+              <pre class="code-highlight" id="py-code-highlight" aria-hidden="true"></pre>
+              <textarea class="code-editor" id="py-code-editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off">${escapeHtml(currentCode)}</textarea>
+            </div>
+            <div class="ac-popup" id="py-ac-popup" hidden role="listbox" aria-label="Python autocomplete"></div>
           </div>
 
           <div class="test-console" id="py-test-console">
@@ -792,30 +797,17 @@ function openCodingIdeModal(challenge) {
     `;
 
     const editor = modalSheet.querySelector('#py-code-editor');
+    const highlightEl = modalSheet.querySelector('#py-code-highlight');
     const gutter = modalSheet.querySelector('#editor-gutter');
-    updateLineNumbers(editor, gutter);
+    const acPopup = modalSheet.querySelector('#py-ac-popup');
 
-    editor.addEventListener('input', () => {
-      game.userCodeById[challenge.id] = editor.value;
-      updateLineNumbers(editor, gutter);
-    });
-    editor.addEventListener('scroll', () => { gutter.scrollTop = editor.scrollTop; });
-    editor.addEventListener('keydown', (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-        e.preventDefault();
-        executeTests();
-        return;
-      }
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        const start = editor.selectionStart;
-        const end = editor.selectionEnd;
-        const val = editor.value;
-        editor.value = val.slice(0, start) + '    ' + val.slice(end);
-        editor.selectionStart = editor.selectionEnd = start + 4;
-        game.userCodeById[challenge.id] = editor.value;
-        updateLineNumbers(editor, gutter);
-      }
+    attachPythonEditor({
+      textarea: editor,
+      highlightEl,
+      gutterEl: gutter,
+      acPopupEl: acPopup,
+      onChange: (nextVal) => { game.userCodeById[challenge.id] = nextVal; },
+      onRunShortcut: executeTests
     });
 
     modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);

@@ -318,7 +318,7 @@ export async function buildSite() {
     });
     const coreFiles = gameDir === 'sev1'
       ? ['index.html', 'styles.css', 'app.js', 'world.js', 'audio.js', 'scenario.js', 'sim.js']
-      : ['index.html', 'styles.css', 'app.js', 'world.js', 'audio.js', 'curriculum.js', 'py-runner.js'];
+      : ['index.html', 'styles.css', 'app.js', 'world.js', 'audio.js', 'curriculum.js', 'py-runner.js', 'py-editor.js'];
     const gameHash = createHash('sha256');
     for (const name of coreFiles) {
       gameHash.update(await readFile(join(output, gameDir, name)));

@@ -102,9 +102,21 @@ test('SEV-2 gameplay loop: briefing, Python IDE + Staff Review, Chaos Lab, Trivi
   await expect(page.locator('#minimap-panel')).toBeVisible();
   await expect(page.locator('#objective-dock')).toBeVisible();
 
-  // Open Python Coding IDE for Gate 1 & trigger Staff AI Code Review
+  // Open Python Coding IDE for Gate 1 -> verify syntax highlighting, autocomplete & Staff AI Code Review
   await page.evaluate(() => window.__citadel.openCoding('py_rate_limiter'));
   await expect(page.locator('#py-code-editor')).toBeVisible();
+  await expect(page.locator('#py-code-highlight .tok-kw').first()).toBeVisible();
+  await expect(page.locator('#py-code-highlight .tok-def').first()).toBeVisible();
+  // Trigger autocomplete for Python keyword/local identifier & accept via Tab
+  await page.locator('#py-code-editor').focus();
+  await page.evaluate(() => {
+    const ed = document.getElementById('py-code-editor');
+    ed.value += '\nret';
+    ed.selectionStart = ed.selectionEnd = ed.value.length;
+    ed.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect(page.locator('#py-ac-popup')).toBeVisible();
+  await expect(page.locator('#py-ac-popup')).toContainText('return');
   await page.click('#btn-staff-review');
   await expect(page.locator('.staff-review-box')).toContainText('O(1) amortized');
   await page.click('#sheet-close');
