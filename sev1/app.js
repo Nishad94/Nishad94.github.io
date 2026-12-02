@@ -1789,6 +1789,7 @@ function openMenuModal() {
       </div>
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        <a class="btn-hud primary" href="/sev2/" style="text-decoration:none">🏛️ Play SEV-2: Sovereign Clearinghouse (FinTech Python IDE) →</a>
         <button type="button" class="btn-hud" id="menu-gfx-mode">${(() => {
           const m = (() => { try { return localStorage.getItem('nishad_sev1_gfx_mode'); } catch (_) { return null; } })()
             || ((window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820) ? 'phone' : 'desktop');

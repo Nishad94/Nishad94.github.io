@@ -240,7 +240,7 @@ export function renderBlog(allPosts) {
     title: 'Page not found', description: 'This page is not available.', path: '/404.html', notFound: true,
     body: '<div class="page-heading"><p class="eyebrow">404</p><h1>Page not found</h1><p>This URL does not match a published page. The post may be unpublished, removed, or the link may be incorrect.</p><p><a href="/blog/">Browse published posts</a> or <a href="/">go home</a>.</p></div>'
   }));
-  files.set('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/blog/', '/sev1/', '/metrics/', ...posts.map(post => `/blog/${post.slug}/`)].map(path => `<url><loc>${origin}${path}</loc></url>`).join('')}</urlset>\n`);
+  files.set('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/blog/', '/sev1/', '/sev2/', '/metrics/', ...posts.map(post => `/blog/${post.slug}/`)].map(path => `<url><loc>${origin}${path}</loc></url>`).join('')}</urlset>\n`);
   return files;
 }
 
@@ -311,26 +311,29 @@ export async function buildSite() {
     'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'ads.txt', 'metrics', 'shell']) {
     await cp(join(root, path), join(output, path), { recursive: true });
   }
-  await cp(join(root, 'sev1'), join(output, 'sev1'), {
-    recursive: true,
-    filter: source => !source.endsWith('.md')
-  });
-  // Stamp deterministic content-hash build ID across /sev1/ so browsers & mobile Safari never stay stuck on a stale 10-min GitHub Pages cache
-  const sev1CoreFiles = ['index.html', 'styles.css', 'app.js', 'world.js', 'audio.js', 'scenario.js', 'sim.js'];
-  const sev1Hash = createHash('sha256');
-  for (const name of sev1CoreFiles) {
-    sev1Hash.update(await readFile(join(output, 'sev1', name)));
-  }
-  const sev1BuildId = sev1Hash.digest('hex').slice(0, 10);
-  await writeFile(join(output, 'sev1', 'version.json'), JSON.stringify({ build: sev1BuildId }) + '\n');
-  for (const name of ['index.html', 'app.js']) {
-    const filePath = join(output, 'sev1', name);
-    let text = await readFile(filePath, 'utf8');
-    text = text.replace(/\?v=[A-Za-z0-9_-]+/g, `?v=${sev1BuildId}`);
-    if (name === 'index.html') {
-      text = text.replace('<html lang="en">', `<html lang="en" data-build="${sev1BuildId}">`);
+  for (const gameDir of ['sev1', 'sev2']) {
+    await cp(join(root, gameDir), join(output, gameDir), {
+      recursive: true,
+      filter: source => !source.endsWith('.md')
+    });
+    const coreFiles = gameDir === 'sev1'
+      ? ['index.html', 'styles.css', 'app.js', 'world.js', 'audio.js', 'scenario.js', 'sim.js']
+      : ['index.html', 'styles.css', 'app.js', 'world.js', 'audio.js', 'curriculum.js', 'py-runner.js'];
+    const gameHash = createHash('sha256');
+    for (const name of coreFiles) {
+      gameHash.update(await readFile(join(output, gameDir, name)));
     }
-    await writeFile(filePath, text);
+    const buildId = gameHash.digest('hex').slice(0, 10);
+    await writeFile(join(output, gameDir, 'version.json'), JSON.stringify({ build: buildId }) + '\n');
+    for (const name of ['index.html', 'app.js']) {
+      const filePath = join(output, gameDir, name);
+      let text = await readFile(filePath, 'utf8');
+      text = text.replace(/\?v=[A-Za-z0-9_-]+/g, `?v=${buildId}`);
+      if (name === 'index.html') {
+        text = text.replace('<html lang="en">', `<html lang="en" data-build="${buildId}">`);
+      }
+      await writeFile(filePath, text);
+    }
   }
   await writePages(pages, output);
   for (const path of ['blog.css', 'blog.js']) {
