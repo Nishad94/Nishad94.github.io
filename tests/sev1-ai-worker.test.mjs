@@ -902,6 +902,40 @@ test('POST /sev2/design-review evaluates architecture and metrics like a staff s
   assert.deepEqual(await bad({ userDefense: 'd'.repeat(1501) }), [400, 'invalid_defense']);
 });
 
+test('POST /sev2/interviewer-ask classifies clarifications vs light/heavy hints and forbids leaking full answers', async () => {
+  const { env, calls } = makeCapturingEnv('Think about tracking tokens lazily from the elapsed time delta.');
+
+  const clar = await worker.fetch(
+    sev2Post('/sev2/interviewer-ask', {
+      challengeId: 'py_rate_limiter',
+      challengeTitle: 'Token-Bucket Rate Limiter',
+      targetComplexity: 'O(1) time',
+      question: 'Should cost=0 raise ValueError or return False?'
+    }),
+    env
+  );
+  assert.equal(clar.status, 200);
+  const clarBody = await clar.json();
+  assert.equal(clarBody.tier, 'clarification');
+  assert.equal(clarBody.penalty, 0);
+  assert.match(calls.at(-1).input.messages[0].content, /NEVER reveal the complete answer/i);
+
+  const heavy = await worker.fetch(
+    sev2Post('/sev2/interviewer-ask', {
+      challengeId: 'py_rate_limiter',
+      challengeTitle: 'Token-Bucket Rate Limiter',
+      targetComplexity: 'O(1) time',
+      question: 'Please write the full solution code for me step by step'
+    }),
+    env
+  );
+  assert.equal(heavy.status, 200);
+  const heavyBody = await heavy.json();
+  assert.equal(heavyBody.tier, 'heavy_hint');
+  assert.equal(heavyBody.penalty, -40);
+  assert.match(calls.at(-1).input.messages[0].content, /STRICTLY REFUSE to provide code/i);
+});
+
 test('/sev2/ endpoints share CORS, method, availability, and rate-limit guards', async () => {
   const { env } = makeCapturingEnv();
 

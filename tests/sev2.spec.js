@@ -117,6 +117,28 @@ test('SEV-2 gameplay loop: briefing, Python IDE + Staff Review, Chaos Lab, Trivi
   });
   await expect(page.locator('#py-ac-popup')).toBeVisible();
   await expect(page.locator('#py-ac-popup')).toContainText('return');
+  // Verify Live Coding Interviewer Q&A + Hint Penalty Points System!
+  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/sev2/interviewer-ask', route =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({
+        reply: 'Good clarification: cost <= 0 should raise ValueError, and cost > capacity returns False without modifying tokens.',
+        tier: 'clarification',
+        penalty: 0
+      })
+    })
+  );
+  await page.fill('#ide-interviewer-input', 'Should cost=0 raise ValueError or return False?');
+  await page.click('#ide-interviewer-submit');
+  await expect(page.locator('#iv-log')).toContainText('cost <= 0 should raise ValueError');
+  await expect(page.locator('#stat-points')).toHaveText('15 pts');
+
+  // Asking for full code incurs -40 pts heavy hint penalty (floored at 0) and shows heavy_hint badge!
+  await page.fill('#ide-interviewer-input', 'Please write the full solution code for me');
+  await page.click('#ide-interviewer-submit');
+  await expect(page.locator('#iv-log .iv-tier.heavy_hint')).toBeVisible();
+  await expect(page.locator('#stat-points')).toHaveText('0 pts');
+
   await page.click('#btn-staff-review');
   await expect(page.locator('.staff-review-box')).toContainText('O(1) amortized');
   await page.click('#sheet-close');

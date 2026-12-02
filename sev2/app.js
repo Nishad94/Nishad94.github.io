@@ -140,6 +140,7 @@ function loadSavedRun() {
 const game = {
   started: false,
   currentWingId: WINGS[0].id,
+  points: 0,
   unlockedGates: new Set(),
   solvedCoding: new Set(),
   passedLabs: new Set(),
@@ -149,6 +150,10 @@ const game = {
   lastLabConfigById: {},
   lastLabResultById: {},
   lastDesignReviewById: {},
+  interviewerLogById: {},
+  hintPenaltiesById: {},
+  revealedHintsById: {},
+  clarifyBonusIds: new Set(),
   aiHistoryByCast: {},
   graphicsPreset: (() => {
     try {
@@ -159,18 +164,48 @@ const game = {
   })()
 };
 
+function classifyInterviewerQuestion(question) {
+  const q = String(question || '').toLowerCase();
+  if (
+    /\b(give me (the )?code|write (the )?(code|solution|function|class)|full (code|solution|answer)|exact (code|solution|implementation)|solve (it|this)|show (me )?(the )?answer|step[- ]by[- ]step|complete (code|solution)|do it for me|paste (the )?code|just tell me)\b/.test(q) ||
+    /\b(implement|code it|pseudo ?code)\b/.test(q)
+  ) {
+    return { tier: 'heavy_hint', penalty: -40, label: 'Heavy Hint (-40 pts)' };
+  }
+  if (
+    /\b(hint|nudge|stuck|clue|how (do|should) i (start|solve|approach|design)|which data structure|what algorithm|approach|idea|direction|help me)\b/.test(q)
+  ) {
+    return { tier: 'light_hint', penalty: -15, label: 'Light Nudge (-15 pts)' };
+  }
+  return { tier: 'clarification', penalty: 0, label: 'Clarification (0 penalty)' };
+}
+
+function adjustPoints(delta, reason) {
+  if (!delta) return;
+  game.points = Math.max(0, game.points + delta);
+  if (delta > 0) {
+    showPop(`+${delta} PTS · ${reason}`);
+  } else {
+    showPop(`${delta} PTS · ${reason}`, true);
+  }
+  updateHud();
+}
+
 function saveRunManually() {
   try {
     const pos = world.getPlayerPosition();
     const payload = {
       savedAt: new Date().toISOString(),
       playerPos: { x: pos.x, z: pos.z },
+      points: game.points,
       unlockedGates: [...game.unlockedGates],
       solvedCoding: [...game.solvedCoding],
       passedLabs: [...game.passedLabs],
       clearedDecks: [...game.clearedDecks],
       userCodeById: game.userCodeById,
-      lastLabConfigById: game.lastLabConfigById
+      lastLabConfigById: game.lastLabConfigById,
+      hintPenaltiesById: game.hintPenaltiesById,
+      revealedHintsById: game.revealedHintsById
     };
     localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
     return payload;
@@ -196,12 +231,15 @@ function loadRunManually() {
     if (rawGates.has(gate.id)) loadedGates.add(gate.id);
     else break;
   }
+  game.points = Number.isFinite(data.points) ? Math.max(0, data.points) : 0;
   game.unlockedGates = loadedGates;
   game.solvedCoding = new Set(Array.isArray(data.solvedCoding) ? data.solvedCoding : []);
   game.passedLabs = new Set(Array.isArray(data.passedLabs) ? data.passedLabs : []);
   game.clearedDecks = new Set(Array.isArray(data.clearedDecks) ? data.clearedDecks : []);
   game.userCodeById = data.userCodeById && typeof data.userCodeById === 'object' ? { ...data.userCodeById } : {};
   game.lastLabConfigById = data.lastLabConfigById && typeof data.lastLabConfigById === 'object' ? { ...data.lastLabConfigById } : {};
+  game.hintPenaltiesById = data.hintPenaltiesById && typeof data.hintPenaltiesById === 'object' ? { ...data.hintPenaltiesById } : {};
+  game.revealedHintsById = data.revealedHintsById && typeof data.revealedHintsById === 'object' ? { ...data.revealedHintsById } : {};
   world.setUnlockedGates([...game.unlockedGates]);
 
   // Restore saved player position ONLY if reachable with the loaded gate chain; otherwise return cleanly to Atrium spawn!
@@ -232,6 +270,7 @@ const hudWingName = document.getElementById('hud-wing-name');
 const statGates = document.getElementById('stat-gates');
 const statCode = document.getElementById('stat-code');
 const statLabs = document.getElementById('stat-labs');
+const statPoints = document.getElementById('stat-points');
 const statReadiness = document.getElementById('stat-readiness');
 const btnGfxPreset = document.getElementById('btn-gfx-preset');
 const btnToggleAudio = document.getElementById('btn-toggle-audio');
@@ -473,6 +512,7 @@ function updateHud() {
   statGates.textContent = `${game.unlockedGates.size} / ${GATES.length}`;
   statCode.textContent = `${game.solvedCoding.size} / ${PYTHON_CHALLENGES.length}`;
   statLabs.textContent = `${game.passedLabs.size} / ${CHAOS_LABS.length}`;
+  if (statPoints) statPoints.textContent = `${game.points} pts`;
   const pct = rubric.max > 0 ? Math.round((rubric.total / rubric.max) * 100) : 0;
   statReadiness.textContent = `${pct}%`;
 
@@ -673,8 +713,12 @@ function openCodingIdeModal(challenge) {
   let running = false;
   let pyStatus = isPythonReady() ? 'Python 3.12 ready' : 'Python 3.12 loads on first Run (~4s)';
   let reviewing = false;
+  let askingInterviewer = false;
   let reviewText = game.lastReviewById[challenge.id] || '';
-  let revealedHints = 0;
+  if (!Array.isArray(game.interviewerLogById[challenge.id])) {
+    game.interviewerLogById[challenge.id] = [];
+  }
+  const STATIC_HINT_COSTS = [15, 25, 35];
 
   // Pre-warm Pyodide WASM in the background as soon as the IDE opens!
   preloadPythonRuntime((msg) => {
@@ -687,6 +731,11 @@ function openCodingIdeModal(challenge) {
     const myToken = tokenFromOpen || modalToken;
     const currentCode = game.userCodeById[challenge.id] ?? challenge.starterCode;
     const isSolved = game.solvedCoding.has(challenge.id);
+    const revealedHints = game.revealedHintsById[challenge.id] || 0;
+    const penaltySpent = game.hintPenaltiesById[challenge.id] || 0;
+    const potentialAward = Math.max(50, 250 - penaltySpent);
+    const ivLog = game.interviewerLogById[challenge.id] || [];
+    const nextHintCost = STATIC_HINT_COSTS[revealedHints] ?? 35;
     const gate = challenge.gateId ? GATES.find(g => g.id === challenge.gateId) : null;
     const gateCanUnlockNow = gate && !game.unlockedGates.has(gate.id) && isPriorGateChainUnlocked(gate.id) && isGateRequirementsMet(gate);
 
@@ -704,7 +753,7 @@ function openCodingIdeModal(challenge) {
           <div class="meta-badges">
             <span class="m-badge gold">${escapeHtml(challenge.difficulty)}</span>
             <span class="m-badge">Target: ${escapeHtml(challenge.targetComplexity)}</span>
-            <span class="m-badge mint">~${challenge.estimatedMinutes} min</span>
+            <span class="m-badge mint">${isSolved ? '🏅 Solved' : `Solo Reward: +${potentialAward} pts`}${penaltySpent > 0 ? ` (-${penaltySpent} hint penalty)` : ''}</span>
           </div>
           <div class="story-box"><strong>Incident Context:</strong> ${escapeHtml(challenge.storyContext)}</div>
           <p style="margin:0 0 12px;font-size:13.5px;line-height:1.6;color:#e2e8f0;white-space:pre-line">${escapeHtml(challenge.description)}</p>
@@ -714,12 +763,40 @@ function openCodingIdeModal(challenge) {
             <div class="example-card"><strong>Input:</strong> ${escapeHtml(ex.input)}\n<strong>Output:</strong> ${escapeHtml(ex.output)}${ex.explanation ? `\n<strong>Why:</strong> ${escapeHtml(ex.explanation)}` : ''}</div>
           `).join('')}
 
+          <div class="interviewer-box">
+            <div class="interviewer-head">
+              <span class="eyebrow" style="color:var(--cyan)">🎤 ASK LIVE INTERVIEWER (CLARIFICATIONS &amp; DIRECTIONAL HINTS)</span>
+              <span style="font:700 10.5px/1 var(--font-mono);color:var(--gold)">Score: ${game.points} pts</span>
+            </div>
+            <div class="penalty-legend">
+              <span class="pl-free">Clarification: Free (+15 1st bonus)</span> ·
+              <span class="pl-warn">Nudge: -15 pts</span> ·
+              <span class="pl-heavy">Heavy/Code Ask: -40 pts (no full answers!)</span>
+            </div>
+            ${ivLog.length ? `
+              <div class="interviewer-log" id="iv-log">
+                ${ivLog.map(m => `
+                  <div class="iv-msg ${m.role}">
+                    <strong>${m.role === 'user' ? 'You' : 'Interviewer'}:</strong>
+                    ${m.tier ? `<span class="iv-tier ${escapeHtml(m.tier)}">${escapeHtml(m.tierLabel || m.tier)}</span>` : ''}
+                    <div style="margin-top:3px">${escapeHtml(m.content)}</div>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+            <form class="ai-ask-form" id="ide-interviewer-form" style="margin-top:4px">
+              <input type="text" id="ide-interviewer-input" maxlength="360" placeholder="Ask a clarifying question (e.g. edge cases, constraints) or request a directional hint..." autocomplete="off" ${askingInterviewer ? 'disabled' : ''}>
+              <button type="submit" class="btn-hud primary" id="ide-interviewer-submit" ${askingInterviewer ? 'disabled' : ''}>${askingInterviewer ? 'Thinking…' : 'Ask'}</button>
+            </form>
+          </div>
+
           <details class="hint-drawer" ${revealedHints > 0 ? 'open' : ''}>
-            <summary>💡 Progressive Staff Hints (${challenge.hints?.length || 0} available)</summary>
+            <summary>💡 Static Staff Hints (${revealedHints}/${challenge.hints?.length || 0} unlocked · costs points)</summary>
             <div style="margin-top:8px;font-size:12.5px;line-height:1.5;color:#fef3c7">
-              ${(challenge.hints || []).slice(0, Math.max(1, revealedHints)).map((h, i) => `<p style="margin:0 0 6px"><strong>Hint ${i + 1}:</strong> ${escapeHtml(h)}</p>`).join('')}
-              ${revealedHints < (challenge.hints?.length || 0) ? `<button type="button" class="od-btn" id="btn-next-hint">Reveal Next Hint (${Math.max(1, revealedHints)}/${challenge.hints.length})</button>` : ''}
-              ${isSolved ? `<button type="button" class="od-btn" id="btn-show-ref" style="margin-left:6px">📘 View Reference Solution</button>` : ''}
+              ${revealedHints === 0 ? '<p style="margin:0 0 8px;color:var(--muted)">Try solving solo first for the full <strong>+250 pts</strong> Solo Mastery reward! Each unlocked hint reduces your score.</p>' : ''}
+              ${(challenge.hints || []).slice(0, revealedHints).map((h, i) => `<p style="margin:0 0 6px"><strong>Hint ${i + 1}:</strong> ${escapeHtml(h)}</p>`).join('')}
+              ${revealedHints < (challenge.hints?.length || 0) ? `<button type="button" class="od-btn" id="btn-next-hint">Reveal Hint ${revealedHints + 1}/${challenge.hints.length} (-${nextHintCost} pts)</button>` : ''}
+              ${isSolved ? `<button type="button" class="od-btn" id="btn-show-ref" style="margin-left:6px">📘 View Reference Solution (Free — already solved!)</button>` : ''}
             </div>
           </details>
 
@@ -816,7 +893,14 @@ function openCodingIdeModal(challenge) {
       render(myToken);
     });
     modalSheet.querySelector('#btn-next-hint')?.addEventListener('click', () => {
-      revealedHints = Math.min((challenge.hints?.length || 0), Math.max(1, revealedHints) + 1);
+      const curCount = game.revealedHintsById[challenge.id] || 0;
+      const cost = STATIC_HINT_COSTS[curCount] ?? 35;
+      game.revealedHintsById[challenge.id] = Math.min((challenge.hints?.length || 0), curCount + 1);
+      if (!game.solvedCoding.has(challenge.id)) {
+        game.hintPenaltiesById[challenge.id] = (game.hintPenaltiesById[challenge.id] || 0) + cost;
+        adjustPoints(-cost, `Static Hint #${curCount + 1}`);
+        audio.playTestFail?.();
+      }
       render(myToken);
     });
     modalSheet.querySelector('#btn-show-ref')?.addEventListener('click', () => {
@@ -826,6 +910,99 @@ function openCodingIdeModal(challenge) {
     });
     modalSheet.querySelector('#btn-unlock-now')?.addEventListener('click', () => {
       checkAndUnlockGates();
+    });
+
+    // Live Interviewer Q&A (Clarifications + Strictly Directional Hints + Point Penalties)
+    modalSheet.querySelector('#ide-interviewer-form')?.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (askingInterviewer) return;
+      const inp = modalSheet.querySelector('#ide-interviewer-input');
+      const q = inp?.value?.trim() || '';
+      if (q.length < 2) return;
+
+      const cls = classifyInterviewerQuestion(q);
+      const log = game.interviewerLogById[challenge.id];
+      log.push({ role: 'user', content: q, tier: cls.tier, tierLabel: cls.label });
+
+      // Apply transparent points incentive: reward first smart clarification, penalize nudges & heavy/solution asks!
+      if (!game.solvedCoding.has(challenge.id)) {
+        if (cls.penalty < 0) {
+          game.hintPenaltiesById[challenge.id] = (game.hintPenaltiesById[challenge.id] || 0) + Math.abs(cls.penalty);
+          adjustPoints(cls.penalty, cls.tier === 'heavy_hint' ? 'Heavy Hint Penalty — solve it yourself!' : 'Directional Nudge');
+          audio.playTestFail?.();
+        } else if (!game.clarifyBonusIds.has(challenge.id)) {
+          game.clarifyBonusIds.add(challenge.id);
+          adjustPoints(15, 'Sharp Requirements Clarification!');
+          audio.playTestPass?.();
+        }
+      }
+
+      askingInterviewer = true;
+      const placeholderIdx = log.push({ role: 'assistant', content: 'Interviewer is thinking…' }) - 1;
+      render(myToken);
+      const scrollLog = () => {
+        const el = modalSheet.querySelector('#iv-log');
+        if (el) el.scrollTop = el.scrollHeight;
+      };
+      scrollLog();
+
+      const priorTurns = log.slice(0, placeholderIdx - 1).slice(-4).map(m => ({ role: m.role, content: m.content }));
+      const strictSystem =
+        `You are a Principal FinTech Engineer interviewing a Senior Backend candidate live on "${challenge.title}" (target: ${challenge.targetComplexity}). ` +
+        (cls.tier === 'heavy_hint'
+          ? 'The candidate asked for direct code, exact steps, or a full solution. STRICTLY REFUSE to provide code, pseudocode, or full steps. Give ONLY ONE short directional conceptual hint (2–3 sentences) and challenge them to write it themselves.'
+          : cls.tier === 'light_hint'
+            ? 'Give ONLY ONE short directional conceptual nudge (2–3 sentences). NEVER write Python code or reveal the complete algorithm.'
+            : 'Answer their clarifying question about requirements, constraints, or edge cases directly and crisply (2–3 sentences) WITHOUT spoiling the algorithm or giving code.') +
+        ' Absolute rule: NEVER reveal complete answers or code blocks.';
+
+      activeAbort?.abort();
+      const ctrl = new AbortController();
+      activeAbort = ctrl;
+      try {
+        const result = await callSev2Ai({
+          path: '/sev2/interviewer-ask',
+          body: {
+            challengeId: challenge.id,
+            challengeTitle: challenge.title,
+            targetComplexity: challenge.targetComplexity,
+            question: q,
+            code: (game.userCodeById[challenge.id] ?? challenge.starterCode).slice(0, 4500),
+            history: priorTurns
+          },
+          fallbackMessages: [
+            { role: 'system', content: strictSystem },
+            ...priorTurns,
+            {
+              role: 'user',
+              content: `Problem: ${challenge.title}\nDescription: ${challenge.description.slice(0, 600)}\nCandidate question: ${q}`
+            }
+          ],
+          signal: ctrl.signal,
+          onDelta: (partial) => {
+            if (myToken !== modalToken) return;
+            log[placeholderIdx].content = partial;
+            const msgs = modalSheet.querySelectorAll('#iv-log .iv-msg.assistant');
+            const lastMsg = msgs[msgs.length - 1];
+            if (lastMsg) lastMsg.lastElementChild.textContent = partial;
+            scrollLog();
+          }
+        });
+        if (myToken !== modalToken) return;
+        log[placeholderIdx].content = result.text;
+      } catch (_) {
+        if (myToken !== modalToken) return;
+        log[placeholderIdx].content =
+          cls.tier === 'heavy_hint'
+            ? 'I cannot write the solution for you—focus on the core invariant first, pick an O(1)/O(log N) structure, and test edge cases directly in the runner.'
+            : (challenge.hints?.[0] || 'Check the problem constraints and examples above, and verify edge cases step by step.');
+      } finally {
+        askingInterviewer = false;
+        if (myToken === modalToken) {
+          render(myToken);
+          scrollLog();
+        }
+      }
     });
 
     async function executeTests() {
@@ -850,7 +1027,9 @@ function openCodingIdeModal(challenge) {
         audio.playTestPass?.();
         triggerFeedback('positive');
         if (newlySolved) {
-          showPop(`✅ PYTHON LOCK CLEARED · ${challenge.title}`);
+          const penalty = game.hintPenaltiesById[challenge.id] || 0;
+          const reward = Math.max(50, 250 - penalty);
+          adjustPoints(reward, penalty === 0 ? `🏅 Solo Mastery · ${challenge.title}` : `Cleared · ${challenge.title}`);
         }
         updateHud();
         render(myToken);
@@ -1031,7 +1210,7 @@ function openChaosLabModal(lab) {
         game.passedLabs.add(lab.id);
         audio.playTestPass?.();
         triggerFeedback('positive');
-        if (fresh) showPop(`✅ CHAOS LAB SURVIVED · ${lab.title}`);
+        if (fresh) adjustPoints(200, `Chaos Lab Survived · ${lab.title}`);
         updateHud();
         render(myToken);
       } else {
@@ -1199,7 +1378,7 @@ function openTriviaModal(initialDeckId = 'deck_atrium') {
       if (qIndex >= questions.length && correctCount >= Math.ceil(questions.length * 0.75)) {
         const fresh = !game.clearedDecks.has(deckId);
         game.clearedDecks.add(deckId);
-        if (fresh) showPop(`✅ WAR-ROOM DECK CLEARED · ${deck.title}`);
+        if (fresh) adjustPoints(100, `War-Room Deck · ${deck.title}`);
         updateHud();
       }
       render();
@@ -1574,6 +1753,7 @@ document.getElementById('kpi-labs-btn').addEventListener('click', () => {
   const nextLab = CHAOS_LABS.find(l => !game.passedLabs.has(l.id)) || CHAOS_LABS[0];
   if (nextLab) openChaosLabModal(nextLab);
 });
+document.getElementById('kpi-points-btn')?.addEventListener('click', () => { audio.unlock(); openDossierModal(); });
 document.getElementById('kpi-dossier-btn').addEventListener('click', () => { audio.unlock(); openDossierModal(); });
 
 window.addEventListener('keydown', (e) => {
