@@ -122,6 +122,24 @@ test('SEV-2 gameplay loop: briefing, Python IDE + Staff Review, Chaos Lab, Trivi
   });
   await expect(page.locator('#stat-gates')).toHaveText('1 / 4');
 
+  // Verify NPC live AI Q&A automatically streams from self-hosted Qwen3.5-9B if Cloudflare Workers AI hits daily neuron cap!
+  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/sev2/chat', route =>
+    route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'ai_failed' }) })
+  );
+  await page.route('https://nishad-ai-laptop.nishad-dawkhar94.workers.dev**', route =>
+    route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: 'data: {"delta":"Stand-in Processing approves card taps within offline risk limits ","finish_reason":null}\n\ndata: {"delta":"while upstream schemes are unreachable.","finish_reason":"stop"}\n\n'
+    })
+  );
+  await page.evaluate(() => window.__citadel.teleportNear(5.5, 16.5));
+  await page.click('#action-btn');
+  await page.fill('#npc-ai-input', 'How does Stand-in Processing work?');
+  await page.click('#npc-ai-submit');
+  await expect(page.locator('#npc-reply-box')).toContainText('Stand-in Processing approves card taps');
+  await page.click('#sheet-close');
+
   // Verify Manual Save + Hiring Committee Dossier
   await page.click('#btn-open-menu');
   await page.click('#m-save');

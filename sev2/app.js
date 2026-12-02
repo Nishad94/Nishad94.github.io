@@ -16,6 +16,7 @@ import {
 import { createCitadelWorld } from './world.js?v=1';
 import { createSoundEngine as createCitadelAudio } from './audio.js?v=1';
 import { preloadPythonRuntime, isPythonReady, runPythonChallenge } from './py-runner.js?v=1';
+import { INFERENCE_CHAT_ENDPOINT } from '../deployment.js';
 
 const SAVE_KEY = 'nishad_sev2_citadel_save_v1';
 const GFX_KEY = 'nishad_sev2_gfx_preset';
@@ -34,6 +35,94 @@ function getAiBase() {
   } catch (_) {
     return WORLD_META.defaultAiBase.replace(/\/+$/, '');
   }
+}
+
+function getSelfHostedChatUrl() {
+  try {
+    return localStorage.getItem('nishad_sev2_qwen_url') || INFERENCE_CHAT_ENDPOINT || '';
+  } catch (_) {
+    return INFERENCE_CHAT_ENDPOINT || '';
+  }
+}
+
+// Parse SSE stream (`data: {"delta":"..."}`) from Nishad's self-hosted Qwen3.5-9B gateway (zero daily neuron cap!)
+async function callSelfHostedQwen(messages, { signal, onDelta } = {}) {
+  const url = getSelfHostedChatUrl();
+  if (!url) throw new Error('Self-hosted AI endpoint unconfigured');
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'omit',
+    cache: 'no-store',
+    body: JSON.stringify({ mode: 'chat', messages }),
+    signal
+  });
+  if (!resp.ok) throw new Error(`Self-hosted HTTP ${resp.status}`);
+
+  const ctype = resp.headers.get('content-type') || '';
+  if (ctype.includes('text/event-stream') && resp.body) {
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let full = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const raw = trimmed.slice(5).trim();
+        if (!raw || raw === '[DONE]') continue;
+        try {
+          const parsed = JSON.parse(raw);
+          const chunk = typeof parsed.delta === 'string'
+            ? parsed.delta
+            : typeof parsed.content === 'string'
+              ? parsed.content
+              : '';
+          if (chunk) {
+            full += chunk;
+            onDelta?.(full);
+          }
+        } catch (_) {}
+      }
+    }
+    const clean = full.trim();
+    if (!clean) throw new Error('Empty stream');
+    return clean;
+  }
+
+  const json = await resp.json();
+  const text = String(json?.content || json?.reply || json?.choices?.[0]?.message?.content || '').trim();
+  if (!text) throw new Error('Empty JSON reply');
+  onDelta?.(text);
+  return text;
+}
+
+// Primary: Cloudflare Workers AI (/sev2/*); Automatic Seamless Failover: Self-Hosted Qwen3.5-9B (unlimited!)
+async function callSev2Ai({ path, body, fallbackMessages, signal, onDelta }) {
+  try {
+    const resp = await fetch(`${getAiBase()}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal
+    });
+    if (resp.ok) {
+      const data = await resp.json();
+      const text = String(data?.reply || data?.review || '').trim();
+      if (text) return { text, provider: 'Workers AI' };
+    }
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+  }
+
+  // Workers AI returned 502/429 (e.g. daily 10,000-neuron free cap) -> seamlessly route to Self-Hosted Qwen3.5-9B!
+  const text = await callSelfHostedQwen(fallbackMessages, { signal, onDelta });
+  return { text, provider: 'Qwen3.5-9B' };
 }
 
 function loadSavedRun() {
@@ -794,10 +883,9 @@ function openCodingIdeModal(challenge) {
       const ctrl = new AbortController();
       activeAbort = ctrl;
       try {
-        const resp = await fetch(`${getAiBase()}/sev2/code-review`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        const result = await callSev2Ai({
+          path: '/sev2/code-review',
+          body: {
             challengeId: challenge.id,
             challengeTitle: challenge.title,
             targetComplexity: challenge.targetComplexity,
@@ -805,19 +893,35 @@ function openCodingIdeModal(challenge) {
             passedCount: res?.passedCount ?? 0,
             totalCount: res?.totalCount ?? 0,
             failedTests
-          }),
-          signal: ctrl.signal
+          },
+          fallbackMessages: [
+            {
+              role: 'system',
+              content:
+                `You are a Principal FinTech Engineer conducting a Revolut-caliber Senior Python code review for "${challenge.title}" (target complexity: ${challenge.targetComplexity}). ` +
+                'Be concise (<=180 words), warm, and rigorous: state Time/Space Big-O, 1 strong point, 1 concrete FinTech production edge case (integer minor units, lock ordering, concurrency, memory), and 1 sharp follow-up question. Never dump a full corrected solution if tests failed.'
+            },
+            {
+              role: 'user',
+              content: `Tests passed: ${res?.passedCount ?? 0}/${res?.totalCount ?? 0}${failedTests.length ? `\nFailed: ${failedTests.join('; ')}` : ''}\n\nPython code:\n${code.slice(0, 3500)}`
+            }
+          ],
+          signal: ctrl.signal,
+          onDelta: (partial) => {
+            if (myToken !== modalToken) return;
+            reviewText = partial;
+            const box = modalSheet.querySelector('.staff-review-box');
+            if (box) box.textContent = partial;
+          }
         });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
         if (myToken !== modalToken) return;
-        reviewText = data.review || 'Clean structure — double check edge cases and Big-O bounds under peak FinTech load.';
+        reviewText = result.text;
         game.lastReviewById[challenge.id] = reviewText;
       } catch (_) {
         if (myToken !== modalToken) return;
         reviewText = res?.ok
           ? `All ${res.passedCount}/${res.totalCount} deterministic tests passed (${res.elapsedMs}ms). Target complexity: ${challenge.targetComplexity}. In a Revolut interview, be ready to defend memory bounds, integer minor-unit precision, and thread-safety under concurrent load.`
-          : 'Run your tests first — check edge cases (empty inputs, negative/zero amounts, duplicate keys, and exact time complexity) before re-submitting.';
+          : 'AI reviewer temporarily unavailable (daily cloud quota reached and local Qwen gateway unreachable). Check edge cases and re-run tests!';
       } finally {
         reviewing = false;
         if (myToken === modalToken) render(myToken);
@@ -963,22 +1067,31 @@ function openChaosLabModal(lab) {
       const ctrl = new AbortController();
       activeAbort = ctrl;
       try {
-        const resp = await fetch(`${getAiBase()}/sev2/design-review`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        const result = await callSev2Ai({
+          path: '/sev2/design-review',
+          body: {
             labId: lab.id,
             labTitle: lab.title,
             chosenArchitecture: chosen,
             simMetrics: simResult.metrics,
             passed: simResult.passed
-          }),
+          },
+          fallbackMessages: [
+            {
+              role: 'system',
+              content:
+                `You are a Principal FinTech Systems Architect reviewing a candidate's architecture for "${lab.title}" (Revolut Senior System Design bar). ` +
+                'Give concise (<=160 words) critique: 1 praise, 1 real production tradeoff/failure probe (CAP, lock ordering, <250ms card auth, outbox, RPO=0), and 1 bar-raiser follow-up question.'
+            },
+            {
+              role: 'user',
+              content: `Outcome: ${simResult.passed ? 'PASSED' : 'FAILED'}\nChosen architecture: ${JSON.stringify(chosen)}\nMetrics: ${JSON.stringify(simResult.metrics)}`
+            }
+          ],
           signal: ctrl.signal
         });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
         if (myToken !== modalToken) return;
-        reviewText = data.review || simResult.staffTakeaway;
+        reviewText = result.text || simResult.staffTakeaway;
         game.lastDesignReviewById[lab.id] = reviewText;
       } catch (_) {
         if (myToken !== modalToken) return;
@@ -1135,7 +1248,7 @@ function openNpcModal(person) {
         </div>
       </div>
       <p style="margin:0 0 10px;font-size:12.5px;color:var(--muted)">${escapeHtml(person.specialtySummary)}</p>
-      <div class="dialogue-box">${escapeHtml(currentReply)}</div>
+      <div class="dialogue-box" id="npc-reply-box">${escapeHtml(currentReply)}</div>
       ${takeaway ? `<div class="story-box" style="border-color:var(--mint);color:#ccfbf1"><strong>💡 Key Interview Takeaway:</strong> ${escapeHtml(takeaway)}</div>` : ''}
 
       <div class="eyebrow" style="margin-bottom:6px">Ask ${escapeHtml(person.name)}</div>
@@ -1191,37 +1304,51 @@ function openNpcModal(person) {
       activeAbort?.abort();
       const ctrl = new AbortController();
       activeAbort = ctrl;
+      const replyBox = modalSheet.querySelector('#npc-reply-box');
+      if (replyBox) replyBox.textContent = `${person.name} is thinking…`;
+
+      const fallbackSystem =
+        `You are ${person.name} (${person.role}) inside The Sovereign Clearinghouse, coaching a Senior Backend Engineer preparing for a Revolut FinTech interview. ` +
+        `Domain expertise: ${person.specialtySummary}. ` +
+        'Answer the candidate directly, accurately, and concisely (3–5 crisp sentences, ~70–130 words) with real FinTech production depth (integer minor units, sorted lock ordering, Transactional Outbox, <250ms card auth, Stand-in Processing, RPO=0 failover) and end with 1 sharp follow-up question.';
+
       try {
-        const resp = await fetch(`${getAiBase()}/sev2/chat`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        const result = await callSev2Ai({
+          path: '/sev2/chat',
+          body: {
             specialistId: person.id,
             question: q,
             unlockedGates: [...game.unlockedGates],
             contextSummary: `Solved ${game.solvedCoding.size}/7 Python labs, ${game.passedLabs.size}/3 chaos labs, ${game.unlockedGates.size}/4 gates open.`,
             history: history.slice(-4)
-          }),
-          signal: ctrl.signal
+          },
+          fallbackMessages: [
+            { role: 'system', content: fallbackSystem },
+            ...history.slice(-4),
+            { role: 'user', content: q }
+          ],
+          signal: ctrl.signal,
+          onDelta: (partial) => {
+            if (reqToken !== modalToken) return;
+            currentReply = partial;
+            const liveBox = modalSheet.querySelector('#npc-reply-box');
+            if (liveBox) liveBox.textContent = partial;
+          }
         });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const data = await resp.json();
         if (reqToken !== modalToken) return;
-        currentReply = data.reply || person.specialtySummary;
+        currentReply = result.text;
         history.push({ role: 'user', content: q.slice(0, 380) }, { role: 'assistant', content: currentReply.slice(0, 560) });
         game.aiHistoryByCast[person.id] = history.slice(-4);
-        audio.speakNpcLine?.(person.id, currentReply);
+        if (result.provider === 'Workers AI') audio.speakNpcLine?.(person.id, currentReply);
       } catch (_) {
         if (reqToken !== modalToken) return;
-        currentReply = person.topics?.[0]?.response || person.specialtySummary;
+        currentReply = `⚠️ Live AI is temporarily unreachable (Cloudflare daily free quota hit and local Qwen3.5-9B gateway offline). Meanwhile, check ${person.name}’s briefing buttons below!`;
       }
       render();
     });
   }
 
   openModal(render);
-  audio.speakNpcLine?.(person.id, person.greeting);
-  audio.prefetchNpcLines?.((person.topics || []).slice(0, 2).map(t => ({ specialistId: person.id, text: t.response })));
 }
 
 // =========================================================================
