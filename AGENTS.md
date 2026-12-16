@@ -204,6 +204,7 @@ GitHub Pages Actions auto-rebuilds on push after manual source setup. Verify liv
 - **Time-box subagent budgets**: Give each subagent a tool-call ceiling (<=12-20 calls). Forbid open-ended polish loops; skip full suites when the orchestrator runs batched verification.
 - **Batch & target verification**: Read/edit independent files in parallel. Run fastest checks first (`npm run test:syntax` + relevant `node --test` + single Playwright spec), reserve full suite for final ship.
 - **Reuse proven commands**: Keep the ARM64 Node + x64 Wrangler deploy one-liner and Playwright offline Three.js stub fast without re-discovering paths.
+- **Automatic Game AI Studio observatory**: Whenever running the `sev1/agent-harness/` Creative Intelligence Studio, automatically start `node scripts/studio-server.mjs --run-dir <private-run-dir> --port 8787` at Stage 0, open the live UI (`http://127.0.0.1:8787/studio/`), and update `summaries.json` after each stage. `https://nishad.ai/studio/` auto-upgrades to loopback SSE when the local server is running and falls back to `studio/data/run-snapshot.json` statically.
 
 ## Game AI Fallback & Cross-Platform Local LLM Runbook (`/sev1/` & `/sev2/`)
 

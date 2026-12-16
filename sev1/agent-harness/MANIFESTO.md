@@ -5,6 +5,7 @@ The world is a playable manifestation of a system, not a lobby for quizzes. Desi
 ## Non-negotiables
 - A meaningful action within 90 seconds; a complete satisfying slice in 3–5 minutes. Longer play must be voluntary. Skip cinematics, dialogue and explanations when possible.
 - Every core lesson must change a mechanic: observe, hypothesize, manipulate, see a consequence, retry, transfer. If the technical concept is removed, the gameplay should break.
+- Anchor concepts in popular, high-demand, real-world Software Engineering & ML System Design ideas asked at Big Tech interviews (see `INTERVIEW_CANON.md`) rather than obscure academic niches, while keeping entry effortless and genuinely fun for ages 18–40.
 - Prefer tactile/spatial actions, audible/visible feedback, experimentation and alternative solutions over code pads, mandatory conversations or multiple-choice prompts. Optional expert tools remain valid.
 - The simulation owns truth; LLMs can propose, narrate and pace only permitted events. No invented evidence, phantom success or fabricated benchmark results.
 - Failure should be legible, reversible when appropriate and enjoyable to investigate. Preserve both relaxed and high-stakes paths; never require frantic input for learning.

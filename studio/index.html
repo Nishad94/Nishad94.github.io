@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#090c16">
+  <title>Game AI Studio | SEV1 Creative Intelligence | nishad.ai</title>
+  <meta name="description" content="Real-time multi-agent creative tournament observatory for discovering, critiquing, and synthesizing original scientific and computational games.">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to studio workspace</a>
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <a class="brand-back" href="/" title="Back to nishad.ai">nishad://</a>
+      <div class="brand-title">
+        <span class="brand-badge">STUDIO</span>
+        <h1>Game AI Studio</h1>
+      </div>
+      <span class="run-pill" id="run-id-pill">Loading run...</span>
+    </div>
+
+    <div class="topbar-right">
+      <label class="toggle-chip" title="Hide studio identities to evaluate ideas blind">
+        <input type="checkbox" id="blind-mode-toggle">
+        <span>Blind Review Mode</span>
+      </label>
+      <div class="live-indicator" id="live-indicator" role="status" aria-live="polite">
+        <span class="live-dot"></span>
+        <span id="live-status-text">Connecting...</span>
+      </div>
+      <button type="button" class="btn-ghost" id="refresh-btn" title="Refresh studio state">Refresh</button>
+    </div>
+  </header>
+
+  <main id="main-content" class="studio-shell">
+    <section class="kpi-strip" aria-label="Pipeline telemetry">
+      <article class="kpi-card">
+        <span class="kpi-label">Pipeline Stages</span>
+        <strong class="kpi-value" id="kpi-stages">—</strong>
+        <span class="kpi-sub" id="kpi-mode">Lean Mode</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Studio Seeds</span>
+        <strong class="kpi-value accent-mint" id="kpi-ideas">—</strong>
+        <span class="kpi-sub">9 isolated studios</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Survivors &amp; Patches</span>
+        <strong class="kpi-value accent-yellow" id="kpi-craft">—</strong>
+        <span class="kpi-sub" id="kpi-craft-sub">Shortlist &amp; craft lab</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Blind Evaluations</span>
+        <strong class="kpi-value accent-pink" id="kpi-reviews">—</strong>
+        <span class="kpi-sub" id="kpi-reviews-sub">Stage 2 + Stage 6</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Top Rubric Score</span>
+        <strong class="kpi-value accent-purple" id="kpi-top-score">—</strong>
+        <span class="kpi-sub" id="kpi-disagreements">Awaiting Stage 7</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Final Dossiers</span>
+        <strong class="kpi-value accent-mint" id="kpi-dossiers">—</strong>
+        <span class="kpi-sub">Human approval gate</span>
+      </article>
+    </section>
+
+    <section class="panel rail-panel" aria-label="Orchestration pipeline stages">
+      <div class="panel-head">
+        <div>
+          <h2>Live Orchestration Pipeline</h2>
+          <p class="muted">Click any stage to inspect its sub-stage outputs, critics, and lineage.</p>
+        </div>
+        <span class="meta-stamp" id="last-updated">Syncing...</span>
+      </div>
+      <ol class="stage-rail" id="stage-rail"></ol>
+    </section>
+
+    <section class="dashboard-grid">
+      <article class="panel summary-panel">
+        <div class="panel-head">
+          <div>
+            <h2>AI Producer Brief &amp; Stage Summaries</h2>
+            <p class="muted">Distilled takeaways, mechanic clusters, and cross-cultural notes updated live.</p>
+          </div>
+          <span class="tag tag-mint" id="summary-stage-badge">Stage 1</span>
+        </div>
+        <div id="ai-summaries-body" class="summaries-body"></div>
+      </article>
+
+      <aside class="panel analytics-panel">
+        <div class="panel-head">
+          <div>
+            <h2>Tournament Analytics &amp; Feed</h2>
+            <p class="muted">Funnel conversion, rubric distribution, and live artifact stream.</p>
+          </div>
+          <div class="mini-tabs" role="tablist" aria-label="Analytics views">
+            <button type="button" class="mini-tab active" data-analytics="funnel" role="tab" aria-selected="true">Funnel &amp; Scores</button>
+            <button type="button" class="mini-tab" data-analytics="gates" role="tab" aria-selected="false">Gates G1–G6</button>
+            <button type="button" class="mini-tab" data-analytics="feed" role="tab" aria-selected="false">Live Feed</button>
+          </div>
+        </div>
+        <div id="analytics-body" class="analytics-body"></div>
+      </aside>
+    </section>
+
+    <section class="panel workspace-panel">
+      <div class="workspace-toolbar">
+        <div class="view-tabs" role="tablist" aria-label="Workspace views">
+          <button type="button" class="view-tab active" data-view="ideas" role="tab" aria-selected="true">Idea Gallery</button>
+          <button type="button" class="view-tab" data-view="stage" role="tab" aria-selected="false">Stage Explorer</button>
+          <button type="button" class="view-tab" data-view="matrix" role="tab" aria-selected="false">Rubric Matrix</button>
+          <button type="button" class="view-tab" data-view="dossiers" role="tab" aria-selected="false">Final Dossiers</button>
+          <button type="button" class="view-tab" data-view="ledger" role="tab" aria-selected="false">Rejections &amp; Cultural Lens</button>
+        </div>
+
+        <div class="filter-controls" id="idea-filters">
+          <input type="search" id="search-input" class="search-input" placeholder="Search concepts, verbs, mechanics..." aria-label="Search ideas">
+          <div class="pill-group" role="group" aria-label="Filter ideas by status">
+            <button type="button" class="filter-pill active" data-filter="all">All</button>
+            <button type="button" class="filter-pill" data-filter="shortlisted">Shortlisted</button>
+            <button type="button" class="filter-pill" data-filter="finalist">Finalists</button>
+            <button type="button" class="filter-pill" data-filter="rejected">Rejected / Deferred</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="workspace-content" class="workspace-content"></div>
+    </section>
+  </main>
+
+  <div class="drawer-backdrop" id="drawer-backdrop" hidden>
+    <aside class="inspector-drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+      <header class="drawer-head">
+        <div>
+          <div class="drawer-meta" id="drawer-meta"></div>
+          <h2 id="drawer-title">Candidate Inspector</h2>
+          <p class="drawer-pitch" id="drawer-pitch"></p>
+        </div>
+        <button type="button" class="btn-close" id="drawer-close" aria-label="Close inspector">&times;</button>
+      </header>
+      <nav class="drawer-tabs" id="drawer-tabs" role="tablist" aria-label="Candidate lifecycle stages"></nav>
+      <div class="drawer-body" id="drawer-body"></div>
+    </aside>
+  </div>
+
+  <footer class="studio-footer">
+    <span>SEV1 Creative Intelligence Studio &middot; Buildless Static + Live SSE Observatory</span>
+    <span id="footer-commit">Source revision pinned</span>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

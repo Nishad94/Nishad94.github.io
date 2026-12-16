@@ -22,11 +22,11 @@ flowchart TD
 |---|---|---|
 | 0 | Producer snapshots source commit, brief, known player evidence, cost ceilings and enabled roles | immutable run manifest |
 | 1 | Nine studios each independently generate 3 seeds (27); no sibling context, no rankings | Idea records |
-| 2 | Fun critic and contrarian critic review anonymized seeds separately; producer clusters by core action/consequence, not theme | reviews, clusters, reject/defer log |
+| 2 | Fun critic, Difficulty Gauge (18–40 simplicity & practical CS/ML filter), and contrarian critic review anonymized seeds separately; producer discards overly complicated ideas and clusters by core action/consequence, not theme | reviews, clusters, reject/defer log |
 | 3 | select up to 7 with highest provisional rubric coverage; reserve one wildcard with defensible mechanic and one grounded existing-world option if viable; no gate waiver | shortlist |
 | 4 | Per candidate invoke gameplay, story, art, world, sound, cinematic, physics, simulation, learning and AI director/agent arena in parallel; each writes a delta against same revision | SpecialistPatch records |
 | 5 | Synthesizer merges compatible deltas; test up to 2 cross-seed hybrids without creating a feature pile; assign new IDs, preserve parent lineage and conflict log | up to 9 revised concepts |
-| 6 | independent critics, playtester, learning evaluator, commercial, engagement, ad/reach, market novelty and QA/accessibility review revised candidates. No access to other judges' scores until submitted; no false evidence | Review records |
+| 6 | independent critics, Difficulty Gauge, Audience Engageability Gauge (60s survival, early wins, 5m+ pull-through), playtester, learning evaluator, commercial, engagement, ad/reach, market novelty and QA/accessibility review revised candidates. No access to other judges' scores until submitted; no false evidence | Review records |
 | 7 | validate gates and calculate scores deterministically; return only fixable failures to relevant specialist once, rerun impacted reviewers independently. Rejected concepts remain discoverable. | ranked eligible pool |
 | 8 | producer assembles 3–5 distinct dossiers, max 2 from one mechanic family, plus wildcard if qualified; fewer if not enough pass, explicitly report shortfall | decision packet, human gate |
 
@@ -65,3 +65,6 @@ run(brief, revision):
 
 ## Lean mode
 One creative seed per studio (9 total), 3 survivors, craft roles grouped into 3 tasks per candidate (game/story/world; art/audio/physics; sim/learning/director), no hybrids, independent reviews from at least fun/learning/QA/business/novelty perspectives (group only compatible roles; no self-review). Same gates, 2–3 dossiers, one repair maximum. Use manual runs if no adapter; record which roles actually ran.
+
+## Live Game AI Studio observatory (automatic)
+Whenever running a Creative Intelligence Studio orchestration session, automatically launch `node scripts/studio-server.mjs --run-dir <private-run-dir> --port 8787` at Stage 0, open `http://127.0.0.1:8787/studio/` in the browser preview when available, and update `<private-run-dir>/summaries.json` after every stage so the owner can inspect ideas, stage summaries, scores, and rejections in real time without asking. `https://nishad.ai/studio/` auto-connects to loopback `http://127.0.0.1:8787` on the owner's machine and falls back to the static `studio/data/run-snapshot.json` snapshot elsewhere.

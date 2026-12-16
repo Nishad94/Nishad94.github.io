@@ -24,10 +24,12 @@ Each file is an independently callable role. Stage numbers follow ORCHESTRATION.
 | [Learning experience designer](agents/craft/learning-designer.md) | 4 | Intrinsic integration, scaffolding, transfer and multiple skill levels. |
 | [AI director and human–agent arena designer](agents/craft/ai-director.md) | 4 | Adaptive pacing, bounded NPCs, human/AI collaboration and fair evaluation. |
 | [Fun critic — ruthless game-first reviewer](agents/review/fun-critic.md) | 2,6 | Challenge tedious RPG loops, fake agency and superficial gamification. |
+| [Difficulty Gauge — 18–40 simplicity & practical CS/ML gatekeeper](agents/review/difficulty-gauge.md) | 2,6 | Discard overly complicated, abstract, or overly nerdy ideas early; enforce 30-second plain-English clarity for ages 18–40 and essential real-world CS/ML concepts. |
 | [Contrarian critic — creative red team](agents/review/contrarian-critic.md) | 2,6 | Protect unusual ideas while attacking clichés and self-confirmation. |
 | [Player experience and playtest designer](agents/review/playtester.md) | 6 | Unbiased first-time behavior, accessibility and usability. |
 | [Learning effectiveness evaluator](agents/review/learning-evaluator.md) | 6 | Independent learning assessment and scientific accuracy. |
 | [Player engagement and retention analyst](agents/review/engagement-analyst.md) | 6 | Voluntary return, replay variety, healthy engagement. |
+| [Audience Engageability Gauge](agents/review/audience-engageability.md) | 6 | 60-second survival likelihood, early-win cadence, exploration richness, and voluntary beyond-5-minute pull-through for ages 18–40. |
 | [Commercial viability and pricing analyst](agents/review/commercial-analyst.md) | 6 | Revenue, buyer pain, distribution economics and unit economics. |
 | [Ad potential and reach strategist](agents/review/growth-strategist.md) | 6 | Organic distribution, promotional clips, conversion and honest advertising. |
 | [Market and novelty scout](agents/review/novelty-scout.md) | 6 | Competitive landscape, defensibility and evidence. |

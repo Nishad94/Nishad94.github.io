@@ -6,7 +6,7 @@ Use design-stage gates to decide whether a **prototype is worth testing**, not w
 |---|---|
 | G1 intrinsic interaction | At least three concrete action/state/feedback transitions; no mandatory quiz/dialogue/code-pad loop as primary mechanic. |
 | G2 coherent simulation | Specify invariants, failure and causal rules; no LLM-owned truth; preserve existing technical correctness or propose tested migrations. |
-| G3 accessible entry | First meaningful action <=90s, 3–5 minute slice, input and sensory alternatives, no forced registration. |
+| G3 accessible entry | First meaningful action <=90s, 3–5 minute slice, input and sensory alternatives, no forced registration, and passes the Difficulty Gauge 30-second plain-English clarity bar for ages 18–40 (no overly abstract/graduate-level jargon or >3 simultaneous core controls). |
 | G4 feasible slice | Bounded prototype with dependencies, effort and non-goals; fits brief or explicitly requests human scope change. |
 | G5 testability and integrity | Falsifiable fun/learning/buyer claims, instrumentation and consent, lawful licensed assets, honest evidence and no dark patterns. |
 | G6 differentiation | Concrete signature mechanic beyond theme and a credible competitor-check plan. No requirement to claim world-first novelty. |
