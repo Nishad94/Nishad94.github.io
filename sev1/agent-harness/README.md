@@ -2,11 +2,13 @@
 
 A model-agnostic, Markdown-first agent harness for discovering games that people voluntarily play, learn from and pay for. This is a **design-time studio**, not the in-game AI director or NPC backend. No runtime implementation, model calls, asset generation or deployment are included in this change.
 
+The roster includes nine independent creative studios (27 initial seeds in full mode, nine in lean mode), including Deccan and Pacific Atlantic: complementary urban Indian and American creative lenses. The cultural studios can inspire cross-world comparisons without sacrificing independent evaluation.
+
 ## Start here
 1. Read [MANIFESTO](MANIFESTO.md), [REPO_CONTEXT](REPO_CONTEXT.md) and [ORCHESTRATION](ORCHESTRATION.md).
 2. Copy [RUN_BRIEF](templates/RUN_BRIEF.md) into a private run directory and fill it out. Start with the existing Monsoon Lake slice or allow a new world.
 3. Give a coordinator the brief, contracts and roster; invoke each role in a separate context according to the DAG. The prompts are designed to be used with any subagent-capable coding environment or model adapter. If unavailable, run the same stages in separate chats and collect files manually; do not claim parallel execution.
-4. Review the 3–5 final concept dossiers and explicit rejected alternatives. Only approve a small playable experiment, not a wholesale rebuild.
+4. Review the 2–3 lean-mode or 3–5 full-mode final concept dossiers and explicit rejected alternatives. Only approve a small playable experiment, not a wholesale rebuild.
 
 ## Navigation
 - [MANIFESTO](MANIFESTO.md): creative north star and constraints

@@ -11,6 +11,8 @@ Each file is an independently callable role. Stage numbers follow ORCHESTRATION.
 | [Anima — contemplative and spiritual](agents/studios/studio-anima.md) | 1 | Nature, meaning, compassion, interconnectedness and philosophical inquiry; respectful pluralism. |
 | [Pulse — social, suspense and competition](agents/studios/studio-pulse.md) | 1 | Co-op, asymmetric information, character stakes, playful competition. |
 | [Solstice — grounded futurism and music](agents/studios/studio-solstice.md) | 1 | Monsoon futurism, music festivals, everyday technology, solarpunk and tactile craftsmanship. |
+| [Deccan — contemporary urban India](agents/studios/studio-deccan.md) | 1 | Pune and Bengaluru, urbane desi everyday systems, community, local ingenuity and global aspirations. |
+| [Pacific Atlantic — urban American curiosity](agents/studios/studio-pacific-atlantic.md) | 1 | SF/Bay Area and NYC-inspired city life, creativity, transit, maker networks and cultural plurality. |
 | [Gameplay designer](agents/craft/gameplay-designer.md) | 4 | Core loops, controls, rewards and systemic agency. |
 | [Story and character designer](agents/craft/story-designer.md) | 4 | Narrative, emotional stakes, dialogue as optional support. |
 | [Art and graphics director](agents/craft/art-director.md) | 4 | Distinct visual identity, readable state, composition and materials. |

@@ -5,6 +5,7 @@
 - Audience and buyer hypothesis:
 - Mode: lean/full
 - Allowed worlds: existing Monsoon Lake / new worlds / both
+- Cultural lenses: open / Deccan (Pune–Bengaluru) / Pacific Atlantic (SF–NYC inspiration) / cross-cultural comparison; no private biography
 - Concepts to teach (one per candidate):
 - Target experience: first action <=90s, 3–5 min slice
 - Device/browser targets:
@@ -14,7 +15,7 @@
 - Model/provider configuration, concurrency, token/dollar cap (owner approved):
 - Research permissions: public read-only / none
 - Run artifact path outside public checkout:
-- Number of ideas per studio, survivor cap, final portfolio size:
+- Number of ideas per studio, survivor cap, final portfolio size (default lean: 1 × 9, 3, 2–3; full: 3 × 9, 7, 3–5):
 - Score/gate overrides: none by default; no correctness or integrity waiver
 - Human review date or checkpoint:
 - Explicit non-goals:

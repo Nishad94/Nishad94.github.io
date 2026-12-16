@@ -10,6 +10,7 @@ The world is a playable manifestation of a system, not a lobby for quizzes. Desi
 - Failure should be legible, reversible when appropriate and enjoyable to investigate. Preserve both relaxed and high-stakes paths; never require frantic input for learning.
 - One small dense space beats a huge empty map. Art and sound should communicate state as well as atmosphere. Design for keyboard/mouse, touch, reduced motion, captions, color-independent cues and muted audio.
 - Keep creative breadth: hard sci-fi, solarpunk, psychedelic abstraction, contemplation, mystery, social play and grounded everyday settings. These are optional lenses, not mandatory ingredients.
+- Draw on lived urban Indian and American perspectives where useful; place-specific constraints should change play, not just decoration. Treat cultures as varied and evolving, avoid stereotypes, and use only broad owner-approved context in public prompts.
 - Optimize for honest fun, transfer of learning, replayability and voluntary sharing, not addictive dark patterns or vanity metrics.
 - Aim for an ownable signature mechanic. Novelty is a hypothesis, not a claim of being first. Seek counterexamples and adjacent products before asserting differentiation.
 - Sell outcomes and experiences, not AI for its own sake. Test willingness to pay, distinguish users from buyers, and never fake traction.
