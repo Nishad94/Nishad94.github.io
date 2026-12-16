@@ -1,0 +1,20 @@
+# Run brief
+- Run ID:
+- Pinned source revision:
+- Owner goal:
+- Audience and buyer hypothesis:
+- Mode: lean/full
+- Allowed worlds: existing Monsoon Lake / new worlds / both
+- Concepts to teach (one per candidate):
+- Target experience: first action <=90s, 3–5 min slice
+- Device/browser targets:
+- Current observed evidence (source, date, limitations):
+- Constraints: existing engine, asset licenses, no public runtime modifications
+- Prototype capacity (hours/days; owner supplied):
+- Model/provider configuration, concurrency, token/dollar cap (owner approved):
+- Research permissions: public read-only / none
+- Run artifact path outside public checkout:
+- Number of ideas per studio, survivor cap, final portfolio size:
+- Score/gate overrides: none by default; no correctness or integrity waiver
+- Human review date or checkpoint:
+- Explicit non-goals:
