@@ -2698,6 +2698,7 @@ function renderAll() {
   if (state.selectedCandidateId) renderDrawer();
 }
 
+let workspaceInitialized = false;
 function applySnapshot(snapshot, isLive) {
   state.snapshot = snapshot;
   state.liveMode = isLive;
@@ -2711,8 +2712,9 @@ function applySnapshot(snapshot, isLive) {
   renderStageRail();
   renderSummaries();
   renderAnalytics();
-  // Never wipe active chat typing/streaming, custom DAG wiring, or Sentinel admin lab on background snapshot ticks
-  if (state.activeView !== 'agents' && state.activeView !== 'factory' && state.activeView !== 'sentinel') {
+  // Always render on initial load; afterwards never wipe active chat/DAG/Sentinel admin inputs on background ticks
+  if (!workspaceInitialized || (state.activeView !== 'agents' && state.activeView !== 'factory' && state.activeView !== 'sentinel')) {
+    workspaceInitialized = true;
     renderWorkspace();
   }
   if (state.selectedCandidateId) renderDrawer();
