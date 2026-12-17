@@ -3,10 +3,14 @@ import fs from 'node:fs';
 import { readdir, readFile, stat, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
+const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const STUDIO_DIR = path.join(REPO_ROOT, 'studio');
+const PLAN_STREAM_OUT = path.join(STUDIO_DIR, 'data', 'plan-stream.json');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -305,41 +309,198 @@ export async function collectRunSnapshot(runDir) {
   };
 }
 
+function quickHash(text) {
+  let h = 2166136261;
+  const s = String(text || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+function parsePlanMarkdown(md) {
+  const lines = String(md || '').split(/\r?\n/);
+  let title = 'Live Engineering Plan';
+  const sections = [];
+  const extractedTodos = [];
+  let current = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.startsWith('# ') && title === 'Live Engineering Plan') {
+      title = line.slice(2).trim();
+      continue;
+    }
+    if (line.startsWith('## ')) {
+      if (current) sections.push(current);
+      current = { heading: line.slice(3).trim(), lines: [] };
+      continue;
+    }
+    if (current && line) {
+      current.lines.push(line);
+    }
+    const todoMatch = line.match(/^\d+\.\s+\*\*`([^`]+)`(?:\s*\([^)]+\))?\*\*\s*[—–-]\s*(.+)$/);
+    if (todoMatch) {
+      extractedTodos.push({
+        id: todoMatch[1],
+        title: todoMatch[1].replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
+        description: todoMatch[2].trim(),
+        status: 'pending'
+      });
+    }
+  }
+  if (current) sections.push(current);
+
+  return {
+    title,
+    sections: sections.map(s => ({
+      heading: s.heading,
+      line_count: s.lines.length,
+      excerpt: s.lines.slice(0, 2).join(' ').slice(0, 220)
+    })),
+    extractedTodos
+  };
+}
+
+async function getGitTelemetry() {
+  try {
+    const [{ stdout: branchOut }, { stdout: headOut }, { stdout: statusOut }] = await Promise.all([
+      execFileAsync('git', ['-C', REPO_ROOT, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }),
+      execFileAsync('git', ['-C', REPO_ROOT, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }),
+      execFileAsync('git', ['-C', REPO_ROOT, 'status', '--short'], { encoding: 'utf8' })
+    ]);
+    const changedFiles = statusOut
+      .split(/\r?\n/)
+      .map(l => l.trimEnd())
+      .filter(Boolean)
+      .slice(0, 30)
+      .map(l => ({ code: l.slice(0, 2).trim() || 'M', path: l.slice(3).trim() }));
+    return {
+      branch: branchOut.trim(),
+      head: headOut.trim(),
+      changed_files: changedFiles
+    };
+  } catch {
+    return { branch: 'unknown', head: 'unknown', changed_files: [] };
+  }
+}
+
+export async function collectPlanStream({ planFile, statusFile, intervalSec = 20, snapshotHistory = [], reason = 'interval' }) {
+  const existing = await safeReadJson(PLAN_STREAM_OUT);
+  const baseHistory = snapshotHistory.length
+    ? snapshotHistory
+    : (Array.isArray(existing?.snapshots) ? existing.snapshots.slice(-59) : []);
+
+  const planMd = planFile ? (await safeReadText(planFile)) : (existing?.plan_markdown || '');
+  const parsed = parsePlanMarkdown(planMd);
+  const statusOverride = statusFile ? await safeReadJson(statusFile) : null;
+  const git = await getGitTelemetry();
+
+  const todos = Array.isArray(statusOverride?.todos) && statusOverride.todos.length
+    ? statusOverride.todos
+    : parsed.extractedTodos.map(t => {
+        const override = statusOverride?.todo_states?.[t.id];
+        return override ? { ...t, status: override } : t;
+      });
+
+  const now = Date.now();
+  const planHash = quickHash(planMd);
+  const todosDone = todos.filter(t => t.status === 'done').length;
+  const todosActive = todos.filter(t => t.status === 'in_progress').length;
+  const nextSeq = (baseHistory.at(-1)?.seq || 0) + 1;
+
+  const entry = {
+    seq: nextSeq,
+    captured_at: new Date(now).toISOString(),
+    reason,
+    plan_hash: planHash,
+    plan_chars: (planMd || '').length,
+    todos_done: todosDone,
+    todos_in_progress: todosActive,
+    todos_total: todos.length,
+    changed_files_count: git.changed_files.length,
+    head: git.head,
+    note: statusOverride?.live_note || (git.changed_files.length
+      ? `${git.changed_files.length} working-tree files active · ${todosDone}/${todos.length} todos done`
+      : `Working tree clean at ${git.head} · ${todosDone}/${todos.length} todos done`)
+  };
+
+  const nextHistory = [...baseHistory, entry].slice(-60);
+
+  return {
+    schema: 'sev1.studio-plan-stream.v1',
+    generated_at: entry.captured_at,
+    snapshot_interval_sec: intervalSec,
+    next_snapshot_at: new Date(now + intervalSec * 1000).toISOString(),
+    plan_title: parsed.title,
+    plan_hash: planHash,
+    plan_markdown: planMd || '',
+    sections: parsed.sections,
+    todos,
+    git,
+    live_note: entry.note,
+    snapshot_count: nextHistory.length,
+    snapshots: nextHistory
+  };
+}
+
 async function main() {
   const args = process.argv.slice(2);
-  const runDirArgIndex = args.indexOf('--run-dir');
-  const runDir = (runDirArgIndex !== -1 && args[runDirArgIndex + 1])
-    ? path.resolve(args[runDirArgIndex + 1])
-    : (process.env.STUDIO_RUN_DIR ? path.resolve(process.env.STUDIO_RUN_DIR) : null);
+  const getArg = flag => {
+    const idx = args.indexOf(flag);
+    return (idx !== -1 && args[idx + 1]) ? args[idx + 1] : null;
+  };
 
-  if (!runDir) {
-    console.error('Usage: node scripts/studio-server.mjs --run-dir <path> [--port 8787] [--export <out.json>]');
+  const runDirArg = getArg('--run-dir') || process.env.STUDIO_RUN_DIR || null;
+  const runDir = runDirArg ? path.resolve(runDirArg) : null;
+  const planFileArg = getArg('--plan-file') || process.env.STUDIO_PLAN_FILE || null;
+  const planFile = planFileArg ? path.resolve(planFileArg) : null;
+  const statusFileArg = getArg('--plan-status') || process.env.STUDIO_PLAN_STATUS || null;
+  const statusFile = statusFileArg ? path.resolve(statusFileArg) : null;
+  const intervalSec = Math.max(5, Number(getArg('--snapshot-interval') || process.env.STUDIO_SNAPSHOT_INTERVAL || 20));
+
+  if (!runDir && !planFile) {
+    console.error('Usage: node scripts/studio-server.mjs --run-dir <path> [--plan-file <plan.md>] [--plan-status <status.json>] [--snapshot-interval 20] [--port 8787] [--export <out.json>] [--export-plan <out.json>]');
     process.exit(1);
   }
 
   const exportIndex = args.indexOf('--export');
-  if (exportIndex !== -1) {
-    const outPath = args[exportIndex + 1]
+  if (exportIndex !== -1 && runDir) {
+    const outPath = args[exportIndex + 1] && !args[exportIndex + 1].startsWith('--')
       ? path.resolve(args[exportIndex + 1])
       : path.join(STUDIO_DIR, 'data', 'run-snapshot.json');
     const snapshot = await collectRunSnapshot(runDir);
     await mkdir(path.dirname(outPath), { recursive: true });
     await writeFile(outPath, JSON.stringify(snapshot, null, 2) + '\n', 'utf8');
     console.log(`Exported static snapshot to ${outPath} (${snapshot.stats.ideas_count} ideas, ${snapshot.stats.completed_stages}/${snapshot.stats.total_stages} stages complete)`);
+    if (!args.includes('--export-plan')) return;
+  }
+
+  const exportPlanIndex = args.indexOf('--export-plan');
+  if (exportPlanIndex !== -1) {
+    const outPath = args[exportPlanIndex + 1] && !args[exportPlanIndex + 1].startsWith('--')
+      ? path.resolve(args[exportPlanIndex + 1])
+      : PLAN_STREAM_OUT;
+    const planPayload = await collectPlanStream({ planFile, statusFile, intervalSec, reason: 'export' });
+    await mkdir(path.dirname(outPath), { recursive: true });
+    await writeFile(outPath, JSON.stringify(planPayload, null, 2) + '\n', 'utf8');
+    console.log(`Exported live plan stream to ${outPath} (${planPayload.snapshot_count} snapshots, ${planPayload.todos.length} todos)`);
     return;
   }
 
-  const portIndex = args.indexOf('--port');
-  const port = (portIndex !== -1 && Number(args[portIndex + 1])) || Number(process.env.PORT) || 8787;
+  const port = Number(getArg('--port') || process.env.PORT || 8787);
 
   const clients = new Set();
   let lastHash = '';
+  let planHistory = [];
+  let latestPlanPayload = null;
 
   async function broadcastIfChanged(force = false) {
+    if (!runDir) return;
     try {
       const snapshot = await collectRunSnapshot(runDir);
       const body = JSON.stringify(snapshot);
-      // Compare without volatile generated_at timestamp
       const fingerprint = body.replace(/"generated_at":"[^"]+"/, '');
       if (!force && fingerprint === lastHash) return;
       lastHash = fingerprint;
@@ -351,7 +512,6 @@ async function main() {
           clients.delete(res);
         }
       }
-      // Also mirror latest snapshot to studio/data/run-snapshot.json for static readiness
       const staticOut = path.join(STUDIO_DIR, 'data', 'run-snapshot.json');
       await mkdir(path.dirname(staticOut), { recursive: true });
       await writeFile(staticOut, body + '\n', 'utf8');
@@ -360,15 +520,56 @@ async function main() {
     }
   }
 
-  // Watch runDir recursively (Windows supports recursive fs.watch) + 1.5s fallback poll
-  try {
-    fs.watch(runDir, { recursive: true }, () => {
-      broadcastIfChanged(false);
-    });
-  } catch {
-    // Fallback to polling only
+  async function broadcastPlanSnapshot(reason = 'interval') {
+    try {
+      const planPayload = await collectPlanStream({
+        planFile,
+        statusFile,
+        intervalSec,
+        snapshotHistory: planHistory,
+        reason
+      });
+      planHistory = planPayload.snapshots;
+      latestPlanPayload = planPayload;
+      const body = JSON.stringify(planPayload);
+      const sse = `event: plan\ndata: ${body}\n\n`;
+      for (const res of clients) {
+        try {
+          res.write(sse);
+        } catch {
+          clients.delete(res);
+        }
+      }
+      await mkdir(path.dirname(PLAN_STREAM_OUT), { recursive: true });
+      await writeFile(PLAN_STREAM_OUT, JSON.stringify(planPayload, null, 2) + '\n', 'utf8');
+    } catch (err) {
+      console.error('Plan snapshot broadcast error:', err.message);
+    }
   }
+
+  if (runDir) {
+    try {
+      fs.watch(runDir, { recursive: true }, () => {
+        broadcastIfChanged(false);
+      });
+    } catch {
+      // Fallback to polling only
+    }
+  }
+  if (planFile) {
+    try {
+      fs.watch(path.dirname(planFile), (_ev, filename) => {
+        if (!filename || filename === path.basename(planFile) || (statusFile && filename === path.basename(statusFile))) {
+          broadcastPlanSnapshot('file-change');
+        }
+      });
+    } catch {
+      // Interval ticker still runs every 20s
+    }
+  }
+
   const pollTimer = setInterval(() => broadcastIfChanged(false), 1500);
+  const planTicker = setInterval(() => broadcastPlanSnapshot('20s-snapshot'), intervalSec * 1000);
   const keepAliveTimer = setInterval(() => {
     for (const res of clients) {
       try {
@@ -379,8 +580,8 @@ async function main() {
     }
   }, 15000);
 
-  // Initial snapshot export
   await broadcastIfChanged(true);
+  await broadcastPlanSnapshot('startup');
 
   const ALLOWED_ORIGINS = new Set(['https://nishad.ai', 'http://127.0.0.1:8000', `http://127.0.0.1:${port}`, `http://localhost:${port}`]);
   function corsHeaders(req) {
@@ -412,12 +613,30 @@ async function main() {
 
     if (pathname === '/api/health') {
       res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify({ ok: true, clients: clients.size, runDir: path.basename(runDir) }));
+      res.end(JSON.stringify({
+        ok: true,
+        clients: clients.size,
+        runDir: runDir ? path.basename(runDir) : null,
+        planStreaming: Boolean(planFile),
+        snapshotIntervalSec: intervalSec,
+        planSnapshots: planHistory.length
+      }));
+      return;
+    }
+
+    if (pathname === '/api/plan') {
+      if (!latestPlanPayload) await broadcastPlanSnapshot('on-demand');
+      res.writeHead(200, {
+        ...cors,
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store'
+      });
+      res.end(JSON.stringify(latestPlanPayload));
       return;
     }
 
     if (pathname === '/api/live') {
-      const snapshot = await collectRunSnapshot(runDir);
+      const snapshot = runDir ? await collectRunSnapshot(runDir) : await safeReadJson(path.join(STUDIO_DIR, 'data', 'run-snapshot.json'));
       res.writeHead(200, {
         ...cors,
         'Content-Type': 'application/json; charset=utf-8',
@@ -436,8 +655,13 @@ async function main() {
         'X-Accel-Buffering': 'no'
       });
       clients.add(res);
-      const snapshot = await collectRunSnapshot(runDir);
-      res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+      if (runDir) {
+        const snapshot = await collectRunSnapshot(runDir);
+        res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+      }
+      if (latestPlanPayload) {
+        res.write(`event: plan\ndata: ${JSON.stringify(latestPlanPayload)}\n\n`);
+      }
       req.on('close', () => clients.delete(res));
       return;
     }
@@ -476,11 +700,13 @@ async function main() {
 
   server.listen(port, '127.0.0.1', () => {
     console.log(`Game AI Studio live server listening at http://127.0.0.1:${port}/studio/`);
-    console.log(`Streaming run directory: ${runDir}`);
+    if (runDir) console.log(`Streaming run directory: ${runDir}`);
+    if (planFile) console.log(`Streaming live plan: ${planFile} (snapshots every ${intervalSec}s -> studio/data/plan-stream.json)`);
   });
 
   process.on('SIGINT', () => {
     clearInterval(pollTimer);
+    clearInterval(planTicker);
     clearInterval(keepAliveTimer);
     server.close(() => process.exit(0));
   });

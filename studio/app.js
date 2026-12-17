@@ -1,16 +1,87 @@
+const FACTORY_RAILS = {
+  STUDIO: { id: 'STUDIO', label: 'STUDIO Token', sym: '', suffix: ' STUDIO', rate: 1, decimals: 1, protocol: 'Closed-Loop Double-Entry Ledger' },
+  USD: { id: 'USD', label: 'USD · Stripe', sym: '$', suffix: '', rate: 0.05, decimals: 2, protocol: 'Stripe Metered API (Idempotency-Key)' },
+  INR: { id: 'INR', label: 'INR · UPI', sym: '₹', suffix: '', rate: 4.25, decimals: 2, protocol: 'NPCI UPI 2.0 Mandate (UTR)' },
+  CRYPTO: { id: 'CRYPTO', label: 'USDC · x402', sym: '', suffix: ' USDC', rate: 0.05, decimals: 3, protocol: 'HTTP 402 x402 Atomic Receipt' }
+};
+
+const FACTORY_LAYERS = [
+  {
+    layer: 1,
+    title: 'L1 · AI Storyboard Agents',
+    badge: 'World Seeds',
+    nodes: [
+      { id: 'sb-manhattan', name: 'Succession Manhattan Storyboarder', cost: 18, tag: 'Urban Prestige', desc: 'Generates high-stakes NYC financial corridor skylines, helicopter beats & East River bridge bottlenecks.' },
+      { id: 'sb-monsoon', name: 'Nilaward Monsoon Storyboarder', cost: 22, tag: 'Urban India', desc: 'Generates coastal civic flood-gate worlds, UPI/Khata merchant alleys & monsoon resonance arcs.' },
+      { id: 'sb-parallax', name: 'Parallax L5 Habitat Storyboarder', cost: 25, tag: 'Hard Sci-Fi', desc: 'Generates rotating orbital ring stations with centrifugal wind shear & faction resource politics.' },
+      { id: 'sb-tidebell', name: 'Tidebell Limestone Cove Storyboarder', cost: 20, tag: 'Acoustic Mystery', desc: 'Generates subterranean karst cave tides, bronze resonance bells & tidal memory puzzles.' }
+    ]
+  },
+  {
+    layer: 2,
+    title: 'L2 · Sim, Economy & Renderer',
+    badge: 'Engines & Targets',
+    nodes: [
+      { id: 'sim-quadtree', name: 'Quadtree & Hungarian Dispatch Kernel', cost: 16, tag: '20Hz Deterministic', desc: 'Pure JS spatial partitioning & O(M^3) min-cost matching kernel with bit-exact replay.' },
+      { id: 'sim-stock', name: 'Agent Stock Market & Vickrey Auction', cost: 24, tag: 'Markets & Econ', desc: 'Models Kestrel/Vulture/Steward archetypes as tradeable shares driven by surge elasticity & trust.' },
+      { id: 'sim-microgrid', name: 'Coupled Microgrid & UPI/Khata Sim', cost: 26, tag: 'Civic Systems', desc: 'Couples battery dispatch, transformer thermal limits & local merchant credit flows.' },
+      { id: 'ren-ue5-cesium', name: 'RTX PC: UE5.5 + Cesium 3D Tiles', cost: 38, tag: 'High-End PC', desc: 'Targets native desktop RTX GPUs: Nanite/Lumen/Chaos Physics + Google Photorealistic 3D Tiles over WebSocket.' }
+    ]
+  },
+  {
+    layer: 3,
+    title: 'L3 · Storylines & Agent Psychology',
+    badge: 'Meaning & Play',
+    nodes: [
+      { id: 'st-commissions', name: 'Agent-to-Agent Paid Storylines', cost: 20, tag: 'Crucible Loop', desc: 'Agents hire & pay each other to play storylines, math, CS & economy experiments to find meaning and work.' },
+      { id: 'st-cast', name: 'Persistent Cast & Memory Director', cost: 18, tag: 'Narrative Arcs', desc: 'Tracks faction grudges, favors owed, and evolving dialogue across multi-hour campaigns.' },
+      { id: 'st-onboarding', name: 'Zero-Confusion 3-Step Onboarding', cost: 14, tag: 'Playability', desc: 'Builds illustrated Before->After visual cards & interactive step pauses so anyone learns in 60s.' }
+    ]
+  },
+  {
+    layer: 4,
+    title: 'L4 · Critics & G7 Final Gate',
+    badge: 'Quality & Rails',
+    nodes: [
+      { id: 'cr-fantasy', name: 'Player Fantasy Soul Critic (GU1)', cost: 12, tag: 'World Magnetism', desc: 'Rejects dry tutorials; ensures the first 3 minutes feel irresistible and unmissable.' },
+      { id: 'cr-difficulty', name: 'Difficulty & Engageability Gauge (GU3)', cost: 12, tag: 'Retention Gate', desc: 'Tests 60-second graspability & 5-minute replay pull for ages 18-40.' },
+      { id: 'cr-g7', name: 'Multi-Rail Agent Economy Gate (G7)', cost: 15, tag: 'Final Gate', desc: 'Audits USD/INR-UPI/USDC-x402/Token double-entry parity, anti-exploit rules & compliance guardrails.' }
+    ]
+  }
+];
+
+function formatFactoryPrice(railId, studioUnits) {
+  const r = FACTORY_RAILS[railId] || FACTORY_RAILS.STUDIO;
+  const val = (studioUnits * r.rate).toFixed(r.decimals);
+  return `${r.sym}${val}${r.suffix}`;
+}
+
 const state = {
   snapshot: null,
+  planStream: null,
+  planLiveMode: false,
   liveMode: false,
   liveOrigin: '',
   blindMode: false,
   activeStage: 1,
-  activeView: 'ideas',
+  activeView: new URLSearchParams(window.location.search).get('tab') || 'liveplan',
   activeAnalytics: 'funnel',
   filterStatus: 'all',
   searchQuery: '',
   selectedCandidateId: null,
   drawerTab: 'overview',
-  selectedDossierSlug: null
+  selectedDossierSlug: null,
+  factory: {
+    rail: 'STUDIO',
+    walletTokens: 300,
+    spentTokens: 0,
+    totalMinted: 300,
+    ownedIds: new Set(['sb-manhattan', 'sim-quadtree', 'st-commissions', 'cr-g7']),
+    activeIds: new Set(['sb-manhattan', 'sim-quadtree', 'st-commissions', 'cr-g7']),
+    receipts: [],
+    lastBlueprint: null,
+    runCount: 0
+  }
 };
 
 const STUDIO_LABELS = {
@@ -134,6 +205,12 @@ function renderMarkdownSafe(md) {
 
     if (!trimmed) {
       closeBlocks();
+      continue;
+    }
+
+    if (trimmed === '---' || trimmed === '***') {
+      closeBlocks();
+      out.push('<hr style="border:0;border-top:1px solid var(--border);margin:14px 0;">');
       continue;
     }
 
@@ -753,12 +830,324 @@ function renderLedgerView() {
   `;
 }
 
+function renderInlineMd(text) {
+  return esc(text)
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+
+function renderLivePlanView() {
+  const ps = state.planStream;
+  if (!ps) {
+    return `<div class="empty-box">Loading live plan stream... Start <code>node scripts/studio-server.mjs --plan-file &lt;plan.md&gt; --snapshot-interval 20</code> or wait for the 20s snapshot.</div>`;
+  }
+
+  const todos = ps.todos || [];
+  const doneCount = todos.filter(t => t.status === 'done').length;
+  const activeCount = todos.filter(t => t.status === 'in_progress').length;
+  const pct = todos.length ? Math.round((doneCount / todos.length) * 100) : 0;
+  const snaps = [...(ps.snapshots || [])].reverse();
+  const changed = ps.git?.changed_files || [];
+  const streamModeLabel = state.planLiveMode
+    ? 'LIVE SSE + 20s SNAPSHOTS'
+    : `STATIC AUTO-POLL (${ps.snapshot_interval_sec || 20}s)`;
+
+  return `
+    <div class="plan-hero">
+      <div>
+        <div class="plan-meta-pills" style="margin-bottom:6px;">
+          <span class="tag tag-mint">${esc(streamModeLabel)}</span>
+          <span class="tag tag-yellow">Snapshots: #${esc(ps.snapshot_count || snaps.length)}</span>
+          <span class="tag tag-purple">${esc(ps.git?.branch || 'branch')} @ ${esc(ps.git?.head || 'HEAD')}</span>
+          <span class="tag">Hash: ${esc(ps.plan_hash || '—')}</span>
+        </div>
+        <h3>${esc(ps.plan_title || 'Live Implementation Plan')}</h3>
+        <div class="muted" style="font-size:0.8rem;">${esc(ps.live_note || 'Streaming live plan & build milestones every 20 seconds.')}</div>
+      </div>
+      <div class="factory-actions">
+        <button type="button" class="btn-ghost" id="btn-refresh-plan">↻ Pull Snapshot Now</button>
+      </div>
+    </div>
+
+    <div class="plan-split">
+      <article class="dossier-prose" style="max-height:76vh;">
+        ${renderMarkdownSafe(ps.plan_markdown || 'No plan markdown loaded yet.')}
+      </article>
+
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <section class="detail-card">
+          <h3>Live Execution Todos (${doneCount}/${todos.length} Done · ${activeCount} Active)</h3>
+          <div class="todo-progress-track">
+            <div class="todo-progress-fill" style="width:${pct}%;"></div>
+          </div>
+          <div class="todo-list">
+            ${todos.length ? todos.map(t => {
+              const cls = t.status === 'done' ? 'tag-mint' : t.status === 'in_progress' ? 'tag-yellow' : 'tag';
+              return `
+                <div class="todo-item is-${esc(t.status)}">
+                  <div class="todo-item-head">
+                    <strong><code>${esc(t.id)}</code></strong>
+                    <span class="tag ${cls}">${esc(t.status)}</span>
+                  </div>
+                  <div style="font-size:0.78rem;color:var(--text-soft);">${renderInlineMd(t.description || t.title)}</div>
+                </div>
+              `;
+            }).join('') : '<div class="muted" style="font-size:0.8rem;">No numbered todos detected in plan yet.</div>'}
+          </div>
+        </section>
+
+        <section class="detail-card">
+          <h3>Working Tree Files (${changed.length})</h3>
+          ${changed.length ? `
+            <div class="tag-row">
+              ${changed.map(f => `<span class="tag tag-purple">${esc(f.code)} ${esc(f.path)}</span>`).join('')}
+            </div>
+          ` : '<div class="muted" style="font-size:0.78rem;">Working tree clean — all milestones committed.</div>'}
+        </section>
+
+        <section class="detail-card">
+          <h3>20-Second Rolling Snapshot Timeline (${snaps.length})</h3>
+          <ul class="snap-timeline">
+            ${snaps.map((s, idx) => `
+              <li class="snap-row ${idx === 0 ? 'latest' : ''}">
+                <div class="snap-row-top">
+                  <span>Snap #${esc(s.seq)} · ${esc(s.reason || '20s-snapshot')}</span>
+                  <span>${esc(shortTime(s.captured_at))}</span>
+                </div>
+                <div style="color:var(--text-soft);">${esc(s.note || '')}</div>
+                <div style="font-family:var(--font-mono);font-size:0.69rem;color:var(--text-dim);margin-top:3px;">
+                  hash ${esc(s.plan_hash)} · ${esc(s.plan_chars)} chars · ${esc(s.changed_files_count)} modified
+                </div>
+              </li>
+            `).join('')}
+          </ul>
+        </section>
+      </div>
+    </div>
+  `;
+}
+
+function findFactoryNode(nodeId) {
+  for (const layer of FACTORY_LAYERS) {
+    const found = layer.nodes.find(n => n.id === nodeId);
+    if (found) return { layer: layer.layer, node: found };
+  }
+  return null;
+}
+
+function purchaseOrToggleFactoryNode(nodeId) {
+  const found = findFactoryNode(nodeId);
+  if (!found) return;
+  const f = state.factory;
+  const { node } = found;
+
+  if (f.ownedIds.has(nodeId)) {
+    if (f.activeIds.has(nodeId)) f.activeIds.delete(nodeId);
+    else f.activeIds.add(nodeId);
+    renderWorkspace();
+    return;
+  }
+
+  // Sandbox faucet auto-refill if wallet runs low (strictly tracked in totalMinted)
+  if (f.walletTokens < node.cost) {
+    const refill = 150;
+    f.walletTokens += refill;
+    f.totalMinted += refill;
+  }
+
+  f.walletTokens = Number((f.walletTokens - node.cost).toFixed(2));
+  f.spentTokens = Number((f.spentTokens + node.cost).toFixed(2));
+  f.ownedIds.add(nodeId);
+  f.activeIds.add(nodeId);
+
+  const rail = FACTORY_RAILS[f.rail] || FACTORY_RAILS.STUDIO;
+  f.receipts.unshift({
+    txId: `dag_${f.rail.toLowerCase()}_${String(f.receipts.length + 1).padStart(4, '0')}`,
+    at: new Date().toISOString(),
+    nodeId,
+    nodeName: node.name,
+    rail: rail.id,
+    displayCost: formatFactoryPrice(rail.id, node.cost),
+    protocol: rail.protocol,
+    status: rail.id === 'CRYPTO' ? '402->200 OK' : '200 SETTLED'
+  });
+  if (f.receipts.length > 20) f.receipts.pop();
+  renderWorkspace();
+}
+
+function executeCustomFactoryGraph() {
+  const f = state.factory;
+  const byLayer = l => FACTORY_LAYERS[l - 1].nodes.filter(n => f.activeIds.has(n.id));
+  const l1 = byLayer(1);
+  const l2 = byLayer(2);
+  const l3 = byLayer(3);
+  const l4 = byLayer(4);
+
+  const primaryStory = l1[0]?.name.replace(' Storyboarder', '') || 'Untitled Crucible World';
+  const hasUe5 = f.activeIds.has('ren-ue5-cesium');
+  const hasStock = f.activeIds.has('sim-stock');
+  const hasCommissions = f.activeIds.has('st-commissions');
+  const hasG7 = f.activeIds.has('cr-g7');
+
+  f.runCount++;
+  const runCost = Number([...f.activeIds].reduce((acc, id) => acc + (findFactoryNode(id)?.node.cost || 0) * 0.15, 0).toFixed(2));
+
+  f.lastBlueprint = {
+    schema: 'sev1.crucible-dag-run.v1',
+    run_number: f.runCount,
+    executed_at: new Date().toISOString(),
+    world_title: `${primaryStory}${hasStock ? ' · Market Crucible' : ' · Live Simulation'}`,
+    target_renderer: hasUe5
+      ? 'Tier 2 High-End RTX PC — Unreal Engine 5.5 (Nanite/Lumen/Chaos Physics) + Cesium for Unreal (Google Photorealistic 3D Tiles) via WebSocket'
+      : 'Tier 1 Zero-Install Web — Three.js 4K HDR Jewel-Box WebGL2 Showcase on nishad.ai',
+    payment_rail: FACTORY_RAILS[f.rail].label,
+    estimated_run_cost: formatFactoryPrice(f.rail, runCost),
+    layers: {
+      L1_storyboards: l1.map(n => n.name),
+      L2_sim_and_renderers: l2.map(n => n.name),
+      L3_storylines_and_psychology: l3.map(n => n.name),
+      L4_critics_and_gates: l4.map(n => n.name)
+    },
+    emergent_loop: hasCommissions
+      ? 'Autonomous agents hire & pay each other across USD/INR-UPI/USDC-x402/Tokens to play storylines, math, CS & economic puzzles to earn meaning, reputation collateral & capital.'
+      : 'Standard player-directed loop (purchase L3 Agent-to-Agent Paid Storylines node to unlock autonomous peer commissions!).',
+    gate_verdict: (l1.length && l2.length && hasG7)
+      ? 'PASS (G7 Multi-Rail Conservation + Determinism Verified · Ready for Sandbox Execution)'
+      : 'WARN (Wire at least 1 L1 Storyboard, 1 L2 Engine, and the L4 G7 Economy Gate for full production certification)',
+    node_ids: [...f.activeIds]
+  };
+  renderWorkspace();
+}
+
+function renderNodeFactoryView() {
+  const f = state.factory;
+  const activeCount = f.activeIds.size;
+  const activeNodes = [...f.activeIds].map(id => findFactoryNode(id)).filter(Boolean);
+  const runComputeTokens = Number(activeNodes.reduce((sum, x) => sum + x.node.cost * 0.15, 0).toFixed(2));
+  const bp = f.lastBlueprint;
+
+  return `
+    <div class="factory-topbar">
+      <div>
+        <div class="plan-meta-pills" style="margin-bottom:5px;">
+          <span class="tag tag-mint">SANDBOX SIMULATION · NO REAL CHARGES</span>
+          <span class="tag tag-purple">4-Layer Composable AI Agent DAG</span>
+        </div>
+        <div class="factory-wallet-stats">
+          <div class="f-stat">
+            <span>Sandbox Wallet</span>
+            <strong>${esc(formatFactoryPrice(f.rail, f.walletTokens))}</strong>
+          </div>
+          <div class="f-stat">
+            <span>Active Nodes</span>
+            <strong>${activeCount} / 14 wired</strong>
+          </div>
+          <div class="f-stat">
+            <span>Graph Run Cost</span>
+            <strong>${esc(formatFactoryPrice(f.rail, runComputeTokens))}</strong>
+          </div>
+          <div class="f-stat">
+            <span>Total Settled</span>
+            <strong>${esc(formatFactoryPrice(f.rail, f.spentTokens))}</strong>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end;">
+        <div class="pill-group" role="group" aria-label="Node Factory settlement payment rail">
+          ${Object.values(FACTORY_RAILS).map(r => `
+            <button type="button" class="filter-pill ${f.rail === r.id ? 'active' : ''}" data-factory-rail="${esc(r.id)}">${esc(r.label)}</button>
+          `).join('')}
+        </div>
+        <div class="factory-actions">
+          <button type="button" class="btn-primary-studio" id="btn-run-dag">▶ Execute Custom Graph</button>
+          <button type="button" class="btn-ghost" id="btn-export-dag">⬇ Export DAG JSON</button>
+          <button type="button" class="btn-ghost" id="btn-reset-dag">Reset Starter</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="dag-layers">
+      ${FACTORY_LAYERS.map(col => `
+        <section class="dag-col">
+          <div class="dag-col-head">
+            <h4>${esc(col.title)}</h4>
+            <span class="tag">${esc(col.badge)}</span>
+          </div>
+          ${col.nodes.map(node => {
+            const owned = f.ownedIds.has(node.id);
+            const active = f.activeIds.has(node.id);
+            const statusPill = active
+              ? '<span class="tag tag-mint">WIRED ON</span>'
+              : owned
+                ? '<span class="tag tag-purple">OWNED · OFF</span>'
+                : `<span class="tag tag-yellow">BUY ${esc(formatFactoryPrice(f.rail, node.cost))}</span>`;
+            return `
+              <button type="button" class="node-card ${owned ? 'owned' : ''} ${active ? 'active' : ''}" data-factory-node="${esc(node.id)}">
+                <div class="node-card-top">
+                  <span style="color:var(--text-dim);">${esc(node.tag)}</span>
+                  ${statusPill}
+                </div>
+                <div class="node-card-title">${esc(node.name)}</div>
+                <div class="node-card-desc">${esc(node.desc)}</div>
+              </button>
+            `;
+          }).join('')}
+        </section>
+      `).join('')}
+    </div>
+
+    <div class="factory-output-grid">
+      <section class="detail-card">
+        <h3>Synthesized Custom World Blueprint</h3>
+        ${bp ? `
+          <div class="plan-meta-pills" style="margin-bottom:8px;">
+            <span class="tag tag-mint">Run #${esc(bp.run_number)}</span>
+            <span class="tag tag-yellow">${esc(bp.estimated_run_cost)} / run</span>
+            <span class="tag tag-purple">${esc(bp.payment_rail)}</span>
+          </div>
+          <p><strong>Generated World:</strong> ${esc(bp.world_title)}</p>
+          <p><strong>Graphics &amp; Physics Target:</strong> ${esc(bp.target_renderer)}</p>
+          <p><strong>Storyboards (L1):</strong> ${esc(bp.layers.L1_storyboards.join(' + ') || 'None selected')}</p>
+          <p><strong>Engines &amp; Sim (L2):</strong> ${esc(bp.layers.L2_sim_and_renderers.join(' + ') || 'None selected')}</p>
+          <p><strong>Storylines &amp; Cast (L3):</strong> ${esc(bp.layers.L3_storylines_and_psychology.join(' + ') || 'None selected')}</p>
+          <p><strong>Critics &amp; Gates (L4):</strong> ${esc(bp.layers.L4_critics_and_gates.join(' + ') || 'None selected')}</p>
+          <p><strong>Emergent Agent Loop:</strong> ${esc(bp.emergent_loop)}</p>
+          <p><strong>Gate Verdict:</strong> <strong>${esc(bp.gate_verdict)}</strong></p>
+        ` : `
+          <p>Click any unpurchased AI agent node above to buy it with <strong>${esc(FACTORY_RAILS[f.rail].label)}</strong> (try adding <strong>RTX PC: UE5.5 + Cesium 3D Tiles</strong> or <strong>Agent Stock Market</strong>!), wire your layers, and hit <strong>▶ Execute Custom Graph</strong> to compile a live playable Crucible World Blueprint.</p>
+        `}
+      </section>
+
+      <section class="detail-card">
+        <h3>Multi-Rail Node Settlement Receipts (${f.receipts.length})</h3>
+        ${f.receipts.length ? `
+          <ul class="snap-timeline" style="max-height:260px;">
+            ${f.receipts.map((r, idx) => `
+              <li class="snap-row ${idx === 0 ? 'latest' : ''}">
+                <div class="snap-row-top">
+                  <span>${esc(r.txId)} · ${esc(r.status)}</span>
+                  <span>${esc(r.displayCost)}</span>
+                </div>
+                <div style="color:var(--text);">Purchased <strong>${esc(r.nodeName)}</strong></div>
+                <div style="font-family:var(--font-mono);font-size:0.68rem;color:var(--text-dim);">${esc(r.protocol)} · ${esc(shortTime(r.at))}</div>
+              </li>
+            `).join('')}
+          </ul>
+        ` : '<div class="muted" style="font-size:0.8rem;">Purchase any new agent node across Layers 1–4 to emit live idempotent sandbox receipts here.</div>'}
+      </section>
+    </div>
+  `;
+}
+
 function renderWorkspace() {
   const container = document.getElementById('workspace-content');
   const filters = document.getElementById('idea-filters');
   filters.style.display = state.activeView === 'ideas' ? 'flex' : 'none';
 
-  if (state.activeView === 'ideas') container.innerHTML = renderIdeaGallery();
+  if (state.activeView === 'liveplan') container.innerHTML = renderLivePlanView();
+  else if (state.activeView === 'factory') container.innerHTML = renderNodeFactoryView();
+  else if (state.activeView === 'ideas') container.innerHTML = renderIdeaGallery();
   else if (state.activeView === 'stage') container.innerHTML = renderStageExplorer();
   else if (state.activeView === 'matrix') container.innerHTML = renderRubricMatrix();
   else if (state.activeView === 'dossiers') container.innerHTML = renderDossiersView();
@@ -772,6 +1161,36 @@ function renderWorkspace() {
       state.selectedDossierSlug = btn.dataset.dossierSlug;
       renderWorkspace();
     });
+  });
+
+  // Wire Live Plan manual refresh button
+  container.querySelector('#btn-refresh-plan')?.addEventListener('click', () => fetchPlanStreamNow());
+
+  // Wire Node Factory interactive controls
+  container.querySelectorAll('[data-factory-node]').forEach(btn => {
+    btn.addEventListener('click', () => purchaseOrToggleFactoryNode(btn.dataset.factoryNode));
+  });
+  container.querySelectorAll('[data-factory-rail]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.factory.rail = btn.dataset.factoryRail;
+      renderWorkspace();
+    });
+  });
+  container.querySelector('#btn-run-dag')?.addEventListener('click', () => executeCustomFactoryGraph());
+  container.querySelector('#btn-reset-dag')?.addEventListener('click', () => {
+    state.factory.activeIds = new Set(['sb-manhattan', 'sim-quadtree', 'st-commissions', 'cr-g7']);
+    state.factory.lastBlueprint = null;
+    renderWorkspace();
+  });
+  container.querySelector('#btn-export-dag')?.addEventListener('click', () => {
+    if (!state.factory.lastBlueprint) executeCustomFactoryGraph();
+    const blob = new Blob([JSON.stringify(state.factory.lastBlueprint, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `crucible-dag-run-${state.factory.runCount}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
   });
 }
 
@@ -1043,7 +1462,51 @@ async function probeLiveOrigin(originBase, timeoutMs = 1200) {
   }
 }
 
+function applyPlanStream(planPayload, isLive) {
+  if (!planPayload || planPayload.schema !== 'sev1.studio-plan-stream.v1') return;
+  state.planStream = planPayload;
+  state.planLiveMode = isLive;
+  updatePlanPulseBadge();
+  if (state.activeView === 'liveplan') renderWorkspace();
+}
+
+function updatePlanPulseBadge() {
+  const el = document.getElementById('plan-pulse-text');
+  if (!el) return;
+  const ps = state.planStream;
+  if (!ps) {
+    el.textContent = 'Plan Stream · 20s';
+    return;
+  }
+  const intervalSec = ps.snapshot_interval_sec || 20;
+  const nextAt = Date.parse(ps.next_snapshot_at || '');
+  const rem = Number.isFinite(nextAt)
+    ? Math.max(0, Math.ceil((nextAt - Date.now()) / 1000))
+    : intervalSec;
+  const modePrefix = state.planLiveMode ? 'LIVE' : 'POLL';
+  el.textContent = `${modePrefix} Plan · #${ps.snapshot_count || 0} · ${rem}s`;
+}
+
+async function fetchPlanStreamNow() {
+  try {
+    const url = state.liveMode
+      ? `${state.liveOrigin}/api/plan?t=${Date.now()}`
+      : `./data/plan-stream.json?t=${Date.now()}`;
+    const res = await fetch(url, { cache: 'no-store' });
+    if (res.ok) applyPlanStream(await res.json(), state.liveMode);
+  } catch {
+    // Fallback to static plan-stream.json if live /api/plan is absent
+    try {
+      const res = await fetch(`./data/plan-stream.json?t=${Date.now()}`, { cache: 'no-store' });
+      if (res.ok) applyPlanStream(await res.json(), false);
+    } catch {
+      // Plan stream not yet exported
+    }
+  }
+}
+
 async function connectLiveOrStatic() {
+  syncViewTabs();
   const params = new URLSearchParams(window.location.search);
   const requestedLive = params.get('live');
   const candidates = [''];
@@ -1058,10 +1521,18 @@ async function connectLiveOrStatic() {
     if (snap) {
       state.liveOrigin = base;
       applySnapshot(snap, true);
+      fetchPlanStreamNow();
       const es = new EventSource(`${base}/api/events`);
       es.addEventListener('snapshot', event => {
         try {
           applySnapshot(JSON.parse(event.data), true);
+        } catch {
+          // Ignore transient parse error
+        }
+      });
+      es.addEventListener('plan', event => {
+        try {
+          applyPlanStream(JSON.parse(event.data), true);
         } catch {
           // Ignore transient parse error
         }
@@ -1081,9 +1552,23 @@ async function connectLiveOrStatic() {
     document.getElementById('workspace-content').innerHTML =
       `<div class="empty-box">Could not load studio snapshot (${esc(err.message)}). Start <code>node scripts/studio-server.mjs</code> for live streaming or export a static snapshot.</div>`;
   }
+  await fetchPlanStreamNow();
 }
 
+// 1-second pulse countdown + automatic 20-second static polling when not on SSE
+setInterval(() => updatePlanPulseBadge(), 1000);
+setInterval(() => {
+  if (!state.planLiveMode) fetchPlanStreamNow();
+}, 20000);
+
 // Wire controls
+document.getElementById('plan-pulse-btn')?.addEventListener('click', () => {
+  state.activeView = 'liveplan';
+  syncViewTabs();
+  renderWorkspace();
+  document.querySelector('.workspace-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
 document.getElementById('blind-mode-toggle').addEventListener('change', event => {
   state.blindMode = event.target.checked;
   renderAll();
@@ -1097,6 +1582,7 @@ document.getElementById('refresh-btn').addEventListener('click', async () => {
   } catch {
     // Ignore manual refresh failure
   }
+  await fetchPlanStreamNow();
 });
 
 document.querySelectorAll('.mini-tab').forEach(btn => {

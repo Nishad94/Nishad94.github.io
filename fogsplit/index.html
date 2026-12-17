@@ -212,7 +212,7 @@
   <aside class="econ-drawer" id="econ-drawer" aria-label="AI Agent Customer and Multi-Rail Token Economy Desk" hidden>
     <div class="econ-head">
       <div>
-        <span class="econ-badge">SANDBOX DEMO · FINAL GATE G7</span>
+        <span class="econ-badge">SANDBOX SIMULATION &mdash; NO REAL MONEY</span>
         <h3>AI Agent &amp; Multi-Rail Token Desk</h3>
       </div>
       <button type="button" class="econ-close" id="btn-close-econ" aria-label="Close Economy Desk">&times;</button>
@@ -262,6 +262,81 @@
         <strong id="psych-trust-val">92%</strong>
       </div>
     </div>
+
+    <div class="econ-section-head">
+      <span class="econ-section-label">Agent Stock Market (Sandbox)</span>
+      <span class="portfolio-pill" id="econ-portfolio-val">Portfolio: 0.00 FOG</span>
+    </div>
+    <div class="stock-list" id="econ-stocks" aria-label="Simulated Agent Stock Market">
+      <div class="stock-row" data-stock-row="kestrel">
+        <div class="stock-meta">
+          <div class="stock-title-line">
+            <strong class="stock-ticker">KSTL</strong>
+            <span class="stock-name">Kestrel</span>
+            <span class="stock-delta flat" id="stock-delta-kestrel">0.0%</span>
+          </div>
+          <div class="stock-sub-line">
+            <span id="stock-price-kestrel">14.00 FOG</span>
+            <span>&middot;</span>
+            <span id="stock-shares-kestrel">0 sh</span>
+            <span>&middot;</span>
+            <span id="stock-tasks-kestrel">0 gigs</span>
+          </div>
+        </div>
+        <div class="stock-actions">
+          <button type="button" class="stock-btn stock-buy" data-trade-stock="kestrel" data-trade-side="BUY">+1 Buy</button>
+          <button type="button" class="stock-btn stock-sell" data-trade-stock="kestrel" data-trade-side="SELL" id="btn-sell-kestrel" disabled>-1 Sell</button>
+        </div>
+      </div>
+      <div class="stock-row" data-stock-row="vulture">
+        <div class="stock-meta">
+          <div class="stock-title-line">
+            <strong class="stock-ticker">VLTR</strong>
+            <span class="stock-name">Vulture</span>
+            <span class="stock-delta flat" id="stock-delta-vulture">0.0%</span>
+          </div>
+          <div class="stock-sub-line">
+            <span id="stock-price-vulture">11.50 FOG</span>
+            <span>&middot;</span>
+            <span id="stock-shares-vulture">0 sh</span>
+            <span>&middot;</span>
+            <span id="stock-tasks-vulture">0 gigs</span>
+          </div>
+        </div>
+        <div class="stock-actions">
+          <button type="button" class="stock-btn stock-buy" data-trade-stock="vulture" data-trade-side="BUY">+1 Buy</button>
+          <button type="button" class="stock-btn stock-sell" data-trade-stock="vulture" data-trade-side="SELL" id="btn-sell-vulture" disabled>-1 Sell</button>
+        </div>
+      </div>
+      <div class="stock-row" data-stock-row="steward">
+        <div class="stock-meta">
+          <div class="stock-title-line">
+            <strong class="stock-ticker">STWD</strong>
+            <span class="stock-name">Steward</span>
+            <span class="stock-delta flat" id="stock-delta-steward">0.0%</span>
+          </div>
+          <div class="stock-sub-line">
+            <span id="stock-price-steward">12.80 FOG</span>
+            <span>&middot;</span>
+            <span id="stock-shares-steward">0 sh</span>
+            <span>&middot;</span>
+            <span id="stock-tasks-steward">0 gigs</span>
+          </div>
+        </div>
+        <div class="stock-actions">
+          <button type="button" class="stock-btn stock-buy" data-trade-stock="steward" data-trade-side="BUY">+1 Buy</button>
+          <button type="button" class="stock-btn stock-sell" data-trade-stock="steward" data-trade-side="SELL" id="btn-sell-steward" disabled>-1 Sell</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="econ-section-head">
+      <span class="econ-section-label">Agent-to-Agent Commissions</span>
+      <button type="button" class="btn-commission-run" id="btn-run-commission">&#9654; Run Commission Now</button>
+    </div>
+    <ul class="commission-feed" id="econ-commissions">
+      <li class="receipt-empty">Agents hire each other for math, CS &amp; storyline experiments &mdash; click Run Commission Now or let the city flow...</li>
+    </ul>
 
     <div class="econ-section-label">Live Double-Entry Idempotent Receipts</div>
     <ul class="receipt-feed" id="econ-receipts">

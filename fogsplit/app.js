@@ -22,7 +22,11 @@ import {
   syncServedEconomicReturns,
   buildAgentObservation,
   decideAgentAction,
-  formatRailAmount
+  formatRailAmount,
+  updateAgentStockMarket,
+  tradeAgentStock,
+  stepAgentCommissions,
+  triggerAgentCommission
 } from './economy.js';
 
 const viewportEl = document.getElementById('viewport');
@@ -56,6 +60,8 @@ let reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matc
 let focusedLeafId = null;
 let coachHideAt = 0;
 let captionHideAt = 0;
+let lastReceiptRenderKey = '';
+let lastCommissionRenderKey = '';
 
 // Parse optional deterministic #seed=sf-9k4m2p deep link
 const hashParsed = parseSeedHash(window.location.hash);
@@ -158,6 +164,8 @@ function initShift(mapId, seed, endless = false) {
   const keepAuto = ledger.agentAutoPilot;
   ledger = createEconomyLedger({ initialRail: keepRail, archetypeId: keepArch, agentStartingTokens: 250 });
   ledger.agentAutoPilot = keepAuto;
+  lastReceiptRenderKey = '';
+  lastCommissionRenderKey = '';
   focusedLeafId = null;
   world.setFocusedLeaf(null);
   setGuideUI(0, '', '', '', '', false);
@@ -271,13 +279,67 @@ function renderEconomyDesk() {
   document.getElementById('psych-trust-bar').style.width = `${trustPct}%`;
   document.getElementById('psych-trust-val').textContent = `${trustPct}%`;
 
-  const listEl = document.getElementById('econ-receipts');
-  if (!ledger.receipts.length) {
-    listEl.innerHTML = '<li class="receipt-empty">Slice, Merge, Batch, or summon the AI Agent to emit live multi-rail receipts...</li>';
-  } else {
-    listEl.innerHTML = ledger.receipts.slice(0, 8).map(tx =>
-      `<li class="receipt-item rail-${tx.railId}"><span>${tx.txId} · ${tx.actionType.replace('_CELL', '').replace('_PARENT', '').replace('_HOLD_START', '')} (${tx.actor === 'human' ? 'You' : 'AI'})</span><strong>${tx.displayCost} · ${tx.status}</strong></li>`
-    ).join('');
+  // Update Simulated Agent Stock Market rows (KSTL, VLTR, STWD) in-place without DOM thrashing
+  const stocks = ledger.market?.stocks;
+  if (stocks) {
+    let portfolioTokens = 0;
+    for (const id of ['kestrel', 'vulture', 'steward']) {
+      const s = stocks[id];
+      if (!s) continue;
+      portfolioTokens += s.playerShares * s.sharePrice;
+      const pct = s.prevPrice > 0 ? ((s.sharePrice - s.prevPrice) / s.prevPrice) * 100 : 0;
+      const priceEl = document.getElementById(`stock-price-${id}`);
+      const deltaEl = document.getElementById(`stock-delta-${id}`);
+      const sharesEl = document.getElementById(`stock-shares-${id}`);
+      const tasksEl = document.getElementById(`stock-tasks-${id}`);
+      const sellBtn = document.getElementById(`btn-sell-${id}`);
+      if (priceEl) priceEl.textContent = formatRailAmount(r, s.sharePrice);
+      if (deltaEl) {
+        const sign = pct > 0.05 ? '+' : '';
+        deltaEl.textContent = `${sign}${pct.toFixed(1)}%`;
+        deltaEl.className = `stock-delta ${pct > 0.05 ? 'up' : pct < -0.05 ? 'down' : 'flat'}`;
+      }
+      if (sharesEl) sharesEl.textContent = `${s.playerShares} sh`;
+      if (tasksEl) tasksEl.textContent = `${s.tasksCompleted} ${s.tasksCompleted === 1 ? 'gig' : 'gigs'}`;
+      if (sellBtn) sellBtn.disabled = s.playerShares <= 0;
+    }
+    const portfolioEl = document.getElementById('econ-portfolio-val');
+    if (portfolioEl) portfolioEl.textContent = `Portfolio: ${formatRailAmount(r, portfolioTokens)}`;
+  }
+
+  // Update Agent-to-Agent Storyline Commissions feed when changed
+  const commList = ledger.market?.commissions || [];
+  const commKey = `${r}:${commList.length}:${commList[0]?.id || ''}`;
+  if (commKey !== lastCommissionRenderKey) {
+    lastCommissionRenderKey = commKey;
+    const commEl = document.getElementById('econ-commissions');
+    if (commEl) {
+      if (!commList.length) {
+        commEl.innerHTML = '<li class="receipt-empty">Agents hire each other for math, CS &amp; storyline experiments &mdash; click Run Commission Now or let the city flow...</li>';
+      } else {
+        commEl.innerHTML = commList.slice(0, 6).map(c =>
+          `<li class="commission-item"><div class="comm-top"><span><strong class="comm-pair">${c.hirerTicker} &rarr; ${c.hireeTicker}</strong> &middot; <span class="comm-domain">${c.domain}</span></span><strong class="comm-fee">${formatRailAmount(r, c.feeTokens)}</strong></div><div class="comm-story">&ldquo;${c.storyline}&rdquo; &mdash; ${c.task}</div><div class="comm-outcome">${c.outcome}</div></li>`
+        ).join('');
+      }
+    }
+  }
+
+  const receiptKey = `${r}:${ledger.receipts.length}:${ledger.receipts[0]?.txId || ''}`;
+  if (receiptKey !== lastReceiptRenderKey) {
+    lastReceiptRenderKey = receiptKey;
+    const listEl = document.getElementById('econ-receipts');
+    if (!ledger.receipts.length) {
+      listEl.innerHTML = '<li class="receipt-empty">Slice, Merge, Batch, or summon the AI Agent to emit live multi-rail receipts...</li>';
+    } else {
+      listEl.innerHTML = ledger.receipts.slice(0, 8).map(tx => {
+        const label = tx.ticker
+          ? `${tx.actionType === 'BUY_STOCK' ? 'BUY' : 'SELL'} ${tx.shares} ${tx.ticker}`
+          : tx.actionType === 'AGENT_COMMISSION'
+            ? `GIG ${tx.actor}`
+            : `${tx.actionType.replace('_CELL', '').replace('_PARENT', '').replace('_HOLD_START', '')} (${tx.actor === 'human' ? 'You' : 'AI'})`;
+        return `<li class="receipt-item rail-${tx.railId}"><span>${tx.txId} &middot; ${label}</span><strong>${tx.displayCost} &middot; ${tx.status}</strong></li>`;
+      }).join('');
+    }
   }
 
   // Update Batch button visual state
@@ -537,6 +599,31 @@ document.getElementById('btn-crucible-endless').addEventListener('click', e => {
   updateHud();
 });
 
+document.querySelectorAll('[data-trade-stock]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    if (!simState || !ledger) return;
+    const tickerId = btn.dataset.tradeStock;
+    const side = btn.dataset.tradeSide;
+    const res = tradeAgentStock(ledger, simState, { tickerId, side, shares: 1 });
+    if (res.ok) {
+      showCaption(`${side === 'BUY' ? 'Bought' : 'Sold'} 1 ${res.ticker} @ ${formatRailAmount(ledger.activeRail, res.sharePrice)} (Sandbox)`);
+    } else if (res.error === 'insufficient_shares') {
+      showCaption(`No ${tickerId.toUpperCase()} shares owned to sell`);
+    }
+    renderEconomyDesk();
+  });
+});
+
+document.getElementById('btn-run-commission').addEventListener('click', () => {
+  if (!simState || !ledger) return;
+  const comm = triggerAgentCommission(ledger, simState);
+  if (comm) {
+    ledger.metrics.lastAgentDecision = `[Commission] ${comm.hirerName} hired ${comm.hireeName} for "${comm.storyline}" (${formatRailAmount(ledger.activeRail, comm.feeTokens)}).`;
+    showCaption(`${comm.hirerTicker}→${comm.hireeTicker}: ${comm.storyline}`);
+  }
+  renderEconomyDesk();
+});
+
 document.getElementById('btn-camera').addEventListener('click', e => {
   const mode = world.toggleCameraView();
   const labels = { aerial: 'Skyline (V)', skyline: 'Flyover (V)', flyover: 'Aerial (V)' };
@@ -643,6 +730,19 @@ function animate(now) {
       step(simState, TICK_MS);
       if (simState.events.length) handleSimEvents(simState.events);
       syncServedEconomicReturns(ledger, simState);
+
+      // Throttled Simulated Agent Stock Market update (every 20 ticks = 1Hz)
+      if (simState.tick > 0 && simState.tick % 20 === 0) {
+        updateAgentStockMarket(ledger, simState);
+      }
+
+      // Periodic Agent-to-Agent Storyline & Puzzle Commission (every 60 ticks while running)
+      if (simState.tick > 0 && simState.tick % 60 === 0) {
+        const comm = stepAgentCommissions(ledger, simState, { intervalTicks: 60 });
+        if (comm) {
+          ledger.metrics.lastAgentDecision = `[Commission] ${comm.hirerName} hired ${comm.hireeName} for "${comm.storyline}" (${formatRailAmount(ledger.activeRail, comm.feeTokens)}).`;
+        }
+      }
 
       // Autonomous AI Agent Crucible Loop (uses ONLY public buildAgentObservation -> settle -> applyCommand!)
       if (ledger.agentAutoPilot && simState) {

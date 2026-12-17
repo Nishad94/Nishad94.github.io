@@ -75,6 +75,82 @@ export const AGENT_ARCHETYPES = Object.freeze({
   })
 });
 
+export const AGENT_COMMISSION_SCENARIOS = Object.freeze([
+  Object.freeze({
+    hirer: 'kestrel',
+    hiree: 'steward',
+    domain: 'CS · Spatial Trees',
+    storyline: 'The Midnight Ferry Bottleneck',
+    task: 'Balanced Quadtree Split Depth puzzle',
+    outcome: 'Proved depth-3 quadtree splits cut ferry radar scan latency by 74%.',
+    baseFee: 2.4
+  }),
+  Object.freeze({
+    hirer: 'vulture',
+    hiree: 'kestrel',
+    domain: 'Economy · Auctions',
+    storyline: 'Surge Elasticity Lab',
+    task: '2nd-price Vickrey Congestion Auction experiment',
+    outcome: 'Truthful surge bidding cleared 18% more peak pickups without rider shock.',
+    baseFee: 3.2
+  }),
+  Object.freeze({
+    hirer: 'steward',
+    hiree: 'vulture',
+    domain: 'Psych · Game Theory',
+    storyline: 'Fairness vs Greed Trial',
+    task: 'Rider Loss-Aversion Psychology stress-test under 2.4× Surge',
+    outcome: 'Mapped walkaway inflection at 52% wait patience; capped greedy holds.',
+    baseFee: 2.8
+  }),
+  Object.freeze({
+    hirer: 'kestrel',
+    hiree: 'vulture',
+    domain: 'Math · Combinatorics',
+    storyline: 'East River Matching Paradox',
+    task: 'Bipartite Hungarian Min-Cost Proof race',
+    outcome: 'Eliminated 3 crossing bridge matches, saving 4.6s median pickup ETA.',
+    baseFee: 3.6
+  }),
+  Object.freeze({
+    hirer: 'steward',
+    hiree: 'kestrel',
+    domain: 'Storyline · Ethics',
+    storyline: 'Who Gets the Last Cab in Queens?',
+    task: 'Co-author a playable dispatch moral dilemma',
+    outcome: 'Balanced urgency vs proximity utility into a playable fairness chapter.',
+    baseFee: 2.0
+  }),
+  Object.freeze({
+    hirer: 'vulture',
+    hiree: 'steward',
+    domain: 'Economy · Audits',
+    storyline: 'The Trust Dividend',
+    task: 'Audit Reputation-Collateral Fee Rebates',
+    outcome: 'Verified >=85% Driver Trust unlocks durable 15% rebates over surge churn.',
+    baseFee: 2.6
+  })
+]);
+
+function clampStockPrice(value) {
+  return Number(Math.max(4.0, Math.min(120.0, value)).toFixed(2));
+}
+
+function createInitialStock(id, ticker, initialPrice) {
+  return {
+    id,
+    ticker,
+    name: AGENT_ARCHETYPES[id].name,
+    sharePrice: initialPrice,
+    prevPrice: initialPrice,
+    playerShares: 0,
+    totalMarketShares: 100,
+    earningsTokens: 0,
+    tasksCompleted: 0,
+    history: [initialPrice]
+  };
+}
+
 export function createEconomyLedger({ initialRail = 'FOG', agentStartingTokens = 250, archetypeId = 'kestrel' } = {}) {
   const railId = PAYMENT_RAILS[initialRail] ? initialRail : 'FOG';
   const arch = AGENT_ARCHETYPES[archetypeId] || AGENT_ARCHETYPES.kestrel;
@@ -88,7 +164,8 @@ export function createEconomyLedger({ initialRail = 'FOG', agentStartingTokens =
       agentWalletTokens: agentStartingTokens,
       platformTreasuryTokens: 0,
       driverPoolTokens: 0,
-      reputationCollateralTokens: 25
+      reputationCollateralTokens: 25,
+      exchangeEscrowTokens: 0
     },
     // Strict double-entry invariant: sum of all token accounts === totalSupplyMinted
     totalSupplyMinted: agentStartingTokens + 25,
@@ -102,6 +179,17 @@ export function createEconomyLedger({ initialRail = 'FOG', agentStartingTokens =
       riderPanicIndex: 0.08, // Behavioral psychology: loss-aversion / walkaway pressure (0..1)
       driverTrustIndex: 0.92, // Behavioral psychology: fairness perception (0..1)
       lastAgentDecision: 'Idle — enable AI Agent to watch autonomous play & payment settlement'
+    },
+    market: {
+      stocks: {
+        kestrel: createInitialStock('kestrel', 'KSTL', 14.0),
+        vulture: createInitialStock('vulture', 'VLTR', 11.5),
+        steward: createInitialStock('steward', 'STWD', 12.8)
+      },
+      commissions: [],
+      lastCommissionTick: -100,
+      commissionSeq: 0,
+      lastStockTick: -100
     },
     seenIdempotencyKeys: new Set(),
     receipts: [], // Newest first, bounded to 30 entries
@@ -304,10 +392,246 @@ export function decideAgentAction(obs, ledger) {
   return null;
 }
 
+function resolveStock(ledger, tickerId) {
+  if (!ledger?.market?.stocks || !tickerId) return null;
+  const key = String(tickerId).toLowerCase();
+  if (ledger.market.stocks[key]) return ledger.market.stocks[key];
+  const upper = String(tickerId).toUpperCase();
+  return Object.values(ledger.market.stocks).find(s => s.ticker === upper) || null;
+}
+
+function pushStockPrice(stock, nextPrice) {
+  const clamped = clampStockPrice(nextPrice);
+  stock.prevPrice = stock.sharePrice;
+  stock.sharePrice = clamped;
+  stock.history.push(clamped);
+  if (stock.history.length > 16) stock.history.shift();
+}
+
+function ensureWalletLiquidity(ledger, neededTokens) {
+  if (ledger.accounts.agentWalletTokens < neededTokens) {
+    const deficit = neededTokens - ledger.accounts.agentWalletTokens;
+    const topup = Math.max(100, Math.ceil(deficit / 50) * 50);
+    ledger.accounts.agentWalletTokens = Number((ledger.accounts.agentWalletTokens + topup).toFixed(4));
+    ledger.totalSupplyMinted = Number((ledger.totalSupplyMinted + topup).toFixed(4));
+  }
+}
+
+// Deterministically reprice agent archetype stocks from live simState & microeconomic state
+export function updateAgentStockMarket(ledger, simState) {
+  const mkt = computeMarketState(simState);
+  ledger.metrics.congestionMultiplier = mkt.congestionMultiplier;
+  ledger.metrics.riderPanicIndex = mkt.riderPanicIndex;
+  ledger.metrics.driverTrustIndex = mkt.driverTrustIndex;
+
+  const { kestrel, vulture, steward } = ledger.market.stocks;
+  const served = simState.stats?.served || 0;
+  const missed = simState.stats?.missed || 0;
+  const combo = simState.stats?.combo || 1;
+  const peakCombo = simState.stats?.peakCombo || 1;
+  const scanSpeed = simState.dials?.scanSpeed ?? 85;
+  const happiness = simState.dials?.happiness ?? 90;
+
+  // KSTL rises with steady served throughput, balanced scan/happiness health, and low missed count
+  const kestrelTarget = 14.0
+    + served * 0.35
+    - missed * 1.8
+    + ((scanSpeed - 75) / 25) * 2.0
+    + ((happiness - 75) / 25) * 1.5
+    - mkt.overloadedCount * 1.2
+    + kestrel.earningsTokens * 0.25
+    + kestrel.tasksCompleted * 0.35;
+
+  // VLTR surges strongly with congestion surge & batch combos, but dips sharply under high rider panic
+  const panicPenalty = Math.max(0, mkt.riderPanicIndex - 0.35) * 32.0;
+  const vultureTarget = 11.5
+    + (mkt.congestionMultiplier - 1.0) * 12.5
+    + Math.max(0, combo - 1) * 2.4
+    + Math.max(0, peakCombo - 1) * 0.7
+    - panicPenalty
+    + vulture.earningsTokens * 0.25
+    + vulture.tasksCompleted * 0.35;
+
+  // STWD climbs steadily when driverTrustIndex >= 0.85 and reputation rebate efficiency is high
+  const trustSignal = mkt.driverTrustIndex >= 0.85
+    ? 3.2 + (mkt.driverTrustIndex - 0.85) * 36.0
+    : (mkt.driverTrustIndex - 0.85) * 18.0;
+  const rebateEfficiency = ledger.metrics.grossTokensSettled > 0
+    ? Math.min(1, (ledger.metrics.reputationRebatesTokens / 0.15) / ledger.metrics.grossTokensSettled)
+    : (mkt.driverTrustIndex >= 0.85 ? 0.5 : 0);
+  const stewardTarget = 12.8
+    + trustSignal
+    + rebateEfficiency * 3.0
+    + Math.min(12.0, ledger.metrics.reputationRebatesTokens * 0.45)
+    + served * 0.12
+    + steward.earningsTokens * 0.25
+    + steward.tasksCompleted * 0.35;
+
+  pushStockPrice(kestrel, kestrel.sharePrice + (kestrelTarget - kestrel.sharePrice) * 0.35);
+  pushStockPrice(vulture, vulture.sharePrice + (vultureTarget - vulture.sharePrice) * 0.35);
+  pushStockPrice(steward, steward.sharePrice + (stewardTarget - steward.sharePrice) * 0.35);
+
+  ledger.market.lastStockTick = simState.tick;
+  return ledger.market.stocks;
+}
+
+// Double-entry sandbox stock trade using exchangeEscrowTokens so totalSupplyMinted invariant always holds
+export function tradeAgentStock(ledger, simState, { tickerId, side = 'BUY', shares = 1 }) {
+  const stock = resolveStock(ledger, tickerId);
+  const normalizedSide = String(side).toUpperCase();
+  const qty = Math.floor(Number(shares));
+  if (!stock || (normalizedSide !== 'BUY' && normalizedSide !== 'SELL') || !Number.isFinite(qty) || qty <= 0) {
+    return { ok: false, error: 'invalid_order', receipt: null };
+  }
+
+  if (typeof ledger.accounts.exchangeEscrowTokens !== 'number') {
+    ledger.accounts.exchangeEscrowTokens = 0;
+  }
+
+  const rail = PAYMENT_RAILS[ledger.activeRail] || PAYMENT_RAILS.FOG;
+  const totalTokens = Number((stock.sharePrice * qty).toFixed(4));
+
+  if (normalizedSide === 'BUY') {
+    if (stock.playerShares + qty > stock.totalMarketShares) {
+      return { ok: false, error: 'insufficient_market_shares', receipt: null };
+    }
+    ensureWalletLiquidity(ledger, totalTokens);
+    ledger.accounts.agentWalletTokens = Number((ledger.accounts.agentWalletTokens - totalTokens).toFixed(4));
+    ledger.accounts.exchangeEscrowTokens = Number((ledger.accounts.exchangeEscrowTokens + totalTokens).toFixed(4));
+    stock.playerShares += qty;
+  } else {
+    if (stock.playerShares < qty) {
+      return { ok: false, error: 'insufficient_shares', receipt: null };
+    }
+    // If price appreciated above current escrow balance, transparently mint realized capital gain delta
+    if (ledger.accounts.exchangeEscrowTokens < totalTokens) {
+      const gainDelta = Number((totalTokens - ledger.accounts.exchangeEscrowTokens).toFixed(4));
+      ledger.accounts.exchangeEscrowTokens = Number((ledger.accounts.exchangeEscrowTokens + gainDelta).toFixed(4));
+      ledger.totalSupplyMinted = Number((ledger.totalSupplyMinted + gainDelta).toFixed(4));
+    }
+    ledger.accounts.exchangeEscrowTokens = Number((ledger.accounts.exchangeEscrowTokens - totalTokens).toFixed(4));
+    ledger.accounts.agentWalletTokens = Number((ledger.accounts.agentWalletTokens + totalTokens).toFixed(4));
+    stock.playerShares -= qty;
+  }
+
+  ledger.metrics.txCount++;
+  ledger.metrics.grossTokensSettled = Number((ledger.metrics.grossTokensSettled + totalTokens).toFixed(4));
+
+  const actionType = normalizedSide === 'BUY' ? 'BUY_STOCK' : 'SELL_STOCK';
+  const receipt = {
+    txId: `tx_${rail.id.toLowerCase()}_${String(ledger.metrics.txCount).padStart(4, '0')}`,
+    idempotencyKey: `stock-${normalizedSide.toLowerCase()}-${stock.ticker}-${simState.tick}-${ledger.metrics.txCount}`,
+    tick: simState.tick,
+    actor: 'human',
+    actionType,
+    ticker: stock.ticker,
+    shares: qty,
+    sharePrice: stock.sharePrice,
+    railId: rail.id,
+    tokenCost: totalTokens,
+    displayCost: formatRailAmount(rail.id, totalTokens),
+    surge: ledger.metrics.congestionMultiplier,
+    status: rail.id === 'CRYPTO' ? '402->200 OK' : '200 SETTLED'
+  };
+  ledger.receipts.unshift(receipt);
+  if (ledger.receipts.length > 24) ledger.receipts.pop();
+
+  return {
+    ok: true,
+    side: normalizedSide,
+    tickerId: stock.id,
+    ticker: stock.ticker,
+    shares: qty,
+    sharePrice: stock.sharePrice,
+    totalTokens,
+    displayTotal: receipt.displayCost,
+    playerShares: stock.playerShares,
+    receipt
+  };
+}
+
+// Agent-to-Agent Storyline / Math / CS / Economy Commission settlement
+export function triggerAgentCommission(ledger, simState) {
+  const mkt = computeMarketState(simState);
+  const seq = ledger.market.commissionSeq || 0;
+  const scenario = AGENT_COMMISSION_SCENARIOS[seq % AGENT_COMMISSION_SCENARIOS.length];
+  ledger.market.commissionSeq = seq + 1;
+
+  const hirerStock = ledger.market.stocks[scenario.hirer];
+  const hireeStock = ledger.market.stocks[scenario.hiree];
+  const rail = PAYMENT_RAILS[ledger.activeRail] || PAYMENT_RAILS.FOG;
+
+  const rawFee = scenario.baseFee * (0.85 + 0.15 * mkt.congestionMultiplier);
+  const feeTokens = Number(Math.max(1.5, Math.min(4.0, rawFee)).toFixed(3));
+
+  ensureWalletLiquidity(ledger, feeTokens);
+  // Double-entry split: 80% hired agent payout pool, 20% platform clearinghouse treasury
+  const agentPayout = Number((feeTokens * 0.8).toFixed(4));
+  const treasuryCut = Number((feeTokens - agentPayout).toFixed(4));
+  ledger.accounts.agentWalletTokens = Number((ledger.accounts.agentWalletTokens - feeTokens).toFixed(4));
+  ledger.accounts.driverPoolTokens = Number((ledger.accounts.driverPoolTokens + agentPayout).toFixed(4));
+  ledger.accounts.platformTreasuryTokens = Number((ledger.accounts.platformTreasuryTokens + treasuryCut).toFixed(4));
+
+  hireeStock.tasksCompleted += 1;
+  hireeStock.earningsTokens = Number((hireeStock.earningsTokens + feeTokens).toFixed(3));
+  const priceBoost = Number((0.25 + feeTokens * 0.12).toFixed(2));
+  pushStockPrice(hireeStock, hireeStock.sharePrice + priceBoost);
+
+  ledger.metrics.txCount++;
+  ledger.metrics.grossTokensSettled = Number((ledger.metrics.grossTokensSettled + feeTokens).toFixed(4));
+  ledger.market.lastCommissionTick = simState.tick;
+
+  const commission = {
+    id: `comm_${String(ledger.market.commissionSeq).padStart(4, '0')}`,
+    tick: simState.tick,
+    hirerId: scenario.hirer,
+    hirerTicker: hirerStock.ticker,
+    hirerName: hirerStock.name.split(' · ')[0],
+    hireeId: scenario.hiree,
+    hireeTicker: hireeStock.ticker,
+    hireeName: hireeStock.name.split(' · ')[0],
+    domain: scenario.domain,
+    storyline: scenario.storyline,
+    task: scenario.task,
+    outcome: scenario.outcome,
+    feeTokens,
+    railId: rail.id,
+    displayFee: formatRailAmount(rail.id, feeTokens)
+  };
+  ledger.market.commissions.unshift(commission);
+  if (ledger.market.commissions.length > 16) ledger.market.commissions.pop();
+
+  const receipt = {
+    txId: `tx_${rail.id.toLowerCase()}_${String(ledger.metrics.txCount).padStart(4, '0')}`,
+    idempotencyKey: `comm-${commission.id}-${simState.tick}`,
+    tick: simState.tick,
+    actor: `${commission.hirerTicker}->${commission.hireeTicker}`,
+    actionType: 'AGENT_COMMISSION',
+    storyline: commission.storyline,
+    railId: rail.id,
+    tokenCost: feeTokens,
+    displayCost: commission.displayFee,
+    surge: mkt.congestionMultiplier,
+    status: rail.id === 'CRYPTO' ? '402->200 OK' : '200 SETTLED'
+  };
+  ledger.receipts.unshift(receipt);
+  if (ledger.receipts.length > 24) ledger.receipts.pop();
+
+  return commission;
+}
+
+export function stepAgentCommissions(ledger, simState, { intervalTicks = 45 } = {}) {
+  const tick = simState?.tick || 0;
+  if (tick < intervalTicks) return null;
+  if (tick - ledger.market.lastCommissionTick < intervalTicks) return null;
+  return triggerAgentCommission(ledger, simState);
+}
+
 export function verifyLedgerBalanceInvariant(ledger) {
   const sum = ledger.accounts.agentWalletTokens
     + ledger.accounts.platformTreasuryTokens
     + ledger.accounts.driverPoolTokens
-    + ledger.accounts.reputationCollateralTokens;
+    + ledger.accounts.reputationCollateralTokens
+    + (ledger.accounts.exchangeEscrowTokens || 0);
   return Math.abs(sum - ledger.totalSupplyMinted) < 0.01;
 }

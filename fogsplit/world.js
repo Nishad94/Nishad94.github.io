@@ -311,6 +311,48 @@ function createSfGroundMapTexture(mapId) {
   return tex;
 }
 
+// --- CRISP CUSTOM GLSL RAYLEIGH TWILIGHT SKY DOME (ZERO BLURRY STRETCHED HDRI BACKDROP!) ---
+function createTwilightSkyDome() {
+  const geo = new THREE.SphereGeometry(92, 48, 32);
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {
+      uZenith: { value: new THREE.Color('#071326') },
+      uMidSky: { value: new THREE.Color('#192c4d') },
+      uHorizon: { value: new THREE.Color('#d9936a') },
+      uSunDir: { value: new THREE.Vector3(-0.62, 0.16, -0.76).normalize() }
+    },
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uZenith;
+      uniform vec3 uMidSky;
+      uniform vec3 uHorizon;
+      uniform vec3 uSunDir;
+      varying vec3 vDir;
+      void main() {
+        float h = clamp(vDir.y, 0.0, 1.0);
+        vec3 sky = mix(uHorizon, uMidSky, smoothstep(0.0, 0.22, h));
+        sky = mix(sky, uZenith, smoothstep(0.18, 0.72, h));
+        float sunAmt = max(dot(normalize(vDir), uSunDir), 0.0);
+        // Crisp atmospheric Mie sunset glow + subtle solar halo
+        sky += vec3(1.0, 0.72, 0.45) * pow(sunAmt, 14.0) * 0.48;
+        sky += vec3(1.0, 0.92, 0.78) * pow(sunAmt, 240.0) * 1.1;
+        // Darken below horizon cleanly so water blends seamlessly
+        if (vDir.y < 0.0) sky = mix(uHorizon * 0.55, vec3(0.04, 0.09, 0.16), smoothstep(0.0, -0.18, vDir.y));
+        gl_FragColor = vec4(sky, 1.0);
+      }
+    `
+  });
+  return new THREE.Mesh(geo, mat);
+}
+
 // --- PHOTOREALISTIC MULTI-SCALE FBM SAN FRANCISCO BAY WATER SHADER ---
 function createBayWaterMaterial() {
   return new THREE.ShaderMaterial({
@@ -481,17 +523,16 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   }
   applyCameraPreset('aerial', true);
 
-  // Load Real California Coastal Golden-Hour Sky & Reflections (/sev1/assets/hdri/coastal_day.hdr)
-  scene.background = new THREE.Color('#6f8ca8');
-  scene.fog = new THREE.FogExp2('#7c95ae', 0.011);
+  // Crisp Rayleigh Twilight Sky Dome (ZERO blurry stretched shoreline background!) + HDRI strictly for PBR metallic/glass reflections
+  scene.background = new THREE.Color('#0c1b30');
+  scene.fog = new THREE.FogExp2('#1d2b42', 0.0115);
+  scene.add(createTwilightSkyDome());
   const pmrem = new THREE.PMREMGenerator(renderer);
-  new RGBELoader().load('/sev1/assets/hdri/coastal_day.hdr', hdrTex => {
+  new RGBELoader().load('/sev1/assets/hdri/twilight_dusk.hdr', hdrTex => {
     hdrTex.mapping = THREE.EquirectangularReflectionMapping;
     const envRT = pmrem.fromEquirectangular(hdrTex);
     scene.environment = envRT.texture;
-    scene.background = hdrTex;
-    scene.backgroundBlurriness = 0.03;
-    scene.backgroundIntensity = 0.92;
+    hdrTex.dispose();
   }, undefined, () => {});
 
   // Crisp California Late-Afternoon Sunlight + Pacific Sky Fill
@@ -528,15 +569,21 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   const stoneTex = createSkyscraperTextures('stone');
   const vicTex = createSkyscraperTextures('victorian');
   const texLoader = new THREE.TextureLoader();
-  const asphaltNor = texLoader.load('/sev1/assets/textures/asphalt_nor.jpg');
-  asphaltNor.wrapS = asphaltNor.wrapT = THREE.RepeatWrapping;
-  asphaltNor.repeat.set(18, 18);
-  const cliffDiff = texLoader.load('/sev1/assets/textures/cliff_diff.jpg');
-  const cliffNor = texLoader.load('/sev1/assets/textures/cliff_nor.jpg');
-  cliffDiff.wrapS = cliffDiff.wrapT = cliffNor.wrapS = cliffNor.wrapT = THREE.RepeatWrapping;
-  cliffDiff.repeat.set(7, 5);
-  cliffNor.repeat.set(7, 5);
-  cliffDiff.colorSpace = THREE.SRGBColorSpace;
+  const loadTile = (url, rx, ry, srgb = false) => {
+    const t = texLoader.load(url);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(rx, ry);
+    t.anisotropy = 8;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  const asphaltDiff = loadTile('/sev1/assets/textures/asphalt_diff.jpg', 24, 24, true);
+  const asphaltNor = loadTile('/sev1/assets/textures/asphalt_nor.jpg', 24, 24, false);
+  const asphaltRough = loadTile('/sev1/assets/textures/asphalt_rough.jpg', 24, 24, false);
+  const stoneDiff = loadTile('/sev1/assets/textures/stone_diff.jpg', 6, 6, true);
+  const stoneNor = loadTile('/sev1/assets/textures/stone_nor.jpg', 6, 6, false);
+  const cliffDiff = loadTile('/sev1/assets/textures/cliff_diff.jpg', 7, 5, true);
+  const cliffNor = loadTile('/sev1/assets/textures/cliff_nor.jpg', 7, 5, false);
 
   // Load Real High-Detail GLB Assets from /sev1/assets/models/!
   const gltfLoader = new GLTFLoader();
@@ -1435,232 +1482,343 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     parent.add(houses, roofs);
   }
 
-  // --- EXACT REAL-WORLD MANHATTAN & EAST RIVER ("SUCCESSION" OPENING CREDITS 4K HDR REPLICA) ---
+  // --- JEWEL-BOX ARCHITECTURAL MANHATTAN & DUMBO ("SUCCESSION" 4K HDR — COMPRESSED QUANTITY, 10x PHYSICAL 3D CRAFT!) ---
   function addSuccessionManhattan(parent) {
-    const roofDark = new THREE.MeshStandardMaterial({ color: '#1f2633', roughness: 0.9, metalness: 0.1 });
-    const glassCurtain = new THREE.MeshStandardMaterial({
-      color: '#88adc9', map: glassTex.map, emissive: '#ffd59e', emissiveMap: glassTex.emissiveMap, emissiveIntensity: 0.72,
-      roughnessMap: glassTex.roughnessMap, metalness: 0.78, roughness: 0.15
+    const roofDark = new THREE.MeshStandardMaterial({ color: '#1b222e', roughness: 0.92, metalness: 0.1 });
+    const mullionSteel = new THREE.MeshStandardMaterial({ color: '#273549', roughness: 0.35, metalness: 0.85 });
+    const mirrorGlass = new THREE.MeshStandardMaterial({
+      color: '#18304c', roughness: 0.06, metalness: 0.94, envMapIntensity: 1.5
     });
-    const bronzeMiesian = new THREE.MeshStandardMaterial({
-      color: '#5a4d45', map: glassTex.map, emissive: '#ffcf86', emissiveMap: glassTex.emissiveMap, emissiveIntensity: 0.65,
-      roughnessMap: glassTex.roughnessMap, metalness: 0.62, roughness: 0.24
+    const warmInterior = new THREE.MeshStandardMaterial({
+      color: '#ffe2ad', emissive: '#ffbe6b', emissiveIntensity: 1.25, roughness: 0.5
     });
-    const artDecoStone = new THREE.MeshStandardMaterial({
-      color: '#d4cab9', map: stoneTex.map, emissive: '#ffd79b', emissiveMap: stoneTex.emissiveMap, emissiveIntensity: 0.55,
-      roughnessMap: stoneTex.roughnessMap, metalness: 0.12, roughness: 0.55
+    const coolInterior = new THREE.MeshStandardMaterial({
+      color: '#d8eeff', emissive: '#8ccaff', emissiveIntensity: 0.95, roughness: 0.5
     });
-    const brickBrooklyn = new THREE.MeshStandardMaterial({
-      color: '#8f594b', map: stoneTex.map, emissive: '#ffca82', emissiveMap: stoneTex.emissiveMap, emissiveIntensity: 0.45, roughness: 0.8
+    const artDecoLimestone = new THREE.MeshStandardMaterial({
+      color: '#d8cec0', map: stoneDiff, normalMap: stoneNor, normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.65
     });
-    const steelCrown = new THREE.MeshStandardMaterial({ color: '#dbe7f3', roughness: 0.18, metalness: 0.9 });
+    const bronzeFacade = new THREE.MeshStandardMaterial({ color: '#3b332e', roughness: 0.28, metalness: 0.78 });
+    const dumboBrick = new THREE.MeshStandardMaterial({
+      color: '#8c4e3e', map: stoneDiff, normalMap: stoneNor, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.82
+    });
+    const cedarWood = new THREE.MeshStandardMaterial({ color: '#7c5538', roughness: 0.85 });
+    const graniteMat = new THREE.MeshStandardMaterial({
+      color: '#8b929c', map: stoneDiff, normalMap: stoneNor, normalScale: new THREE.Vector2(0.4, 0.4), roughness: 0.78
+    });
+    const steelCrown = new THREE.MeshStandardMaterial({ color: '#e2edf7', roughness: 0.16, metalness: 0.92 });
     const beaconRed = new THREE.MeshBasicMaterial({ color: '#ff2b42' });
-    const warmBeacon = new THREE.MeshBasicMaterial({ color: '#fff1c1' });
-    const pearlGlow = new THREE.MeshBasicMaterial({ color: '#fff7d6' });
+    const warmBeacon = new THREE.MeshBasicMaterial({ color: '#fff3c4' });
+    const pearlGlow = new THREE.MeshBasicMaterial({ color: '#fff8db' });
+    const yellowPaint = new THREE.MeshBasicMaterial({ color: '#f5c542' });
+    const whitePaint = new THREE.MeshBasicMaterial({ color: '#e2e8f0' });
 
-    // Multi-material helper: NEVER puts window textures on horizontal building roofs!
-    const boxMats = sideMat => [sideMat, sideMat, roofDark, roofDark, sideMat, sideMat];
+    // 1. REAL 3D RAISED GRANITE SIDEWALK CITY BLOCKS + CRISP 3D LANE MARKINGS & WATERFRONT ESPLANADE!
+    const buildSidewalkGrid = (xStart, xEnd, cols, rows) => {
+      const zStart = -6.1;
+      const zEnd = 6.1;
+      const cw = (xEnd - xStart) / cols;
+      const cz = (zEnd - zStart) / rows;
+      for (let ix = 0; ix < cols; ix++) {
+        for (let iz = 0; iz < rows; iz++) {
+          const cx = xStart + (ix + 0.5) * cw;
+          const czMid = zStart + (iz + 0.5) * cz;
+          // Leave Central Park NW blocks open for lush green park!
+          if (xStart < 0 && ix < 2 && iz < 2) continue;
+          const slab = new THREE.Mesh(new THREE.BoxGeometry(cw - 0.34, 0.055, cz - 0.34), graniteMat);
+          slab.position.set(cx, 0.21, czMid);
+          slab.receiveShadow = true;
+          parent.add(slab);
+        }
+      }
+      // Crisp 3D painted yellow avenue centerlines
+      for (let ix = 1; ix < cols; ix++) {
+        const ax = xStart + ix * cw;
+        const line = new THREE.Mesh(new THREE.PlaneGeometry(0.032, zEnd - zStart), yellowPaint);
+        line.rotation.x = -Math.PI / 2;
+        line.position.set(ax, 0.192, 0);
+        parent.add(line);
+      }
+      for (let iz = 1; iz < rows; iz++) {
+        const az = zStart + iz * cz;
+        const xwalk = new THREE.Mesh(new THREE.PlaneGeometry(xEnd - xStart - 0.4, 0.025), whitePaint);
+        xwalk.rotation.x = -Math.PI / 2;
+        xwalk.position.set((xStart + xEnd) / 2, 0.191, az);
+        parent.add(xwalk);
+      }
+    };
+    buildSidewalkGrid(-6.4, -0.95, 3, 6); // Lower & Midtown Manhattan crisp blocks
+    buildSidewalkGrid(1.05, 6.4, 3, 6);   // DUMBO / Brooklyn Heights crisp blocks
 
-    // 1. ONE WORLD TRADE CENTER (Freedom Tower — Lower Manhattan southern skyline anchor!)
+    // Stone Waterfront Retaining Seawalls flanking the East River
+    for (const sx of [-0.82, 0.88]) {
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.46, 13.6), graniteMat);
+      wall.position.set(sx, 0.08, 0);
+      wall.receiveShadow = true;
+      parent.add(wall);
+    }
+
+    // 2. BESPOKE 3D-MULLIONED HERO SKYSCRAPER & NYC WATER-TOWER BUILDER (Zero blurry texture boxes!)
+    function createHeroTower({ w, h, d, style = 'glass', setback = true, waterTower = false, helipad = false, seed = 1 }) {
+      const g = new THREE.Group();
+      const frameMat = style === 'limestone' ? artDecoLimestone : (style === 'bronze' ? bronzeFacade : style === 'brick' ? dumboBrick : mullionSteel);
+
+      // Recessed mirror-reflective glass core
+      const core = new THREE.Mesh(new THREE.BoxGeometry(w * 0.94, h, d * 0.94), mirrorGlass);
+      core.position.y = h / 2;
+      core.castShadow = true;
+      core.receiveShadow = true;
+      g.add(core);
+
+      // Real physical 3D horizontal floor spandrels + warm/cool glowing lit office bands!
+      const floors = Math.max(4, Math.min(18, Math.round(h * 5.2)));
+      const floorH = h / floors;
+      for (let f = 0; f <= floors; f++) {
+        const fy = f * floorH;
+        const ledge = new THREE.Mesh(new THREE.BoxGeometry(w, 0.036, d), frameMat);
+        ledge.position.y = fy;
+        g.add(ledge);
+        // Select realistic contiguous lit office suites inside the glass!
+        if (f > 0 && f < floors && ((f * 7 + seed * 3) % 5 < 2)) {
+          const suite = new THREE.Mesh(
+            new THREE.BoxGeometry(w * 0.955, floorH * 0.56, d * 0.955),
+            (f + seed) % 3 === 0 ? coolInterior : warmInterior
+          );
+          suite.position.y = fy + floorH * 0.45;
+          g.add(suite);
+        }
+      }
+
+      // Real physical 3D corner pilasters & vertical curtain-wall mullions
+      const mCols = Math.max(2, Math.round(w * 5));
+      for (let c = 0; c <= mCols; c++) {
+        const mx = -w / 2 + (c / mCols) * w;
+        const barF = new THREE.Mesh(new THREE.BoxGeometry(0.032, h, 0.038), frameMat);
+        barF.position.set(mx, h / 2, d / 2);
+        const barB = barF.clone();
+        barB.position.z = -d / 2;
+        g.add(barF, barB);
+      }
+      const mDepth = Math.max(2, Math.round(d * 5));
+      for (let c = 1; c < mDepth; c++) {
+        const mz = -d / 2 + (c / mDepth) * d;
+        const barL = new THREE.Mesh(new THREE.BoxGeometry(0.038, h, 0.032), frameMat);
+        barL.position.set(-w / 2, h / 2, mz);
+        const barR = barL.clone();
+        barR.position.x = w / 2;
+        g.add(barL, barR);
+      }
+
+      // Recessed dark gravel roof + raised parapet rim
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(w * 0.94, 0.04, d * 0.94), roofDark);
+      roof.position.y = h + 0.01;
+      g.add(roof);
+
+      let topY = h + 0.03;
+      if (setback && h > 1.3) {
+        const sh = Math.min(0.45, h * 0.18);
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(w * 0.68, sh, d * 0.68), frameMat);
+        cap.position.y = topY + sh / 2;
+        cap.castShadow = true;
+        g.add(cap);
+        // Subtle glowing architectural crown accent strip!
+        const strip = new THREE.Mesh(new THREE.BoxGeometry(w * 0.7, 0.035, d * 0.7), warmBeacon);
+        strip.position.y = topY + sh - 0.02;
+        g.add(strip);
+        topY += sh;
+      }
+
+      // Iconic NYC Rooftop Cedar Water Tower on Tripod Stilts (for SoHo / DUMBO / Limestone classics!)
+      if (waterTower) {
+        const wt = new THREE.Group();
+        const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.14, 12), cedarWood);
+        tank.position.y = 0.17;
+        const cone = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.075, 12), roofDark);
+        cone.position.y = 0.275;
+        for (let l = 0; l < 4; l++) {
+          const ang = (l * Math.PI) / 2 + 0.4;
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.12, 5), mullionSteel);
+          leg.position.set(Math.cos(ang) * 0.055, 0.06, Math.sin(ang) * 0.055);
+          wt.add(leg);
+        }
+        wt.add(tank, cone);
+        wt.position.set(w * 0.18, topY, -d * 0.16);
+        g.add(wt);
+      }
+
+      // Rooftop Executive Helipad with glowing perimeter ring
+      if (helipad) {
+        const pad = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.28, w * 0.28, 0.025, 20), roofDark);
+        pad.position.y = topY + 0.015;
+        const hRing = new THREE.Mesh(new THREE.RingGeometry(w * 0.22, w * 0.255, 24).rotateX(-Math.PI / 2), warmBeacon);
+        hRing.position.y = topY + 0.032;
+        g.add(pad, hRing);
+      }
+
+      return g;
+    }
+
+    // 3. CURATED HERO LOWER MANHATTAN & MIDTOWN LANDMARKS (Compressed quantity, razor-sharp 3D craft!)
+    // One World Trade Center (Twisted chamfered glass monolith + glowing lantern parapet + tall spire)
     const wtc = new THREE.Group();
-    const wtcBase = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.55, 0.56), boxMats(glassCurtain));
-    wtcBase.position.y = 0.275;
-    // Chamfered 8-triangle antiprism monolith tapering gracefully upward
-    const wtcShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.39, 3.35, 8), glassCurtain);
+    const wtcBase = createHeroTower({ w: 0.72, h: 0.65, d: 0.72, style: 'glass', setback: false, seed: 11 });
+    const wtcShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.47, 3.65, 8), mirrorGlass);
     wtcShaft.rotation.y = Math.PI / 8;
-    wtcShaft.position.y = 2.15;
+    wtcShaft.position.y = 2.45;
     wtcShaft.castShadow = true;
-    const wtcRing = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.29, 0.08, 16), warmBeacon);
-    wtcRing.position.y = 3.85;
-    const wtcSpire = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.045, 1.05, 8), steelCrown);
-    wtcSpire.position.y = 4.4;
-    const wtcTip = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), beaconRed);
-    wtcTip.position.y = 4.94;
-    wtc.add(wtcBase, wtcShaft, wtcRing, wtcSpire, wtcTip);
-    wtc.position.copy(gridToWorld(235, 815, 'nyc', 0));
+    const wtcCoreGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.36, 3.2, 8), warmInterior);
+    wtcCoreGlow.position.y = 2.35;
+    const wtcRing = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.1, 20), warmBeacon);
+    wtcRing.position.y = 4.32;
+    const wtcSpire = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.052, 1.15, 8), steelCrown);
+    wtcSpire.position.y = 4.95;
+    const wtcTip = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), beaconRed);
+    wtcTip.position.y = 5.56;
+    wtc.add(wtcBase, wtcCoreGlow, wtcShaft, wtcRing, wtcSpire, wtcTip);
+    wtc.position.set(-3.9, 0.22, 4.1);
     parent.add(wtc);
 
-    // 2. EMPIRE STATE BUILDING (Midtown — Iconic 4-tier Art Deco limestone setbacks + lit mast!)
+    // Empire State Building (Multi-tier 3D Art Deco Limestone + Illuminated Crown)
     const esb = new THREE.Group();
-    const e1 = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.65, 0.44), boxMats(artDecoStone));
-    e1.position.y = 0.325;
-    const e2 = new THREE.Mesh(new THREE.BoxGeometry(0.46, 1.85, 0.34), boxMats(artDecoStone));
-    e2.position.y = 1.55;
-    const e3 = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.65, 0.24), boxMats(artDecoStone));
-    e3.position.y = 2.8;
-    const eCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 0.42, 12), warmBeacon);
-    eCrown.position.y = 3.32;
-    const eNeedle = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.032, 0.72, 8), steelCrown);
-    eNeedle.position.y = 3.86;
-    const eTip = new THREE.Mesh(new THREE.SphereGeometry(0.035, 8, 8), beaconRed);
-    eTip.position.y = 4.24;
-    e1.castShadow = e2.castShadow = true;
+    const e1 = createHeroTower({ w: 0.88, h: 0.65, d: 0.62, style: 'limestone', setback: false, seed: 2 });
+    const e2 = createHeroTower({ w: 0.64, h: 2.05, d: 0.46, style: 'limestone', setback: false, seed: 3 });
+    e2.position.y = 0.65;
+    const e3 = createHeroTower({ w: 0.42, h: 0.72, d: 0.34, style: 'limestone', setback: false, seed: 4 });
+    e3.position.y = 2.7;
+    const eCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.17, 0.46, 12), warmBeacon);
+    eCrown.position.y = 3.65;
+    const eNeedle = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.036, 0.78, 8), steelCrown);
+    eNeedle.position.y = 4.24;
+    const eTip = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), beaconRed);
+    eTip.position.y = 4.66;
     esb.add(e1, e2, e3, eCrown, eNeedle, eTip);
-    esb.position.copy(gridToWorld(255, 435, 'nyc', 0));
+    esb.position.set(-3.6, 0.22, -1.0);
     parent.add(esb);
 
-    // 3. CHRYSLER BUILDING (East Midtown — Gleaming stainless Art Deco sunburst crown!)
+    // Chrysler Building (Art Deco Sunburst Steel Arches!)
     const chrysler = new THREE.Group();
-    const ch1 = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.8, 0.48), boxMats(artDecoStone));
-    ch1.position.y = 0.4;
-    const ch2 = new THREE.Mesh(new THREE.BoxGeometry(0.34, 1.55, 0.34), boxMats(artDecoStone));
-    ch2.position.y = 1.55;
-    ch2.castShadow = true;
+    const chBase = createHeroTower({ w: 0.62, h: 2.25, d: 0.62, style: 'limestone', setback: false, seed: 5 });
+    chrysler.add(chBase);
     for (let tier = 0; tier < 4; tier++) {
-      const r = 0.2 - tier * 0.038;
-      const arch = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r, 0.19, 8), steelCrown);
-      arch.position.y = 2.42 + tier * 0.17;
+      const r = 0.27 - tier * 0.052;
+      const arch = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.82, r, 0.22, 8), steelCrown);
+      arch.position.y = 2.38 + tier * 0.19;
       chrysler.add(arch);
     }
-    const chNeedle = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.025, 0.65, 8), steelCrown);
-    chNeedle.position.y = 3.35;
-    chrysler.add(ch1, ch2, chNeedle);
-    chrysler.position.copy(gridToWorld(345, 385, 'nyc', 0));
+    const chNeedle = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.028, 0.72, 8), steelCrown);
+    chNeedle.position.y = 3.45;
+    chrysler.add(chNeedle);
+    chrysler.position.set(-1.95, 0.22, -1.65);
     parent.add(chrysler);
 
-    // 4. BILLIONAIRES' ROW SUPERTALLS (432 Park Ave & Central Park Tower framing Central Park South!)
-    const b432 = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.35, 0.22), boxMats(artDecoStone));
-    b432.position.copy(gridToWorld(295, 295, 'nyc', 1.675));
-    b432.castShadow = true;
-    const cpt = new THREE.Mesh(new THREE.BoxGeometry(0.26, 3.65, 0.24), boxMats(glassCurtain));
-    cpt.position.copy(gridToWorld(225, 290, 'nyc', 1.825));
-    cpt.castShadow = true;
-    parent.add(b432, cpt);
+    // Curated Hero Manhattan & DUMBO Ensemble (~20 bespoke architectural pieces — ZERO clutter!)
+    const heroTowers = [
+      // Lower Manhattan FiDi Cluster around One WTC
+      { x: -2.15, z: 4.35, w: 0.74, h: 2.45, d: 0.64, style: 'glass', setback: true, helipad: true, seed: 1 },
+      { x: -2.0, z: 2.65, w: 0.68, h: 2.1, d: 0.68, style: 'bronze', setback: true, seed: 2 },
+      { x: -5.45, z: 4.25, w: 0.72, h: 2.2, d: 0.62, style: 'limestone', setback: true, waterTower: true, seed: 3 },
+      { x: -3.7, z: 2.4, w: 0.66, h: 1.75, d: 0.62, style: 'glass', setback: true, seed: 4 },
+      { x: -5.3, z: 2.35, w: 0.68, h: 1.45, d: 0.58, style: 'brick', setback: false, waterTower: true, seed: 5 },
+      // Midtown & Billionaires' Row Cluster
+      { x: -1.9, z: 0.45, w: 0.68, h: 2.55, d: 0.58, style: 'glass', setback: true, seed: 6 },
+      { x: -5.35, z: -0.95, w: 0.62, h: 2.95, d: 0.54, style: 'glass', setback: true, seed: 7 }, // 30 Hudson Yards
+      { x: -3.6, z: -3.0, w: 0.36, h: 3.5, d: 0.36, style: 'limestone', setback: false, seed: 8 }, // 432 Park Ave
+      { x: -1.9, z: -3.2, w: 0.42, h: 3.75, d: 0.42, style: 'glass', setback: true, seed: 9 }, // Central Park Tower
+      { x: -5.3, z: 0.65, w: 0.66, h: 1.65, d: 0.6, style: 'bronze', setback: true, waterTower: true, seed: 10 },
+      { x: -1.9, z: -4.9, w: 0.64, h: 1.55, d: 0.6, style: 'limestone', setback: true, waterTower: true, seed: 11 },
+      // DUMBO & Brooklyn Heights Red-Brick Waterfront Lofts (Warm Contrast across East River!)
+      { x: 2.05, z: 4.15, w: 0.85, h: 0.92, d: 0.72, style: 'brick', setback: false, waterTower: true, seed: 12 },
+      { x: 2.05, z: 2.15, w: 0.82, h: 0.84, d: 0.68, style: 'brick', setback: false, waterTower: true, seed: 13 },
+      { x: 3.85, z: 4.15, w: 0.76, h: 1.15, d: 0.68, style: 'limestone', setback: true, waterTower: true, seed: 14 },
+      { x: 3.85, z: 2.15, w: 0.78, h: 0.78, d: 0.66, style: 'brick', setback: false, seed: 15 },
+      { x: 2.05, z: -0.95, w: 0.76, h: 1.35, d: 0.66, style: 'glass', setback: true, seed: 16 },
+      { x: 2.05, z: -3.15, w: 0.82, h: 0.88, d: 0.68, style: 'brick', setback: false, waterTower: true, seed: 17 },
+      { x: 3.85, z: -1.0, w: 0.74, h: 0.95, d: 0.66, style: 'brick', setback: false, waterTower: true, seed: 18 },
+      { x: 5.45, z: 0.55, w: 0.78, h: 0.82, d: 0.68, style: 'brick', setback: false, seed: 19 }
+    ];
+    for (const cfg of heroTowers) {
+      const t = createHeroTower(cfg);
+      t.position.set(cfg.x, 0.23, cfg.z);
+      parent.add(t);
+    }
 
-    // 5. 30 HUDSON YARDS + CANTILEVERED "EDGE" SKY DECK (West Side Hudson Waterfront!)
-    const hy = new THREE.Group();
-    const hyShaft = new THREE.Mesh(new THREE.BoxGeometry(0.42, 2.75, 0.36), boxMats(glassCurtain));
-    hyShaft.position.y = 1.375;
-    hyShaft.castShadow = true;
-    const edgeDeck = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.42, 3), steelCrown);
-    edgeDeck.rotation.set(Math.PI / 2, 0, Math.PI / 2);
-    edgeDeck.scale.set(1, 1, 0.16);
-    edgeDeck.position.set(0.32, 2.25, 0);
-    hy.add(hyShaft, edgeDeck);
-    hy.position.copy(gridToWorld(140, 465, 'nyc', 0));
-    parent.add(hy);
-
-    // 6. AUTHENTIC CENTRAL PARK (Lush emerald meadow, Jacqueline Kennedy Reservoir lake, trees!)
-    const cpLawn = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.08, 3.1), new THREE.MeshStandardMaterial({ color: '#2b5e38', roughness: 0.9 }));
-    cpLawn.position.copy(gridToWorld(245, 165, 'nyc', 0.02));
-    const cpLake = new THREE.Mesh(new THREE.PlaneGeometry(0.75, 0.95), new THREE.MeshStandardMaterial({ color: '#163f5e', roughness: 0.15, metalness: 0.5 }));
+    // 4. LUSH CENTRAL PARK (NW Manhattan) + STATUE OF LIBERTY (Harbor)
+    const cpLawn = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.08, 3.6), new THREE.MeshStandardMaterial({ color: '#275734', roughness: 0.92 }));
+    cpLawn.position.set(-4.55, 0.22, -4.35);
+    const cpLake = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.3), new THREE.MeshStandardMaterial({ color: '#143b59', roughness: 0.1, metalness: 0.75 }));
     cpLake.rotation.x = -Math.PI / 2;
-    cpLake.position.copy(gridToWorld(245, 140, 'nyc', 0.07));
+    cpLake.position.set(-4.55, 0.27, -4.45);
     parent.add(cpLawn, cpLake);
 
-    // 7. STATUE OF LIBERTY ON LIBERTY ISLAND (Upper NY Harbor south of Battery Park!)
     const sol = new THREE.Group();
-    const isl = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.55, 0.14, 10), new THREE.MeshStandardMaterial({ color: '#4d6650', roughness: 0.9 }));
-    const ped = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.38, 0.24), artDecoStone);
-    ped.position.y = 0.25;
-    const copper = new THREE.MeshStandardMaterial({ color: '#6cb8a6', roughness: 0.45, metalness: 0.35 });
-    const robe = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.1, 0.46, 10), copper);
-    robe.position.y = 0.66;
-    const torch = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), warmBeacon);
-    torch.position.set(0.07, 1.04, 0);
+    const isl = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.6, 0.14, 10), new THREE.MeshStandardMaterial({ color: '#45614a', roughness: 0.9 }));
+    const ped = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.42, 0.26), artDecoLimestone);
+    ped.position.y = 0.27;
+    const copper = new THREE.MeshStandardMaterial({ color: '#6cb8a6', roughness: 0.42, metalness: 0.35 });
+    const robe = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.11, 0.5, 10), copper);
+    robe.position.y = 0.72;
+    const torch = new THREE.Mesh(new THREE.SphereGeometry(0.046, 8, 8), warmBeacon);
+    torch.position.set(0.08, 1.12, 0);
     sol.add(isl, ped, robe, torch);
-    sol.position.set(-5.8, 0.02, 7.6);
+    sol.position.set(-6.0, 0.02, 8.2);
     parent.add(sol);
 
-    // 8. ICONIC GOTHIC-ARCH BROOKLYN BRIDGE, BLUE MANHATTAN BRIDGE & WILLIAMSBURG BRIDGE!
-    const bridgeRoad = new THREE.MeshStandardMaterial({ color: '#272f3d', roughness: 0.85 });
-    const brooklynStone = new THREE.MeshStandardMaterial({ color: '#b7ab99', roughness: 0.82 });
-    const manhattanBlue = new THREE.MeshStandardMaterial({ color: '#4a7096', roughness: 0.42, metalness: 0.45 });
+    // 5. TRUE OPEN-ARCH GOTHIC BROOKLYN BRIDGE, MANHATTAN BRIDGE & WILLIAMSBURG BRIDGE!
+    const bridgeRoad = new THREE.MeshStandardMaterial({ color: '#242b38', roughness: 0.85 });
+    const manhattanBlue = new THREE.MeshStandardMaterial({ color: '#4a739c', roughness: 0.38, metalness: 0.5 });
 
     for (const b of MAPS.nyc.bridges) {
       const wz = (b.y / GRID_SIZE - 0.5) * WORLD_SPAN;
       const bg = new THREE.Group();
-      const span = 2.6;
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(span, 0.09, 0.34), bridgeRoad);
-      deck.position.set(0, 0.36, 0);
+      const span = 2.95;
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(span, 0.09, 0.38), bridgeRoad);
+      deck.position.set(0, 0.38, 0);
       deck.castShadow = true;
       bg.add(deck);
 
       const isBrooklyn = b.id === 'brooklyn';
-      const towerMat = isBrooklyn ? brooklynStone : (b.id === 'manhattan' ? manhattanBlue : steelCrown);
-      for (const tx of [-0.62, 0.62]) {
-        const tBase = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.15, 0.42), towerMat);
-        tBase.position.set(tx, 0.58, 0);
-        tBase.castShadow = true;
-        bg.add(tBase);
-        // Gothic twin archway cutouts simulated via dark recessed lancets
-        if (isBrooklyn) {
-          for (const az of [-0.1, 0.1]) {
-            const arch = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.44, 0.1), roofDark);
-            arch.position.set(tx, 0.72, az);
-            bg.add(arch);
-          }
+      const towerMat = isBrooklyn ? artDecoLimestone : (b.id === 'manhattan' ? manhattanBlue : steelCrown);
+
+      for (const tx of [-0.68, 0.68]) {
+        // Real open-arch construction: 3 separate vertical granite piers + upper corbel cornice (SKY VISIBLE THROUGH ARCHES!)
+        for (const pz of [-0.18, 0, 0.18]) {
+          const pier = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.32, 0.085), towerMat);
+          pier.position.set(tx, 0.66, pz);
+          pier.castShadow = true;
+          bg.add(pier);
         }
+        const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.38, 0.46), towerMat);
+        plinth.position.set(tx, 0.19, 0);
+        const cornice = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.48), towerMat);
+        cornice.position.set(tx, 1.26, 0);
+        cornice.castShadow = true;
+        bg.add(plinth, cornice);
       }
 
-      // Sweeping Suspension Cables + Glowing Pearl-Necklace Cable Lights!
-      for (const sz of [-0.15, 0.15]) {
+      // Sweeping Catenary Cables + Glowing Pearl-Necklace Lights!
+      for (const sz of [-0.17, 0.17]) {
         const pts = [];
-        for (let i = 0; i <= 20; i++) {
-          const x = -span / 2 + (i / 20) * span;
-          const cy = Math.abs(x) <= 0.62
-            ? 0.48 + 0.64 * Math.pow(x / 0.62, 2)
-            : 1.12 - 0.72 * ((Math.abs(x) - 0.62) / (span / 2 - 0.62));
+        for (let i = 0; i <= 24; i++) {
+          const x = -span / 2 + (i / 24) * span;
+          const cy = Math.abs(x) <= 0.68
+            ? 0.5 + 0.78 * Math.pow(x / 0.68, 2)
+            : 1.28 - 0.85 * ((Math.abs(x) - 0.68) / (span / 2 - 0.68));
           pts.push(new THREE.Vector3(x, cy, sz));
-          if (i % 2 === 0 && i > 0 && i < 20) {
-            const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.02, 5, 5), pearlGlow);
+          if (i % 2 === 0 && i > 0 && i < 24) {
+            const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 6), pearlGlow);
             pearl.position.set(x, cy, sz);
             bg.add(pearl);
           }
         }
-        const cable = new THREE.Mesh(
-          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 28, 0.016, 5, false),
-          steelCrown
-        );
-        bg.add(cable);
+        bg.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 32, 0.017, 5, false), steelCrown));
       }
       bg.position.set(0, 0, wz);
       parent.add(bg);
     }
 
-    // 9. DENSE REALISTIC MANHATTAN & BROOKLYN SKYLINE (Zero roof windows! Varied Glass / Bronze / Limestone / Brick!)
-    const facadeMats = [glassCurtain, bronzeMiesian, artDecoStone];
-    let rng = 7731;
-    const rnd = () => { rng = (rng * 1664525 + 1013904223) >>> 0; return rng / 4294967296; };
-
-    for (let i = 0; i < 135; i++) {
-      const gx = 68 + rnd() * 888;
-      const gy = 80 + rnd() * 868;
-      if (isWaterPoint('nyc', gx, gy)) continue;
-      if (gx < 330 && gy < 280) continue; // Keep Central Park green
-      // Keep signature landmarks clear
-      if (Math.hypot(gx - 235, gy - 815) < 62 || Math.hypot(gx - 255, gy - 435) < 62 || Math.hypot(gx - 345, gy - 385) < 55) continue;
-
-      const pos = gridToWorld(gx, gy, 'nyc', 0);
-      const isManhattan = gx < 470;
-      const isMidtown = isManhattan && gy > 290 && gy < 540;
-      const isFiDi = isManhattan && gy > 730;
-      const h = (isMidtown || isFiDi)
-        ? (0.95 + rnd() * 1.95)
-        : isManhattan
-          ? (0.42 + rnd() * 0.85)
-          : (0.28 + rnd() * 0.65); // DUMBO / Brooklyn brownstones & lofts
-      const w = 0.24 + rnd() * 0.24;
-      const d = 0.24 + rnd() * 0.24;
-      const mat = isManhattan ? facadeMats[i % facadeMats.length] : (rnd() < 0.72 ? brickBrooklyn : glassCurtain);
-
-      const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), boxMats(mat));
-      b.position.set(pos.x, pos.y + h / 2, pos.z);
-      b.castShadow = true;
-      b.receiveShadow = true;
-      parent.add(b);
-
-      // Architectural rooftop setbacks / water towers / mechanical penthouses on taller towers!
-      if (h > 1.25 && i % 2 === 0) {
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(w * 0.62, 0.16, d * 0.62), roofDark);
-        cap.position.set(pos.x, pos.y + h + 0.08, pos.z);
-        parent.add(cap);
-      }
-    }
-
-    // 10. ANIMATED "SUCCESSION" EXECUTIVE HELICOPTER banking above Lower Manhattan & East River!
+    // 6. SUCCESSION EXECUTIVE HELICOPTER + EAST RIVER FERRY & YACHTS
     helicopter = new THREE.Group();
-    const heliPaint = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.2, metalness: 0.8 });
+    const heliPaint = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.18, metalness: 0.85 });
     const hBody = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), heliPaint);
     hBody.scale.set(1.6, 0.75, 0.72);
     const hTail = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.055, 0.52, 8), heliPaint);
@@ -1669,13 +1827,12 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     const hRotor = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.012, 0.04), steelCrown);
     hRotor.position.y = 0.17;
     hRotor.name = 'mainRotor';
-    const hStrobe = new THREE.Mesh(new THREE.SphereGeometry(0.026, 6, 6), beaconRed);
+    const hStrobe = new THREE.Mesh(new THREE.SphereGeometry(0.028, 6, 6), beaconRed);
     hStrobe.position.set(-0.68, 0.08, 0);
     helicopter.add(hBody, hTail, hRotor, hStrobe);
     helicopter.position.set(-1.2, 4.4, 2.2);
     parent.add(helicopter);
 
-    // Add East River Ferry & Boats on NYC too!
     addBayVessels(parent);
   }
   function buildMapGeometry(mapId) {
@@ -1700,14 +1857,23 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       tPos.setY(i, getTerrainHeight(mapId, wx, wz));
     }
     tGeo.computeVertexNormals();
-    const groundTex = createSfGroundMapTexture(mapId);
-    const terrainMat = new THREE.MeshStandardMaterial({
-      map: groundTex,
-      normalMap: asphaltNor,
-      normalScale: new THREE.Vector2(0.32, 0.32),
-      roughness: 0.86,
-      metalness: 0.05
-    });
+    const terrainMat = isNyc
+      ? new THREE.MeshStandardMaterial({
+          color: '#3a414d',
+          map: asphaltDiff,
+          normalMap: asphaltNor,
+          normalScale: new THREE.Vector2(0.75, 0.75),
+          roughnessMap: asphaltRough,
+          roughness: 0.78,
+          metalness: 0.08
+        })
+      : new THREE.MeshStandardMaterial({
+          map: createSfGroundMapTexture(mapId),
+          normalMap: asphaltNor,
+          normalScale: new THREE.Vector2(0.32, 0.32),
+          roughness: 0.86,
+          metalness: 0.05
+        });
     const terrain = new THREE.Mesh(tGeo, terrainMat);
     terrain.receiveShadow = true;
     terrain.castShadow = false;
@@ -1773,7 +1939,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       const z0 = (leaf.y / GRID_SIZE - 0.5) * WORLD_SPAN;
       const x1 = ((leaf.x + leaf.size) / GRID_SIZE - 0.5) * WORLD_SPAN;
       const z1 = ((leaf.y + leaf.size) / GRID_SIZE - 0.5) * WORLD_SPAN;
-      const y = 1.65; // Crisp floating translucent holographic dispatch grid hovering cleanly above skyline!
+      const y = state.mapId === 'nyc' ? 0.25 : 1.65; // On NYC, hug street level so Manhattan's skyline rises cleanly unbroken!
 
       const targetArr = leaf.status === 'overloaded'
         ? overloadPts

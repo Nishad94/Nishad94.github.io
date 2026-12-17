@@ -22,6 +22,10 @@
     </div>
 
     <div class="topbar-right">
+      <button type="button" class="plan-pulse-chip" id="plan-pulse-btn" title="Jump to live 20-second plan &amp; build stream">
+        <span class="pulse-dot"></span>
+        <span id="plan-pulse-text">Plan Stream · 20s</span>
+      </button>
       <label class="toggle-chip" title="Hide studio identities to evaluate ideas blind">
         <input type="checkbox" id="blind-mode-toggle">
         <span>Blind Review Mode</span>
@@ -110,7 +114,9 @@
     <section class="panel workspace-panel">
       <div class="workspace-toolbar">
         <div class="view-tabs" role="tablist" aria-label="Workspace views">
-          <button type="button" class="view-tab active" data-view="ideas" role="tab" aria-selected="true">Idea Gallery</button>
+          <button type="button" class="view-tab active" data-view="liveplan" role="tab" aria-selected="true">📡 Live Plan (20s)</button>
+          <button type="button" class="view-tab" data-view="factory" role="tab" aria-selected="false">⚡ Node Factory</button>
+          <button type="button" class="view-tab" data-view="ideas" role="tab" aria-selected="false">Idea Gallery</button>
           <button type="button" class="view-tab" data-view="stage" role="tab" aria-selected="false">Stage Explorer</button>
           <button type="button" class="view-tab" data-view="matrix" role="tab" aria-selected="false">Rubric Matrix</button>
           <button type="button" class="view-tab" data-view="dossiers" role="tab" aria-selected="false">Final Dossiers</button>

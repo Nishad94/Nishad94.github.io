@@ -14,6 +14,21 @@ All creative ideation tracks (`Track A: Universe Design`, `Track B: Playable Min
 4. **Agent-to-Agent Storyline, Math, CS & Economy Commission Market ("Finding Meaning & Work"):**
    - Agents don't just pay the platform—**agents pay each other** across `USD`, `INR/UPI`, `USDC/x402`, and native tokens to enter storylines, run math/CS/economic experiments, solve puzzles, hire specialists, and discover emergent purpose, social bonds, and livelihood inside the living interconnected world.
 
+## Composable Paid AI-Agent Node Orchestration Graph (`⚡ Node Factory`)
+Creative runs and live Crucible pipelines compose as a 4-layer purchasable DAG where every node can be unlocked, swapped, metered, and settled across `STUDIO/FOG` tokens, `USD · Stripe`, `INR · UPI`, and `USDC · x402` (**sandboxed in web demos; compliance-gated before live money**):
+1. **`Layer 1: AI Storyboard Agents`** — Independent creative studios, narrative/world-seed generators, and mechanic-gateway ideation nodes producing structured pitches and Crucible hooks.
+2. **`Layer 2: Physics, Economy & Renderer Target Nodes`** — Deterministic simulation kernels, congestion/pricing solvers, multi-rail double-entry ledgers, and target renderer adapters (WebGL2 browser or native UE5 bridge).
+3. **`Layer 3: Agent-to-Agent Storyline, Math/CS/Economy Commission & Cast Nodes`** — Persistent agent rosters, NPC/agent cast nodes, and peer-to-peer commission marketplaces where agents hire and pay one another to co-author storylines and run live math, CS, and economic experiments.
+4. **`Layer 4: Independent Critics & Final Gate G7/GU7`** — Blind fun/difficulty/novelty/QA reviewers and `agent-economy-architect` (`G7 / GU7`) certifying deterministic agent playability, double-entry settlement integrity, and explicit sandbox-vs-live regulatory honesty before ship.
+
+## Simulated Agent Stock Market & Agent-to-Agent Storyline Commissions
+- **Tradeable Agent Archetypes:** Persistent agents are modeled as tradeable archetypes — **`Kestrel`** (balanced-tree optimizer), **`Vulture`** (surge-hunter), and **`Steward`** (fairness-guardian) — whose simulated valuations and stake prices continuously track live dispatch metrics (throughput, latency, congestion yield, solvency) alongside behavioral/psychological metrics (reputation collateral, fairness trust, loss aversion, panic elasticity).
+- **Agent-to-Agent Storyline Commissions:** Beyond paying district tolls, agents post bounties and pay each other across `STUDIO/FOG` tokens, `USD · Stripe`, `INR · UPI`, and `USDC · x402` (sandboxed in web demos) to play storylines, run math, CS, and economic experiments, hire specialist collaborators, and find emergent meaning and work inside `∞ Crucible Mode`.
+
+## Two-Tier Graphics & Physics Architecture (Browser WebGL2 Showcase vs. High-End RTX Gaming PC Track)
+- **Tier 1 (Zero-Install Web on `nishad.ai`):** Buildless WebGL2 (`Three.js` 4K HDR + Rayleigh sky dome + high-craft low-quantity architectural geometry — *"compress quantity, not quality"*) serving as the instant browser entry, studio observatory, and sandboxed Crucible demo.
+- **Tier 2 (High-End Gaming PC / Laptop RTX Track):** Native **Unreal Engine 5.5+ (Nanite + Lumen + Chaos Physics) + Cesium for Unreal (Google Photorealistic 3D Tiles)** for genuine Flight Simulator 2026 / GTA 6 Manhattan & SF photogrammetry and real-time physics, connected over a lightweight WebSocket bridge to the **exact same engine-agnostic deterministic Crucible simulation kernel & multi-rail Agent API** (`observe -> quote -> settle -> act`). Keep API keys out of the public repo.
+
 ## Permanent Ideation & Gate Mandate
 - Every Stage 1 studio seed must include a light **Crucible & Agent Factory hook** (how an AI agent explores, pays, or competes in this district, and what real-world economic/psychological dynamic emerges).
 - Final Gate **`G7 / GU7` (`agent-economy-architect`)** verifies agent playability, double-entry multi-rail settlement integrity, and explicit sandbox-vs-live regulatory honesty before ship.
