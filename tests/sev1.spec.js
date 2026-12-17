@@ -185,15 +185,16 @@ test('Soundcheck at Monsoon Lake: opening cutscene, Mission 1 ₹100 Chai rewind
   expect(state.completedMissions).toContain('m1_chai_100');
 });
 
-test('iPhone viewport renders minimal HUD, touch thumbstick, and never clips revealed KPIs', async ({ browser }) => {
+test('iPhone viewport renders minimal HUD, touch thumbstick, and never clips revealed KPIs', async ({ browser, baseURL }) => {
   const context = await browser.newContext({
+    baseURL,
     viewport: { width: 390, height: 844 },
     hasTouch: true,
     isMobile: true
   });
   const page = await context.newPage();
   await stubExternal(page);
-  await page.goto('http://127.0.0.1:18765/sev1/');
+  await page.goto('/sev1/');
   await page.click('#cs-skip');
   await expect(page.locator('#touch-joystick')).toBeVisible();
   await expect(page.locator('#kpi-score-btn')).toBeHidden();

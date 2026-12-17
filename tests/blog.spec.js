@@ -354,10 +354,10 @@ test('mobile layout scrolls code and tables without overflowing the page', async
   await expect(page.getByRole('link', { name: 'Read the technical blog' })).toBeVisible();
 });
 
-test('no-JS article is complete and keyboard skip link works', async ({ browser }) => {
-  const context = await browser.newContext({ javaScriptEnabled: false });
+test('no-JS article is complete and keyboard skip link works', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ baseURL, javaScriptEnabled: false });
   const page = await context.newPage();
-  await page.goto(`http://127.0.0.1:18765/blog/${slug}/`);
+  await page.goto(`/blog/${slug}/`);
   await expect(page.locator('.prose h2')).toHaveCount(12);
   await expect(page.getByRole('button', { name: /Copy code/ })).toHaveCount(0);
   await page.keyboard.press('Tab');

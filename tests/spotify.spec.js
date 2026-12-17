@@ -117,7 +117,7 @@ test('standard vibe loads independent Spotify top lists concurrently', async ({ 
   expect([...started].sort()).toEqual(['artists', 'tracks']);
 });
 
-test('PKCE login, callback scrubbing, reload, safe results, no-key, disconnect', async ({ page }) => {
+test('PKCE login, callback scrubbing, reload, safe results, no-key, disconnect', async ({ page, baseURL }) => {
   let tokenBody, authURL, pending, apiCalls = 0;
   await mockSpotify(page);
   page.on('request', r => { if (r.url().startsWith('https://api.spotify.com/')) apiCalls++; });
@@ -147,7 +147,7 @@ test('PKCE login, callback scrubbing, reload, safe results, no-key, disconnect',
   await expect(page.locator('.vibe-consent')).toBeVisible();
   expect(tokenBody.get('client_secret')).toBeNull();
   expect(tokenBody.get('code_verifier')).toBe(pending.verifier);
-  expect(tokenBody.get('redirect_uri')).toBe('http://127.0.0.1:18765/spotify-callback.html');
+  expect(tokenBody.get('redirect_uri')).toBe(new URL('/spotify-callback.html', baseURL).href);
   await expect(page.locator('#spotify-output')).toContainText(track.name);
   expect(await page.locator('.spotify-data img').count()).toBe(1);
   expect(await page.evaluate(() => sessionStorage.getItem('nishad_spotify_pending'))).toBeNull();
