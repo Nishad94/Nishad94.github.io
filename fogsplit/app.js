@@ -98,7 +98,7 @@ if (hashParsed) {
   selectedMapId = hashParsed.mapId;
   activeSeed = hashParsed.seed;
 }
-const hashMapMatch = String(window.location.hash || '').match(/(?:^|[#&])map=(sf|nyc|stadium)/i);
+const hashMapMatch = String(window.location.hash || '').match(/(?:^|[#&])map=(sf|nyc|stadium|pune)/i);
 if (hashMapMatch) {
   selectedMapId = hashMapMatch[1].toLowerCase();
   cityEvo = createCityEvolutionState(selectedMapId);
@@ -232,6 +232,56 @@ function initShift(mapId, seed, endless = false) {
   document.getElementById('start-seed-note').textContent = `Seed ${formatSeedHash(selectedMapId, activeSeed)}`;
   updateMapButtons();
   updateHud();
+}
+
+// Maps whose data is downloaded on demand (Pune). Everything else initialises synchronously.
+let mapRequestToken = 0;
+let mapLoadAbort = null;
+let puneOverlay = null;
+const IDLE_SNAPSHOT = Object.freeze({ fraction: 0, mode: 'indeterminate', reason: 'estimating', eta: null, elapsedMs: 0, cancelled: false, failed: null, phases: [] });
+
+async function ensureMapReady(mapId, retry) {
+  if (world.isMapReady(mapId)) return true;
+  const { createLoadingOverlay } = await import('./pune/loading-overlay.js');
+  const controller = new AbortController();
+  mapLoadAbort = controller;
+  puneOverlay ||= createLoadingOverlay({
+    title: 'Loading Pune',
+    subtitle: 'Real streets, terrain and landmarks: loading honestly, ETA shown only when measured.',
+    onCancel: () => { mapLoadAbort?.abort(); puneOverlay.hide(); },
+    onRetry: () => retry?.()
+  });
+  puneOverlay.reset();
+  puneOverlay.show();
+  let tracker = null;
+  const poll = () => puneOverlay.update(tracker ? tracker.snapshot() : IDLE_SNAPSHOT);
+  const timer = setInterval(poll, 120);
+  poll();
+  try {
+    await world.prepareMap(mapId, { signal: controller.signal, onTracker: t => { tracker = t; } });
+    poll();
+    puneOverlay.hide();
+    return true;
+  } catch (err) {
+    if (controller.signal.aborted) { puneOverlay.hide(); return false; }
+    poll(); // failed snapshot: overlay shows the error and the Retry button
+    console.warn('Pune load failed', err);
+    return false;
+  } finally {
+    clearInterval(timer);
+  }
+}
+
+async function loadThenInit(mapId, seed, { start = false } = {}) {
+  const token = ++mapRequestToken;
+  mapLoadAbort?.abort();
+  if (!world.isMapReady(mapId)) {
+    const ok = await ensureMapReady(mapId, () => loadThenInit(mapId, seed, { start }));
+    if (!ok || token !== mapRequestToken) return false;
+  }
+  initShift(mapId, seed, false);
+  if (start) startShift();
+  return true;
 }
 
 function startShift() {
@@ -484,6 +534,9 @@ function openSummaryModal(grade) {
   } else if (selectedMapId === 'nyc') {
     nextBtn.textContent = 'Play Stadium Surge →';
     nextBtn.dataset.nextMap = 'stadium';
+  } else if (selectedMapId === 'stadium') {
+    nextBtn.textContent = 'Play Pune Monsoon Crossings →';
+    nextBtn.dataset.nextMap = 'pune';
   } else {
     nextBtn.textContent = 'Replay San Francisco →';
     nextBtn.dataset.nextMap = 'sf';
@@ -620,8 +673,7 @@ window.addEventListener('keyup', e => {
 // Wire Start & Utility UI
 document.querySelectorAll('.map-option').forEach(btn => {
   btn.addEventListener('click', () => {
-    selectedMapId = btn.dataset.map;
-    initShift(selectedMapId, activeSeed, false);
+    loadThenInit(btn.dataset.map, activeSeed);
   });
 });
 
@@ -817,6 +869,10 @@ function evolveCityWithPrompt(promptText, { actor = 'Human Director', broadcast 
 function hydrateWorldSave(save, sourceLabel) {
   if (!save || typeof save !== 'object') return;
   if (save.mapId && MAPS[save.mapId] && save.mapId !== selectedMapId) {
+    if (!world.isMapReady(save.mapId)) {
+      loadThenInit(save.mapId, save.seed || activeSeed).then(ok => { if (ok) hydrateWorldSave(save, sourceLabel); });
+      return;
+    }
     selectedMapId = save.mapId;
     initShift(selectedMapId, save.seed || activeSeed, false);
   }
@@ -1297,8 +1353,8 @@ document.getElementById('btn-restart').addEventListener('click', () => {
 
 document.getElementById('btn-next-map').addEventListener('click', e => {
   const nextMap = e.currentTarget.dataset.nextMap || 'nyc';
-  initShift(nextMap, activeSeed + 17, false);
-  startShift();
+  summaryModal.hidden = true;
+  loadThenInit(nextMap, activeSeed + 17, { start: true });
 });
 
 document.getElementById('btn-endless').addEventListener('click', () => {
@@ -1335,13 +1391,24 @@ window.__FOGSPLIT__ = {
   getMultiplayer: () => mp,
   getDrawCalls: () => world.getDrawCalls(),
   getView: () => world.getView(),
+  loadMap: (mapId, seed = activeSeed) => loadThenInit(mapId, seed),
+  isMapReady: mapId => world.isMapReady(mapId),
+  getPuneInfo: () => world.getPuneInfo(),
   getTrain: () => subway.getTrip(),
   start: startShift,
   command: cmd => simState && applyCommand(simState, cmd)
 };
 
 // Initialize live animated diorama immediately behind the sleek start card
-initShift(selectedMapId, activeSeed, false);
+if (selectedMapId === 'pune' && !world.isMapReady('pune')) {
+  // Deep links to Pune show the default diorama behind the loading overlay until the data is ready.
+  const wantedMap = selectedMapId;
+  selectedMapId = 'sf';
+  initShift('sf', activeSeed, false);
+  loadThenInit(wantedMap, activeSeed);
+} else {
+  initShift(selectedMapId, activeSeed, false);
+}
 renderEvolutionDrawer();
 sentinel.verify();
 if (initialHashRoom) {

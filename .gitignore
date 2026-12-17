@@ -13,3 +13,4 @@ studio/data/run-snapshot.json
 studio/data/agents-catalog.json
 .github/extensions/*/.source-write.lock
 sev1/agent-harness/agents/custom/
+scripts/pune/.cache/

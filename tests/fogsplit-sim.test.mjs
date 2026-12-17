@@ -114,7 +114,7 @@ test('Bit-exact deterministic replay across splits, merges, and 2s batch sweeps'
   assert.deepEqual(getLeafList(runA.nodes).map(l => l.id), getLeafList(runB.nodes).map(l => l.id));
 });
 
-test('Keyboard leaf adjacency, eligible merge junctions, and #seed= hash helpers work across all 3 maps', () => {
+test('Keyboard leaf adjacency, eligible merge junctions, and #seed= hash helpers work across all maps', () => {
   const s = createInitialState(104729, { mapId: 'nyc', maxDepth: 3 });
   applyCommand(s, { type: 'SPLIT_CELL', cellId: '0' });
   assert.equal(getAdjacentLeaf(s, '0.0', 'right'), '0.1');
@@ -127,5 +127,5 @@ test('Keyboard leaf adjacency, eligible merge junctions, and #seed= hash helpers
   const parsed = parseSeedHash(hash);
   assert.deepEqual(parsed, { mapId: 'stadium', seed: 424242 });
   assert.ok(Array.isArray(getEligibleMergeJunctions(s)));
-  assert.deepEqual(Object.keys(MAPS).sort(), ['nyc', 'sf', 'stadium']);
+  assert.deepEqual(Object.keys(MAPS).sort(), ['nyc', 'pune', 'sf', 'stadium']);
 });

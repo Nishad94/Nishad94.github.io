@@ -37,7 +37,10 @@ export function worldToGrid(wx, wz) {
 }
 
 // Smooth organic SF peninsula elevation + coastline height function
+let puneHeightAt = null; // set while the Pune map is active (pune/terrain.js field, includes carved river channels)
+
 function getTerrainHeight(mapId, wx, wz) {
+  if (mapId === 'pune') return puneHeightAt ? puneHeightAt(wx, wz) : 0.18;
   const { gx, gy } = worldToGrid(wx, wz);
   if (mapId === 'sf') {
     // Coastline falloff outside peninsula into SF Bay / Pacific Ocean
@@ -788,6 +791,10 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         // Dramatic Succession opening credits low dusk angle looking across East River & Brooklyn Bridge into One WTC + Midtown!
         camPosGoal.set(9.4, 3.6, 8.2);
         camTargetGoal.set(-2.4, 1.85, 0.8);
+      } else if (currentMapId === 'pune') {
+        // Low south-east vantage looking north-west across the Mula–Mutha toward the Sahyadri ridge line.
+        camPosGoal.set(5.8, 2.7, 11.2);
+        camTargetGoal.set(-2.2, 1.1, -9.5);
       } else {
         camPosGoal.set(11.8, 4.9, 9.6);
         camTargetGoal.set(-0.6, 0.9, -1.2);
@@ -1477,6 +1484,9 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   const spilloverPool = createLinePool('#7ca2ca', 0.85, true);
 
   let currentMapId = null;
+  let puneScene = null;     // pune/world.js scene handle while the Pune map is active
+  let punePrepared = null;  // data package from pune/prepare.js (kept so a map switch back doesn't redownload)
+  let puneBuild = null;     // lazily imported pune/world.js module
   let lastGridSignature = '';
   let hoveredLeafId = null;
   let focusedLeafId = null;
@@ -3268,13 +3278,13 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         const riverX = currentMapId === 'nyc' ? ((dynamicVehicles.length % 2 === 0 ? -0.22 : 0.24)) : wx;
         node.position.set(riverX, 0.01, wz);
         evolutionGroup.add(node);
-        registerPopIn(node, scale);
+        registerPopIn(node, currentMapId === 'pune' ? scale * 0.4 : scale);
         dynamicVehicles.push({
           kind: 'yacht',
           mesh: node,
-          x: currentMapId === 'nyc' ? riverX : Math.max(5.8, wx),
+          x: currentMapId === 'nyc' ? riverX : currentMapId === 'pune' ? wx : Math.max(5.8, wx),
           zBase: wz,
-          zSpan: currentMapId === 'nyc' ? 5.6 : 2.6,
+          zSpan: currentMapId === 'nyc' ? 5.6 : currentMapId === 'pune' ? 0.5 : 2.6,
           speed: 0.18 + (dynamicVehicles.length % 3) * 0.04,
           phase: evolutionCount * 1.1 + idx
         });
@@ -3328,6 +3338,9 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
 
   function buildMapGeometry(mapId) {
     disposeGroup(mapGroup);
+    puneScene?.dispose();
+    puneScene = null;
+    puneHeightAt = null;
     resetEvolution();
     ferryBoat = null;
     cargoShip = null;
@@ -3345,8 +3358,10 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     currentMapId = mapId;
     const map = MAPS[mapId] || MAPS.sf;
     const isNyc = mapId === 'nyc';
+    const isPune = mapId === 'pune' && Boolean(punePrepared && puneBuild);
 
     // Continuous 96x96 Sculpted Terrain Mesh (Real SF Peninsula Coastline & Sleek Wet-Twilight NYC Asphalt!)
+    if (!isPune) {
     const tGeo = new THREE.PlaneGeometry(WORLD_SPAN, WORLD_SPAN, 96, 96);
     tGeo.rotateX(-Math.PI / 2);
     const tPos = tGeo.attributes.position;
@@ -3379,8 +3394,14 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     terrain.receiveShadow = true;
     terrain.castShadow = false;
     mapGroup.add(terrain);
+    }
 
-    if (mapId === 'sf') {
+    if (isPune) {
+      activeTerrainMat = null;
+      setRain(0);
+      puneHeightAt = punePrepared.field.heightAt;
+      puneScene = puneBuild.buildPuneScene({ prepared: punePrepared, group: mapGroup, anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy?.() || 4) });
+    } else if (mapId === 'sf') {
       setRain(0);
       addSanFranciscoArchitecture(mapGroup);
       populateRealTreesAndLamps('sf');
@@ -3403,6 +3424,22 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
 
     for (const el of landmarkEls) el.remove();
     landmarkEls.length = 0;
+    if (isPune && puneScene) {
+      for (const l of puneScene.labels) {
+        const el = document.createElement('div');
+        el.className = 'map-landmark pune-label';
+        el.textContent = l.name;
+        el.dataset.wx = String(l.x);
+        el.dataset.wy = String(l.y);
+        el.dataset.wz = String(l.z);
+        el.dataset.tier = String(l.tier);
+        el.dataset.w = String(Math.round(l.name.length * 6.6 + 20));
+        if (l.blurb) el.title = l.blurb;
+        overlayLayer.appendChild(el);
+        landmarkEls.push(el);
+      }
+      return;
+    }
     const labels = mapId === 'sf'
       ? [...map.zones, { label: 'Golden Gate Bridge', x: 185, y: 12 }, { label: 'Alcatraz', x: 640, y: 10 }, { label: 'Transamerica', x: 700, y: 225 }]
       : isNyc
@@ -3513,9 +3550,42 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     };
   }
 
+  const PUNE_TIER_RANK = { 1: 0, 2: 1, 3: 2, far: 3 };
+  function puneTierVisible(tier, dist) {
+    if (tier === 1 || tier === '1') return true;
+    if (tier === 2 || tier === '2') return dist < 21;
+    if (tier === 3 || tier === '3') return dist < 9;
+    return dist > 9; // 'far' frontier labels only when zoomed out / skyline
+  }
+
+  // Tiered + greedy-declutter label placement so the map stays calm: higher tiers claim screen space first.
+  function syncPuneLabels() {
+    const dist = controls.getDistance();
+    const rect = renderer.domElement.getBoundingClientRect();
+    const placed = [];
+    const ordered = [...landmarkEls].sort((a, b) => (PUNE_TIER_RANK[a.dataset.tier] ?? 4) - (PUNE_TIER_RANK[b.dataset.tier] ?? 4));
+    for (const el of ordered) {
+      let show = puneTierVisible(el.dataset.tier, dist);
+      let scr = null;
+      if (show) {
+        scr = projectToScreen(new THREE.Vector3(Number(el.dataset.wx), Number(el.dataset.wy), Number(el.dataset.wz)));
+        const w = Number(el.dataset.w) || 90, h = 22;
+        show = scr.visible && scr.x > -w && scr.y > -h && scr.x < rect.width + w && scr.y < rect.height + h;
+        if (show) {
+          const box = { x0: scr.x - w / 2, x1: scr.x + w / 2, y0: scr.y - h / 2, y1: scr.y + h / 2 };
+          show = !placed.some(p => box.x0 < p.x1 && box.x1 > p.x0 && box.y0 < p.y1 && box.y1 > p.y0);
+          if (show) placed.push(box);
+        }
+      }
+      el.style.display = show ? '' : 'none';
+      if (show) el.style.transform = `translate(${scr.x.toFixed(1)}px, ${scr.y.toFixed(1)}px) translate(-50%, -50%)`;
+    }
+  }
+
   function syncOverlayPills(state) {
     const street = controls.getDistance() < 6;
-    for (const el of landmarkEls) {
+    if (state.mapId === 'pune') syncPuneLabels();
+    else for (const el of landmarkEls) {
       const gx = Number(el.dataset.gx);
       const gy = Number(el.dataset.gy);
       const pt = gy < 20
@@ -3674,10 +3744,11 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
 
   function render(state, timeSec, trip = null, showTransit = false) {
     latestSimState = state;
-    if (state.mapId !== currentMapId) {
+    if (state.mapId !== currentMapId && (state.mapId !== 'pune' || punePrepared)) {
       buildMapGeometry(state.mapId);
       lastGridSignature = '';
     }
+    if (puneScene && state.mapId === 'pune') puneScene.animate(timeSec);
 
     // Smooth Succession Helicopter Orbit Flyover when cameraPreset === 'flyover'
     if (cameraPreset === 'flyover' && !manualView && !reducedMotion) {
@@ -4128,6 +4199,17 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   return {
     render,
     resize,
+    // Loads (and caches) everything a map needs before the sim switches to it. Only Pune is asynchronous.
+    async prepareMap(mapId, { signal, onTracker, quality } = {}) {
+      if (mapId !== 'pune') return;
+      if (punePrepared) return;
+      puneBuild = puneBuild || await import('./pune/world.js');
+      const { preparePune } = await import('./pune/prepare.js');
+      const { choosePuneQuality } = await import('./pune/quality.js');
+      punePrepared = await preparePune({ quality: quality || choosePuneQuality(), signal, onTracker });
+    },
+    isMapReady(mapId) { return mapId !== 'pune' || Boolean(punePrepared); },
+    getPuneInfo() { return puneScene ? { quality: punePrepared?.quality, ...puneScene.stats } : null; },
     spawnPopText,
     applyCityMutation,
     resetEvolution,

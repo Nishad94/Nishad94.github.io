@@ -1,0 +1,245 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync, existsSync } from 'node:fs';
+import { createLoadTracker, formatEta, describeSnapshot } from '../fogsplit/pune/loader.js';
+import { GRID_SIZE, lonLatToGrid, gridToLonLat, lonLatToWorld, worldToLonLat, inCore, REGION_BBOX, encodeTerrarium, decodeTerrarium, elevationToWorldY } from '../fogsplit/pune/geo.js';
+import { LANDMARKS, ZONES, inGrid } from '../fogsplit/pune/landmarks.js';
+import { PUNE_CREDITS, creditForFile, FIDELITY_LABELS } from '../fogsplit/pune/credits.js';
+import { createTerrainField, WATER_BED_Y } from '../fogsplit/pune/terrain.js';
+import { planBuildings, planTowers, INSTANCE_STRIDE } from '../fogsplit/pune/buildings.js';
+import { planTrees } from '../fogsplit/pune/vegetation.js';
+import { planBridges, planMetro, SEGMENT_STRIDE } from '../fogsplit/pune/structures.js';
+import { MAPS, createInitialState, step, TICK_MS, computeDirectionalEta, isWaterPoint, safeLandPoint } from '../fogsplit/sim.js';
+import { compileCityPrompt } from '../fogsplit/city-mutator.js';
+import { PUNE_SIM_DATA } from '../fogsplit/pune/sim-data.js';
+
+const DATA_DIR = new URL('../fogsplit/pune/data/', import.meta.url);
+
+function fakeClock() {
+  let t = 0;
+  return { now: () => t, advance: ms => { t += ms; } };
+}
+
+test('loader: reports indeterminate (no invented ETA) until enough measured progress exists', () => {
+  const clock = fakeClock();
+  const tracker = createLoadTracker({ phases: [{ id: 'a', label: 'A', weight: 1000 }, { id: 'b', label: 'B', weight: 1000 }], now: clock.now });
+  tracker.start();
+  let snap = tracker.snapshot();
+  assert.equal(snap.mode, 'indeterminate');
+  assert.equal(snap.reason, 'estimating');
+  assert.equal(snap.eta, null);
+  assert.equal(describeSnapshot(snap), 'Estimating time left…');
+  tracker.report('a', 100);
+  clock.advance(300);
+  assert.equal(tracker.snapshot().mode, 'indeterminate', 'too little elapsed time and too few samples for an ETA');
+});
+
+test('loader: a steady rate yields a determinate ETA range that brackets the true remaining time', () => {
+  const clock = fakeClock();
+  const tracker = createLoadTracker({ phases: [{ id: 'a', label: 'A', weight: 10000 }], now: clock.now });
+  tracker.start();
+  for (let i = 1; i <= 10; i++) { clock.advance(500); tracker.report('a', i * 500); } // 1000 units/s, 5000 done at t=5s
+  const snap = tracker.snapshot();
+  assert.equal(snap.mode, 'determinate');
+  assert.equal(snap.reason, 'eta');
+  assert.ok(Math.abs(snap.fraction - 0.5) < 1e-9);
+  assert.ok(snap.eta.minMs < 5000 && snap.eta.maxMs > 5000, `true remaining 5000ms must lie inside ${snap.eta.minMs}..${snap.eta.maxMs}`);
+  assert.match(formatEta(snap.eta), /^~\d+–\d+s left$/);
+});
+
+test('loader: a stall drops the ETA instead of counting down, and completion reads 100% Ready', () => {
+  const clock = fakeClock();
+  const tracker = createLoadTracker({ phases: [{ id: 'a', label: 'A', weight: 4000 }], now: clock.now });
+  tracker.start();
+  for (let i = 1; i <= 6; i++) { clock.advance(400); tracker.report('a', i * 200); }
+  clock.advance(6000);
+  const stalled = tracker.snapshot();
+  assert.equal(stalled.mode, 'indeterminate');
+  assert.equal(stalled.reason, 'stalled');
+  assert.equal(stalled.eta, null);
+  tracker.complete('a');
+  const done = tracker.snapshot();
+  assert.equal(done.fraction, 1);
+  assert.equal(describeSnapshot(done), 'Ready');
+});
+
+test('loader: unknown phase size stays indeterminate and failures surface the phase', () => {
+  const clock = fakeClock();
+  const tracker = createLoadTracker({ phases: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B', weight: 100 }], now: clock.now });
+  tracker.start();
+  clock.advance(5000);
+  tracker.report('a', 50);
+  assert.equal(tracker.snapshot().reason, 'unknown-size');
+  tracker.fail('b', new Error('HTTP 500'));
+  const snap = tracker.snapshot();
+  assert.deepEqual(snap.failed, { id: 'b', message: 'HTTP 500' });
+  assert.match(describeSnapshot(snap), /Could not finish: HTTP 500/);
+});
+
+test('geo: lon/lat <-> grid <-> world round-trips and the grid is north-up (north = smaller y / -z)', () => {
+  for (const [lon, lat] of [[73.835, 18.5455], [73.80699, 18.56211], [73.88393, 18.56163]]) {
+    const g = lonLatToGrid(lon, lat);
+    const back = gridToLonLat(g.x, g.y);
+    assert.ok(Math.abs(back.lon - lon) < 1e-9 && Math.abs(back.lat - lat) < 1e-9);
+    const w = lonLatToWorld(lon, lat);
+    const wb = worldToLonLat(w.x, w.z);
+    assert.ok(Math.abs(wb.lon - lon) < 1e-9 && Math.abs(wb.lat - lat) < 1e-9);
+  }
+  const north = lonLatToGrid(73.835, 18.60), south = lonLatToGrid(73.835, 18.50);
+  assert.ok(north.y < south.y);
+  const centre = lonLatToGrid(73.835, 18.5455);
+  assert.ok(Math.abs(centre.x - GRID_SIZE / 2) < 1e-6 && Math.abs(centre.y - GRID_SIZE / 2) < 1e-6);
+});
+
+test('geo: Terrarium encode/decode is exact to 1/256 m', () => {
+  for (const m of [40, 525.25, 560, 801.5, 1342]) {
+    const [r, g, b] = encodeTerrarium(m);
+    assert.ok(Math.abs(decodeTerrarium(r, g, b) - m) < 1 / 256 + 1e-9);
+  }
+  assert.ok(elevationToWorldY(801) > elevationToWorldY(560));
+});
+
+test('landmarks: the requested places exist with provenance, inside the core or the frontier, with unique ids', () => {
+  const ids = new Set(LANDMARKS.map(l => l.id));
+  assert.equal(ids.size, LANDMARKS.length);
+  for (const required of ['shaniwar-wada', 'west-end-mall', 'wireless-colony', 'balewadi-high-street', 'balewadi-metro', 'microsoft-yerawada', 'aundh', 'baner', 'yerawada',
+    'bhimashankar', 'junnar', 'shivneri', 'narayangaon', 'alephata', 'pawna-lake', 'mulshi-lake', 'western-ghats']) {
+    assert.ok(ids.has(required), `missing landmark ${required}`);
+  }
+  const zoneIds = new Set(ZONES.map(z => z.id));
+  for (const l of LANDMARKS) {
+    assert.ok(['osm', 'web'].includes(l.position), `${l.id} position provenance`);
+    assert.ok(['footprint', 'artistic', 'terrain'].includes(l.shape), `${l.id} shape provenance`);
+    assert.ok(l.source && l.blurb, `${l.id} source + blurb`);
+    assert.ok(zoneIds.has(l.zone) || l.zone === 'frontier', `${l.id} zone`);
+    if (l.tier === 'far') {
+      assert.ok(l.lon >= REGION_BBOX.west && l.lon <= REGION_BBOX.east && l.lat >= REGION_BBOX.south && l.lat <= REGION_BBOX.north, `${l.id} inside the frontier region`);
+      assert.equal(inCore(l.lon, l.lat), false, `${l.id} should be beyond the playable grid`);
+    } else {
+      assert.ok(inGrid(l), `${l.id} must fall inside the playable grid`);
+    }
+  }
+  const wada = LANDMARKS.find(l => l.id === 'shaniwar-wada'), mall = LANDMARKS.find(l => l.id === 'west-end-mall'), colony = LANDMARKS.find(l => l.id === 'wireless-colony');
+  const dMall = Math.hypot(...Object.values({ a: (wada.lon - mall.lon) * 105602, b: (wada.lat - mall.lat) * 110686 }));
+  assert.ok(dMall > 4000, 'old city and Aundh are kilometres apart');
+  const dColony = Math.hypot((colony.lon - mall.lon) * 105602, (colony.lat - mall.lat) * 110686);
+  assert.ok(dColony < 150, `Wireless Colony must sit right next to West End Mall (got ${dColony.toFixed(0)} m)`);
+});
+
+test('credits: every entry is complete and fidelity classes are labelled', () => {
+  for (const c of PUNE_CREDITS) {
+    assert.ok(c.name && c.url?.startsWith('https://') && c.license && c.covers, `credit ${c.id}`);
+    assert.ok(FIDELITY_LABELS[c.fidelity], `credit ${c.id} fidelity`);
+  }
+  assert.equal(creditForFile('core-vectors.json')?.id, 'osm');
+  assert.equal(creditForFile('height-core.png')?.id, 'terrain');
+});
+
+test('credits: every baked data file is covered by a credit and matches the manifest byte size', { skip: !existsSync(new URL('manifest.json', DATA_DIR)) }, () => {
+  const manifest = JSON.parse(readFileSync(new URL('manifest.json', DATA_DIR), 'utf8'));
+  const onDisk = readdirSync(DATA_DIR).filter(f => f !== 'manifest.json');
+  assert.deepEqual(Object.keys(manifest.files).sort(), onDisk.sort());
+  for (const name of onDisk) {
+    assert.ok(creditForFile(name), `${name} has no credit`);
+    assert.equal(manifest.files[name].bytes, readFileSync(new URL(name, DATA_DIR)).length, `${name} size`);
+  }
+});
+
+// ---- synthetic world for the planners (no network, no baked data needed) ----
+const q = 4;
+const pack = pts => { const out = []; let px = 0, py = 0; for (const [x, y] of pts) { const qx = Math.round(x * q), qy = Math.round(y * q); out.push(qx - px, qy - py); px = qx; py = qy; } return out; };
+const flatField = createTerrainField({ elevationM: () => 560, waterMask: null });
+
+test('terrain: river mask carves a channel below the shared water plane and leaves dry land alone', () => {
+  const size = 64, data = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) for (let x = 28; x < 36; x++) data[y * size + x] = 1;
+  const field = createTerrainField({ elevationM: () => 560, waterMask: { size, data } });
+  const land = field.heightAt(-5, 0), river = field.heightAt(0, 0);
+  assert.ok(land > 0.1, 'dry land stays at plateau height');
+  assert.ok(river <= WATER_BED_Y + 0.02, `channel centre ${river} should be near the bed`);
+  assert.ok(field.heightAt(0, 0) < -0.04, 'carved channel must be under the global water plane (y=-0.04)');
+});
+
+test('terrain: frontier ridges are exaggerated above the core and lowlands never dip under the water plane', () => {
+  const ridge = createTerrainField({ elevationM: (x, z) => (Math.abs(x) > 7 || Math.abs(z) > 7 ? 1300 : 560), waterMask: null });
+  const low = createTerrainField({ elevationM: () => 60, waterMask: null });
+  assert.ok(ridge.heightAt(30, 0) > 2, 'a 1300 m ridge far from the city must read as a mountain');
+  assert.ok(low.heightAt(30, 0) >= 0.02, 'Konkan lowlands stay above the shared water plane');
+});
+
+test('buildings: massing cells become deterministic boxes, skip landmark exclusions and water, and respect the budget', () => {
+  const vectors = { massCellGrid: 4.3, mass: [], towers: [], q };
+  for (let i = 100; i < 120; i++) for (let j = 100; j < 120; j++) vectors.mass.push(i, j, 60, 12, 30);
+  const a = planBuildings(vectors, { field: flatField, budget: 2000, exclude: [] });
+  const b = planBuildings(vectors, { field: flatField, budget: 2000, exclude: [] });
+  assert.deepEqual(Array.from(a.instances.slice(0, 64)), Array.from(b.instances.slice(0, 64)), 'planner must be deterministic');
+  assert.equal(a.instances.length, a.count * INSTANCE_STRIDE);
+  assert.ok(a.count >= 400 && a.count <= 2000);
+  const centre = { x: (110.5 * 4.3 / GRID_SIZE - 0.5) * 14, z: (110.5 * 4.3 / GRID_SIZE - 0.5) * 14 };
+  const cleared = planBuildings(vectors, { field: flatField, budget: 2000, exclude: [{ ...centre, r: 0.12 }] });
+  assert.ok(cleared.count < a.count, 'exclusion disc must remove cells');
+  const capped = planBuildings(vectors, { field: flatField, budget: 100, exclude: [] });
+  assert.ok(capped.count <= 100);
+  for (let i = 0; i < a.count; i++) assert.ok(a.instances[i * INSTANCE_STRIDE + 4] > 0, 'every building has height');
+});
+
+test('buildings: towers keep their own footprints and heights', () => {
+  const vectors = { q, massCellGrid: 4.3, mass: [], towers: [[Math.round(512 * q), Math.round(512 * q), Math.round(6 * q), Math.round(5 * q), 500, 120, 'Test Tower']] };
+  const t = planTowers(vectors, { field: flatField });
+  assert.equal(t.count, 1);
+  assert.equal(t.names[0], 'Test Tower');
+  assert.ok(t.instances[4] > planBuildings({ ...vectors, mass: [120, 120, 80, 12, 30] }, { field: flatField }).instances[4], 'a 120 m tower is taller than 12 m blocks');
+});
+
+test('structures + vegetation: bridges span with piers over water, trees stay inside polygons and on dry land', () => {
+  const size = 64, data = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) for (let x = 28; x < 36; x++) data[y * size + x] = 1;
+  const field = createTerrainField({ elevationM: () => 560, waterMask: { size, data } });
+  const vectors = {
+    q, rail: { metro: [{ n: 'L3', e: 1, p: pack([[400, 300], [600, 300]]) }] },
+    bridges: [{ name: 'Test Bridge', cls: 'primary', pts: pack([[470, 300], [554, 300]]) }],
+    land: { park: [pack([[100, 100], [220, 100], [220, 220], [100, 220]])] }
+  };
+  const bridges = planBridges(vectors, field);
+  assert.ok(bridges.segmentCount >= 1);
+  assert.equal(bridges.segments.length, bridges.segmentCount * SEGMENT_STRIDE);
+  assert.ok(bridges.pierCount >= 1, 'a span over the channel needs piers');
+  const metro = planMetro(vectors, field);
+  assert.ok(metro.segmentCount >= 1 && metro.lines.length === 1);
+  const trees = planTrees(vectors, { field, count: 300 });
+  assert.ok(trees.count > 150);
+  const lo = (100 / GRID_SIZE - 0.5) * 14, hi = (220 / GRID_SIZE - 0.5) * 14;
+  for (let i = 0; i < trees.count; i++) {
+    const x = trees.instances[i * 6], z = trees.instances[i * 6 + 2];
+    assert.ok(x >= lo && x <= hi && z >= lo && z <= hi, 'tree inside the park polygon');
+  }
+});
+
+// ---- Pune in the sim kernel ----
+test('sim: Pune is registered, deterministic, and keeps drivers off the river', () => {
+  assert.ok(MAPS.pune);
+  const a = createInitialState(777, { mapId: 'pune', maxDepth: 3 }), b = createInitialState(777, { mapId: 'pune', maxDepth: 3 });
+  for (let i = 0; i < 120; i++) { step(a, TICK_MS); step(b, TICK_MS); }
+  assert.deepEqual(a.stats, b.stats);
+  assert.equal(a.rngState, b.rngState);
+  assert.equal(a.drivers.length, 22);
+  for (const d of a.drivers) assert.equal(isWaterPoint('pune', d.x, d.y), false, `driver ${d.id} spawned in water`);
+  const p = safeLandPoint('pune', 512, 512);
+  assert.equal(isWaterPoint('pune', p.x, p.y), false);
+});
+
+test('city mutator: Pune prompts spawn Pune-named scenery on Pune slots', () => {
+  const m = compileCityPrompt('add parks, a ferris wheel and a yacht', { mapId: 'pune' });
+  assert.ok(m.spawns.length >= 2);
+  assert.match(m.summary, /Pune/);
+  for (const s of m.spawns) assert.ok(Math.abs(s.x) <= 7.2 && Math.abs(s.z) <= 7.2, `${s.kind} slot inside the core`);
+});
+
+test('sim data: when baked, rivers/crossings/hills are consistent with the Pune frame', { skip: !PUNE_SIM_DATA.rivers.length }, () => {
+  assert.ok(PUNE_SIM_DATA.crossings.length >= 4, 'several real bridge crossings');
+  const east = { x: 700, y: 400 }, west = { x: 300, y: 400 };
+  const eta = computeDirectionalEta('pune', west, east, 0);
+  const near = computeDirectionalEta('pune', { x: 300, y: 300 }, { x: 330, y: 300 }, 0);
+  assert.ok(eta.etaMs > near.etaMs);
+  for (const c of PUNE_SIM_DATA.crossings) assert.equal(isWaterPoint('pune', c.x, c.y), false, `${c.name || c.id} deck must be dry`);
+});
