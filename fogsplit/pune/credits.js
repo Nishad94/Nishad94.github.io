@@ -35,6 +35,17 @@ export const PUNE_CREDITS = Object.freeze([
     fidelity: 'artistic', files: [],
     covers: 'Shaniwar Wada, West End Mall, Wireless Colony, Balewadi High Street, Metro station, Commerzone campus, Aga Khan Palace, temples and forts',
     note: 'Positions follow OpenStreetMap/public listings; shapes are stylised and drawn larger than life so they read at city zoom.'
+  },
+  {
+    id: 'people', name: 'Pune people: roster, crowd and humanoid rig', url: 'https://nishad.ai/fogsplit/', license: 'Original work for this project',
+    fidelity: 'artistic', files: [],
+    covers: 'Every pedestrian and named character. The named people are fictional characters played by AI (the Nishad entry is a clearly labelled AI persona built from public site facts)',
+    note: 'Walkers follow real OpenStreetMap street lines but their number, clothing and routines are invented; they are drawn larger than life so they are visible at city scale.'
+  },
+  {
+    id: 'toffee-cat', name: 'Toffee the cat (cat_calico.glb)', url: 'https://3dassets.dev/', license: 'CC0 1.0 (3DAssets.dev), see sev1/ASSETS-LICENSE.md',
+    fidelity: 'artistic', files: [],
+    covers: 'The cat model used for Toffee, reused from the Root Cause Wilds game'
   }
 ]);
 

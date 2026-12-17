@@ -1,0 +1,37 @@
+/* Calm HUD: four everyday dock buttons, a "More" popover for the rest, and a command palette. */
+.hud-dock .dock-right { position: relative; flex-wrap: nowrap; }
+.util-btn.util-more { border-style: dashed; }
+.dock-more {
+  position: absolute; right: 0; bottom: calc(100% + 10px); z-index: 45;
+  display: grid; grid-template-columns: repeat(2, minmax(150px, 1fr)); gap: 6px;
+  padding: 10px; border-radius: 14px; width: max-content; max-width: min(92vw, 420px);
+  background: rgba(10, 18, 32, 0.94); backdrop-filter: blur(14px);
+  border: 1px solid var(--border); box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+}
+.dock-more[hidden] { display: none; }
+.dock-more .util-btn { text-align: left; white-space: nowrap; }
+
+.cmd-palette {
+  position: fixed; inset: 0; z-index: 80; display: grid; justify-items: center; align-items: start;
+  padding: min(16vh, 120px) 14px 14px; background: rgba(4, 9, 18, 0.55); backdrop-filter: blur(4px);
+}
+.cmd-palette[hidden] { display: none; }
+.cmd-card {
+  width: min(520px, 100%); border-radius: 16px; overflow: hidden;
+  background: rgba(12, 20, 36, 0.97); border: 1px solid var(--border); box-shadow: 0 24px 70px rgba(0, 0, 0, 0.6);
+}
+.cmd-input {
+  width: 100%; box-sizing: border-box; padding: 14px 16px; font-size: 1rem; color: var(--text);
+  background: transparent; border: 0; border-bottom: 1px solid var(--border); outline: none;
+}
+.cmd-list { list-style: none; margin: 0; padding: 6px; max-height: min(52vh, 360px); overflow-y: auto; }
+.cmd-list li { padding: 10px 12px; border-radius: 9px; font-size: 0.88rem; color: var(--text-soft); cursor: pointer; }
+.cmd-list li[aria-selected="true"] { background: rgba(34, 227, 184, 0.14); color: var(--mint); }
+.cmd-hint { margin: 0; padding: 8px 14px; font-size: 0.7rem; color: var(--text-soft); border-top: 1px solid var(--border); }
+
+/* Quieter chrome: secondary HUD text fades until the pointer is near. */
+.verb-legend { opacity: 0.78; }
+@media (max-width: 640px) {
+  .hud-dock .dock-right { flex-wrap: wrap; justify-content: center; }
+  .dock-more { right: auto; left: 50%; transform: translateX(-50%); grid-template-columns: 1fr 1fr; }
+}

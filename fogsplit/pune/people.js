@@ -1,0 +1,358 @@
+// Pune people renderer: one GPU-animated, instanced humanoid (hips/knees/arms swing in the vertex shader, per-instance clothing,
+// skin and hair), recycled around the camera focus. Named characters get chips, selection rings and a close-up camera;
+// Toffee is the CC0 calico cat model from sev1 (procedural stand-in if it cannot load).
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { PERSON_SCALE, CAT_SCALE, createCrowd, buildWalkNet } from './people-data.js';
+
+const FLAG = { skirt: 1, tunic: 2, bag: 4, cap: 8, shawl: 16, topi: 32, apron: 64 };
+
+// Human proportions in a unit-height space (1.0 = head to toe); the instance matrix scales to world size.
+export function buildHumanGeometry() {
+  const parts = [];
+  const add = (geo, { part, joint = 0, req = 0, pos = [0, 0, 0], scale = [1, 1, 1], rotX = 0 }) => {
+    geo.deleteAttribute('uv');
+    if (rotX) geo.rotateX(rotX);
+    geo.scale(scale[0], scale[1], scale[2]);
+    geo.translate(pos[0], pos[1], pos[2]);
+    const n = geo.attributes.position.count;
+    geo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array(n).fill(part), 1));
+    geo.setAttribute('aJoint', new THREE.BufferAttribute(new Float32Array(n).fill(joint), 1));
+    geo.setAttribute('aReq', new THREE.BufferAttribute(new Float32Array(n).fill(req), 1));
+    parts.push(geo);
+  };
+  const cyl = (rt, rb, h, seg = 10) => new THREE.CylinderGeometry(rt, rb, h, seg, 1);
+  const sph = (r, w = 12, h = 9) => new THREE.SphereGeometry(r, w, h);
+  for (const [side, lj, aj, lx, ax] of [[1, 6, 3, 0.06, 0.155], [-1, 7, 4, -0.06, -0.155]]) {
+    const uj = lj - 5;
+    add(new THREE.BoxGeometry(0.075, 0.042, 0.135), { part: 4, joint: lj, pos: [lx, 0.021, 0.032] });
+    add(cyl(0.04, 0.028, 0.24), { part: 2, joint: lj, pos: [lx, 0.16, 0] });
+    add(sph(0.043, 8, 6), { part: 2, joint: lj, pos: [lx, 0.27, 0.004] });
+    add(cyl(0.056, 0.043, 0.24), { part: 2, joint: uj, pos: [lx, 0.385, 0] });
+    add(sph(0.06, 8, 6), { part: 1, joint: aj, pos: [side * 0.145, 0.795, 0] });
+    add(cyl(0.031, 0.027, 0.2), { part: 1, joint: aj, pos: [ax, 0.69, 0] });
+    add(cyl(0.027, 0.02, 0.18), { part: 0, joint: aj, pos: [ax, 0.51, 0] });
+    add(sph(0.028, 8, 6), { part: 0, joint: aj, pos: [ax, 0.405, 0.004] });
+  }
+  add(new THREE.BoxGeometry(0.21, 0.1, 0.125), { part: 2, pos: [0, 0.52, 0] });
+  add(cyl(0.125, 0.1, 0.33, 12), { part: 1, pos: [0, 0.675, 0], scale: [1, 1, 0.62] });
+  add(cyl(0.03, 0.034, 0.06, 8), { part: 0, joint: 5, pos: [0, 0.855, 0] });
+  add(sph(0.07, 14, 10), { part: 0, joint: 5, pos: [0, 0.925, 0], scale: [0.9, 1.12, 1] });
+  add(new THREE.SphereGeometry(0.075, 14, 8, 0, Math.PI * 2, 0, 1.75), { part: 3, joint: 5, pos: [0, 0.94, -0.012], rotX: -0.38, scale: [0.97, 1.05, 1.02] });
+  // Optional garments: shown only when the instance's flag bit is set (hidden vertices collapse to a point in the shader).
+  add(cyl(0.115, 0.17, 0.4, 14), { part: 2, req: FLAG.skirt, pos: [0, 0.34, 0], scale: [1, 1, 0.9] });
+  add(cyl(0.125, 0.16, 0.3, 14), { part: 1, req: FLAG.tunic, pos: [0, 0.47, 0], scale: [1, 1, 0.78] });
+  add(new THREE.BoxGeometry(0.17, 0.21, 0.085), { part: 5, req: FLAG.bag, pos: [0, 0.69, -0.13] });
+  add(new THREE.SphereGeometry(0.081, 12, 7, 0, Math.PI * 2, 0, 1.15), { part: 5, joint: 5, req: FLAG.cap, pos: [0, 0.955, 0], rotX: -0.2 });
+  add(new THREE.BoxGeometry(0.36, 0.05, 0.2), { part: 5, req: FLAG.shawl, pos: [0, 0.83, 0] });
+  add(new THREE.BoxGeometry(0.1, 0.34, 0.03), { part: 5, req: FLAG.shawl, pos: [-0.1, 0.66, 0.088] });
+  add(new THREE.BoxGeometry(0.13, 0.07, 0.15), { part: 5, joint: 5, req: FLAG.topi, pos: [0, 0.99, 0] });
+  add(new THREE.BoxGeometry(0.2, 0.28, 0.02), { part: 5, req: FLAG.apron, pos: [0, 0.6, 0.088] });
+  const geo = mergeGeometries(parts, false);
+  parts.forEach(p => p.dispose());
+  return geo;
+}
+
+function humanMaterial() {
+  const mat = new THREE.MeshStandardMaterial({ roughness: 0.82, metalness: 0.02, emissive: new THREE.Color('#1a1410'), emissiveIntensity: 0.35 });
+  const uniforms = { uTime: { value: 0 } };
+  mat.onBeforeCompile = shader => {
+    shader.uniforms.uTime = uniforms.uTime;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+attribute vec2 aMotion; attribute float aFlags; attribute vec3 aSkin; attribute vec3 aHair; attribute vec3 aTop; attribute vec3 aBottom; attribute vec3 aAccent;
+attribute float aPart; attribute float aJoint; attribute float aReq;
+uniform float uTime; varying vec3 vTint;
+vec3 rotX(vec3 p, float py, float a){ float c = cos(a), s = sin(a); float y = p.y - py; return vec3(p.x, py + y * c - p.z * s, y * s + p.z * c); }`)
+      .replace('#include <begin_vertex>', `vec3 transformed = vec3(position);
+{
+  float amp = aMotion.y, ph = aMotion.x;
+  int j = int(aJoint + 0.5);
+  if (aReq > 0.5 && mod(floor(aFlags / aReq), 2.0) < 0.5) {
+    transformed = vec3(0.0);
+  } else {
+    if (j == 6 || j == 7) {
+      float off = j == 6 ? 0.0 : 3.14159;
+      transformed = rotX(transformed, 0.27, amp * 0.9 * max(0.0, cos(ph + off)));
+    }
+    if (j == 1 || j == 2 || j == 6 || j == 7) {
+      float off = (j == 1 || j == 6) ? 0.0 : 3.14159;
+      transformed = rotX(transformed, 0.5, -amp * 0.62 * sin(ph + off));
+    }
+    if (j == 3 || j == 4) {
+      float off = j == 3 ? 3.14159 : 0.0;
+      float idle = (1.0 - amp) * 0.05 * sin(uTime * 1.7 + aMotion.x);
+      transformed = rotX(transformed, 0.8, -(amp * 0.5 * sin(ph + off) + idle));
+    }
+    transformed.y += amp * 0.012 * (0.5 - 0.5 * cos(2.0 * ph)) + (1.0 - amp) * 0.003 * sin(uTime * 1.9 + aMotion.x * 3.0) * (j == 0 || j == 5 ? 1.0 : 0.0);
+  }
+  vTint = aPart < 0.5 ? aSkin : aPart < 1.5 ? aTop : aPart < 2.5 ? aBottom : aPart < 3.5 ? aHair : aPart < 4.5 ? vec3(0.04, 0.035, 0.035) : aAccent;
+}`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vTint;')
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= vTint;');
+  };
+  mat.customProgramCacheKey = () => 'pune-human-v1';
+  return { mat, uniforms };
+}
+
+function proceduralCat() {
+  const g = new THREE.Group();
+  const fur = new THREE.MeshStandardMaterial({ color: '#d9a066', roughness: 0.9 });
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.5, 4, 8), fur);
+  body.rotation.x = Math.PI / 2; body.position.set(0, 0.3, 0);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 10, 8), fur); head.position.set(0, 0.42, 0.44);
+  const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 0.5, 6), fur); tail.rotation.x = 1.0; tail.position.set(0, 0.5, -0.5);
+  for (const sx of [-0.12, 0.12]) { const ear = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.12, 4), fur); ear.position.set(sx, 0.6, 0.44); g.add(ear); }
+  g.add(body, head, tail);
+  return g;
+}
+
+export async function loadCatModel({ url, signal } = {}) {
+  const target = CAT_SCALE;
+  try {
+    if (signal?.aborted) throw new Error('aborted');
+    const gltf = await new GLTFLoader().loadAsync(url);
+    const root = gltf.scene;
+    const box = new THREE.Box3().setFromObject(root);
+    const size = box.getSize(new THREE.Vector3());
+    const long = Math.max(size.x, size.z);
+    const k = target / (long || 1);
+    const holder = new THREE.Group();
+    root.scale.setScalar(k);
+    const b2 = new THREE.Box3().setFromObject(root);
+    root.position.y -= b2.min.y;
+    root.position.x -= (b2.min.x + b2.max.x) / 2;
+    root.position.z -= (b2.min.z + b2.max.z) / 2;
+    // Orient the long axis along +Z (walk direction).
+    if (size.x > size.z) holder.rotation.y = Math.PI / 2;
+    holder.add(root);
+    root.traverse(o => { if (o.isMesh) { o.castShadow = false; o.frustumCulled = false; } });
+    return { object: holder, source: 'glb' };
+  } catch (err) {
+    const stand = proceduralCat();
+    stand.scale.setScalar(target / 1.2);
+    return { object: stand, source: 'procedural', error: String(err?.message || err) };
+  }
+}
+
+export function createPeople({ vectors, field, camera, dom, quality = 'medium', seed = 7, catUrl, labelLayer = document.body, onSelect, onHover }) {
+  const pool = quality === 'high' ? 420 : quality === 'medium' ? 240 : 90;
+  const radius = quality === 'low' ? 2.2 : 3.2;
+  const net = buildWalkNet(vectors);
+  const crowd = createCrowd({ net, seed, pool, radius });
+  const { walkers } = crowd;
+  const group = new THREE.Group();
+  group.name = 'pune-people';
+
+  const geo = buildHumanGeometry();
+  const total = walkers.length;
+  const mkAttr = (itemSize, usage = THREE.DynamicDrawUsage) => { const a = new THREE.InstancedBufferAttribute(new Float32Array(total * itemSize), itemSize); a.setUsage(usage); return a; };
+  const aMotion = mkAttr(2), aFlags = mkAttr(1), aSkin = mkAttr(3), aHair = mkAttr(3), aTop = mkAttr(3), aBottom = mkAttr(3), aAccent = mkAttr(3);
+  Object.entries({ aMotion, aFlags, aSkin, aHair, aTop, aBottom, aAccent }).forEach(([k, a]) => geo.setAttribute(k, a));
+  const { mat, uniforms } = humanMaterial();
+  const mesh = new THREE.InstancedMesh(geo, mat, total);
+  mesh.frustumCulled = false;
+  mesh.castShadow = false;
+  group.add(mesh);
+
+  const col = new THREE.Color();
+  const setColor = (attr, i, hex) => { col.set(hex); attr.setXYZ(i, col.r, col.g, col.b); };
+  const dummy = new THREE.Object3D();
+  const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+
+  // Selection / hover rings.
+  const ringGeo = new THREE.RingGeometry(0.5, 0.62, 40); ringGeo.rotateX(-Math.PI / 2);
+  const mkRing = color => { const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false, depthTest: false })); m.visible = false; m.renderOrder = 20; group.add(m); return m; };
+  const selRing = mkRing('#22e3b8'), hoverRing = mkRing('#ffffff');
+
+  // Chips for named characters (DOM; pointer events only while People mode is on).
+  const layer = document.createElement('div');
+  layer.className = 'pune-people-layer';
+  labelLayer.appendChild(layer);
+  const named = walkers.filter(w => w.named);
+  const chips = new Map();
+  for (const w of named) {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = `pune-person-chip kind-${w.person.kind}`;
+    el.innerHTML = `<span class="chip-badge"></span><span class="chip-name"></span>`;
+    el.querySelector('.chip-badge').textContent = w.person.kind === 'owner' ? 'Owner AI' : w.person.kind === 'pet' ? 'Pet' : 'AI';
+    el.querySelector('.chip-name').textContent = w.person.name;
+    el.setAttribute('aria-label', `Talk to ${w.person.name}, ${w.person.role}`);
+    el.addEventListener('click', e => { e.stopPropagation(); select(w); });
+    layer.appendChild(el);
+    chips.set(w.id, el);
+  }
+
+  let catHolder = null, catInfo = { source: 'pending' };
+  const catWalker = walkers.find(w => w.cat);
+  const abort = new AbortController();
+  loadCatModel({ url: catUrl, signal: abort.signal }).then(res => {
+    if (abort.signal.aborted) return;
+    catHolder = res.object; catInfo = { source: res.source, error: res.error };
+    group.add(catHolder);
+  });
+
+  let peopleMode = false, selected = null, hovered = null, t0 = 0;
+  const v = new THREE.Vector3(), tmpP = new THREE.Vector3();
+
+  const groundY = (x, z, hx, hz) => {
+    // Bridges: take the highest bank height nearby so walkers cross rivers on the deck, not the river bed.
+    let y = field.heightAt(x, z);
+    for (const k of [-0.05, 0.05]) y = Math.max(y, field.heightAt(x + hx * k, z + hz * k) - 0.002);
+    return Math.max(y, 0.02);
+  };
+
+  function update(dt, t, focus, camDist = 8) {
+    uniforms.uTime.value = t;
+    crowd.update(Math.min(dt, 0.1), focus);
+    // Far from the street the true-to-diorama size is sub-pixel, so figures grow gently with camera distance (capped).
+    const zoom = Math.min(2.4, Math.max(1, camDist / 7));
+    for (let i = 0; i < total; i++) {
+      const w = walkers[i];
+      if (!w.active || w.cat) { mesh.setMatrixAt(i, hidden); continue; }
+      w.y = groundY(w.x, w.z, w.hx, w.hz);
+      const s = PERSON_SCALE * w.height * (w.named ? 1.18 : 1) * zoom;
+      w.vis = s;
+      dummy.position.set(w.x, w.y, w.z);
+      dummy.rotation.set(0, w.yaw, 0);
+      dummy.scale.setScalar(s);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+      aMotion.setXY(i, w.phase, w.amp);
+      if (w.dirty || t0 === 0) {
+        const l = w.look;
+        setColor(aSkin, i, l.skin); setColor(aHair, i, l.hair); setColor(aTop, i, l.top); setColor(aBottom, i, l.bottom); setColor(aAccent, i, l.accent);
+        aFlags.setX(i, typeof l.flags === 'number' ? l.flags : 0);
+        w.dirty = false;
+      }
+    }
+    t0 = t || 1;
+    mesh.instanceMatrix.needsUpdate = true;
+    aMotion.needsUpdate = aFlags.needsUpdate = aSkin.needsUpdate = aHair.needsUpdate = aTop.needsUpdate = aBottom.needsUpdate = aAccent.needsUpdate = true;
+
+    if (catWalker && catHolder) {
+      catWalker.y = groundY(catWalker.x, catWalker.z, catWalker.hx, catWalker.hz);
+      catWalker.zoom = zoom;
+      catHolder.scale.setScalar(zoom);
+      catHolder.position.set(catWalker.x, catWalker.y + Math.abs(Math.sin(catWalker.phase)) * 0.0015 * catWalker.amp, catWalker.z);
+      catHolder.rotation.y = catWalker.yaw;
+    }
+
+    const place = (ring, w) => {
+      if (!w) { ring.visible = false; return; }
+      const r = (w.cat ? CAT_SCALE * (w.zoom || 1) : (w.vis || PERSON_SCALE * w.height)) * 0.62;
+      const pulse = 1 + Math.sin(t * 4) * 0.08;
+      ring.visible = true;
+      ring.position.set(w.x, (w.y || 0) + 0.002, w.z);
+      ring.scale.setScalar(r * 2 * (ring === selRing ? pulse : 1));
+    };
+    place(selRing, selected);
+    place(hoverRing, hovered && hovered !== selected ? hovered : null);
+    updateChips();
+  }
+
+  const rect = () => dom.getBoundingClientRect();
+  function screenOf(w, out) {
+    const h = (w.cat ? CAT_SCALE * 0.6 * (w.zoom || 1) : (w.vis || PERSON_SCALE * w.height) * 0.62);
+    tmpP.set(w.x, (w.y || 0) + h, w.z).project(camera);
+    const r = rect();
+    out.x = (tmpP.x * 0.5 + 0.5) * r.width + r.left;
+    out.y = (-tmpP.y * 0.5 + 0.5) * r.height + r.top;
+    out.z = tmpP.z;
+    return tmpP.z < 1 && tmpP.z > -1;
+  }
+
+  function updateChips() {
+    const r = rect();
+    const out = {};
+    const placed = [];
+    for (const w of named) {
+      const el = chips.get(w.id);
+      const show = peopleMode || w === selected;
+      let visible = show && w.active && screenOf(w, out) && out.x > r.left - 10 && out.x < r.right + 10 && out.y > r.top && out.y < r.bottom;
+      if (visible) {
+        // Greedy declutter: a chip that would overlap an already-placed one is hidden until you zoom in.
+        for (const p of placed) if (Math.abs(p.x - out.x) < 96 && Math.abs(p.y - out.y) < 24 && w !== selected) { visible = false; break; }
+      }
+      el.hidden = !visible;
+      if (visible) {
+        placed.push({ x: out.x, y: out.y });
+        el.style.transform = `translate(${(out.x - r.left).toFixed(1)}px, ${(out.y - r.top).toFixed(1)}px) translate(-50%, -135%)`;
+        el.classList.toggle('is-selected', w === selected);
+      }
+    }
+  }
+
+  // Nearest person to a screen point (named characters get a bigger hit area).
+  function pick(clientX, clientY) {
+    const out = {};
+    let best = null, bestD = Infinity;
+    const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+    for (const w of walkers) {
+      if (!w.active) continue;
+      if (!screenOf(w, out)) continue;
+      const d = Math.hypot(out.x - clientX, out.y - clientY);
+      const lim = (w.named ? 34 : 20) * (coarse ? 1.5 : 1);
+      if (d < lim && d < bestD) { best = w; bestD = d; }
+    }
+    return best;
+  }
+
+  function select(w) {
+    if (selected && selected !== w) { selected.state = 'walk'; selected.face = null; }
+    selected = w || null;
+    if (selected) { selected.state = 'talk'; selected.face = camera.position; }
+    onSelect?.(selected);
+  }
+
+  // Pointer handling: left-click (mouse) or tap (touch) selects in People mode; hover highlights.
+  let touch = null;
+  const onDown = e => {
+    if (!peopleMode) return;
+    if (e.pointerType === 'touch') { touch = { x: e.clientX, y: e.clientY, id: e.pointerId }; return; }
+    if (e.button !== 0) return;
+    const w = pick(e.clientX, e.clientY);
+    if (w) select(w); else if (selected) select(null);
+  };
+  const onUp = e => {
+    if (!peopleMode || !touch || touch.id !== e.pointerId) return;
+    const moved = Math.hypot(e.clientX - touch.x, e.clientY - touch.y);
+    touch = null;
+    if (moved > 8) return;
+    const w = pick(e.clientX, e.clientY);
+    if (w) select(w); else if (selected) select(null);
+  };
+  const onMove = e => {
+    if (!peopleMode || e.pointerType === 'touch') return;
+    const w = pick(e.clientX, e.clientY);
+    if (w !== hovered) { hovered = w; dom.style.cursor = w ? 'pointer' : ''; onHover?.(w); }
+  };
+  dom.addEventListener('pointerdown', onDown);
+  dom.addEventListener('pointerup', onUp);
+  dom.addEventListener('pointermove', onMove);
+
+  function setPeopleMode(on) {
+    peopleMode = Boolean(on);
+    layer.classList.toggle('is-active', peopleMode);
+    if (!peopleMode) { if (selected) select(null); hovered = null; dom.style.cursor = ''; }
+  }
+
+  return {
+    group, crowd, mesh,
+    get peopleMode() { return peopleMode; },
+    get selected() { return selected; },
+    named, update, pick, select, setPeopleMode,
+    stats: () => ({ pool, total, active: walkers.filter(w => w.active).length, named: named.length, drawCalls: 1, cat: catInfo.source, chains: net.chains.length }),
+    dispose() {
+      abort.abort();
+      dom.removeEventListener('pointerdown', onDown); dom.removeEventListener('pointerup', onUp); dom.removeEventListener('pointermove', onMove);
+      layer.remove(); geo.dispose(); mat.dispose(); ringGeo.dispose();
+      selRing.material.dispose(); hoverRing.material.dispose();
+      catHolder?.traverse(o => { o.geometry?.dispose?.(); const m = o.material; if (m) for (const mm of Array.isArray(m) ? m : [m]) { mm.map?.dispose?.(); mm.dispose?.(); } });
+      group.removeFromParent();
+    }
+  };
+}

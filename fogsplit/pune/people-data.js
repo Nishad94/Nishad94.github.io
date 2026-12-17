@@ -1,0 +1,301 @@
+// People of Pune: roster (fictional AI-persona characters + the owner's labelled avatar + Toffee), the walkable street network
+// and a deterministic streaming crowd. Pure data/simulation, no THREE, so it is unit-testable and can run in any worker.
+import { GRID_SIZE, WORLD_SPAN } from './geo.js';
+import { unpackLine } from './data.js';
+import { LANDMARKS, worldOf } from './landmarks.js';
+
+// Every character is FICTIONAL (inspired by everyday Pune life) except two clearly labelled entries:
+//   nishad  - an AI persona that answers from the public site profile (not the real person, no live location)
+//   toffee  - the site's cat mascot
+// `kind` drives the Talk panel badge: agent | owner | pet.
+export const ROSTER = [
+  { id: 'nishad', name: 'Nishad (AI persona)', kind: 'owner', role: 'Software engineer · site owner avatar', anchor: 'microsoft-yerawada', height: 1.12,
+    greeting: 'Hey! I am an AI persona of Nishad, running on public facts from nishad.ai. Ask me about Pune, FOGSPLIT or the site.',
+    voice: 'warm, nerdy, git-flavoured, a little playful; short replies',
+    look: { skin: '#c68a5e', hair: '#17110d', top: '#0f766e', bottom: '#1f2937', accent: '#22e3b8', flags: ['bag'] } },
+  { id: 'toffee', name: 'Toffee', kind: 'pet', role: 'Cat · least-qualified site-reliability engineer', anchor: 'microsoft-yerawada', cat: true,
+    greeting: 'Mrrp. (Toffee glances at you, then at the pager she is sitting on.)',
+    voice: 'a cat: purrs, meows, knocks things off tables; at most two short sentences, mostly in *action* form',
+    look: { skin: '#d9a066', hair: '#f2f2f2', top: '#d9a066', bottom: '#d9a066', accent: '#f2f2f2', flags: [] } },
+  { id: 'anand-joshi', name: 'Anand Joshi', kind: 'agent', role: 'Retired history teacher · guide at Shaniwar Wada', anchor: 'shaniwar-wada', height: 1.04,
+    greeting: 'Namaskar! Mind the Delhi Darwaza - the spikes were meant for war elephants. Shall I tell you what the 1828 fire spared?',
+    voice: 'courteous, storyteller, loves dates and Peshwa-era detail, Marathi words like "Namaskar"',
+    topics: ['shaniwar wada', 'peshwa', 'kasba peth', 'history'],
+    look: { skin: '#b97b52', hair: '#d8d6d0', top: '#f4efe6', bottom: '#e8e2d4', accent: '#b45309', flags: ['topi', 'tunic'] } },
+  { id: 'savita-pawar', name: 'Savita Pawar', kind: 'agent', role: 'Flower seller near the old city lanes', anchor: 'shaniwar-wada', height: 0.98,
+    greeting: 'Phool lo, phool! Genda, mogra - fresh since morning. Where are you off to?',
+    voice: 'friendly, quick, mixes Marathi and Hindi, haggles playfully',
+    topics: ['flowers', 'festival', 'ganpati', 'market'],
+    look: { skin: '#a96c46', hair: '#1a1210', top: '#c2410c', bottom: '#c2410c', accent: '#facc15', flags: ['skirt', 'shawl'] } },
+  { id: 'rohan-deshmukh', name: 'Rohan Deshmukh', kind: 'agent', role: 'Software engineer · Commerzone IT park', anchor: 'microsoft-yerawada', height: 1.08,
+    greeting: 'Hi! Yes, I commute to Yerawada daily. The Nagar Road jam and the filter coffee are my two constants.',
+    voice: 'relaxed, tech-flavoured, jokes about stand-ups and traffic',
+    topics: ['yerawada', 'commerzone', 'it park', 'commute', 'nagar road'],
+    look: { skin: '#b87a53', hair: '#15100d', top: '#475569', bottom: '#1e293b', accent: '#38bdf8', flags: ['bag'] } },
+  { id: 'priya-nair', name: 'Priya Nair', kind: 'agent', role: 'Product designer · weekends at Balewadi High Street', anchor: 'balewadi-high-street', height: 1.02,
+    greeting: 'Hello! If you are hunting for a cafe on High Street, I have strong opinions and a loyalty card.',
+    voice: 'bubbly, design-minded, food-obsessed',
+    topics: ['balewadi', 'high street', 'cafe', 'food', 'design'],
+    look: { skin: '#c89268', hair: '#2a1b14', top: '#be185d', bottom: '#1e3a8a', accent: '#f9a8d4', flags: ['bag'] } },
+  { id: 'imran-shaikh', name: 'Imran Shaikh', kind: 'agent', role: 'Auto-rickshaw driver · Aundh stand', anchor: 'aundh', height: 1.03,
+    greeting: 'Auto chahiye? Meter se, boss. Baner, Aundh, Balewadi - I know every shortcut and every pothole.',
+    voice: 'streetwise, funny, shares shortcut tips, Hindi-Marathi-English mix',
+    topics: ['aundh', 'baner', 'traffic', 'rickshaw', 'shortcut'],
+    look: { skin: '#a8714c', hair: '#14100e', top: '#6b7a4f', bottom: '#4b5563', accent: '#ca8a04', flags: [] } },
+  { id: 'kavita-gaikwad', name: 'Kavita Gaikwad', kind: 'agent', role: 'PMPML bus conductor · Swargate depot', anchor: 'swargate', height: 1.0,
+    greeting: 'Tikit, tikit! Swargate to Hinjewadi, the long way round. Hold the rail!',
+    voice: 'brisk, no-nonsense but kind, knows every route number',
+    topics: ['swargate', 'bus', 'pmpml', 'routes'],
+    look: { skin: '#b4784f', hair: '#1a1210', top: '#92400e', bottom: '#92400e', accent: '#fbbf24', flags: ['skirt', 'bag'] } },
+  { id: 'aarti-bhide', name: 'Dr. Aarti Bhide', kind: 'agent', role: 'Ornithologist · birdwatcher at Pashan Lake', anchor: 'pashan-lake', height: 1.0,
+    greeting: 'Shh - painted storks, third tree from the left. Pashan Lake is a quiet miracle for a city this busy.',
+    voice: 'gentle, precise, observant, loves birds and the Western Ghats',
+    topics: ['birds', 'pashan lake', 'sahyadri', 'western ghats', 'nature'],
+    look: { skin: '#c18b63', hair: '#3b2a20', top: '#3f6212', bottom: '#44403c', accent: '#a3e635', flags: ['bag', 'cap'] } },
+  { id: 'sandeep-more', name: 'Sandeep More', kind: 'agent', role: 'Trek guide · Sinhagad, Bhimashankar, Junnar', anchor: 'vetal-tekdi', height: 1.06,
+    greeting: 'Ram Ram! Start before sunrise, carry water, and respect the ghats in monsoon. Where is your trek going - Junnar or Bhimashankar?',
+    voice: 'energetic, outdoors guide, safety-first, loves forts',
+    topics: ['trek', 'sinhagad', 'bhimashankar', 'junnar', 'shivneri', 'ghats', 'forts'],
+    look: { skin: '#a56a45', hair: '#17110d', top: '#b45309', bottom: '#292524', accent: '#fb923c', flags: ['bag', 'cap'] } },
+  { id: 'neha-jadhav', name: 'Neha Jadhav', kind: 'agent', role: 'Student · commutes by Pune Metro', anchor: 'balewadi-metro', height: 0.99,
+    greeting: 'Hi! I take the metro whenever it runs on time - elevated line, air conditioning, zero traffic. Dream.',
+    voice: 'curious, quick-witted, campus slang',
+    topics: ['metro', 'student', 'commute', 'line 3'],
+    look: { skin: '#bf8660', hair: '#1c1411', top: '#7c3aed', bottom: '#1e293b', accent: '#c4b5fd', flags: ['bag'] } },
+  { id: 'ganesh-kale', name: 'Ganesh Kale', kind: 'agent', role: 'Misal & chai stall · Baner', anchor: 'baner', height: 1.05,
+    greeting: 'Misal-pav, fresh and fiery! Ask for "kat" if you want the real spice. Chai is on the house if you listen to my story.',
+    voice: 'jolly, loud-ish, food storyteller, Marathi flavour',
+    topics: ['misal', 'chai', 'baner', 'food'],
+    look: { skin: '#ad744d', hair: '#120d0b', top: '#dc2626', bottom: '#44403c', accent: '#fde68a', flags: ['apron'] } },
+  { id: 'fatima-sayyed', name: 'Fatima Sayyed', kind: 'agent', role: 'College student · Fergusson hill road', anchor: 'vetal-tekdi', height: 0.99,
+    greeting: 'Hi! Exam week, so I am sprinting between the library and the canteen. Ask me about Pune student life.',
+    voice: 'friendly, upbeat, a bit sleep-deprived',
+    topics: ['student', 'college', 'exams', 'campus'],
+    look: { skin: '#c28a62', hair: '#241812', top: '#0e7490', bottom: '#1f2937', accent: '#67e8f9', flags: ['bag', 'shawl'] } },
+  { id: 'suresh-pawar', name: 'Suresh Pawar', kind: 'agent', role: 'Farmer from Junnar · brings produce to the city', anchor: 'sangam-bridge', height: 1.02,
+    greeting: 'Ram Ram! Fresh onions and tomatoes from the Junnar side. Come see the Shivneri hills someday, the view is free.',
+    voice: 'humble, earthy, practical, speaks plainly about monsoon and markets',
+    topics: ['junnar', 'farm', 'onion', 'monsoon', 'shivneri'],
+    look: { skin: '#9b6340', hair: '#d6d3d1', top: '#fafaf9', bottom: '#fafaf9', accent: '#b45309', flags: ['topi', 'tunic'] } },
+  { id: 'meera-kulkarni', name: 'Meera Kulkarni', kind: 'agent', role: 'Shop-owner · Wireless Colony lane, Aundh', anchor: 'wireless-colony', height: 1.0,
+    greeting: 'Welcome to Wireless Colony! Quiet lane, big mall next door - we get the best of both.',
+    voice: 'warm neighbourhood aunty, knows everyone, gentle humour',
+    topics: ['aundh', 'west end', 'wireless colony', 'neighbourhood'],
+    look: { skin: '#c4875f', hair: '#6b6b6b', top: '#9d174d', bottom: '#9d174d', accent: '#fbcfe8', flags: ['skirt', 'shawl'] } }
+];
+
+export const ROSTER_BY_ID = Object.fromEntries(ROSTER.map(p => [p.id, p]));
+export const PERSON_SCALE = 0.05; // world units for a 1.0 tall character (diorama scale; real 1.7 m would be sub-pixel)
+export const CAT_SCALE = 0.045;
+
+// --- palettes for background pedestrians ---------------------------------------------------------------------------
+export const SKIN_TONES = ['#f0c8a0', '#d9a679', '#c68a5e', '#b17749', '#9b6340', '#8a5535', '#7a4a30'];
+export const HAIR_COLORS = ['#0f0b09', '#17110d', '#241812', '#3b2a20', '#5a4033', '#8a8a8a', '#d4d4d4'];
+export const TOP_COLORS = ['#f4efe6', '#e7e5e4', '#1d4ed8', '#0f766e', '#be123c', '#ca8a04', '#7c3aed', '#475569', '#ea580c', '#15803d', '#f472b6', '#0ea5e9'];
+export const BOTTOM_COLORS = ['#1f2937', '#111827', '#3f3f46', '#1e3a8a', '#44403c', '#92400e', '#f4efe6', '#7f1d1d'];
+export const ACCENT_COLORS = ['#fbbf24', '#38bdf8', '#f472b6', '#a3e635', '#fb923c', '#e5e7eb'];
+export const FLAG_BITS = { skirt: 1, tunic: 2, bag: 4, cap: 8, shawl: 16, topi: 32, apron: 64 };
+export const flagMask = list => (list || []).reduce((m, f) => m | (FLAG_BITS[f] || 0), 0);
+
+export function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// --- walkable street network ---------------------------------------------------------------------------------------
+const WALK_CLASSES = ['primary', 'secondary', 'tertiary', 'minor', 'lane'];
+const CELL = 0.5;
+
+const worldXZ = (gx, gy) => [(gx / GRID_SIZE - 0.5) * WORLD_SPAN, (gy / GRID_SIZE - 0.5) * WORLD_SPAN];
+
+export function buildWalkNet(vectors, { classes = WALK_CLASSES, minLength = 0.03 } = {}) {
+  const chains = [];
+  const q = vectors.q || 4;
+  for (const cls of classes) {
+    for (const packed of vectors.roads?.[cls] || []) {
+      const flat = unpackLine(packed, q);
+      const n = flat.length / 2;
+      if (n < 2) continue;
+      const pts = new Float32Array(flat.length);
+      const cum = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        const [x, z] = worldXZ(flat[i * 2], flat[i * 2 + 1]);
+        pts[i * 2] = x; pts[i * 2 + 1] = z;
+        if (i) cum[i] = cum[i - 1] + Math.hypot(x - pts[i * 2 - 2], z - pts[i * 2 - 1]);
+      }
+      if (cum[n - 1] < minLength) continue;
+      chains.push({ cls, pts, cum, length: cum[n - 1] });
+    }
+  }
+  const grid = new Map();
+  const add = (cx, cz, id) => {
+    const key = cx * 4096 + cz;
+    let list = grid.get(key);
+    if (!list) grid.set(key, list = []);
+    if (list[list.length - 1] !== id) list.push(id);
+  };
+  chains.forEach((c, id) => {
+    for (let i = 0; i < c.pts.length / 2; i++) {
+      add(Math.floor((c.pts[i * 2] + 64) / CELL), Math.floor((c.pts[i * 2 + 1] + 64) / CELL), id);
+    }
+  });
+  return { chains, grid, cell: CELL };
+}
+
+export function chainsNear(net, x, z, r) {
+  const out = new Set();
+  const x0 = Math.floor((x - r + 64) / net.cell), x1 = Math.floor((x + r + 64) / net.cell);
+  const z0 = Math.floor((z - r + 64) / net.cell), z1 = Math.floor((z + r + 64) / net.cell);
+  for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+    const list = net.grid.get(cx * 4096 + cz);
+    if (list) for (const id of list) out.add(id);
+  }
+  return [...out];
+}
+
+export function pointAt(chain, s, out = {}) {
+  const { pts, cum } = chain;
+  const n = cum.length;
+  const t = Math.min(Math.max(s, 0), chain.length);
+  let lo = 1, hi = n - 1;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (cum[mid] < t) lo = mid + 1; else hi = mid; }
+  const i = lo, a = i - 1;
+  const seg = cum[i] - cum[a] || 1e-9, f = (t - cum[a]) / seg;
+  out.x = pts[a * 2] + (pts[i * 2] - pts[a * 2]) * f;
+  out.z = pts[a * 2 + 1] + (pts[i * 2 + 1] - pts[a * 2 + 1]) * f;
+  out.hx = (pts[i * 2] - pts[a * 2]) / seg;
+  out.hz = (pts[i * 2 + 1] - pts[a * 2 + 1]) / seg;
+  return out;
+}
+
+// Nearest chain/offset to a world point (used to anchor named characters to their landmark's street).
+export function nearestOnNet(net, x, z, maxR = 0.6) {
+  let best = null;
+  const tmp = {};
+  for (const id of chainsNear(net, x, z, maxR)) {
+    const c = net.chains[id];
+    const step = Math.max(0.01, c.length / 400);
+    for (let s = 0; s <= c.length; s += step) {
+      pointAt(c, s, tmp);
+      const d = Math.hypot(tmp.x - x, tmp.z - z);
+      if (!best || d < best.d) best = { id, s, d };
+    }
+  }
+  return best;
+}
+
+// --- crowd ---------------------------------------------------------------------------------------------------------
+// A fixed pool of background walkers is recycled around the camera focus, so detail follows the player instead of
+// simulating the whole city. Named characters persist and pace the street next to their landmark.
+export function createCrowd({ net, seed = 1, pool = 300, radius = 3.2, roster = ROSTER, landmarks = LANDMARKS, speedScale = 1 }) {
+  const rnd = mulberry32(seed);
+  const total = pool + roster.length;
+  const walkers = [];
+  const pick = (list, r = rnd()) => list[Math.floor(r * list.length) % list.length];
+
+  const lookFor = () => ({
+    skin: pick(SKIN_TONES), hair: pick(HAIR_COLORS), top: pick(TOP_COLORS), bottom: pick(BOTTOM_COLORS), accent: pick(ACCENT_COLORS),
+    flags: (rnd() < 0.3 ? FLAG_BITS.bag : 0) | (rnd() < 0.16 ? FLAG_BITS.skirt | (rnd() < 0.6 ? FLAG_BITS.shawl : 0) : 0) | (rnd() < 0.12 ? FLAG_BITS.tunic : 0) | (rnd() < 0.08 ? FLAG_BITS.cap : 0)
+  });
+
+  for (let i = 0; i < pool; i++) {
+    walkers.push({ id: i, person: null, cat: false, chain: -1, s: 0, dir: 1, speed: 0.03, lane: 0, height: 0.9 + rnd() * 0.22, look: lookFor(),
+      x: 0, z: 0, hx: 0, hz: 1, yaw: 0, phase: rnd() * 6.28, amp: 1, state: 'walk', active: false, min: 0, max: 0 });
+  }
+  const tmp = {};
+  const landmarkById = Object.fromEntries(landmarks.map(l => [l.id, l]));
+  roster.forEach((person, k) => {
+    const lm = landmarkById[person.anchor];
+    const w = lm ? worldOf(lm) : { x: 0, z: 0 };
+    // The cat shares the owner avatar's street so the pair is easy to find.
+    const a = nearestOnNet(net, w.x + (person.cat ? 0.015 : 0), w.z, 0.7);
+    const chain = a ? net.chains[a.id] : null;
+    const span = chain ? Math.min(chain.length / 2, person.cat ? 0.05 : 0.14) : 0;
+    walkers.push({
+      id: pool + k, person, cat: !!person.cat, chain: a ? a.id : -1, s: a ? a.s : 0, dir: k % 2 ? 1 : -1,
+      speed: person.cat ? 0.016 : 0.018, lane: person.cat ? 0.002 : -0.003, height: person.height || 1, look: { ...person.look, flags: flagMask(person.look.flags) },
+      x: w.x, z: w.z, hx: 0, hz: 1, yaw: 0, phase: rnd() * 6.28, amp: 1, state: 'walk', active: !!chain,
+      min: a ? Math.max(0, a.s - span) : 0, max: a ? Math.min(chain.length, a.s + span) : 0, named: true, offset: 0
+    });
+  });
+
+  function respawn(w, fx, fz) {
+    for (let tries = 0; tries < 8; tries++) {
+      const ids = chainsNear(net, fx + (rnd() - 0.5) * radius * 1.4, fz + (rnd() - 0.5) * radius * 1.4, 0.3);
+      if (!ids.length) continue;
+      const id = ids[Math.floor(rnd() * ids.length)];
+      const c = net.chains[id];
+      const s = rnd() * c.length;
+      pointAt(c, s, tmp);
+      if (Math.hypot(tmp.x - fx, tmp.z - fz) > radius) continue;
+      w.chain = id; w.s = s; w.dir = rnd() < 0.5 ? -1 : 1;
+      w.min = 0; w.max = c.length;
+      w.lane = (rnd() < 0.5 ? -1 : 1) * (0.0022 + rnd() * 0.0016);
+      w.speed = (0.022 + rnd() * 0.02) * speedScale;
+      w.look = lookFor();
+      w.height = 0.9 + rnd() * 0.22;
+      w.phase = rnd() * 6.28;
+      w.state = rnd() < 0.12 ? 'stand' : 'walk';
+      w.active = true; w.dirty = true;
+      return true;
+    }
+    w.active = false;
+    return false;
+  }
+
+  function place(w) {
+    const c = net.chains[w.chain];
+    if (!c) return;
+    pointAt(c, w.s, tmp);
+    // Lateral offset keeps pedestrians on the pavement rather than the carriageway centre line.
+    w.x = tmp.x - tmp.hz * w.lane;
+    w.z = tmp.z + tmp.hx * w.lane;
+    w.hx = tmp.hx * w.dir; w.hz = tmp.hz * w.dir;
+  }
+
+  function update(dt, focus) {
+    const maxD2 = (radius * 1.12) ** 2;
+    for (const w of walkers) {
+      const named = !!w.named;
+      if (!named && w.state !== 'talk') {
+        const dx = w.x - focus.x, dz = w.z - focus.z;
+        if (!w.active || dx * dx + dz * dz > maxD2) {
+          if (!respawn(w, focus.x, focus.z)) continue;
+          place(w);
+          continue;
+        }
+      } else if (!w.active) continue;
+      if (w.state === 'talk') {
+        w.amp += (0 - w.amp) * Math.min(1, dt * 6);
+        if (w.face) {
+          let d = Math.atan2(w.face.x - w.x, w.face.z - w.z) - w.yaw;
+          d = Math.atan2(Math.sin(d), Math.cos(d));
+          w.yaw += d * Math.min(1, dt * 8);
+        }
+        continue;
+      }
+      const moving = w.state === 'walk' || named;
+      const target = moving ? 1 : 0;
+      w.amp += (target - w.amp) * Math.min(1, dt * 5);
+      if (moving) {
+        const step = w.speed * w.amp * dt;
+        w.s += step * w.dir;
+        w.phase += (step / (0.8 * (w.cat ? 0.5 : 1) * PERSON_SCALE * w.height)) * Math.PI * 2;
+        if (w.s < w.min) { w.s = w.min; w.dir = 1; } else if (w.s > w.max) { w.s = w.max; w.dir = -1; }
+        place(w);
+      }
+      const yawTarget = Math.atan2(w.hx, w.hz);
+      let d = yawTarget - w.yaw;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      w.yaw += d * Math.min(1, dt * 7);
+    }
+  }
+
+  return { walkers, update, total, radius, net };
+}

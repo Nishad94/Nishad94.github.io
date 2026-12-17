@@ -783,6 +783,31 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   });
   let helicopter = null;
 
+  // Close-up on a person (People mode): lower the orbit/near limits only while one is selected, then restore them.
+  let restoreOrbitLimits = false;
+  function focusPerson(w) {
+    if (!w) {
+      if (controls.minDistance < 2.1) {
+        const dir = camera.position.clone().sub(controls.target);
+        const horizontal = Math.hypot(dir.x, dir.z) || 1;
+        camTargetGoal.copy(controls.target);
+        camPosGoal.set(controls.target.x + dir.x / horizontal * 2.4, controls.target.y + 1.6, controls.target.z + dir.z / horizontal * 2.4);
+        restoreOrbitLimits = true; manualView = false; camTransitioning = true;
+      }
+      return;
+    }
+    const dir = camera.position.clone().sub(controls.target);
+    dir.y = 0;
+    if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
+    dir.normalize();
+    const d = w.cat ? 0.32 : 0.5;
+    const y = (w.y || 0) + (w.cat ? 0.02 : 0.05);
+    controls.minDistance = 0.18;
+    camera.near = 0.02; camera.updateProjectionMatrix();
+    camTargetGoal.set(w.x, y, w.z);
+    camPosGoal.set(w.x + dir.x * d, y + d * 0.5, w.z + dir.z * d);
+    restoreOrbitLimits = false; manualView = false; camTransitioning = true;
+  }
   function applyCameraPreset(preset, instant = false) {
     manualView = false;
     cameraPreset = preset;
@@ -3341,6 +3366,10 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     puneScene?.dispose();
     puneScene = null;
     puneHeightAt = null;
+    restoreOrbitLimits = false;
+    controls.minDistance = 2.1;
+    camera.near = 0.15;
+    camera.updateProjectionMatrix();
     resetEvolution();
     ferryBoat = null;
     cargoShip = null;
@@ -3400,7 +3429,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       activeTerrainMat = null;
       setRain(0);
       puneHeightAt = punePrepared.field.heightAt;
-      puneScene = puneBuild.buildPuneScene({ prepared: punePrepared, group: mapGroup, anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy?.() || 4) });
+      puneScene = puneBuild.buildPuneScene({ prepared: punePrepared, group: mapGroup, anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy?.() || 4), camera, dom: renderer.domElement, focusCamera: focusPerson });
     } else if (mapId === 'sf') {
       setRain(0);
       addSanFranciscoArchitecture(mapGroup);
@@ -3705,6 +3734,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
 
   function selectCell(e) {
     if (!latestSimState) return;
+    if (puneScene?.people?.peopleMode) return; // People mode: taps select people instead of slicing
     if (e.button === 0) {
       const g = hitTestGrid(e.clientX, e.clientY);
       if (!g) return;
@@ -3748,7 +3778,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       buildMapGeometry(state.mapId);
       lastGridSignature = '';
     }
-    if (puneScene && state.mapId === 'pune') puneScene.animate(timeSec);
+    if (puneScene && state.mapId === 'pune') puneScene.animate(timeSec, controls.target, camera.position.distanceTo(controls.target));
 
     // Smooth Succession Helicopter Orbit Flyover when cameraPreset === 'flyover'
     if (cameraPreset === 'flyover' && !manualView && !reducedMotion) {
@@ -3759,7 +3789,10 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     } else if (camTransitioning) {
       camera.position.lerp(camPosGoal, 0.08);
       controls.target.lerp(camTargetGoal, 0.08);
-      if (camera.position.distanceTo(camPosGoal) < 0.08) camTransitioning = false;
+      if (camera.position.distanceTo(camPosGoal) < 0.08) {
+        camTransitioning = false;
+        if (restoreOrbitLimits) { restoreOrbitLimits = false; controls.minDistance = 2.1; camera.near = 0.15; camera.updateProjectionMatrix(); }
+      }
     }
     controls.update();
     if (manualView) {

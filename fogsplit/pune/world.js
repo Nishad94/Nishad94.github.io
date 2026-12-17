@@ -7,6 +7,7 @@ import { buildLandmarkModels } from './models.js';
 import { INSTANCE_STRIDE } from './buildings.js';
 import { SEGMENT_STRIDE } from './structures.js';
 import { TREE_STRIDE } from './vegetation.js';
+import { createPeople } from './people.js';
 
 function facadeTextures() {
   const size = 256, cols = 4, rows = 8;
@@ -147,7 +148,7 @@ function treeInstances(data, count) {
   return mesh;
 }
 
-export function buildPuneScene({ prepared, group, anisotropy = 8 }) {
+export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, focusCamera, controlsTarget }) {
   const { field, ground, terrain, region, buildings, towers, bridges, metro, trees, quality } = prepared;
   const disposables = [];
   const track = o => { disposables.push(o); return o; };
@@ -226,7 +227,25 @@ export function buildPuneScene({ prepared, group, anisotropy = 8 }) {
   });
 
   const v = new THREE.Vector3(), tmp = new THREE.Vector3();
-  function animate(t) {
+
+  // --- people: crowd, named characters, Toffee, People mode + Talk panel (needs the camera and canvas) ---
+  let people = null, peopleUi = null, disposed = false;
+  const peopleButton = typeof document !== 'undefined' ? document.getElementById('btn-people') : null;
+  if (camera && dom) {
+    people = createPeople({
+      vectors: prepared.vectors, field, camera, dom, quality, catUrl: new URL('../../sev1/assets/models/cat_calico.glb', import.meta.url).href,
+      onSelect: w => { peopleUi?.handleSelect(w); focusCamera?.(w); }
+    });
+    group.add(people.group);
+    peopleButton?.removeAttribute('hidden');
+    import('./people-ui.js').then(m => { if (!disposed) peopleUi = m.attachPeopleUi({ people }); }).catch(err => console.warn('Pune people UI unavailable', err));
+  }
+
+  let lastT = null;
+  function animate(t, focus, camDist) {
+    const dt = lastT == null ? 0.016 : Math.min(0.1, Math.max(0, t - lastT));
+    lastT = t;
+    people?.update(dt, t, focus || { x: 0, z: 0 }, camDist);
     for (const tr of trains) {
       const span = tr.length * 2;
       let s = ((t * tr.speed + tr.offset * tr.length) % span + span) % span;
@@ -247,8 +266,15 @@ export function buildPuneScene({ prepared, group, anisotropy = 8 }) {
     labels,
     landmarks: landmarks.placed,
     animate,
-    stats: { buildings: buildings.count, towers: towers.count, bridges: bridges.segmentCount, trees: trees.count, trains: trains.length, regionTriangles: region.indices.length / 3 },
-    dispose() { for (const d of disposables) d.dispose?.(); groupTextures(group); }
+    get people() { return people; },
+    stats: { buildings: buildings.count, towers: towers.count, bridges: bridges.segmentCount, trees: trees.count, trains: trains.length, regionTriangles: region.indices.length / 3, ...(people ? { people: people.stats() } : {}) },
+    dispose() {
+      disposed = true;
+      peopleUi?.dispose(); peopleUi = null;
+      people?.dispose(); people = null;
+      peopleButton?.setAttribute('hidden', '');
+      for (const d of disposables) d.dispose?.(); groupTextures(group);
+    }
   };
 }
 
