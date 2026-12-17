@@ -2,7 +2,26 @@
 
 The goal is a creative tournament, not a committee averaging away interesting ideas. Fan out independent contexts, fan in with traceable decisions, enrich survivors, challenge assumptions, synthesize a diverse portfolio and stop at a human gate. No autonomous edits to the production game or release actions.
 
-## DAG
+## Dual-Track Studio Architecture (v2 — Universe-First + Mechanic Gateways)
+To prevent 3–5 minute prototype constraints from killing ambitious 3–6 hour worlds, the studio runs **two complementary tracks that converge in Track C**:
+
+```mermaid
+flowchart TD
+  S9[9 Independent Creative Studios] --> TA[Track A: Universe Design — 3 to 6h Worlds]
+  S9 --> TB[Track B: Mechanic Discovery — 5m Gateways like FOGSPLIT]
+  TA --> EA[World-Level Evaluation · Track A Rubric + Player Fantasy Critic]
+  TB --> EB[Mechanic-Level Evaluation · Track B Rubric + Difficulty Gauge]
+  EA --> TC[Track C: Universe–Mechanic Integration]
+  EB --> TC
+  TC --> VS[Vertical Slice Architect: 5m Gateway + 20–30m Integrated Slice]
+  VS --> H[Human Creative Director Approval Gate]
+```
+
+- **Track A (Universe Design):** Uses `UNIVERSE_BRIEF.md` (14 deliverables), `player-fantasy-critic` + `difficulty-gauge` + `contrarian-critic` at Stage 2, Universe Specialists at Stage 4 (`universe-architect`, `emergence-architect`, `campaign-designer`, `character-director`, `long-horizon-designer`, `continuity-guardian`, `vertical-slice-architect`), and the **Track A Universe Rubric** (20/15/15/15/10/10/10/5 weights) at Stage 6–7. Feasibility gates the **first 20–30m vertical slice / 5m gateway**, never discarding a bold universe because the full 6h game is large.
+- **Track B (Mechanic Discovery):** Uses the 5-minute playable gateway pipeline (`FOGSPLIT`-style experiences that double as low-friction distribution funnels into the Track A universe).
+- **Track C (Integration):** Embeds proven Track B mechanics inside surviving Track A worlds (e.g., `FOGSPLIT` serving as the Systems-perspective transportation layer inside a larger living coastal city).
+
+## DAG (Single-Track Stage Flow)
 ```mermaid
 flowchart TD
  B[0 Brief + pinned repo + evidence] --> S[1 Nine independent studios x 3]
@@ -21,13 +40,13 @@ flowchart TD
 | Stage | Invocation and barrier | Output |
 |---|---|---|
 | 0 | Producer snapshots source commit, brief, known player evidence, cost ceilings and enabled roles | immutable run manifest |
-| 1 | Nine studios each independently generate 3 seeds (27); no sibling context, no rankings | Idea records |
+| 1 | Nine studios each independently generate 3 seeds (27); no sibling context, no rankings; sprinkle light AI-agent-as-customer & real-world economic/psychology hooks into every seed | Idea records |
 | 2 | Fun critic, Difficulty Gauge (18–40 simplicity & practical CS/ML filter), and contrarian critic review anonymized seeds separately; producer discards overly complicated ideas and clusters by core action/consequence, not theme | reviews, clusters, reject/defer log |
 | 3 | select up to 7 with highest provisional rubric coverage; reserve one wildcard with defensible mechanic and one grounded existing-world option if viable; no gate waiver | shortlist |
 | 4 | Per candidate invoke gameplay, story, art, world, sound, cinematic, physics, simulation, learning and AI director/agent arena in parallel; each writes a delta against same revision | SpecialistPatch records |
 | 5 | Synthesizer merges compatible deltas; test up to 2 cross-seed hybrids without creating a feature pile; assign new IDs, preserve parent lineage and conflict log | up to 9 revised concepts |
 | 6 | independent critics, Difficulty Gauge, Audience Engageability Gauge (60s survival, early wins, 5m+ pull-through), playtester, learning evaluator, commercial, engagement, ad/reach, market novelty and QA/accessibility review revised candidates. No access to other judges' scores until submitted; no false evidence | Review records |
-| 7 | validate gates and calculate scores deterministically; return only fixable failures to relevant specialist once, rerun impacted reviewers independently. Rejected concepts remain discoverable. | ranked eligible pool |
+| 7 | validate gates (including Final Gate G7/GU7: AI Playability, Virtual Payments & Multi-Rail Tokenization by `agent-economy-architect`) and calculate scores deterministically; return only fixable failures to relevant specialist once, rerun impacted reviewers independently. Rejected concepts remain discoverable. | ranked eligible pool |
 | 8 | producer assembles 3–5 distinct dossiers, max 2 from one mechanic family, plus wildcard if qualified; fewer if not enough pass, explicitly report shortfall | decision packet, human gate |
 
 ## Cross-cultural creative comparison

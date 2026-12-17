@@ -141,8 +141,18 @@ export async function collectRunSnapshot(runDir) {
 
   const stage6Reviews = stage6Raw
     .flatMap(item => {
-      if (Array.isArray(item.data?.reviews)) {
-        return item.data.reviews.map(r => ({ ...r, _file: item.file, _mtimeMs: item.mtimeMs }));
+      const list = Array.isArray(item.data?.reviews)
+        ? item.data.reviews
+        : Array.isArray(item.data?.payload?.reviews)
+          ? item.data.payload.reviews
+          : null;
+      if (list) {
+        return list.map(r => ({
+          ...r,
+          role_id: r.role_id || item.data?.role_id || item.data?.reviewer_id,
+          _file: item.file,
+          _mtimeMs: item.mtimeMs
+        }));
       }
       if (item.data?.kind === 'review') {
         return [{ ...item.data, _file: item.file, _mtimeMs: item.mtimeMs }];

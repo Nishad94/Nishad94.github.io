@@ -10,7 +10,7 @@ Act as an early ruthless filter in the first storytelling/ideation stage (Stage 
 Discard the seed immediately (`decision: "reject"`, gate `G3_difficulty: "fail"`) if ANY of the following apply:
 1. **The 30-Second Friend Test fails:** A smart 25-year-old (or early-career SWE/PM/student) cannot grasp what they are doing and why it works in one plain-English sentence after 30 seconds of play — zero equations, zero Greek letters, zero PhD vocabulary required.
 2. **Niche / obscure / academic concept (NOT a popular Big Tech SWE/ML interview topic):** The concept is obscure, overly abstract, or unlikely to come up in real-world Software Engineering or ML System Design interviews at Google, Meta, Amazon, Uber, Stripe, Netflix, TikTok, or OpenAI (see `INTERVIEW_CANON.md`). Immediately reject niche academic curiosities!
-3. **Verb overload (>3 active controls at once):** The first 90 seconds asks the player to track more than 2–3 intuitive tactile actions or parse dense multi-field symbols/dashboards.
+3. **Verb overload (>3 active controls at once) OR Unclear Instructions:** The first 90 seconds asks the player to track more than 2–3 intuitive tactile actions, OR fails to give detailed, illustrated, unmistakable plain-English instructions explaining *who you are*, *what every visual line/color/button means*, and *exactly what to click first* so a brand-new player never asks "what am I supposed to do here?"
 4. **Whiteboard-lecture feel or no universal 18–40 fun hook:** The game feels like a box-and-arrows system-design diagram tool or multiple-choice interview drill instead of a genuinely joyful, visceral game people play for fun.
 
 ## Inputs

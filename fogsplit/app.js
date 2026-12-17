@@ -1,0 +1,710 @@
+// FOGSPLIT — App Orchestrator (Controls, Keyboard/Touch Parity, 3-Beat Coach, #seed= Share)
+import {
+  MAPS,
+  TICK_MS,
+  BATCH_MAX_HOLD_MS,
+  createInitialState,
+  applyCommand,
+  step,
+  computeShiftGrade,
+  getAdjacentLeaf,
+  getEligibleMergeJunctions,
+  getLeafList,
+  parseSeedHash,
+  formatSeedHash
+} from './sim.js';
+import { createAudioEngine } from './audio.js';
+import { createFogsplitWorld } from './world.js';
+import {
+  AGENT_ARCHETYPES,
+  createEconomyLedger,
+  settleActionPayment,
+  syncServedEconomicReturns,
+  buildAgentObservation,
+  decideAgentAction,
+  formatRailAmount
+} from './economy.js';
+
+const viewportEl = document.getElementById('viewport');
+const overlayLayer = document.getElementById('overlay-layer');
+const startModal = document.getElementById('start-modal');
+const summaryModal = document.getElementById('summary-modal');
+const helpModal = document.getElementById('help-modal');
+const econDrawer = document.getElementById('econ-drawer');
+const liveObjective = document.getElementById('live-objective');
+const guideCard = document.getElementById('guide-card');
+const guideStepPill = document.getElementById('guide-step-pill');
+const guideTitle = document.getElementById('guide-title');
+const guideText = document.getElementById('guide-text');
+const coachBanner = document.getElementById('coach-banner');
+const captionPill = document.getElementById('caption-pill');
+const batchBtn = document.getElementById('batch-btn');
+const batchProgress = document.getElementById('batch-progress');
+const batchLabel = document.getElementById('batch-label');
+const batchSub = document.getElementById('batch-sub');
+
+let selectedMapId = 'sf';
+let activeSeed = 104729;
+let simState = null;
+let ledger = createEconomyLedger({ initialRail: 'FOG', agentStartingTokens: 250 });
+let running = false;
+let guideEnabled = true;
+let guideStep = 0; // 0=off/done, 1=wait slice, 2=wait merge, 3=wait batch
+let guidePaused = false;
+let tapLatchMode = false;
+let reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || false;
+let focusedLeafId = null;
+let coachHideAt = 0;
+let captionHideAt = 0;
+
+// Parse optional deterministic #seed=sf-9k4m2p deep link
+const hashParsed = parseSeedHash(window.location.hash);
+if (hashParsed) {
+  selectedMapId = hashParsed.mapId;
+  activeSeed = hashParsed.seed;
+}
+
+function showCaption(text) {
+  captionPill.textContent = text;
+  captionPill.hidden = false;
+  captionHideAt = performance.now() + 1800;
+}
+
+function showCoach(text, durationMs = 4500) {
+  coachBanner.textContent = text;
+  coachBanner.hidden = false;
+  coachHideAt = performance.now() + durationMs;
+}
+
+function setGuideUI(stepNum, stepCls, pillText, title, body, pauseSim = false) {
+  guideStep = stepNum;
+  guidePaused = pauseSim;
+  batchBtn.classList.toggle('pulse-callout', stepNum === 3);
+  if (stepNum === 0) {
+    guideCard.hidden = true;
+    return;
+  }
+  guideCard.className = `guide-card ${stepCls}`;
+  guideStepPill.textContent = pillText;
+  guideTitle.textContent = title;
+  guideText.textContent = body;
+  guideCard.hidden = false;
+}
+
+const audio = createAudioEngine({
+  onCaption(msg) {
+    if (audio.isMuted() || msg.includes('Audio')) showCaption(msg);
+  }
+});
+
+const world = createFogsplitWorld({
+  container: viewportEl,
+  overlayLayer,
+  onSliceCell(cellId) {
+    if (!running || !simState) return;
+    audio.unlock();
+    if (applyCommand(simState, { type: 'SPLIT_CELL', cellId })) {
+      settleActionPayment(ledger, simState, { actor: 'human', actionType: 'SPLIT_CELL', idempotencyKey: `h-slice-${cellId}-${simState.tick}` });
+      audio.playSlice();
+      const node = simState.nodes[cellId];
+      if (node) world.spawnPopText(node.x + node.size / 2, node.y + node.size / 2, 'SLICED · 4× FASTER!', 'mint');
+      if (focusedLeafId === cellId) {
+        focusedLeafId = `${cellId}.0`;
+        world.setFocusedLeaf(focusedLeafId);
+      }
+      if (guideEnabled && guideStep === 1) {
+        setGuideUI(0, '', '', '', '', false);
+        showCoach('✓ FAST DISPATCH! Smaller squares cut Uber/DoorDash radar scan time 4×. Slice any busy red square!', 4200);
+      }
+    }
+  },
+  onMergeParent(parentId) {
+    if (!running || !simState) return;
+    audio.unlock();
+    if (applyCommand(simState, { type: 'MERGE_PARENT', parentId })) {
+      settleActionPayment(ledger, simState, { actor: 'human', actionType: 'MERGE_PARENT', idempotencyKey: `h-merge-${parentId}-${simState.tick}` });
+      audio.playMerge();
+      const node = simState.nodes[parentId];
+      if (node) world.spawnPopText(node.x + node.size / 2, node.y + node.size / 2, 'MERGED QUIET BLOCK!', 'gold');
+      if (focusedLeafId && focusedLeafId.startsWith(`${parentId}.`)) {
+        focusedLeafId = parentId;
+        world.setFocusedLeaf(focusedLeafId);
+      }
+      if (guideEnabled && guideStep === 2) {
+        setGuideUI(0, '', '', '', '', false);
+        showCoach('✓ SMART MERGE! Pool quiet hills together so riders always have nearby cabs!', 4000);
+      }
+    }
+  }
+});
+
+world.setReducedMotion(reducedMotion);
+document.getElementById('btn-motion').setAttribute('aria-pressed', String(reducedMotion));
+
+function getMaxDepthForViewport() {
+  return window.innerWidth < 768 ? 3 : 4;
+}
+
+function initShift(mapId, seed, endless = false) {
+  selectedMapId = MAPS[mapId] ? mapId : 'sf';
+  activeSeed = (seed >>> 0) || 104729;
+  simState = createInitialState(activeSeed, {
+    mapId: selectedMapId,
+    maxDepth: getMaxDepthForViewport(),
+    endless
+  });
+  const keepRail = ledger.activeRail;
+  const keepArch = ledger.archetypeId;
+  const keepAuto = ledger.agentAutoPilot;
+  ledger = createEconomyLedger({ initialRail: keepRail, archetypeId: keepArch, agentStartingTokens: 250 });
+  ledger.agentAutoPilot = keepAuto;
+  focusedLeafId = null;
+  world.setFocusedLeaf(null);
+  setGuideUI(0, '', '', '', '', false);
+
+  document.getElementById('hud-map-name').textContent = MAPS[selectedMapId].shortName;
+  document.getElementById('start-seed-note').textContent = `Seed ${formatSeedHash(selectedMapId, activeSeed)}`;
+  updateMapButtons();
+  updateHud();
+}
+
+function startShift() {
+  audio.unlock();
+  startModal.hidden = true;
+  summaryModal.hidden = true;
+  helpModal.hidden = true;
+  running = true;
+  if (guideEnabled && !simState.coach.hasSliced) {
+    setGuideUI(
+      1,
+      'step-coral',
+      'STEP 1 OF 3 · SLICE CROWDED ZONE',
+      'Why are commuters stuck waiting?',
+      'Look at the red lines near Pier 3 Ferry: all 20 cabs are inside 1 giant search square, so dispatch radar is jammed! LEFT-CLICK anywhere inside the red square on the map to slice San Francisco into 4 fast zones and watch green laser pickups fire!',
+      true
+    );
+  }
+  liveObjective.hidden = false;
+  updateLiveObjective();
+}
+
+function updateLiveObjective() {
+  if (!simState || !running) {
+    liveObjective.hidden = true;
+    return;
+  }
+  liveObjective.hidden = false;
+  const leaves = getLeafList(simState.nodes);
+  const overloaded = leaves.filter(l => l.status === 'overloaded');
+  const urgentMerge = getEligibleMergeJunctions(simState).filter(j => j.urgent);
+  const waiting = simState.pings.filter(p => p.status === 'waiting' || p.status === 'batched').length;
+
+  if (guideStep === 1) {
+    liveObjective.textContent = 'STEP 1: Left-click inside the RED square to slice 20 crowded cabs into 4 faster zones!';
+  } else if (guideStep === 2) {
+    liveObjective.textContent = 'STEP 2: Click the glowing ⇄ MERGE button on the map to reunite empty blocks!';
+  } else if (guideStep === 3) {
+    liveObjective.textContent = 'STEP 3: Press & HOLD the GOLD BATCH button below (or Space) for 2 full seconds!';
+  } else if (overloaded.length > 0) {
+    liveObjective.textContent = `🔴 ${overloaded.length} CROWDED ZONE${overloaded.length > 1 ? 'S' : ''}: Left-click inside any RED square to slice traffic & speed up pickups!`;
+  } else if (urgentMerge.length > 0) {
+    liveObjective.textContent = '🔵 EMPTY ZONE: Click a glowing ⇄ MERGE button so nearby cabs can reach stranded commuters!';
+  } else if (waiting >= 3 && simState.batch.mode === 'IDLE') {
+    liveObjective.textContent = `🟡 ${waiting} COMMUTERS WAITING: Hold GOLD BATCH (bottom) or Space for 2s for a golden downhill combo!`;
+  } else {
+    liveObjective.textContent = '🟢 CITY FLOWING! Slice red crowded squares · Merge blue empty ones · Right-drag to orbit · Press V for Skyline View.';
+  }
+}
+
+function updateMapButtons() {
+  document.querySelectorAll('.map-option').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.map === selectedMapId);
+  });
+}
+
+function formatClock(ms) {
+  const totalSec = Math.floor(ms / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function updateHud() {
+  if (!simState) return;
+  const h = Math.round(simState.dials.happiness);
+  const sp = Math.round(simState.dials.scanSpeed);
+  const f = Math.round(simState.dials.fairness);
+
+  document.getElementById('dial-happiness').style.width = `${h}%`;
+  document.getElementById('val-happiness').textContent = String(h);
+  document.getElementById('dial-speed').style.width = `${sp}%`;
+  document.getElementById('val-speed').textContent = String(sp);
+  document.getElementById('dial-fairness').style.width = `${f}%`;
+  document.getElementById('val-fairness').textContent = String(f);
+
+  const comboEl = document.getElementById('combo-badge');
+  comboEl.textContent = `x${Math.max(1, simState.stats.combo)} FLOW`;
+  comboEl.classList.toggle('hot', simState.stats.combo >= 4);
+
+  document.getElementById('hud-served').textContent = String(simState.stats.served);
+  document.getElementById('hud-clock').textContent = simState.endless
+    ? `${formatClock(simState.elapsedMs)} · ∞`
+    : `${formatClock(simState.elapsedMs)} / ${formatClock(simState.shiftDurationMs)}`;
+  updateLiveObjective();
+  renderEconomyDesk();
+}
+
+function renderEconomyDesk() {
+  if (!simState || !ledger) return;
+  const r = ledger.activeRail;
+  document.getElementById('econ-agent-name').textContent = ledger.agentName;
+  document.getElementById('econ-thought').textContent = ledger.metrics.lastAgentDecision;
+  document.getElementById('econ-wallet').textContent = formatRailAmount(r, ledger.accounts.agentWalletTokens);
+  document.getElementById('econ-treasury').textContent = formatRailAmount(r, ledger.accounts.platformTreasuryTokens);
+  document.getElementById('econ-driver-pool').textContent = formatRailAmount(r, ledger.accounts.driverPoolTokens);
+  document.getElementById('econ-surge').textContent = `${ledger.metrics.congestionMultiplier.toFixed(2)}×`;
+
+  const panicPct = Math.round(ledger.metrics.riderPanicIndex * 100);
+  const trustPct = Math.round(ledger.metrics.driverTrustIndex * 100);
+  document.getElementById('psych-panic-bar').style.width = `${panicPct}%`;
+  document.getElementById('psych-panic-val').textContent = `${panicPct}%`;
+  document.getElementById('psych-trust-bar').style.width = `${trustPct}%`;
+  document.getElementById('psych-trust-val').textContent = `${trustPct}%`;
+
+  const listEl = document.getElementById('econ-receipts');
+  if (!ledger.receipts.length) {
+    listEl.innerHTML = '<li class="receipt-empty">Slice, Merge, Batch, or summon the AI Agent to emit live multi-rail receipts...</li>';
+  } else {
+    listEl.innerHTML = ledger.receipts.slice(0, 8).map(tx =>
+      `<li class="receipt-item rail-${tx.railId}"><span>${tx.txId} · ${tx.actionType.replace('_CELL', '').replace('_PARENT', '').replace('_HOLD_START', '')} (${tx.actor === 'human' ? 'You' : 'AI'})</span><strong>${tx.displayCost} · ${tx.status}</strong></li>`
+    ).join('');
+  }
+
+  // Update Batch button visual state
+  const b = simState.batch;
+  batchBtn.classList.toggle('holding', b.mode === 'HOLDING');
+  batchBtn.classList.toggle('cooldown', b.mode === 'COOLDOWN');
+  if (b.mode === 'HOLDING') {
+    const pct = Math.min(100, (b.holdElapsedMs / BATCH_MAX_HOLD_MS) * 100);
+    batchProgress.style.width = `${pct.toFixed(1)}%`;
+    batchLabel.textContent = tapLatchMode ? 'BATCHING... TAP TO RELEASE' : 'HOLDING... RELEASE FOR GOLD!';
+    batchSub.textContent = `${(b.holdElapsedMs / 1000).toFixed(1)}s / 2.0s`;
+  } else if (b.mode === 'COOLDOWN') {
+    batchProgress.style.width = '0%';
+    batchLabel.textContent = 'RECHARGING RADAR...';
+    batchSub.textContent = `${(b.cooldownMs / 1000).toFixed(1)}s`;
+  } else {
+    batchProgress.style.width = '0%';
+    batchLabel.textContent = tapLatchMode ? 'TAP · 2s BATCH SWEEP' : 'HOLD 2s · BATCH SWEEP';
+    batchSub.textContent = 'Swap crossing hill routes into gold combos';
+  }
+}
+
+function handleSimEvents(events) {
+  for (const ev of events) {
+    if (ev.type === 'laser_match') {
+      audio.playLaserMatch(ev.combo || 1);
+    } else if (ev.type === 'batch_tick') {
+      audio.playBatchTick(ev.beat);
+    } else if (ev.type === 'batch_chord') {
+      audio.playBatchChord(ev.count);
+      const savedSec = (ev.savedMs / 1000).toFixed(1);
+      world.spawnPopText(512, 420, `GOLD BATCH x${ev.count} · -${savedSec}s ETA`, 'gold');
+      if (guideEnabled && guideStep === 3) {
+        guideEnabled = false;
+        setGuideUI(0, '', '', '', '', false);
+        showCoach('✓ YOU GOT IT! Keep Happy, Speed & Fair high until 3:00 — click ? Guide anytime!', 5000);
+      }
+    } else if (ev.type === 'walkaway') {
+      audio.playWalkaway();
+      world.spawnPopText(ev.x, ev.y, 'MISSED', 'coral');
+    } else if (ev.type === 'shift_complete') {
+      audio.playShiftComplete();
+      running = false;
+      openSummaryModal(ev.grade);
+    }
+  }
+}
+
+function openSummaryModal(grade) {
+  const map = MAPS[selectedMapId];
+  document.getElementById('summary-title').textContent = map.name;
+  document.getElementById('summary-grade').textContent = grade.letter;
+  document.getElementById('sum-served').textContent = String(simState.stats.served);
+  document.getElementById('sum-combo').textContent = `x${Math.max(1, simState.stats.peakCombo)}`;
+  document.getElementById('sum-saved').textContent = `${(simState.stats.etaSavedMs / 1000).toFixed(1)}s`;
+  document.getElementById('sum-missed').textContent = String(simState.stats.missed);
+
+  const nextBtn = document.getElementById('btn-next-map');
+  if (selectedMapId === 'sf') {
+    nextBtn.textContent = 'Play Rainy NYC Bridges →';
+    nextBtn.dataset.nextMap = 'nyc';
+  } else if (selectedMapId === 'nyc') {
+    nextBtn.textContent = 'Play Stadium Surge →';
+    nextBtn.dataset.nextMap = 'stadium';
+  } else {
+    nextBtn.textContent = 'Replay San Francisco →';
+    nextBtn.dataset.nextMap = 'sf';
+  }
+  summaryModal.hidden = false;
+}
+
+function beginBatchPress() {
+  if (!running || !simState) return;
+  audio.unlock();
+  if (guidePaused && guideStep === 3) {
+    guidePaused = false;
+  }
+  if (tapLatchMode && simState.batch.mode === 'HOLDING') {
+    applyCommand(simState, { type: 'BATCH_HOLD_RELEASE' });
+    return;
+  }
+  if (applyCommand(simState, { type: 'BATCH_HOLD_START' })) {
+    settleActionPayment(ledger, simState, { actor: 'human', actionType: 'BATCH_HOLD_START', idempotencyKey: `h-batch-${simState.tick}` });
+    audio.playBatchStart();
+  }
+}
+
+function endBatchPress() {
+  if (!running || !simState || tapLatchMode) return;
+  if (simState.batch.mode === 'HOLDING') {
+    applyCommand(simState, { type: 'BATCH_HOLD_RELEASE' });
+  }
+}
+
+// Wire Batch Button (Pointer Hold + Tap-Latch)
+batchBtn.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  beginBatchPress();
+});
+window.addEventListener('pointerup', () => {
+  endBatchPress();
+});
+
+// Wire Full Keyboard Parity (FIX-009-KB: Arrows/WASD leaf focus, Enter Slice, Backspace/M Merge, Space Batch)
+window.addEventListener('keydown', e => {
+  if (!running || !simState) return;
+  if (e.target && ['BUTTON', 'INPUT', 'A'].includes(e.target.tagName) && e.key !== 'Escape') {
+    if (e.key === 'Tab') return;
+  }
+
+  const dirMap = {
+    ArrowRight: 'right', KeyD: 'right',
+    ArrowLeft: 'left', KeyA: 'left',
+    ArrowDown: 'down', KeyS: 'down',
+    ArrowUp: 'up', KeyW: 'up'
+  };
+
+  if (dirMap[e.code]) {
+    e.preventDefault();
+    if (!focusedLeafId || !simState.nodes[focusedLeafId]?.isLeaf) {
+      focusedLeafId = getLeafList(simState.nodes)[0]?.id || '0';
+    } else {
+      focusedLeafId = getAdjacentLeaf(simState, focusedLeafId, dirMap[e.code]);
+    }
+    world.setFocusedLeaf(focusedLeafId);
+    showCaption(`Focused quadrant ${focusedLeafId}`);
+    return;
+  }
+
+  if (e.code === 'Enter' && focusedLeafId) {
+    e.preventDefault();
+    audio.unlock();
+    if (applyCommand(simState, { type: 'SPLIT_CELL', cellId: focusedLeafId })) {
+      audio.playSlice();
+      focusedLeafId = `${focusedLeafId}.0`;
+      world.setFocusedLeaf(focusedLeafId);
+    }
+    return;
+  }
+
+  if (e.code === 'Backspace' || e.code === 'KeyM') {
+    e.preventDefault();
+    audio.unlock();
+    const targetParent = focusedLeafId && focusedLeafId.includes('.')
+      ? focusedLeafId.slice(0, focusedLeafId.lastIndexOf('.'))
+      : getEligibleMergeJunctions(simState)[0]?.parentId;
+    if (targetParent && applyCommand(simState, { type: 'MERGE_PARENT', parentId: targetParent })) {
+      audio.playMerge();
+      focusedLeafId = targetParent;
+      world.setFocusedLeaf(focusedLeafId);
+    }
+    return;
+  }
+
+  if (e.code === 'KeyV') {
+    e.preventDefault();
+    const mode = world.toggleCameraView();
+    const btn = document.getElementById('btn-camera');
+    const labels = { aerial: 'Skyline (V)', skyline: 'Flyover (V)', flyover: 'Aerial (V)' };
+    if (btn) btn.textContent = labels[mode] || 'Skyline (V)';
+    const msg = mode === 'flyover' ? 'Succession Helicopter Flyover (4K HDR)' : mode === 'skyline' ? 'Golden-Hour Skyline View (Right-drag to orbit)' : 'Aerial Dispatch View';
+    showCaption(msg);
+    return;
+  }
+
+  if (e.code === 'Space') {
+    e.preventDefault();
+    if (e.repeat) return;
+    beginBatchPress();
+    return;
+  }
+
+  if (e.code === 'Escape' && simState.batch.mode === 'HOLDING') {
+    e.preventDefault();
+    applyCommand(simState, { type: 'BATCH_HOLD_CANCEL' });
+    showCaption('Batch cancelled');
+  }
+});
+
+window.addEventListener('keyup', e => {
+  if (e.code === 'Space') {
+    endBatchPress();
+  }
+});
+
+// Wire Start & Utility UI
+document.querySelectorAll('.map-option').forEach(btn => {
+  btn.addEventListener('click', () => {
+    selectedMapId = btn.dataset.map;
+    initShift(selectedMapId, activeSeed, false);
+  });
+});
+
+document.getElementById('btn-play').addEventListener('click', startShift);
+
+document.getElementById('btn-skip-guide').addEventListener('click', () => {
+  guideEnabled = false;
+  setGuideUI(0, '', '', '', '', false);
+  showCaption('Guide skipped — free play!');
+});
+
+document.getElementById('btn-economy').addEventListener('click', e => {
+  const open = econDrawer.hidden;
+  econDrawer.hidden = !open;
+  e.currentTarget.setAttribute('aria-pressed', String(open));
+  if (open) renderEconomyDesk();
+});
+
+document.getElementById('btn-close-econ').addEventListener('click', () => {
+  econDrawer.hidden = true;
+  document.getElementById('btn-economy').setAttribute('aria-pressed', 'false');
+});
+
+document.getElementById('btn-agent-autopilot').addEventListener('click', e => {
+  ledger.agentAutoPilot = !ledger.agentAutoPilot;
+  e.currentTarget.setAttribute('aria-pressed', String(ledger.agentAutoPilot));
+  e.currentTarget.textContent = ledger.agentAutoPilot ? '⚡ AI Agent LIVE' : '🤖 Summon AI Agent';
+  if (ledger.agentAutoPilot) {
+    if (!running) startShift();
+    guideEnabled = false;
+    setGuideUI(0, '', '', '', '', false);
+    ledger.metrics.lastAgentDecision = `${ledger.agentName} connected to observe() -> quote() -> settle() -> act() API!`;
+    showCaption(`${ledger.agentName} playing & paying live!`);
+  } else {
+    ledger.metrics.lastAgentDecision = 'AI Agent paused — human operator in control.';
+  }
+  renderEconomyDesk();
+});
+
+document.querySelectorAll('.rail-tab[data-rail]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    ledger.activeRail = btn.dataset.rail;
+    document.querySelectorAll('.rail-tab[data-rail]').forEach(b => b.classList.toggle('active', b === btn));
+    showCaption(`Settlement rail switched to ${btn.textContent}`);
+    renderEconomyDesk();
+  });
+});
+
+document.querySelectorAll('.rail-tab[data-arch]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const arch = AGENT_ARCHETYPES[btn.dataset.arch];
+    if (!arch) return;
+    ledger.archetypeId = arch.id;
+    ledger.agentName = arch.name;
+    ledger.metrics.lastAgentDecision = `Loaded Agent Factory archetype: ${arch.strategy}`;
+    document.querySelectorAll('.rail-tab[data-arch]').forEach(b => b.classList.toggle('active', b === btn));
+    renderEconomyDesk();
+  });
+});
+
+document.getElementById('btn-crucible-endless').addEventListener('click', e => {
+  if (!simState) return;
+  simState.endless = !simState.endless;
+  e.currentTarget.classList.toggle('active', simState.endless);
+  e.currentTarget.setAttribute('aria-pressed', String(simState.endless));
+  showCaption(simState.endless ? '∞ Never-Ending Crucible Simulation ON' : '3:00 Shift Mode ON');
+  updateHud();
+});
+
+document.getElementById('btn-camera').addEventListener('click', e => {
+  const mode = world.toggleCameraView();
+  const labels = { aerial: 'Skyline (V)', skyline: 'Flyover (V)', flyover: 'Aerial (V)' };
+  e.currentTarget.textContent = labels[mode] || 'Skyline (V)';
+  const msg = mode === 'flyover' ? 'Succession Helicopter Flyover (4K HDR)' : mode === 'skyline' ? 'Golden-Hour Skyline View (Right-drag to orbit)' : 'Aerial Dispatch View';
+  showCaption(msg);
+});
+
+document.getElementById('btn-help').addEventListener('click', () => {
+  running = false;
+  helpModal.hidden = false;
+});
+
+document.getElementById('btn-close-help').addEventListener('click', () => {
+  helpModal.hidden = true;
+  if (simState && !simState.shiftComplete) running = true;
+});
+
+document.getElementById('btn-tap-latch').addEventListener('click', e => {
+  tapLatchMode = !tapLatchMode;
+  e.currentTarget.setAttribute('aria-pressed', String(tapLatchMode));
+  showCaption(tapLatchMode ? 'Tap-Latch Batch ON' : 'Hold-to-Batch ON');
+  updateHud();
+});
+
+document.getElementById('btn-mute').addEventListener('click', e => {
+  const next = !audio.isMuted();
+  audio.setMuted(next);
+  e.currentTarget.textContent = next ? 'Muted' : 'Sound On';
+  e.currentTarget.setAttribute('aria-pressed', String(next));
+});
+
+document.getElementById('btn-motion').addEventListener('click', e => {
+  reducedMotion = !reducedMotion;
+  world.setReducedMotion(reducedMotion);
+  e.currentTarget.setAttribute('aria-pressed', String(reducedMotion));
+  showCaption(reducedMotion ? 'Reduced Motion ON' : 'Full Motion ON');
+});
+
+document.getElementById('btn-maps').addEventListener('click', () => {
+  running = false;
+  summaryModal.hidden = true;
+  startModal.hidden = false;
+});
+
+document.getElementById('btn-restart').addEventListener('click', () => {
+  initShift(selectedMapId, activeSeed, false);
+  startShift();
+});
+
+document.getElementById('btn-next-map').addEventListener('click', e => {
+  const nextMap = e.currentTarget.dataset.nextMap || 'nyc';
+  initShift(nextMap, activeSeed + 17, false);
+  startShift();
+});
+
+document.getElementById('btn-endless').addEventListener('click', () => {
+  simState.endless = true;
+  simState.shiftComplete = false;
+  summaryModal.hidden = true;
+  running = true;
+  showCaption('Endless After-Hours active');
+});
+
+document.getElementById('btn-copy-seed').addEventListener('click', async () => {
+  const url = `${window.location.origin}${window.location.pathname}${formatSeedHash(selectedMapId, activeSeed)}`;
+  window.history.replaceState(null, '', formatSeedHash(selectedMapId, activeSeed));
+  try {
+    await navigator.clipboard.writeText(url);
+    showCaption('Copied #seed challenge link!');
+  } catch {
+    showCaption(`Seed link: ${formatSeedHash(selectedMapId, activeSeed)}`);
+  }
+});
+
+document.getElementById('btn-replay-same').addEventListener('click', () => {
+  initShift(selectedMapId, activeSeed, false);
+  startShift();
+});
+
+// Expose read-only test handle for Playwright & QA checks
+window.__FOGSPLIT__ = {
+  getState: () => simState,
+  getLedger: () => ledger,
+  getDrawCalls: () => world.getDrawCalls(),
+  start: startShift,
+  command: cmd => simState && applyCommand(simState, cmd)
+};
+
+// Initialize live animated diorama immediately behind the sleek start card
+initShift(selectedMapId, activeSeed, false);
+
+let lastFrameAt = performance.now();
+let accumulatorMs = 0;
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const dt = Math.min(100, now - lastFrameAt);
+  lastFrameAt = now;
+
+  if (running && simState && !guidePaused) {
+    accumulatorMs += dt;
+    while (accumulatorMs >= TICK_MS) {
+      step(simState, TICK_MS);
+      if (simState.events.length) handleSimEvents(simState.events);
+      syncServedEconomicReturns(ledger, simState);
+
+      // Autonomous AI Agent Crucible Loop (uses ONLY public buildAgentObservation -> settle -> applyCommand!)
+      if (ledger.agentAutoPilot && simState) {
+        const obs = buildAgentObservation(simState, ledger);
+        const decision = decideAgentAction(obs, ledger);
+        if (decision) {
+          ledger.lastAgentTick = simState.tick;
+          const res = settleActionPayment(ledger, simState, {
+            actor: ledger.agentName,
+            actionType: decision.cmd.type,
+            idempotencyKey: `ai-${decision.cmd.type}-${simState.tick}`
+          });
+          if (res.ok && applyCommand(simState, decision.cmd)) {
+            ledger.metrics.lastAgentDecision = decision.rationale;
+            if (decision.cmd.type === 'SPLIT_CELL') audio.playSlice();
+            else if (decision.cmd.type === 'MERGE_PARENT') audio.playMerge();
+            else if (decision.cmd.type === 'BATCH_HOLD_START') audio.playBatchStart();
+          }
+        }
+      }
+
+      accumulatorMs -= TICK_MS;
+    }
+
+    // Trigger Interactive Step 2 (Merge) as soon as a quiet Merge pill appears after first slice
+    if (guideEnabled && guideStep === 0 && simState.coach.hasSliced && !simState.coach.hasMerged && simState.elapsedMs >= 7000) {
+      if (getEligibleMergeJunctions(simState).length > 0) {
+        setGuideUI(
+          2,
+          'step-blue',
+          'STEP 2 OF 3 · MERGE',
+          'Quiet Blocks Need Merging!',
+          'A glowing ⇄ MERGE button just appeared over quiet blocks with few cabs. Click ⇄ MERGE (or press M) so stranded riders can reach nearby drivers!',
+          true
+        );
+      }
+    }
+
+    // Trigger Interactive Step 3 (2s Batch Sweep) once player sliced and 2+ riders are waiting around 20s+
+    if (guideEnabled && guideStep === 0 && simState.coach.hasSliced && !simState.coach.hasBatched && simState.elapsedMs >= 18000) {
+      const waitingNow = simState.pings.filter(p => p.status === 'waiting').length;
+      if (waitingNow >= 2) {
+        setGuideUI(
+          3,
+          'step-gold',
+          'STEP 3 OF 3 · 2s BATCH SWEEP',
+          'Steep Hill Rush — Batch Everyone at Once!',
+          'Hold the glowing GOLD BATCH button at the bottom (or press & hold Space) for 2 seconds to swap crossing hilltop pickups into golden downhill combos!',
+          true
+        );
+      }
+    }
+
+    updateHud();
+  }
+
+  if (!coachBanner.hidden && now >= coachHideAt) coachBanner.hidden = true;
+  if (!captionPill.hidden && now >= captionHideAt) captionPill.hidden = true;
+
+  if (simState) {
+    world.render(simState, now / 1000);
+  }
+}
+
+requestAnimationFrame(animate);

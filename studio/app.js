@@ -25,7 +25,7 @@ const STUDIO_LABELS = {
   'studio-pacific-atlantic': 'Pacific Atlantic · Urban US'
 };
 
-const DIMENSIONS = [
+const TRACK_B_DIMENSIONS = [
   { key: 'fun', label: 'Intrinsic Fun & Agency', weight: 25, color: '#53f3c4' },
   { key: 'learning', label: 'Learning Transfer', weight: 20, color: '#60a5fa' },
   { key: 'immersion', label: 'Immersion & Legibility', weight: 15, color: '#b58cff' },
@@ -35,6 +35,31 @@ const DIMENSIONS = [
   { key: 'commercial', label: 'Commercial Viability', weight: 5, color: '#f59e0b' },
   { key: 'reach', label: 'Reach / Clip / Share', weight: 3, color: '#38bdf8' }
 ];
+
+const TRACK_A_DIMENSIONS = [
+  { key: 'interconnected_systems', label: 'Interconnected Systems Depth', weight: 20, color: '#53f3c4' },
+  { key: 'fun', label: 'Intrinsic Enjoyment', weight: 15, color: '#34d399' },
+  { key: 'world_identity', label: 'World Identity & Immersion', weight: 15, color: '#b58cff' },
+  { key: 'curiosity_exploration', label: 'Curiosity & Exploration', weight: 15, color: '#60a5fa' },
+  { key: 'emotional_narrative', label: 'Emotional & Narrative', weight: 10, color: '#ff6b9d' },
+  { key: 'learning', label: 'Learning Depth & Transfer', weight: 10, color: '#38bdf8' },
+  { key: 'originality', label: 'Originality & Signature', weight: 10, color: '#ffd166' },
+  { key: 'commercial', label: 'Commercial & Expansion', weight: 5, color: '#f59e0b' }
+];
+
+function getActiveDimensions() {
+  const mode = String(state.snapshot?.mode || '');
+  const rub = String(state.snapshot?.manifest?.rubric_version || '');
+  return (mode.includes('universe') || rub.includes('universe')) ? TRACK_A_DIMENSIONS : TRACK_B_DIMENSIONS;
+}
+
+function getActiveGates() {
+  const mode = String(state.snapshot?.mode || '');
+  const rub = String(state.snapshot?.manifest?.rubric_version || '');
+  return (mode.includes('universe') || rub.includes('universe'))
+    ? ['GU1', 'GU2', 'GU3', 'GU4', 'GU5', 'GU6', 'GU7']
+    : ['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7'];
+}
 
 function esc(value) {
   return String(value ?? '')
@@ -328,7 +353,7 @@ function renderAnalytics() {
       el.innerHTML = `<div class="empty-box">Critical Gate Matrix (G1–G6) populates once Stage 6 blind reviews and Stage 7 deterministic gate checks finish.</div>`;
       return;
     }
-    const gates = ['G1', 'G2', 'G3', 'G4', 'G5', 'G6'];
+    const gates = getActiveGates();
     el.innerHTML = `
       <div class="data-table-wrap">
         <table class="studio-table">
@@ -628,7 +653,7 @@ function renderRubricMatrix() {
           </tr>
         </thead>
         <tbody>
-          ${DIMENSIONS.map(d => `
+          ${getActiveDimensions().map(d => `
             <tr>
               <td><strong>${esc(d.label)}</strong> <span class="tag">${d.weight}%</span></td>
               ${ranked.map(r => {

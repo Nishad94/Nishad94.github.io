@@ -240,7 +240,7 @@ export function renderBlog(allPosts) {
     title: 'Page not found', description: 'This page is not available.', path: '/404.html', notFound: true,
     body: '<div class="page-heading"><p class="eyebrow">404</p><h1>Page not found</h1><p>This URL does not match a published page. The post may be unpublished, removed, or the link may be incorrect.</p><p><a href="/blog/">Browse published posts</a> or <a href="/">go home</a>.</p></div>'
   }));
-  files.set('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/blog/', '/sev1/', '/sev2/', '/studio/', '/metrics/', ...posts.map(post => `/blog/${post.slug}/`)].map(path => `<url><loc>${origin}${path}</loc></url>`).join('')}</urlset>\n`);
+  files.set('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/blog/', '/sev1/', '/sev2/', '/fogsplit/', '/studio/', '/metrics/', ...posts.map(post => `/blog/${post.slug}/`)].map(path => `<url><loc>${origin}${path}</loc></url>`).join('')}</urlset>\n`);
   return files;
 }
 
@@ -308,7 +308,7 @@ export async function buildSite() {
   await mkdir(output, { recursive: true });
   for (const path of ['index.html', 'ontology.js', 'spotify.js', 'spotify-ui.js', 'report-client.js',
     'spotify-callback.html', 'spotify-privacy.html', 'preview.html', 'pipeline-smoke.html', 'assets', 'night-shift', 'CNAME', '.nojekyll',
-    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'ads.txt', 'metrics', 'shell', 'studio']) {
+    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'ads.txt', 'metrics', 'shell', 'studio', 'fogsplit']) {
     await cp(join(root, path), join(output, path), { recursive: true });
   }
   for (const gameDir of ['sev1', 'sev2']) {

@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0c1524">
+  <title>FOGSPLIT · Spatial Dispatch Arcade | nishad.ai</title>
+  <meta name="description" content="Tap to slice crowded city traffic, merge quiet blocks, and hold 2 seconds to batch steep hillside pickups. Play the Uber & DoorDash spatial indexing architecture live.">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="viewport" class="viewport" aria-label="FOGSPLIT 3D City Dispatch Diorama"></div>
+  <div id="overlay-layer" class="overlay-layer" aria-hidden="false"></div>
+
+  <!-- Top Editorial 3-Dial HUD -->
+  <header class="hud-top">
+    <div class="hud-brand">
+      <a class="home-link" href="/" title="Back to nishad.ai">nishad://</a>
+      <span class="game-title">FOGSPLIT</span>
+      <span class="map-chip" id="hud-map-name">San Francisco</span>
+    </div>
+
+    <div class="dials-bar" aria-label="City health dials">
+      <div class="dial-pill" title="Rider Wait Happiness">
+        <span class="dial-label">Happy</span>
+        <div class="dial-track"><div class="dial-fill fill-mint" id="dial-happiness"></div></div>
+        <strong class="dial-val" id="val-happiness">96</strong>
+      </div>
+      <div class="dial-pill" title="Radar Scan Speed">
+        <span class="dial-label">Speed</span>
+        <div class="dial-track"><div class="dial-fill fill-blue" id="dial-speed"></div></div>
+        <strong class="dial-val" id="val-speed">88</strong>
+      </div>
+      <div class="dial-pill" title="Driver Climb Fairness">
+        <span class="dial-label">Fair</span>
+        <div class="dial-track"><div class="dial-fill fill-gold" id="dial-fairness"></div></div>
+        <strong class="dial-val" id="val-fairness">92</strong>
+      </div>
+    </div>
+
+    <div class="hud-telemetry">
+      <span class="combo-badge" id="combo-badge">x1 FLOW</span>
+      <span class="stat-pill"><strong id="hud-served">0</strong> served</span>
+      <span class="clock-pill" id="hud-clock">0:00 / 3:00</span>
+    </div>
+  </header>
+
+  <!-- Permanent Live Plain-English Objective Bar (Always tells you what's happening & what to click right now!) -->
+  <div class="live-objective" id="live-objective" role="status" aria-live="polite" hidden></div>
+
+  <!-- Interactive 3-Step Guided Mission Card (Pauses gently on each lesson until you perform it!) -->
+  <aside class="guide-card" id="guide-card" role="status" aria-live="polite" hidden>
+    <div class="guide-card-head">
+      <span class="guide-step-pill" id="guide-step-pill">STEP 1 OF 3</span>
+      <button type="button" class="guide-skip-btn" id="btn-skip-guide">Skip Guide</button>
+    </div>
+    <h2 id="guide-title">Radar Jam at Ferry Building!</h2>
+    <p id="guide-text"></p>
+  </aside>
+
+  <!-- Friendly Toast Banner -->
+  <div class="coach-banner" id="coach-banner" role="status" aria-live="polite" hidden></div>
+
+  <!-- Muted / Sound Caption Pill -->
+  <div class="caption-pill" id="caption-pill" role="status" aria-live="polite" hidden></div>
+
+  <!-- Bottom Tactile Control Dock (Strictly 3 Core Verbs + Utility Icons) -->
+  <footer class="hud-dock">
+    <div class="dock-left">
+      <div class="verb-legend" aria-label="Controls">
+        <span><kbd>Click/Tap</kbd> Slice</span>
+        <span><kbd>Merge Pill</kbd> / <kbd>M</kbd> Merge</span>
+        <span><kbd>Space</kbd> 2s Batch</span>
+      </div>
+    </div>
+
+    <button type="button" class="batch-btn" id="batch-btn" aria-label="Hold 2 seconds for Golden Batch Sweep (or Space)">
+      <span class="batch-progress" id="batch-progress"></span>
+      <span class="batch-inner">
+        <strong id="batch-label">HOLD 2s · BATCH SWEEP</strong>
+        <small id="batch-sub">Swap crossing hill routes into gold combos</small>
+      </span>
+    </button>
+
+    <div class="dock-right">
+      <button type="button" class="util-btn util-accent" id="btn-economy" title="Open AI Agent Customer & Multi-Rail Token Payment Desk" aria-pressed="false">⚡ Agent Economy</button>
+      <button type="button" class="util-btn" id="btn-camera" title="Switch between Aerial Dispatch & Sunset Skyline view (V)">Skyline (V)</button>
+      <button type="button" class="util-btn" id="btn-help" title="How to play & visual legend">? Guide</button>
+      <button type="button" class="util-btn" id="btn-tap-latch" title="Toggle Tap-Latch Batch (single tap instead of holding)" aria-pressed="false">Tap-Latch</button>
+      <button type="button" class="util-btn" id="btn-mute" title="Toggle audio" aria-pressed="false">Sound On</button>
+      <button type="button" class="util-btn" id="btn-motion" title="Toggle reduced motion" aria-pressed="false">Motion</button>
+      <button type="button" class="util-btn" id="btn-maps" title="Switch city map">Maps</button>
+      <button type="button" class="util-btn" id="btn-restart" title="Restart shift">Restart</button>
+    </div>
+  </footer>
+
+  <!-- Clean Launch Overlay (1-click instant start!) -->
+  <div class="modal-backdrop" id="start-modal">
+    <section class="card start-card" role="dialog" aria-modal="true" aria-labelledby="start-title">
+      <div class="eyebrow">SAN FRANCISCO RIDE DISPATCH SIMULATOR &middot; HOW UBER &amp; DOORDASH SCALE</div>
+      <h1 id="start-title">FOGSPLIT</h1>
+      <p class="lead"><strong>Your Job:</strong> Commuters (people with glowing countdown rings) are standing on San Francisco sidewalks waiting for cabs. Connect them fast by organizing the city's dispatch grid—keep <strong>Happy</strong>, <strong>Speed</strong> &amp; <strong>Fair</strong> high for 3 minutes!</p>
+
+      <div class="three-rules">
+        <div class="rule-box">
+          <svg class="rule-svg" viewBox="0 0 140 52" aria-hidden="true">
+            <rect x="6" y="6" width="44" height="40" rx="5" fill="rgba(255,92,114,0.18)" stroke="#ff5c72" stroke-width="2" stroke-dasharray="4 3"/>
+            <text x="28" y="30" fill="#ff5c72" font-size="10" text-anchor="middle" font-weight="bold">20 Cabs</text>
+            <path d="M58 26 L74 26" stroke="#9cb0cc" stroke-width="2" marker-end="url(#arr)"/>
+            <rect x="82" y="6" width="22" height="20" rx="3" fill="rgba(34,227,184,0.15)" stroke="#22e3b8" stroke-width="1.6"/>
+            <rect x="104" y="6" width="22" height="20" rx="3" fill="rgba(34,227,184,0.15)" stroke="#22e3b8" stroke-width="1.6"/>
+            <rect x="82" y="26" width="22" height="20" rx="3" fill="rgba(34,227,184,0.15)" stroke="#22e3b8" stroke-width="1.6"/>
+            <rect x="104" y="26" width="22" height="20" rx="3" fill="rgba(34,227,184,0.15)" stroke="#22e3b8" stroke-width="1.6"/>
+          </svg>
+          <strong>1. LEFT-CLICK Red Box → SLICE</strong>
+          <p>Too many cabs in 1 box causes slow <em>red spiderweb</em> scans. Click inside it to split into 4 fast boxes for instant <strong>green laser</strong> pickups!</p>
+        </div>
+        <div class="rule-box">
+          <svg class="rule-svg" viewBox="0 0 140 52" aria-hidden="true">
+            <rect x="6" y="6" width="22" height="20" rx="3" fill="rgba(96,165,250,0.15)" stroke="#60a5fa" stroke-width="1.6" stroke-dasharray="3 2"/>
+            <rect x="28" y="6" width="22" height="20" rx="3" fill="rgba(96,165,250,0.1)" stroke="#60a5fa" stroke-width="1.4"/>
+            <rect x="6" y="26" width="22" height="20" rx="3" fill="rgba(96,165,250,0.1)" stroke="#60a5fa" stroke-width="1.4"/>
+            <rect x="28" y="26" width="22" height="20" rx="3" fill="rgba(96,165,250,0.1)" stroke="#60a5fa" stroke-width="1.4"/>
+            <text x="28" y="30" fill="#60a5fa" font-size="9" text-anchor="middle" font-weight="bold">⇄ MERGE</text>
+            <path d="M58 26 L74 26" stroke="#9cb0cc" stroke-width="2"/>
+            <rect x="82" y="6" width="44" height="40" rx="5" fill="rgba(34,227,184,0.15)" stroke="#22e3b8" stroke-width="2"/>
+            <text x="104" y="30" fill="#22e3b8" font-size="10" text-anchor="middle" font-weight="bold">Pooled!</text>
+          </svg>
+          <strong>2. CLICK ⇄ MERGE on Empty Zones</strong>
+          <p>Tiny squares with 0 cabs leave commuters stranded (<em>blue search rings</em>). Click glowing <strong>⇄ MERGE</strong> pills to pool quiet neighborhoods together.</p>
+        </div>
+        <div class="rule-box">
+          <svg class="rule-svg" viewBox="0 0 140 52" aria-hidden="true">
+            <line x1="12" y1="40" x2="48" y2="12" stroke="#ff5c72" stroke-width="2" stroke-dasharray="3 2"/>
+            <line x1="12" y1="12" x2="48" y2="40" stroke="#ff5c72" stroke-width="2" stroke-dasharray="3 2"/>
+            <path d="M58 26 L74 26" stroke="#9cb0cc" stroke-width="2"/>
+            <line x1="86" y1="14" x2="124" y2="14" stroke="#f7c948" stroke-width="3"/>
+            <line x1="86" y1="38" x2="124" y2="38" stroke="#f7c948" stroke-width="3"/>
+            <text x="105" y="29" fill="#f7c948" font-size="9" text-anchor="middle" font-weight="bold">2s GOLD</text>
+          </svg>
+          <strong>3. HOLD Gold Button 2s → BATCH</strong>
+          <p>During hill rushes (3+ commuters), hold the <strong>Gold Button</strong> (or <kbd>Space</kbd>) for 2s to match everyone onto downhill cabs at once!</p>
+        </div>
+      </div>
+
+      <div class="map-picker" role="radiogroup" aria-label="Choose city map">
+        <button type="button" class="map-option active" data-map="sf">
+          <strong>San Francisco</strong>
+          <span>Steep hills &amp; coastal fog</span>
+        </button>
+        <button type="button" class="map-option" data-map="nyc">
+          <strong>Rainy NYC Bridges</strong>
+          <span>3 East River choke spans</span>
+        </button>
+        <button type="button" class="map-option" data-map="stadium">
+          <strong>Stadium Exit Surge</strong>
+          <span>Transfer challenge</span>
+        </button>
+      </div>
+
+      <div class="start-actions">
+        <button type="button" class="btn-primary" id="btn-play">PLAY SHIFT &rarr;</button>
+        <span class="seed-note" id="start-seed-note">Seeded deterministic map</span>
+      </div>
+    </section>
+  </div>
+
+  <!-- End-of-Shift Editorial Dispatch Postcard -->
+  <div class="modal-backdrop" id="summary-modal" hidden>
+    <section class="card summary-card" role="dialog" aria-modal="true" aria-labelledby="summary-title">
+      <div class="summary-head">
+        <div>
+          <div class="eyebrow">DISPATCH POSTCARD &middot; SHIFT COMPLETE</div>
+          <h2 id="summary-title">San Francisco Midnight</h2>
+        </div>
+        <div class="grade-stamp" id="summary-grade">S</div>
+      </div>
+
+      <div class="summary-stats">
+        <div class="s-stat"><span class="s-label">Riders Served</span><strong id="sum-served">0</strong></div>
+        <div class="s-stat"><span class="s-label">Peak Flow Combo</span><strong id="sum-combo">x1</strong></div>
+        <div class="s-stat"><span class="s-label">Batch ETA Saved</span><strong id="sum-saved">0.0s</strong></div>
+        <div class="s-stat"><span class="s-label">Missed Riders</span><strong id="sum-missed">0</strong></div>
+      </div>
+
+      <div class="insight-box">
+        <h3>What you just engineered (Big Tech Interview Takeaway)</h3>
+        <ul>
+          <li><strong>Dynamic Quadtrees:</strong> Slicing dense surges keeps cell lookups tiny (<code>O(N_cell)</code>), while merging quiet suburbs prevents slow empty-cell neighbor spillover.</li>
+          <li><strong>2-Second Bipartite Batching:</strong> Holding requests for 2 seconds lets Uber &amp; DoorDash solve global min-cost matching (Hungarian algorithm), eliminating wasted uphill climbs and bridge crossings.</li>
+        </ul>
+      </div>
+
+      <div class="summary-actions">
+        <button type="button" class="btn-primary" id="btn-next-map">Play Rainy NYC Bridges &rarr;</button>
+        <button type="button" class="btn-secondary" id="btn-endless">Continue Endless</button>
+        <button type="button" class="btn-secondary" id="btn-copy-seed">Copy #seed Link</button>
+        <button type="button" class="btn-secondary" id="btn-replay-same">Replay Seed</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Sleek Live AI Agent Customer & Multi-Rail Token Settlement Desk (Sandbox Demo) -->
+  <aside class="econ-drawer" id="econ-drawer" aria-label="AI Agent Customer and Multi-Rail Token Economy Desk" hidden>
+    <div class="econ-head">
+      <div>
+        <span class="econ-badge">SANDBOX DEMO · FINAL GATE G7</span>
+        <h3>AI Agent &amp; Multi-Rail Token Desk</h3>
+      </div>
+      <button type="button" class="econ-close" id="btn-close-econ" aria-label="Close Economy Desk">&times;</button>
+    </div>
+
+    <div class="econ-agent-row">
+      <div>
+        <strong id="econ-agent-name">Kestrel · Balanced Optimizer</strong>
+        <small>Plays &amp; pays via identical deterministic sim API</small>
+      </div>
+      <button type="button" class="btn-agent-toggle" id="btn-agent-autopilot" aria-pressed="false">🤖 Summon AI Agent</button>
+    </div>
+
+    <div class="rail-tabs" style="grid-template-columns:repeat(4,minmax(0,1fr));" role="group" aria-label="Agent Factory Archetype & Endless Crucible">
+      <button type="button" class="rail-tab active" data-arch="kestrel">Kestrel</button>
+      <button type="button" class="rail-tab" data-arch="vulture">Vulture</button>
+      <button type="button" class="rail-tab" data-arch="steward">Steward</button>
+      <button type="button" class="rail-tab" id="btn-crucible-endless" aria-pressed="false">∞ Endless</button>
+    </div>
+
+    <div class="econ-thought" id="econ-thought">Idle — summon AI Agent or play manually to watch live multi-rail settlement.</div>
+
+    <div class="econ-section-label">Settlement Payment Rail (Simulated Sandbox)</div>
+    <div class="rail-tabs" role="tablist" aria-label="Payment rail selector">
+      <button type="button" class="rail-tab active" data-rail="FOG">FOG Token</button>
+      <button type="button" class="rail-tab" data-rail="USD">USD · Stripe</button>
+      <button type="button" class="rail-tab" data-rail="INR">INR · UPI</button>
+      <button type="button" class="rail-tab" data-rail="CRYPTO">USDC · x402</button>
+    </div>
+
+    <div class="econ-stats-grid">
+      <div class="e-stat"><span>Agent Wallet</span><strong id="econ-wallet">250.00 FOG</strong></div>
+      <div class="e-stat"><span>Platform (70%)</span><strong id="econ-treasury">0.00 FOG</strong></div>
+      <div class="e-stat"><span>Driver Pool (30%)</span><strong id="econ-driver-pool">0.00 FOG</strong></div>
+      <div class="e-stat"><span>Dynamic Surge</span><strong id="econ-surge">1.00×</strong></div>
+    </div>
+
+    <div class="econ-psych">
+      <div class="psych-row">
+        <span>Rider Loss-Aversion Panic</span>
+        <div class="dial-track"><div class="dial-fill fill-coral" id="psych-panic-bar"></div></div>
+        <strong id="psych-panic-val">8%</strong>
+      </div>
+      <div class="psych-row">
+        <span>Driver Trust (Rebate &ge;85%)</span>
+        <div class="dial-track"><div class="dial-fill fill-mint" id="psych-trust-bar"></div></div>
+        <strong id="psych-trust-val">92%</strong>
+      </div>
+    </div>
+
+    <div class="econ-section-label">Live Double-Entry Idempotent Receipts</div>
+    <ul class="receipt-feed" id="econ-receipts">
+      <li class="receipt-empty">Slice, Merge, Batch, or summon the AI Agent to emit live multi-rail receipts...</li>
+    </ul>
+  </aside>
+
+  <!-- Quick Visual Legend / How-to-Play Modal -->
+  <div class="modal-backdrop" id="help-modal" hidden>
+    <section class="card" role="dialog" aria-modal="true" aria-labelledby="help-title">
+      <div class="summary-head">
+        <div>
+          <div class="eyebrow">HOW TO PLAY · 30-SECOND DISPATCH GUIDE</div>
+          <h2 id="help-title">What You Are Doing in FOGSPLIT</h2>
+        </div>
+        <button type="button" class="btn-secondary" id="btn-close-help">Resume →</button>
+      </div>
+      <p class="lead"><strong>Your Goal:</strong> Connect waving commuters (people with glowing ground rings) to nearby cabs before their countdown ring shrinks away. Keep <strong>Happy</strong>, <strong>Speed</strong> &amp; <strong>Fair</strong> high for 3 minutes!</p>
+      <div class="three-rules">
+        <div class="rule-box">
+          <span class="rule-dot dot-coral"></span>
+          <strong>Red Box / Red Web = Overcrowded</strong>
+          <p>When 7+ cabs crowd 1 box, radar slows down. <strong>Left-click inside the red box</strong> to split it into 4 smaller boxes for instant <strong>green laser</strong> pickups.</p>
+        </div>
+        <div class="rule-box">
+          <span class="rule-dot dot-blue"></span>
+          <strong>Blue Box / ⇄ MERGE = Too Empty</strong>
+          <p>When a tiny box has 0 cabs, riders wait for slow neighbor scans. Click the floating <strong>⇄ MERGE</strong> pill (or press <kbd>M</kbd>) to fuse quiet blocks back into 1.</p>
+        </div>
+        <div class="rule-box">
+          <span class="rule-dot dot-gold"></span>
+          <strong>Gold Button / Space = 2s Batch</strong>
+          <p>When 3+ commuters pile up on steep hills, <strong>hold the Gold Button (or Space) for 2 full seconds</strong> to swap crossing uphill trips into fast golden downhill matches!</p>
+        </div>
+      </div>
+      <p class="lead" style="margin-bottom:0;font-size:0.82rem;"><strong>Camera &amp; Controls:</strong> <strong>Right-drag</strong> to orbit San Francisco · <strong>Scroll</strong> to zoom · <kbd>V</kbd> toggles Sunset Skyline / Aerial view · <strong>Arrows/WASD</strong> + <kbd>Enter</kbd>/<kbd>M</kbd>/<kbd>Space</kbd> for full keyboard play.</p>
+    </section>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

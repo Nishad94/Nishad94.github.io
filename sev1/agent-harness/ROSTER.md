@@ -35,6 +35,15 @@ Each file is an independently callable role. Stage numbers follow ORCHESTRATION.
 | [Market and novelty scout](agents/review/novelty-scout.md) | 6 | Competitive landscape, defensibility and evidence. |
 | [QA, accessibility and technical feasibility reviewer](agents/review/qa-accessibility.md) | 6 | Cross-device reliability, accessibility, privacy, performance and test coverage. |
 | [Creative synthesizer](agents/coordination/synthesizer.md) | 5 | Recombination without feature bloat. |
+| [Player Fantasy Critic — Track A soul & world magnetism](agents/review/player-fantasy-critic.md) | 2,6 | Evaluates whether people think about the world after closing their laptop, want to inhabit it, and care about its inhabitants; rejects disguised mini-games. |
+| [Agent Economy Architect — Final Gate G7/GU7 (AI playability & multi-rail monetization)](agents/review/agent-economy-architect.md) | 4,6,7 | Virtual payments system designer governing AI-agent-as-customer API playability, multi-rail settlement (USD, INR/UPI, Crypto/x402, native virtual tokens), and real-world economics & psychology modeling. |
+| [Universe Architect — Track A world identity](agents/universe/universe-architect.md) | 4 | Defines world history, geography, laws, cultural/musical identity, and non-educational moments of everyday life. |
+| [Emergence Architect — Track A coupled subsystems](agents/universe/emergence-architect.md) | 4 | Designs 5+ independently simulated subsystems and concrete cross-chapter systemic ripples. |
+| [Campaign Designer — Track A 3–6h progression](agents/universe/campaign-designer.md) | 4 | Architects coherent multi-hour narrative arcs where early architectural decisions reshape later chapters. |
+| [Character Director — Track A cast & memory](agents/universe/character-director.md) | 4 | Builds memorable characters with persistent simulation-reactive memories and non-educational social scenes. |
+| [Long-Horizon Gameplay Designer — Track A depth](agents/universe/long-horizon-designer.md) | 4 | Compounds mechanics over 3–6 hours, including seamless Human ↔ Systems ↔ Temporal reality switching. |
+| [Continuity Guardian — Track A coherence](agents/universe/continuity-guardian.md) | 4,6 | Preserves causal, narrative, and timeline consistency across chapters and standalone 5-minute gateways. |
+| [Vertical Slice Architect — Track C integration](agents/universe/vertical-slice-architect.md) | 4 | Extracts a representative 20–30 min vertical slice + 5-min viral gateway feeding into the 3–6h campaign. |
 | [Producer and orchestration coordinator](agents/coordination/producer.md) | 0,2,3,7,8 | Stage barriers, budget, provenance, diversity and human choice. |
 
 Stage-6 required independent dimensions: fun (fun critic/playtester), learning (learning evaluator/independent simulation architect), immersion (playtester/QA), originality (novelty/contrarian), feasibility (QA), engagement, commercial, reach. Stage-4 specialists' estimates are supporting evidence only. Use a separate instance for any overlapping role. The producer validates coverage and never fills gaps by guessing.
