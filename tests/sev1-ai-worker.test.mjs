@@ -973,3 +973,78 @@ test('/sev2/ endpoints share CORS, method, availability, and rate-limit guards',
   assert.equal(limited.headers.get('retry-after'), '3600');
   assert.deepEqual(await limited.json(), { error: 'rate_limited' });
 });
+
+test('GET/POST /fogsplit/room syncs cross-device laptop/phone events and persists world saves with origin guards', async () => {
+  const events = [];
+  const players = new Map();
+  let savedWorld = null;
+
+  const presenceStub = {
+    async fetch(urlStr, opts = {}) {
+      const u = new URL(urlStr);
+      if (u.pathname === '/room/action') {
+        const body = JSON.parse(opts.body);
+        players.set(body.playerId, { id: body.playerId, name: body.playerName, device: body.device, lastSeenMs: Date.now() });
+        if (body.kind !== 'HEARTBEAT') {
+          events.push({ seq: events.length + 1, ts: Date.now(), playerId: body.playerId, playerName: body.playerName, device: body.device, kind: body.kind, payload: body.payload });
+        }
+        if (body.worldSave) savedWorld = { ...body.worldSave, updatedAt: Date.now() };
+        const since = Number(body.since || 0);
+        return Response.json({ seq: events.length, players: [...players.values()], events: events.filter(e => e.seq > since), worldSave: savedWorld });
+      }
+      const since = Number(u.searchParams.get('since') || 0);
+      return Response.json({ seq: events.length, players: [...players.values()], events: events.filter(e => e.seq > since), worldSave: savedWorld });
+    }
+  };
+
+  const env = makeEnv({
+    PRESENCE: {
+      idFromName: name => name,
+      get: () => presenceStub
+    }
+  });
+
+  // Disallowed origin rejected
+  const blocked = await worker.fetch(
+    makeRequest('/fogsplit/room?room=nyc-prime', { method: 'GET', origin: 'https://evil.example' }),
+    env
+  );
+  assert.equal(blocked.status, 403);
+
+  // Laptop saves evolved city state and emits CITY_EVOLVE
+  const postRes = await worker.fetch(
+    makeRequest('/fogsplit/room', {
+      method: 'POST',
+      body: JSON.stringify({
+        roomId: 'nyc-prime',
+        playerId: 'p_laptop',
+        playerName: 'Laptop-1',
+        device: 'laptop',
+        kind: 'CITY_EVOLVE',
+        payload: { prompt: 'Cyberpunk neon rain' },
+        worldSave: { mapId: 'nyc', generation: 3, mutations: [{ prompt: 'Cyberpunk neon rain' }] }
+      })
+    }),
+    env
+  );
+  assert.equal(postRes.status, 200);
+  const postJson = await postRes.json();
+  assert.equal(postJson.ok, true);
+  assert.equal(postJson.roomId, 'nyc-prime');
+  assert.equal(postJson.storageBackend, 'cloudflare-durable-sqlite');
+  assert.equal(postJson.seq, 1);
+  assert.equal(postJson.worldSave.generation, 3);
+
+  // Phone joins and pulls full saved world + event seq 1
+  const phoneSync = await worker.fetch(
+    makeRequest('/fogsplit/room?room=nyc-prime&since=0', { method: 'GET' }),
+    env
+  );
+  assert.equal(phoneSync.status, 200);
+  const phoneJson = await phoneSync.json();
+  assert.equal(phoneJson.worldSave.mapId, 'nyc');
+  assert.equal(phoneJson.worldSave.generation, 3);
+  assert.equal(phoneJson.events.length, 1);
+  assert.equal(phoneJson.events[0].kind, 'CITY_EVOLVE');
+});
+

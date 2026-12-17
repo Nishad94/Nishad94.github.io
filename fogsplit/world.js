@@ -199,6 +199,280 @@ function createSkyscraperTextures(style = 'glass') {
   return { map, emissiveMap, roughnessMap };
 }
 
+// --- HIGH-RES 512x1024 PROCEDURAL MANHATTAN CURTAIN-WALL FACADE GENERATOR ---
+const manhattanFacadeCache = new Map();
+function createManhattanFacadeTexture(style = 'glass') {
+  if (manhattanFacadeCache.has(style)) return manhattanFacadeCache.get(style);
+
+  const W = 512;
+  const H = 1024;
+  const cDiff = document.createElement('canvas');
+  const cEmis = document.createElement('canvas');
+  const cRough = document.createElement('canvas');
+  cDiff.width = cEmis.width = cRough.width = W;
+  cDiff.height = cEmis.height = cRough.height = H;
+  const ctxD = cDiff.getContext('2d');
+  const ctxE = cEmis.getContext('2d');
+  const ctxR = cRough.getContext('2d');
+
+  let rng = style === 'bronze' ? 4207 : style === 'limestone' ? 7713 : style === 'brick' ? 3109 : style === 'cyber' ? 9941 : 2029;
+  const rnd = () => { rng = (rng * 1664525 + 1013904223) >>> 0; return rng / 4294967296; };
+
+  const isGlass = style === 'glass' || style === 'cyber';
+  const isBronze = style === 'bronze';
+  const isStone = style === 'limestone';
+  const isBrick = style === 'brick';
+
+  // Vertical architectural sky-reflection gradient on base facade
+  const baseGrad = ctxD.createLinearGradient(0, 0, 0, H);
+  if (style === 'cyber') {
+    baseGrad.addColorStop(0, '#14253e');
+    baseGrad.addColorStop(0.55, '#0e1a2e');
+    baseGrad.addColorStop(1, '#09111f');
+  } else if (isGlass) {
+    baseGrad.addColorStop(0, '#29466a');
+    baseGrad.addColorStop(0.45, '#1a2f4a');
+    baseGrad.addColorStop(1, '#111e31');
+  } else if (isBronze) {
+    baseGrad.addColorStop(0, '#3e332c');
+    baseGrad.addColorStop(0.5, '#2b231e');
+    baseGrad.addColorStop(1, '#1d1714');
+  } else if (isStone) {
+    baseGrad.addColorStop(0, '#d8cfc0');
+    baseGrad.addColorStop(0.5, '#c6bba8');
+    baseGrad.addColorStop(1, '#ada18d');
+  } else {
+    baseGrad.addColorStop(0, '#8d4b3c');
+    baseGrad.addColorStop(0.55, '#7a3f32');
+    baseGrad.addColorStop(1, '#5e2e24');
+  }
+  ctxD.fillStyle = baseGrad;
+  ctxD.fillRect(0, 0, W, H);
+
+  ctxE.fillStyle = '#000000';
+  ctxE.fillRect(0, 0, W, H);
+  ctxR.fillStyle = isGlass || isBronze ? '#525252' : '#c6c6c6';
+  ctxR.fillRect(0, 0, W, H);
+
+  // Subtle brick mortar courses for DUMBO / SoHo loft buildings
+  if (isBrick) {
+    ctxD.fillStyle = 'rgba(42, 22, 18, 0.22)';
+    for (let y = 0; y < H; y += 8) ctxD.fillRect(0, y, W, 1);
+  }
+
+  const cols = isGlass || isBronze ? 16 : isStone ? 12 : 10;
+  const rows = isGlass || isBronze ? 44 : isStone ? 36 : 24;
+  const cw = W / cols;
+  const rh = H / rows;
+  const midMechRow = Math.floor(rows * 0.48);
+
+  for (let r = 0; r < rows; r++) {
+    const ry = r * rh;
+    const isPenthouseMech = r < 2;
+    const isMidMech = (isGlass || isBronze) && r === midMechRow;
+    const isLobby = r >= rows - 2;
+
+    // Horizontal architectural spandrel band
+    const spandrelH = isGlass || isBronze ? Math.max(4, rh * 0.26) : Math.max(5, rh * 0.3);
+    ctxD.fillStyle = isGlass ? '#111b29' : isBronze ? '#1d1612' : isStone ? '#b0a38e' : '#572a20';
+    ctxD.fillRect(0, ry, W, spandrelH);
+    ctxR.fillStyle = isGlass || isBronze ? '#787878' : '#d2d2d2';
+    ctxR.fillRect(0, ry, W, spandrelH);
+
+    // Crisp penthouse & mid-tower dark mechanical louver floors (zero lit windows!)
+    if (isPenthouseMech || isMidMech) {
+      ctxD.fillStyle = isStone ? '#6e685f' : '#0f1622';
+      ctxD.fillRect(0, ry + spandrelH, W, rh - spandrelH);
+      ctxD.fillStyle = 'rgba(180, 200, 225, 0.14)';
+      for (let ly = ry + spandrelH + 2; ly < ry + rh - 1; ly += 3) {
+        ctxD.fillRect(4, ly, W - 8, 1);
+      }
+      ctxR.fillStyle = '#a8a8a8';
+      ctxR.fillRect(0, ry + spandrelH, W, rh - spandrelH);
+      continue;
+    }
+
+    // Floor-level suite lighting bias (realistic contiguous occupied office floors!)
+    const floorOcc = isLobby ? 0.92 : (rnd() < 0.42 ? 0.68 : 0.18);
+    const floorWarmBias = isBrick ? 0.85 : isStone ? 0.78 : style === 'cyber' ? 0.35 : 0.6;
+
+    for (let c = 0; c < cols; c++) {
+      const padX = isGlass || isBronze ? 2.5 : isStone ? 6.5 : 8.5;
+      const wx = c * cw + padX;
+      const wy = ry + spandrelH + 1;
+      const ww = cw - padX * 2;
+      const wh = rh - spandrelH - 2;
+
+      // Crisp aluminum/steel micro-mullion border
+      ctxD.fillStyle = isGlass ? '#354c68' : isBronze ? '#524034' : isStone ? '#8c806f' : '#3a241d';
+      ctxD.fillRect(wx - 1, wy - 1, ww + 2, wh + 2);
+
+      // Determine window state: unlit twilight reflection vs dim vs bright occupied suite
+      const roll = rnd();
+      const lit = roll < floorOcc;
+      const dimLit = !lit && roll < floorOcc + 0.16;
+
+      // Unlit twilight sky reflection gradient inside glass pane
+      const skyRefl = ctxD.createLinearGradient(0, wy, 0, wy + wh);
+      if (isGlass) {
+        skyRefl.addColorStop(0, r < rows * 0.4 ? '#355c87' : '#244163');
+        skyRefl.addColorStop(1, '#122238');
+      } else if (isBronze) {
+        skyRefl.addColorStop(0, '#4d3b2c');
+        skyRefl.addColorStop(1, '#1a1411');
+      } else {
+        skyRefl.addColorStop(0, '#2a3c54');
+        skyRefl.addColorStop(1, '#151f2e');
+      }
+      ctxD.fillStyle = skyRefl;
+      ctxD.fillRect(wx, wy, ww, wh);
+      ctxR.fillStyle = '#141414'; // Glossy mirror glass pane
+      ctxR.fillRect(wx, wy, ww, wh);
+
+      if (lit || dimLit) {
+        const isWarm = isLobby ? true : rnd() < floorWarmBias;
+        const isCyanCyber = style === 'cyber' && rnd() < 0.48;
+        const intensity = isLobby
+          ? 0.82
+          : dimLit
+            ? 0.16 + rnd() * 0.14
+            : 0.42 + rnd() * 0.52;
+
+        // Realistic varied individual office window blinds (top blind partially drawn!)
+        const blindRatio = isLobby ? 0 : (rnd() < 0.46 ? 0.25 + rnd() * 0.42 : 0);
+        const litY = wy + wh * blindRatio;
+        const litH = Math.max(2, wh * (1 - blindRatio));
+
+        let diffFill, emisFill;
+        if (isCyanCyber) {
+          const isPink = rnd() < 0.35;
+          diffFill = isPink ? '#f29bc6' : '#80f5e8';
+          emisFill = isPink
+            ? `rgba(244, 114, 182, ${intensity.toFixed(2)})`
+            : `rgba(56, 242, 216, ${intensity.toFixed(2)})`;
+        } else if (isWarm) {
+          const amberShift = rnd() < 0.5;
+          diffFill = amberShift ? '#e6c38c' : '#d8b684';
+          emisFill = amberShift
+            ? `rgba(255, 206, 134, ${intensity.toFixed(2)})`
+            : `rgba(255, 224, 168, ${intensity.toFixed(2)})`;
+        } else {
+          diffFill = '#b7d4ec';
+          emisFill = `rgba(196, 230, 255, ${(intensity * 0.88).toFixed(2)})`;
+        }
+
+        ctxD.fillStyle = diffFill;
+        ctxD.fillRect(wx, litY, ww, litH);
+        ctxE.fillStyle = emisFill;
+        ctxE.fillRect(wx + 1, litY + 0.5, Math.max(1, ww - 2), Math.max(1, litH - 1));
+
+        // Subtle horizontal blind slat / ceiling partition micro-detail
+        if (blindRatio > 0.05) {
+          ctxD.fillStyle = 'rgba(18, 28, 44, 0.55)';
+          ctxD.fillRect(wx, wy, ww, wh * blindRatio);
+          ctxE.fillStyle = `rgba(255, 210, 148, ${(intensity * 0.16).toFixed(2)})`;
+          ctxE.fillRect(wx + 1, wy + 1, Math.max(1, ww - 2), Math.max(1, wh * blindRatio - 1));
+        }
+
+        // Subtle central glass mullion split inside wider windows
+        if (ww > 18) {
+          ctxD.fillStyle = 'rgba(15, 24, 38, 0.65)';
+          ctxD.fillRect(wx + ww * 0.5, wy, 1, wh);
+          ctxE.fillStyle = '#000000';
+          ctxE.fillRect(wx + ww * 0.5, wy, 1, wh);
+        }
+      }
+    }
+  }
+
+  const map = new THREE.CanvasTexture(cDiff);
+  const emissiveMap = new THREE.CanvasTexture(cEmis);
+  const roughnessMap = new THREE.CanvasTexture(cRough);
+  for (const t of [map, emissiveMap, roughnessMap]) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = 8;
+  }
+  map.colorSpace = THREE.SRGBColorSpace;
+  emissiveMap.colorSpace = THREE.SRGBColorSpace;
+  const pack = { map, emissiveMap, roughnessMap };
+  manhattanFacadeCache.set(style, pack);
+  return pack;
+}
+
+const stripedAwningCache = new Map();
+function createStripedAwningTexture(colorA, colorB) {
+  const key = `${colorA}|${colorB}`;
+  if (stripedAwningCache.has(key)) return stripedAwningCache.get(key);
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  for (let i = 0; i < 8; i++) {
+    ctx.fillStyle = i % 2 === 0 ? colorA : colorB;
+    ctx.fillRect(i * 16, 0, 16, 64);
+  }
+  // Subtle canvas hem shadow along front edge
+  ctx.fillStyle = 'rgba(0,0,0,0.22)';
+  ctx.fillRect(0, 56, 128, 8);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  stripedAwningCache.set(key, tex);
+  return tex;
+}
+
+let cachedSteamTexture = null;
+function createSoftSteamTexture() {
+  if (cachedSteamTexture) return cachedSteamTexture;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+  g.addColorStop(0, 'rgba(232, 240, 250, 0.72)');
+  g.addColorStop(0.45, 'rgba(214, 226, 242, 0.34)');
+  g.addColorStop(1, 'rgba(200, 215, 235, 0.0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  cachedSteamTexture = new THREE.CanvasTexture(c);
+  cachedSteamTexture.colorSpace = THREE.SRGBColorSpace;
+  return cachedSteamTexture;
+}
+
+let cachedCirrusTexture = null;
+function createCirrusCloudTexture() {
+  if (cachedCirrusTexture) return cachedCirrusTexture;
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 512, 256);
+  const puffs = [
+    [130, 128, 118, 42, 'rgba(255, 198, 162, 0.24)'],
+    [256, 114, 175, 54, 'rgba(235, 206, 212, 0.26)'],
+    [355, 134, 138, 40, 'rgba(182, 194, 228, 0.22)'],
+    [210, 146, 155, 30, 'rgba(255, 186, 138, 0.28)'],
+    [295, 102, 125, 34, 'rgba(165, 184, 222, 0.18)']
+  ];
+  for (const [cx, cy, rx, ry, col] of puffs) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / rx);
+    const g = ctx.createRadialGradient(0, 0, 4, 0, 0, rx);
+    g.addColorStop(0, col);
+    g.addColorStop(0.55, col.replace(/[\d.]+\)$/, '0.09)'));
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  cachedCirrusTexture = new THREE.CanvasTexture(c);
+  cachedCirrusTexture.colorSpace = THREE.SRGBColorSpace;
+  return cachedCirrusTexture;
+}
+
 function createSfGroundMapTexture(mapId) {
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
@@ -526,7 +800,9 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   // Crisp Rayleigh Twilight Sky Dome (ZERO blurry stretched shoreline background!) + HDRI strictly for PBR metallic/glass reflections
   scene.background = new THREE.Color('#0c1b30');
   scene.fog = new THREE.FogExp2('#1d2b42', 0.0115);
-  scene.add(createTwilightSkyDome());
+  const skyDome = createTwilightSkyDome();
+  const skyMat = skyDome.material;
+  scene.add(skyDome);
   const pmrem = new THREE.PMREMGenerator(renderer);
   new RGBELoader().load('/sev1/assets/hdri/twilight_dusk.hdr', hdrTex => {
     hdrTex.mapping = THREE.EquirectangularReflectionMapping;
@@ -681,58 +957,174 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     }
   }
 
+  // Shared glowing lamp bulb & warm pavement halo resources (zero allocation churn on GLB reload)
+  const lampBulbGeo = new THREE.SphereGeometry(0.032, 8, 8);
+  const lampBulbMat = new THREE.MeshBasicMaterial({ color: '#ffdf9e' });
+  const lampHaloGeo = new THREE.SphereGeometry(0.072, 8, 8);
+  const lampHaloMat = new THREE.MeshBasicMaterial({ color: '#ffd98a', transparent: true, opacity: 0.28, depthWrite: false });
+  const lampPoolGeo = new THREE.CircleGeometry(0.24, 14);
+  lampPoolGeo.rotateX(-Math.PI / 2);
+  const lampPoolMat = new THREE.MeshBasicMaterial({ color: '#ffdf9e', transparent: true, opacity: 0.14, depthWrite: false });
+  const lampFallbackPoleGeo = new THREE.CylinderGeometry(0.01, 0.015, 0.34, 6);
+  const lampFallbackPoleMat = new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.45, metalness: 0.8 });
+  lampFallbackPoleMat.userData.sharedMat = true;
+
+  function addGlowingStreetLamp(parent, wx, wy, wz) {
+    const g = new THREE.Group();
+    if (lampTemplate) {
+      const l = lampTemplate.clone(true);
+      l.userData.fromGlb = true;
+      g.add(l);
+    } else {
+      const pole = new THREE.Mesh(lampFallbackPoleGeo, lampFallbackPoleMat);
+      pole.userData.sharedGeo = true;
+      pole.userData.sharedMat = true;
+      pole.position.y = 0.17;
+      g.add(pole);
+    }
+    const bulb = new THREE.Mesh(lampBulbGeo, lampBulbMat);
+    bulb.userData.sharedGeo = true;
+    bulb.userData.sharedMat = true;
+    bulb.position.y = 0.345;
+    const halo = new THREE.Mesh(lampHaloGeo, lampHaloMat);
+    halo.userData.sharedGeo = true;
+    halo.userData.sharedMat = true;
+    halo.position.y = 0.345;
+    const pool = new THREE.Mesh(lampPoolGeo, lampPoolMat);
+    pool.userData.sharedGeo = true;
+    pool.userData.sharedMat = true;
+    pool.position.y = 0.012;
+    g.add(bulb, halo, pool);
+    g.position.set(wx, wy, wz);
+    parent.add(g);
+    return g;
+  }
+
   function populateRealTreesAndLamps(mapId) {
     glbPropsGroup.clear();
-    if (mapId !== 'sf') return;
-    const treeSpots = [
-      // Golden Gate Park lush forest
-      [-4.9, 0.1], [-4.3, -0.3], [-3.8, 0.25], [-3.2, -0.15], [-2.7, 0.3], [-2.1, -0.1], [-4.5, 0.45], [-3.5, 0.5],
-      // Presidio cypress groves
-      [-5.1, -3.5], [-4.5, -4.1], [-3.9, -3.4], [-4.8, -2.8], [-3.4, -4.4], [-2.9, -3.7],
-      // Twin Peaks / Mt Sutro forest
-      [-3.8, 1.9], [-2.8, 2.7], [-2.3, 1.8], [-3.4, 3.0], [-4.1, 2.6],
-      // Marin Headlands coastal pines
-      [-5.8, -11.4], [-4.1, -11.9], [-2.4, -11.2], [-6.9, -12.3]
-    ];
-    for (let i = 0; i < treeSpots.length; i++) {
-      const [wx, wz] = treeSpots[i];
-      const tpl = (i % 2 === 0 ? cypressTemplate : pineTemplate) || cypressTemplate || pineTemplate;
-      if (!tpl) continue;
-      const t = tpl.clone(true);
-      const y = wz < -9 ? 0.65 : getTerrainHeight('sf', wx, wz);
-      t.position.set(wx, y - 0.03, wz);
-      t.rotation.y = i * 1.3;
-      const sVar = 0.72 + (i % 4) * 0.16;
-      t.scale.multiplyScalar(sVar);
-      glbPropsGroup.add(t);
-    }
-    if (lampTemplate) {
-      const lampSpots = [
-        [4.8, -3.2], [5.1, -1.8], [5.15, -0.2], [5.2, 1.4], [5.25, 3.0],
-        [3.4, -1.2], [2.1, -0.1], [0.8, 1.0], [-0.5, 2.0]
+    if (mapId === 'sf') {
+      const treeSpots = [
+        // Golden Gate Park lush forest
+        [-4.9, 0.1], [-4.3, -0.3], [-3.8, 0.25], [-3.2, -0.15], [-2.7, 0.3], [-2.1, -0.1], [-4.5, 0.45], [-3.5, 0.5],
+        // Presidio cypress groves
+        [-5.1, -3.5], [-4.5, -4.1], [-3.9, -3.4], [-4.8, -2.8], [-3.4, -4.4], [-2.9, -3.7],
+        // Twin Peaks / Mt Sutro forest
+        [-3.8, 1.9], [-2.8, 2.7], [-2.3, 1.8], [-3.4, 3.0], [-4.1, 2.6],
+        // Marin Headlands coastal pines
+        [-5.8, -11.4], [-4.1, -11.9], [-2.4, -11.2], [-6.9, -12.3]
       ];
-      for (const [wx, wz] of lampSpots) {
-        const l = lampTemplate.clone(true);
-        const y = getTerrainHeight('sf', wx, wz);
-        l.position.set(wx, y, wz);
-        glbPropsGroup.add(l);
+      for (let i = 0; i < treeSpots.length; i++) {
+        const [wx, wz] = treeSpots[i];
+        const tpl = (i % 2 === 0 ? cypressTemplate : pineTemplate) || cypressTemplate || pineTemplate;
+        if (!tpl) continue;
+        const t = tpl.clone(true);
+        const y = wz < -9 ? 0.65 : getTerrainHeight('sf', wx, wz);
+        t.position.set(wx, y - 0.03, wz);
+        t.rotation.y = i * 1.3;
+        const sVar = 0.72 + (i % 4) * 0.16;
+        t.scale.multiplyScalar(sVar);
+        glbPropsGroup.add(t);
       }
+      if (lampTemplate) {
+        const lampSpots = [
+          [4.8, -3.2], [5.1, -1.8], [5.15, -0.2], [5.2, 1.4], [5.25, 3.0],
+          [3.4, -1.2], [2.1, -0.1], [0.8, 1.0], [-0.5, 2.0]
+        ];
+        for (const [wx, wz] of lampSpots) {
+          const l = lampTemplate.clone(true);
+          const y = getTerrainHeight('sf', wx, wz);
+          l.position.set(wx, y, wz);
+          glbPropsGroup.add(l);
+        }
+      }
+      // Real-life SF Cafés, Bistro Patios & Pubs outdoor tables (cafe_set.glb)
+      if (cafeSetTemplate) {
+        const patioSpots = [
+          [5.05, -2.55], [4.95, -1.95], // Embarcadero Waterfront Oyster & Coffee Patios
+          [1.95, -2.85], [2.35, -3.45], // North Beach Trattoria & Espresso Corner
+          [1.55, 2.85], [2.05, 3.35],   // Mission Taqueria & Corner Bakery
+          [0.45, -1.85], [-1.35, -2.75] // Nob Hill Jazz Pub & Russian Hill Wine Bar
+        ];
+        for (let i = 0; i < patioSpots.length; i++) {
+          const [wx, wz] = patioSpots[i];
+          const c = cafeSetTemplate.clone(true);
+          const y = getTerrainHeight('sf', wx, wz);
+          c.position.set(wx, y, wz);
+          c.rotation.y = i * 0.8;
+          glbPropsGroup.add(c);
+        }
+      }
+      return;
     }
-    // Real-life SF Cafés, Bistro Patios & Pubs outdoor tables (cafe_set.glb)
-    if (cafeSetTemplate) {
-      const patioSpots = [
-        [5.05, -2.55], [4.95, -1.95], // Embarcadero Waterfront Oyster & Coffee Patios
-        [1.95, -2.85], [2.35, -3.45], // North Beach Trattoria & Espresso Corner
-        [1.55, 2.85], [2.05, 3.35],   // Mission Taqueria & Corner Bakery
-        [0.45, -1.85], [-1.35, -2.75] // Nob Hill Jazz Pub & Russian Hill Wine Bar
+
+    if (mapId === 'nyc') {
+      // 42 Real GLB Trees across Central Park, Battery Park, Brooklyn Bridge Park / DUMBO & Manhattan avenue planters!
+      const nycTreeSpots = [
+        // Central Park (x: -5.8..-3.2, z: -5.8..-2.8 — framing the Jacqueline Kennedy Onassis Reservoir!)
+        [-5.75, -5.65, 0.25], [-5.25, -5.75, 0.25], [-4.58, -5.72, 0.25], [-3.88, -5.68, 0.25], [-3.28, -5.52, 0.25],
+        [-5.78, -4.85, 0.25], [-5.68, -4.05, 0.25], [-5.75, -3.18, 0.25], [-5.35, -4.45, 0.25],
+        [-3.28, -4.78, 0.25], [-3.32, -3.92, 0.25], [-3.28, -3.02, 0.25], [-3.65, -4.35, 0.25],
+        [-5.18, -2.88, 0.25], [-4.52, -2.86, 0.25], [-3.82, -2.92, 0.25],
+        // Battery Park southern Manhattan waterfront promenade (x: -5.2..-2.2, z: 5.5..6.2)
+        [-5.15, 5.72, 0.23], [-4.62, 5.98, 0.23], [-4.02, 5.66, 0.23], [-3.46, 6.08, 0.23],
+        [-2.88, 5.74, 0.23], [-2.32, 5.96, 0.23], [-4.86, 6.16, 0.23], [-3.18, 5.56, 0.23],
+        // Brooklyn Bridge Park / DUMBO waterfront (x: 1.3..2.2, z: -4.5..5.2)
+        [1.34, -4.35, 0.23], [1.44, -3.25, 0.23], [1.38, -2.05, 0.23], [1.42, -0.42, 0.23],
+        [1.36, 0.82, 0.23], [1.44, 1.98, 0.23], [1.38, 3.12, 0.23], [1.42, 4.32, 0.23],
+        [1.52, 5.12, 0.23], [2.05, 5.16, 0.23],
+        // Manhattan avenue planters (FDR, Broadway, 5th Ave & SoHo street trees)
+        [-1.08, -4.45, 0.23], [-1.08, -2.55, 0.23], [-1.08, -0.15, 0.23], [-1.08, 2.25, 0.23],
+        [-1.08, 4.45, 0.23], [-2.92, 1.25, 0.23], [-4.65, 1.25, 0.23], [-2.92, 3.25, 0.23]
       ];
-      for (let i = 0; i < patioSpots.length; i++) {
-        const [wx, wz] = patioSpots[i];
-        const c = cafeSetTemplate.clone(true);
-        const y = getTerrainHeight('sf', wx, wz);
-        c.position.set(wx, y, wz);
-        c.rotation.y = i * 0.8;
-        glbPropsGroup.add(c);
+      for (let i = 0; i < nycTreeSpots.length; i++) {
+        const [wx, wz, wy] = nycTreeSpots[i];
+        const tpl = (i % 2 === 0 ? cypressTemplate : pineTemplate) || cypressTemplate || pineTemplate;
+        if (!tpl) continue;
+        const t = tpl.clone(true);
+        t.position.set(wx, wy, wz);
+        t.rotation.y = i * 1.15;
+        const inPark = wx < -3.0 && wz < -2.6;
+        const sVar = (inPark ? 0.82 : 0.62) + (i % 4) * 0.12;
+        t.scale.multiplyScalar(sVar);
+        glbPropsGroup.add(t);
+      }
+
+      // 23 Real GLB Street Lamps topped with warm golden glowing bulbs (#ffdf9e)!
+      const nycLampSpots = [
+        // Manhattan FDR / East River Esplanade
+        [-0.96, -5.35], [-0.96, -3.2], [-0.96, -1.1], [-0.96, 1.15], [-0.96, 3.25], [-0.96, 5.25],
+        // Manhattan West St waterfront
+        [-6.32, -4.6], [-6.32, -1.8], [-6.32, 1.4], [-6.32, 4.5],
+        // Broadway & 5th Ave corridors
+        [-2.82, -2.35], [-2.82, -0.55], [-2.82, 1.25], [-2.82, 3.15], [-2.82, 4.95],
+        [-4.62, 1.25], [-4.62, 3.15], [-4.62, 4.95],
+        // DUMBO / Brooklyn Bridge Park Promenade
+        [1.06, -4.2], [1.06, -2.0], [1.06, 0.2], [1.06, 2.45], [1.06, 4.65]
+      ];
+      for (const [wx, wz] of nycLampSpots) {
+        addGlowingStreetLamp(glbPropsGroup, wx, 0.235, wz);
+      }
+
+      // 10 Real GLB Sidewalk Cafe Sets outside SoHo / DUMBO / West Village / FiDi storefronts!
+      if (cafeSetTemplate) {
+        const nycPatioSpots = [
+          [-1.08, 1.45, 0],     // Katz's Deli
+          [-2.92, 1.45, 0.4],   // Balthazar
+          [-4.79, 1.45, 0.8],   // Blue Note Jazz
+          [1.29, 3.25, 3.14],   // Grimaldi's DUMBO
+          [-4.18, 0.98, 1.57],  // Joe's Pizza
+          [-1.08, -0.45, 0.2],  // Veselka
+          [-1.08, 3.45, 0.6],   // Russ & Daughters
+          [-3.15, 5.41, 1.57],  // Stone St Tavern
+          [-1.08, 5.15, 0.3],   // Fulton Oyster Bar
+          [1.29, 1.15, 2.9]     // Stumptown SoHo
+        ];
+        for (const [wx, wz, rot] of nycPatioSpots) {
+          const c = cafeSetTemplate.clone(true);
+          c.position.set(wx, 0.238, wz);
+          c.rotation.y = rot;
+          glbPropsGroup.add(c);
+        }
       }
     }
   }
@@ -782,6 +1174,188 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   const sailboats = [];
   let cableCar = null;
   let lighthouseBeam = null;
+
+  // NYC animated scene elements & Live Dynamic City Evolution state
+  let nycFerry = null;
+  let nycSubwayTrain = null;
+  let nycSubwayBaseZ = 0.246;
+  const nycBoats = [];
+  const steamPuffs = [];
+  const faaBeacons = [];
+  let twilightClouds = null;
+  let activeTerrainMat = null;
+
+  const evolutionGroup = new THREE.Group();
+  scene.add(evolutionGroup);
+  const dynamicVehicles = [];
+  const popInAnims = [];
+  let evolutionCount = 0;
+
+  // Toggleable GPU-efficient animated rain streak system (650 falling silver-blue streaks)
+  const RAIN_COUNT = 650;
+  const rainPositions = new Float32Array(RAIN_COUNT * 2 * 3);
+  const rainSpeeds = new Float32Array(RAIN_COUNT);
+  {
+    let rSeed = 9187;
+    const rRnd = () => { rSeed = (rSeed * 1664525 + 1013904223) >>> 0; return rSeed / 4294967296; };
+    for (let i = 0; i < RAIN_COUNT; i++) {
+      const rx = (rRnd() - 0.5) * 18;
+      const ry = 0.3 + rRnd() * 11.5;
+      const rz = (rRnd() - 0.5) * 18;
+      const idx = i * 6;
+      rainPositions[idx] = rx;
+      rainPositions[idx + 1] = ry;
+      rainPositions[idx + 2] = rz;
+      rainPositions[idx + 3] = rx + 0.045;
+      rainPositions[idx + 4] = ry - 0.44;
+      rainPositions[idx + 5] = rz + 0.025;
+      rainSpeeds[i] = 9.5 + rRnd() * 5.5;
+    }
+  }
+  const rainGeo = new THREE.BufferGeometry();
+  rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPositions, 3));
+  rainGeo.setDrawRange(0, 0);
+  const rainMat = new THREE.LineBasicMaterial({
+    color: '#b8dcff',
+    transparent: true,
+    opacity: 0.32,
+    depthWrite: false
+  });
+  const rainSystem = new THREE.LineSegments(rainGeo, rainMat);
+  rainSystem.frustumCulled = false;
+  rainSystem.visible = false;
+  scene.add(rainSystem);
+
+  let rainIntensity = 0;
+  function setRain(val) {
+    if (typeof val === 'boolean') rainIntensity = val ? 0.8 : 0;
+    else if (typeof val === 'number' && Number.isFinite(val)) rainIntensity = Math.max(0, Math.min(1, val));
+    rainSystem.visible = rainIntensity > 0.01;
+    const activeStreaks = Math.round(RAIN_COUNT * rainIntensity);
+    rainGeo.setDrawRange(0, activeStreaks * 2);
+    rainMat.opacity = 0.14 + rainIntensity * 0.36;
+  }
+
+  // Cinematic Atmosphere Presets for smooth real-time transitions via applyCityMutation()
+  const ATMOSPHERE_PRESETS = {
+    'twilight-dusk': {
+      zenith: new THREE.Color('#071326'),
+      midSky: new THREE.Color('#192c4d'),
+      horizon: new THREE.Color('#d9936a'),
+      fogColor: new THREE.Color('#1d2b42'),
+      fogDensity: 0.0115,
+      sunColor: new THREE.Color('#ffe4bc'),
+      sunIntensity: 2.2,
+      hemiSky: new THREE.Color('#d6ebff'),
+      hemiGround: new THREE.Color('#3a4b5c'),
+      hemiIntensity: 0.95,
+      bloomStrength: 0.34,
+      waterDeep: new THREE.Color('#0a2945'),
+      waterShallow: new THREE.Color('#174f70'),
+      waterSky: new THREE.Color('#88b9de'),
+      waterWarm: new THREE.Color('#e8b282'),
+      asphaltRoughness: 0.34,
+      asphaltMetalness: 0.18
+    },
+    'golden-hour': {
+      zenith: new THREE.Color('#11284a'),
+      midSky: new THREE.Color('#3c4a6b'),
+      horizon: new THREE.Color('#f4a261'),
+      fogColor: new THREE.Color('#3d3a4b'),
+      fogDensity: 0.0095,
+      sunColor: new THREE.Color('#ffd08a'),
+      sunIntensity: 2.6,
+      hemiSky: new THREE.Color('#ffe6c7'),
+      hemiGround: new THREE.Color('#4a3c35'),
+      hemiIntensity: 1.05,
+      bloomStrength: 0.42,
+      waterDeep: new THREE.Color('#103352'),
+      waterShallow: new THREE.Color('#215d7a'),
+      waterSky: new THREE.Color('#f0c28e'),
+      waterWarm: new THREE.Color('#ffbe78'),
+      asphaltRoughness: 0.56,
+      asphaltMetalness: 0.1
+    },
+    'cyberpunk-neon': {
+      zenith: new THREE.Color('#050516'),
+      midSky: new THREE.Color('#1b1038'),
+      horizon: new THREE.Color('#c93b9b'),
+      fogColor: new THREE.Color('#181030'),
+      fogDensity: 0.0135,
+      sunColor: new THREE.Color('#a78bfa'),
+      sunIntensity: 1.35,
+      hemiSky: new THREE.Color('#38bdf8'),
+      hemiGround: new THREE.Color('#4c1d95'),
+      hemiIntensity: 0.85,
+      bloomStrength: 0.68,
+      waterDeep: new THREE.Color('#061024'),
+      waterShallow: new THREE.Color('#13244a'),
+      waterSky: new THREE.Color('#5eead4'),
+      waterWarm: new THREE.Color('#f472b6'),
+      asphaltRoughness: 0.18,
+      asphaltMetalness: 0.36
+    },
+    'midnight-rain': {
+      zenith: new THREE.Color('#030814'),
+      midSky: new THREE.Color('#0d1a30'),
+      horizon: new THREE.Color('#1f3550'),
+      fogColor: new THREE.Color('#111d30'),
+      fogDensity: 0.0155,
+      sunColor: new THREE.Color('#8ab4f8'),
+      sunIntensity: 1.15,
+      hemiSky: new THREE.Color('#7ca3d4'),
+      hemiGround: new THREE.Color('#1b2638'),
+      hemiIntensity: 0.72,
+      bloomStrength: 0.48,
+      waterDeep: new THREE.Color('#04101f'),
+      waterShallow: new THREE.Color('#0d243b'),
+      waterSky: new THREE.Color('#4b6c94'),
+      waterWarm: new THREE.Color('#5c7fa3'),
+      asphaltRoughness: 0.16,
+      asphaltMetalness: 0.35
+    },
+    'crisp-dawn': {
+      zenith: new THREE.Color('#184273'),
+      midSky: new THREE.Color('#4b79a8'),
+      horizon: new THREE.Color('#f5b8a4'),
+      fogColor: new THREE.Color('#4c6480'),
+      fogDensity: 0.0085,
+      sunColor: new THREE.Color('#fff0d4'),
+      sunIntensity: 2.35,
+      hemiSky: new THREE.Color('#e3f2ff'),
+      hemiGround: new THREE.Color('#4b5c6e'),
+      hemiIntensity: 1.1,
+      bloomStrength: 0.28,
+      waterDeep: new THREE.Color('#0e3859'),
+      waterShallow: new THREE.Color('#1e698a'),
+      waterSky: new THREE.Color('#b0d8f5'),
+      waterWarm: new THREE.Color('#f7c6b5'),
+      asphaltRoughness: 0.62,
+      asphaltMetalness: 0.08
+    },
+    'monsoon-storm': {
+      zenith: new THREE.Color('#0a121e'),
+      midSky: new THREE.Color('#1c2c3b'),
+      horizon: new THREE.Color('#3b5363'),
+      fogColor: new THREE.Color('#1f2f3d'),
+      fogDensity: 0.0175,
+      sunColor: new THREE.Color('#94b8c7'),
+      sunIntensity: 0.95,
+      hemiSky: new THREE.Color('#7a99ad'),
+      hemiGround: new THREE.Color('#1f2b36'),
+      hemiIntensity: 0.78,
+      bloomStrength: 0.38,
+      waterDeep: new THREE.Color('#061521'),
+      waterShallow: new THREE.Color('#122d3b'),
+      waterSky: new THREE.Color('#5a7787'),
+      waterWarm: new THREE.Color('#647e8c'),
+      asphaltRoughness: 0.14,
+      asphaltMetalness: 0.4
+    }
+  };
+  let activeAtmosphereName = 'twilight-dusk';
+  let atmosphereTarget = ATMOSPHERE_PRESETS['twilight-dusk'];
+  let atmosphereOverrideActive = false;
 
   const hoverRing = createCellBracket('#53f3c4', 0.06);
   hoverRing.visible = false;
@@ -914,10 +1488,16 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
 
   function disposeGroup(group) {
     group.traverse(obj => {
-      if (obj.geometry) obj.geometry.dispose();
+      if (obj.userData?.fromGlb) return;
+      let ancestor = obj.parent;
+      while (ancestor && ancestor !== group) {
+        if (ancestor.userData?.fromGlb) return;
+        ancestor = ancestor.parent;
+      }
+      if (obj.geometry && !obj.userData?.sharedGeo) obj.geometry.dispose();
       if (obj.material) {
-        if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
-        else obj.material.dispose();
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        mats.forEach(m => { if (m && !m.userData?.sharedMat) m.dispose(); });
       }
     });
     group.clear();
@@ -1482,33 +2062,389 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     parent.add(houses, roofs);
   }
 
-  // --- JEWEL-BOX ARCHITECTURAL MANHATTAN & DUMBO ("SUCCESSION" 4K HDR — COMPRESSED QUANTITY, 10x PHYSICAL 3D CRAFT!) ---
+  // --- SHARED MANHATTAN CURTAIN-WALL TOWER & NYC STOREFRONT BUILDERS (USED BY NYC & LIVE CITY MUTATIONS!) ---
+  const nycRoofDark = new THREE.MeshStandardMaterial({ color: '#171d27', roughness: 0.92, metalness: 0.1 });
+  nycRoofDark.userData.sharedMat = true;
+  const nycSteelFin = new THREE.MeshStandardMaterial({ color: '#2b3a4f', roughness: 0.3, metalness: 0.85 });
+  nycSteelFin.userData.sharedMat = true;
+  const nycLimestoneTrim = new THREE.MeshStandardMaterial({ color: '#cfc4b4', roughness: 0.62, metalness: 0.12 });
+  nycLimestoneTrim.userData.sharedMat = true;
+  const nycBronzeTrim = new THREE.MeshStandardMaterial({ color: '#453831', roughness: 0.28, metalness: 0.78 });
+  nycBronzeTrim.userData.sharedMat = true;
+  const nycBrickTrim = new THREE.MeshStandardMaterial({ color: '#7d4133', roughness: 0.8, metalness: 0.08 });
+  nycBrickTrim.userData.sharedMat = true;
+  const nycCedarWood = new THREE.MeshStandardMaterial({ color: '#7c5538', roughness: 0.85 });
+  nycCedarWood.userData.sharedMat = true;
+  const nycSteelCrown = new THREE.MeshStandardMaterial({ color: '#e2edf7', roughness: 0.16, metalness: 0.92 });
+  nycSteelCrown.userData.sharedMat = true;
+  const nycBeaconRed = new THREE.MeshBasicMaterial({ color: '#ff2b42' });
+  nycBeaconRed.userData.sharedMat = true;
+  const nycWarmBeacon = new THREE.MeshBasicMaterial({ color: '#fff3c4' });
+  nycWarmBeacon.userData.sharedMat = true;
+
+  const nycFacadeMatCache = new Map();
+  function getManhattanFacadeSideMat(style = 'glass', tintHex = null) {
+    const key = `${style}|${tintHex || ''}`;
+    if (nycFacadeMatCache.has(key)) return nycFacadeMatCache.get(key);
+    const tex = createManhattanFacadeTexture(style);
+    const cfg = style === 'bronze'
+      ? { color: '#cbb4a0', roughness: 0.22, metalness: 0.62, clearcoat: 0.72, clearcoatRoughness: 0.18, emis: 0.78, env: 1.35 }
+      : style === 'limestone'
+        ? { color: '#e6ded1', roughness: 0.44, metalness: 0.16, clearcoat: 0.25, clearcoatRoughness: 0.42, emis: 0.72, env: 1.05 }
+        : style === 'brick'
+          ? { color: '#deb9ab', roughness: 0.6, metalness: 0.08, clearcoat: 0.16, clearcoatRoughness: 0.55, emis: 0.72, env: 0.88 }
+          : style === 'cyber'
+            ? { color: '#9ed8ff', roughness: 0.12, metalness: 0.68, clearcoat: 0.95, clearcoatRoughness: 0.08, emis: 1.18, env: 1.65 }
+            : { color: '#bfd9f2', roughness: 0.16, metalness: 0.55, clearcoat: 0.85, clearcoatRoughness: 0.12, emis: 0.88, env: 1.5 };
+    const mat = new THREE.MeshPhysicalMaterial({
+      color: tintHex || cfg.color,
+      map: tex.map,
+      emissive: '#ffffff',
+      emissiveMap: tex.emissiveMap,
+      emissiveIntensity: cfg.emis,
+      roughnessMap: tex.roughnessMap,
+      roughness: cfg.roughness,
+      metalness: cfg.metalness,
+      clearcoat: cfg.clearcoat,
+      clearcoatRoughness: cfg.clearcoatRoughness,
+      reflectivity: 0.9,
+      envMapIntensity: cfg.env
+    });
+    mat.userData.sharedMat = true;
+    nycFacadeMatCache.set(key, mat);
+    return mat;
+  }
+
+  function registerFaaBeacon(parent, x, y, z, phase = 0, isEvolution = false) {
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 8), nycBeaconRed);
+    core.position.set(x, y, z);
+    const haloMat = new THREE.MeshBasicMaterial({ color: '#ff334b', transparent: true, opacity: 0.42, depthWrite: false });
+    const halo = new THREE.Mesh(new THREE.SphereGeometry(0.082, 8, 8), haloMat);
+    halo.position.set(x, y, z);
+    parent.add(core, halo);
+    faaBeacons.push({ core, halo, haloMat, phase, isEvolution });
+    return core;
+  }
+
+  function createManhattanTower({
+    w, h, d,
+    style = 'glass',
+    setback = true,
+    waterTower = false,
+    helipad = false,
+    hvac = true,
+    beacon = false,
+    crownColor = null,
+    tintColor = null,
+    seed = 1,
+    isEvolution = false
+  }) {
+    const g = new THREE.Group();
+    const sideMat = getManhattanFacadeSideMat(style, tintColor);
+    const finMat = style === 'limestone'
+      ? nycLimestoneTrim
+      : style === 'bronze'
+        ? nycBronzeTrim
+        : style === 'brick'
+          ? nycBrickTrim
+          : nycSteelFin;
+    // Apply curtain-wall texture ONLY to vertical side faces (+X, -X, +Z, -Z); NEVER stretch windows onto roofs (+Y, -Y)!
+    const boxMats = [sideMat, sideMat, nycRoofDark, nycRoofDark, sideMat, sideMat];
+
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), boxMats);
+    body.position.y = h / 2;
+    body.castShadow = true;
+    body.receiveShadow = true;
+    g.add(body);
+
+    // Real 3D physical architectural corner fins + crisp parapet rim
+    const finThick = Math.max(0.028, Math.min(w, d) * 0.065);
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(finThick, h + 0.03, finThick), finMat);
+        fin.position.set(sx * (w / 2), h / 2 + 0.01, sz * (d / 2));
+        g.add(fin);
+      }
+    }
+    // Mid-height architectural belt cornice for tall towers
+    if (h >= 1.6) {
+      const belt = new THREE.Mesh(new THREE.BoxGeometry(w + 0.03, 0.038, d + 0.03), finMat);
+      belt.position.y = h * 0.52;
+      g.add(belt);
+    }
+    // Raised crisp rooftop parapet trim
+    const parapet = new THREE.Mesh(new THREE.BoxGeometry(w + 0.028, 0.045, d + 0.028), finMat);
+    parapet.position.y = h + 0.01;
+    g.add(parapet);
+
+    let topY = h + 0.032;
+    let topW = w;
+    let topD = d;
+
+    if (setback && h > 1.25) {
+      const sh = Math.min(0.55, h * 0.21);
+      topW = w * 0.7;
+      topD = d * 0.7;
+      const tier = new THREE.Mesh(new THREE.BoxGeometry(topW, sh, topD), boxMats);
+      tier.position.y = topY + sh / 2;
+      tier.castShadow = true;
+      tier.receiveShadow = true;
+      g.add(tier);
+
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const sFin = new THREE.Mesh(new THREE.BoxGeometry(finThick * 0.85, sh + 0.02, finThick * 0.85), finMat);
+          sFin.position.set(sx * (topW / 2), topY + sh / 2, sz * (topD / 2));
+          g.add(sFin);
+        }
+      }
+      // Subtle glowing architectural crown band
+      const crownMat = crownColor
+        ? new THREE.MeshBasicMaterial({ color: crownColor })
+        : nycWarmBeacon;
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(topW + 0.022, 0.038, topD + 0.022), crownMat);
+      strip.position.y = topY + sh - 0.018;
+      g.add(strip);
+      topY += sh;
+    }
+
+    // Rooftop Mechanical Bulkhead & HVAC Chiller Units (classic realistic NYC rooftops!)
+    if (hvac && !helipad) {
+      const bhW = topW * 0.34;
+      const bhD = topD * 0.32;
+      const bhH = Math.min(0.16, 0.08 + h * 0.028);
+      const bulkhead = new THREE.Mesh(new THREE.BoxGeometry(bhW, bhH, bhD), nycRoofDark);
+      bulkhead.position.set(-topW * 0.16, topY + bhH / 2, topD * 0.12);
+      g.add(bulkhead);
+      for (let u = 0; u < 2; u++) {
+        const fan = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.038, 0.042, 10), nycSteelFin);
+        fan.position.set(topW * 0.12 + u * 0.09, topY + 0.022, topD * 0.18);
+        g.add(fan);
+      }
+    }
+
+    // Iconic Wooden Cedar NYC Water Tower on Tripod Stilts
+    if (waterTower) {
+      const wt = new THREE.Group();
+      const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.072, 0.145, 12), nycCedarWood);
+      tank.position.y = 0.175;
+      const hoop = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.015, 12), nycSteelFin);
+      hoop.position.y = 0.16;
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.084, 0.078, 12), nycRoofDark);
+      cone.position.y = 0.285;
+      for (let l = 0; l < 4; l++) {
+        const ang = (l * Math.PI) / 2 + 0.4;
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.125, 5), nycSteelFin);
+        leg.position.set(Math.cos(ang) * 0.052, 0.062, Math.sin(ang) * 0.052);
+        wt.add(leg);
+      }
+      wt.add(tank, hoop, cone);
+      wt.position.set(topW * 0.22, topY, -topD * 0.18);
+      g.add(wt);
+    }
+
+    // Executive Rooftop Helipad with glowing perimeter ring & 'H' bar
+    if (helipad) {
+      const padR = Math.min(topW, topD) * 0.34;
+      const pad = new THREE.Mesh(new THREE.CylinderGeometry(padR, padR * 1.04, 0.028, 22), nycRoofDark);
+      pad.position.y = topY + 0.014;
+      const hRing = new THREE.Mesh(new THREE.RingGeometry(padR * 0.78, padR * 0.9, 24).rotateX(-Math.PI / 2), nycWarmBeacon);
+      hRing.position.y = topY + 0.031;
+      g.add(pad, hRing);
+    }
+
+    // Blinking Red FAA Aviation Beacon atop spire for supertalls & high-rises
+    if (beacon || h >= 2.15) {
+      const mastH = beacon ? 0.52 : 0.26;
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.018, mastH, 6), nycSteelCrown);
+      mast.position.y = topY + mastH / 2;
+      g.add(mast);
+      registerFaaBeacon(g, 0, topY + mastH + 0.02, 0, seed * 1.37, isEvolution);
+    }
+
+    return g;
+  }
+
+  function createNycStorefront({ awningA = '#b91c1c', awningB = '#fef3c7', wall = '#7d4435', neon = null }) {
+    const g = new THREE.Group();
+    const wallMat = new THREE.MeshStandardMaterial({ color: wall, roughness: 0.76, metalness: 0.08 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#d4a64a', roughness: 0.28, metalness: 0.85 });
+    const warmGlass = new THREE.MeshBasicMaterial({ color: '#ffe3a8' });
+
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.34, 0.36), wallMat);
+    body.position.y = 0.17;
+    body.castShadow = true;
+    body.receiveShadow = true;
+    g.add(body);
+
+    const roofCap = new THREE.Mesh(new THREE.BoxGeometry(0.41, 0.032, 0.39), nycRoofDark);
+    roofCap.position.y = 0.35;
+    g.add(roofCap);
+
+    // Warm glowing storefront windows + brass trim fascia
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.11, 0.29), warmGlass);
+    win.position.set(0.185, 0.08, 0);
+    const brassBar = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.024, 0.34), brassMat);
+    brassBar.position.set(0.19, 0.165, 0);
+    const windowMullion = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.115, 0.018), nycSteelFin);
+    windowMullion.position.set(0.188, 0.08, 0);
+    g.add(win, brassBar, windowMullion);
+
+    // Striped Canvas Awning jutting over the sidewalk
+    const awningTex = createStripedAwningTexture(awningA, awningB);
+    const awning = new THREE.Mesh(
+      new THREE.BoxGeometry(0.17, 0.026, 0.34),
+      new THREE.MeshStandardMaterial({ map: awningTex, roughness: 0.72 })
+    );
+    awning.position.set(0.245, 0.15, 0);
+    awning.rotation.z = -0.36;
+    awning.castShadow = true;
+    g.add(awning);
+
+    // Optional glowing NYC neon sign above awning (Katz's, Blue Note Jazz, Joe's Pizza!)
+    if (neon) {
+      const sign = new THREE.Mesh(
+        new THREE.BoxGeometry(0.028, 0.042, 0.22),
+        new THREE.MeshBasicMaterial({ color: neon })
+      );
+      sign.position.set(0.205, 0.23, 0);
+      g.add(sign);
+    }
+
+    // Cozy warm sidewalk light spill pool
+    const patioGlow = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.32, 0.4),
+      new THREE.MeshBasicMaterial({ color: '#ffda94', transparent: true, opacity: 0.2, depthWrite: false })
+    );
+    patioGlow.rotation.x = -Math.PI / 2;
+    patioGlow.position.set(0.29, 0.008, 0);
+    g.add(patioGlow);
+    return g;
+  }
+
+  function addNycHarborVessels(parent) {
+    nycBoats.length = 0;
+
+    // 1. ICONIC ORANGE-AND-WHITE STATEN ISLAND FERRY cruising the East River under the bridges!
+    nycFerry = new THREE.Group();
+    const fShape = new THREE.Shape();
+    fShape.moveTo(-0.46, -0.115);
+    fShape.quadraticCurveTo(0, -0.14, 0.46, -0.115);
+    fShape.quadraticCurveTo(0.58, 0, 0.46, 0.115);
+    fShape.quadraticCurveTo(0, 0.14, -0.46, 0.115);
+    fShape.quadraticCurveTo(-0.58, 0, -0.46, -0.115);
+    const fHullGeo = new THREE.ExtrudeGeometry(fShape, { depth: 0.065, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 2 });
+    fHullGeo.rotateX(-Math.PI / 2);
+
+    const ferryOrange = new THREE.MeshStandardMaterial({ color: '#f96b1c', roughness: 0.34, metalness: 0.22 });
+    const ferryWhite = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.28, metalness: 0.15 });
+    const ferryWin = new THREE.MeshStandardMaterial({ color: '#ffe5a8', emissive: '#ffbf66', emissiveIntensity: 0.95, roughness: 0.15 });
+    const funnelDark = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.55 });
+
+    const hull = new THREE.Mesh(fHullGeo, ferryOrange);
+    hull.position.y = 0.01;
+    const deck1 = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.075, 0.21), ferryWhite);
+    deck1.position.y = 0.11;
+    const win1 = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.036, 0.218), ferryWin);
+    win1.position.y = 0.115;
+    const orangeStripe = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.022, 0.22), ferryOrange);
+    orangeStripe.position.y = 0.155;
+    const deck2 = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.068, 0.175), ferryWhite);
+    deck2.position.y = 0.195;
+    const win2 = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.032, 0.184), ferryWin);
+    win2.position.y = 0.198;
+    // Double-ended iconic twin pilothouses + funnel (max height ~0.33, glides cleanly under 0.50 bridges!)
+    const pilotF = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.055, 0.13), ferryOrange);
+    pilotF.position.set(0.24, 0.255, 0);
+    const pilotB = pilotF.clone();
+    pilotB.position.x = -0.24;
+    const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.032, 0.09, 8), funnelDark);
+    stack.position.set(0, 0.275, 0);
+    const wake = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.15, 0.26),
+      new THREE.MeshBasicMaterial({ color: '#e6f5ff', transparent: true, opacity: 0.22, depthWrite: false })
+    );
+    wake.rotation.x = -Math.PI / 2;
+    wake.position.set(-0.92, 0.008, 0);
+    nycFerry.add(hull, deck1, win1, orangeStripe, deck2, win2, pilotF, pilotB, stack, wake);
+    // Align ferry bow along Z axis (+Z) for East River cruising
+    nycFerry.rotation.y = Math.PI / 2;
+    nycFerry.position.set(0.0, 0.0, 2.2);
+    parent.add(nycFerry);
+
+    // 2. Glowing Harbor Luxury Yachts & Classic NYC Red-and-Black Tugboats!
+    const buildYacht = accentHex => {
+      const y = new THREE.Group();
+      const yHull = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.06, 0.15), ferryWhite);
+      yHull.position.y = 0.035;
+      const bow = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.18, 4), ferryWhite);
+      bow.rotation.z = -Math.PI / 2;
+      bow.rotation.x = Math.PI / 4;
+      bow.position.set(0.34, 0.038, 0);
+      const cabin = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.075, 0.125), ferryWhite);
+      cabin.position.set(-0.02, 0.1, 0);
+      const glowWin = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.032, 0.134), ferryWin);
+      glowWin.position.set(-0.01, 0.105, 0);
+      const ledStrip = new THREE.Mesh(
+        new THREE.BoxGeometry(0.5, 0.012, 0.156),
+        new THREE.MeshBasicMaterial({ color: accentHex })
+      );
+      ledStrip.position.y = 0.062;
+      const yWake = new THREE.Mesh(
+        new THREE.PlaneGeometry(0.65, 0.14),
+        new THREE.MeshBasicMaterial({ color: '#d8f1ff', transparent: true, opacity: 0.2, depthWrite: false })
+      );
+      yWake.rotation.x = -Math.PI / 2;
+      yWake.position.set(-0.56, 0.008, 0);
+      y.add(yHull, bow, cabin, glowWin, ledStrip, yWake);
+      return y;
+    };
+
+    const buildTugboat = () => {
+      const tug = new THREE.Group();
+      const tHull = new THREE.Mesh(
+        new THREE.BoxGeometry(0.34, 0.065, 0.13),
+        new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.55 })
+      );
+      tHull.position.y = 0.032;
+      const tHouse = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.09, 0.1),
+        new THREE.MeshStandardMaterial({ color: '#b91c1c', roughness: 0.45 })
+      );
+      tHouse.position.set(0.02, 0.1, 0);
+      const tWin = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.032, 0.108), ferryWin);
+      tWin.position.set(0.02, 0.115, 0);
+      const tStack = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, 0.08, 8), funnelDark);
+      tStack.position.set(-0.07, 0.16, 0);
+      tug.add(tHull, tHouse, tWin, tStack);
+      return tug;
+    };
+
+    const yachtA = buildYacht('#53f3c4');
+    parent.add(yachtA);
+    nycBoats.push({ mesh: yachtA, kind: 'harborOrbit', cx: -2.2, cz: 8.6, rx: 3.1, rz: 1.15, speed: 0.16, phase: 0.4 });
+
+    const yachtB = buildYacht('#ffd166');
+    parent.add(yachtB);
+    nycBoats.push({ mesh: yachtB, kind: 'riverShuttle', x: 0.34, zMin: -6.2, zMax: 6.4, speed: 0.14, phase: 2.1 });
+
+    const tugA = buildTugboat();
+    parent.add(tugA);
+    nycBoats.push({ mesh: tugA, kind: 'riverShuttle', x: -0.34, zMin: -5.8, zMax: 6.2, speed: 0.09, phase: 4.5 });
+
+    const tugB = buildTugboat();
+    parent.add(tugB);
+    nycBoats.push({ mesh: tugB, kind: 'harborOrbit', cx: 2.8, cz: 8.4, rx: 2.4, rz: 1.0, speed: -0.13, phase: 1.7 });
+  }
+
+  // --- PHOTOREALISTIC ARCHITECTURAL MANHATTAN & DUMBO ("SUCCESSION" 4K HDR) ---
   function addSuccessionManhattan(parent) {
-    const roofDark = new THREE.MeshStandardMaterial({ color: '#1b222e', roughness: 0.92, metalness: 0.1 });
-    const mullionSteel = new THREE.MeshStandardMaterial({ color: '#273549', roughness: 0.35, metalness: 0.85 });
-    const mirrorGlass = new THREE.MeshStandardMaterial({
-      color: '#18304c', roughness: 0.06, metalness: 0.94, envMapIntensity: 1.5
-    });
-    const warmInterior = new THREE.MeshStandardMaterial({
-      color: '#ffe2ad', emissive: '#ffbe6b', emissiveIntensity: 1.25, roughness: 0.5
-    });
-    const coolInterior = new THREE.MeshStandardMaterial({
-      color: '#d8eeff', emissive: '#8ccaff', emissiveIntensity: 0.95, roughness: 0.5
-    });
     const artDecoLimestone = new THREE.MeshStandardMaterial({
       color: '#d8cec0', map: stoneDiff, normalMap: stoneNor, normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.65
     });
-    const bronzeFacade = new THREE.MeshStandardMaterial({ color: '#3b332e', roughness: 0.28, metalness: 0.78 });
-    const dumboBrick = new THREE.MeshStandardMaterial({
-      color: '#8c4e3e', map: stoneDiff, normalMap: stoneNor, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.82
-    });
-    const cedarWood = new THREE.MeshStandardMaterial({ color: '#7c5538', roughness: 0.85 });
     const graniteMat = new THREE.MeshStandardMaterial({
-      color: '#8b929c', map: stoneDiff, normalMap: stoneNor, normalScale: new THREE.Vector2(0.4, 0.4), roughness: 0.78
+      color: '#88909c', map: stoneDiff, normalMap: stoneNor, normalScale: new THREE.Vector2(0.4, 0.4), roughness: 0.74
     });
-    const steelCrown = new THREE.MeshStandardMaterial({ color: '#e2edf7', roughness: 0.16, metalness: 0.92 });
-    const beaconRed = new THREE.MeshBasicMaterial({ color: '#ff2b42' });
-    const warmBeacon = new THREE.MeshBasicMaterial({ color: '#fff3c4' });
     const pearlGlow = new THREE.MeshBasicMaterial({ color: '#fff8db' });
     const yellowPaint = new THREE.MeshBasicMaterial({ color: '#f5c542' });
     const whitePaint = new THREE.MeshBasicMaterial({ color: '#e2e8f0' });
@@ -1523,15 +2459,13 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         for (let iz = 0; iz < rows; iz++) {
           const cx = xStart + (ix + 0.5) * cw;
           const czMid = zStart + (iz + 0.5) * cz;
-          // Leave Central Park NW blocks open for lush green park!
-          if (xStart < 0 && ix < 2 && iz < 2) continue;
+          if (xStart < 0 && ix < 2 && iz < 2) continue; // Central Park NW opening
           const slab = new THREE.Mesh(new THREE.BoxGeometry(cw - 0.34, 0.055, cz - 0.34), graniteMat);
           slab.position.set(cx, 0.21, czMid);
           slab.receiveShadow = true;
           parent.add(slab);
         }
       }
-      // Crisp 3D painted yellow avenue centerlines
       for (let ix = 1; ix < cols; ix++) {
         const ax = xStart + ix * cw;
         const line = new THREE.Mesh(new THREE.PlaneGeometry(0.032, zEnd - zStart), yellowPaint);
@@ -1558,251 +2492,256 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       parent.add(wall);
     }
 
-    // 2. BESPOKE 3D-MULLIONED HERO SKYSCRAPER & NYC WATER-TOWER BUILDER (Zero blurry texture boxes!)
-    function createHeroTower({ w, h, d, style = 'glass', setback = true, waterTower = false, helipad = false, seed = 1 }) {
-      const g = new THREE.Group();
-      const frameMat = style === 'limestone' ? artDecoLimestone : (style === 'bronze' ? bronzeFacade : style === 'brick' ? dumboBrick : mullionSteel);
-
-      // Recessed mirror-reflective glass core
-      const core = new THREE.Mesh(new THREE.BoxGeometry(w * 0.94, h, d * 0.94), mirrorGlass);
-      core.position.y = h / 2;
-      core.castShadow = true;
-      core.receiveShadow = true;
-      g.add(core);
-
-      // Real physical 3D horizontal floor spandrels + warm/cool glowing lit office bands!
-      const floors = Math.max(4, Math.min(18, Math.round(h * 5.2)));
-      const floorH = h / floors;
-      for (let f = 0; f <= floors; f++) {
-        const fy = f * floorH;
-        const ledge = new THREE.Mesh(new THREE.BoxGeometry(w, 0.036, d), frameMat);
-        ledge.position.y = fy;
-        g.add(ledge);
-        // Select realistic contiguous lit office suites inside the glass!
-        if (f > 0 && f < floors && ((f * 7 + seed * 3) % 5 < 2)) {
-          const suite = new THREE.Mesh(
-            new THREE.BoxGeometry(w * 0.955, floorH * 0.56, d * 0.955),
-            (f + seed) % 3 === 0 ? coolInterior : warmInterior
-          );
-          suite.position.y = fy + floorH * 0.45;
-          g.add(suite);
-        }
-      }
-
-      // Real physical 3D corner pilasters & vertical curtain-wall mullions
-      const mCols = Math.max(2, Math.round(w * 5));
-      for (let c = 0; c <= mCols; c++) {
-        const mx = -w / 2 + (c / mCols) * w;
-        const barF = new THREE.Mesh(new THREE.BoxGeometry(0.032, h, 0.038), frameMat);
-        barF.position.set(mx, h / 2, d / 2);
-        const barB = barF.clone();
-        barB.position.z = -d / 2;
-        g.add(barF, barB);
-      }
-      const mDepth = Math.max(2, Math.round(d * 5));
-      for (let c = 1; c < mDepth; c++) {
-        const mz = -d / 2 + (c / mDepth) * d;
-        const barL = new THREE.Mesh(new THREE.BoxGeometry(0.038, h, 0.032), frameMat);
-        barL.position.set(-w / 2, h / 2, mz);
-        const barR = barL.clone();
-        barR.position.x = w / 2;
-        g.add(barL, barR);
-      }
-
-      // Recessed dark gravel roof + raised parapet rim
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(w * 0.94, 0.04, d * 0.94), roofDark);
-      roof.position.y = h + 0.01;
-      g.add(roof);
-
-      let topY = h + 0.03;
-      if (setback && h > 1.3) {
-        const sh = Math.min(0.45, h * 0.18);
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(w * 0.68, sh, d * 0.68), frameMat);
-        cap.position.y = topY + sh / 2;
-        cap.castShadow = true;
-        g.add(cap);
-        // Subtle glowing architectural crown accent strip!
-        const strip = new THREE.Mesh(new THREE.BoxGeometry(w * 0.7, 0.035, d * 0.7), warmBeacon);
-        strip.position.y = topY + sh - 0.02;
-        g.add(strip);
-        topY += sh;
-      }
-
-      // Iconic NYC Rooftop Cedar Water Tower on Tripod Stilts (for SoHo / DUMBO / Limestone classics!)
-      if (waterTower) {
-        const wt = new THREE.Group();
-        const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.14, 12), cedarWood);
-        tank.position.y = 0.17;
-        const cone = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.075, 12), roofDark);
-        cone.position.y = 0.275;
-        for (let l = 0; l < 4; l++) {
-          const ang = (l * Math.PI) / 2 + 0.4;
-          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.12, 5), mullionSteel);
-          leg.position.set(Math.cos(ang) * 0.055, 0.06, Math.sin(ang) * 0.055);
-          wt.add(leg);
-        }
-        wt.add(tank, cone);
-        wt.position.set(w * 0.18, topY, -d * 0.16);
-        g.add(wt);
-      }
-
-      // Rooftop Executive Helipad with glowing perimeter ring
-      if (helipad) {
-        const pad = new THREE.Mesh(new THREE.CylinderGeometry(w * 0.28, w * 0.28, 0.025, 20), roofDark);
-        pad.position.y = topY + 0.015;
-        const hRing = new THREE.Mesh(new THREE.RingGeometry(w * 0.22, w * 0.255, 24).rotateX(-Math.PI / 2), warmBeacon);
-        hRing.position.y = topY + 0.032;
-        g.add(pad, hRing);
-      }
-
-      return g;
-    }
-
-    // 3. CURATED HERO LOWER MANHATTAN & MIDTOWN LANDMARKS (Compressed quantity, razor-sharp 3D craft!)
-    // One World Trade Center (Twisted chamfered glass monolith + glowing lantern parapet + tall spire)
+    // 2. HERO LOWER MANHATTAN & MIDTOWN LANDMARKS WITH CRISP 512x1024 CURTAIN-WALL FACADES!
+    // One World Trade Center (Chamfered reflective glass curtain-wall shaft + structural ribs + spire + blinking FAA beacon)
     const wtc = new THREE.Group();
-    const wtcBase = createHeroTower({ w: 0.72, h: 0.65, d: 0.72, style: 'glass', setback: false, seed: 11 });
-    const wtcShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.47, 3.65, 8), mirrorGlass);
+    const wtcBase = createManhattanTower({ w: 0.74, h: 0.68, d: 0.74, style: 'glass', setback: false, hvac: false, seed: 11 });
+    const wtcGlassSide = getManhattanFacadeSideMat('glass', '#c9e4ff');
+    const wtcShaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.31, 0.46, 3.68, 8),
+      [wtcGlassSide, nycRoofDark, nycRoofDark]
+    );
     wtcShaft.rotation.y = Math.PI / 8;
-    wtcShaft.position.y = 2.45;
+    wtcShaft.position.y = 2.5;
     wtcShaft.castShadow = true;
-    const wtcCoreGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.36, 3.2, 8), warmInterior);
-    wtcCoreGlow.position.y = 2.35;
-    const wtcRing = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.1, 20), warmBeacon);
-    wtcRing.position.y = 4.32;
-    const wtcSpire = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.052, 1.15, 8), steelCrown);
-    wtcSpire.position.y = 4.95;
-    const wtcTip = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), beaconRed);
-    wtcTip.position.y = 5.56;
-    wtc.add(wtcBase, wtcCoreGlow, wtcShaft, wtcRing, wtcSpire, wtcTip);
-    wtc.position.set(-3.9, 0.22, 4.1);
+    wtcShaft.receiveShadow = true;
+    // Crisp vertical stainless chamfer ribs along One WTC edges
+    for (let k = 0; k < 4; k++) {
+      const ang = (k * Math.PI) / 2 + Math.PI / 4;
+      const rib = new THREE.Mesh(new THREE.BoxGeometry(0.022, 3.68, 0.022), nycSteelCrown);
+      rib.position.set(Math.cos(ang) * 0.37, 2.5, Math.sin(ang) * 0.37);
+      wtc.add(rib);
+    }
+    const wtcRing = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.33, 0.1, 20), nycWarmBeacon);
+    wtcRing.position.y = 4.38;
+    const wtcSpire = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.052, 1.18, 8), nycSteelCrown);
+    wtcSpire.position.y = 5.02;
+    wtc.add(wtcBase, wtcShaft, wtcRing, wtcSpire);
+    registerFaaBeacon(wtc, 0, 5.64, 0, 0.2);
+    wtc.position.set(-3.9, 0.23, 4.1);
     parent.add(wtc);
 
-    // Empire State Building (Multi-tier 3D Art Deco Limestone + Illuminated Crown)
+    // Empire State Building (Multi-tier Art Deco Limestone Curtain-Wall + Illuminated Crown + FAA Beacon)
     const esb = new THREE.Group();
-    const e1 = createHeroTower({ w: 0.88, h: 0.65, d: 0.62, style: 'limestone', setback: false, seed: 2 });
-    const e2 = createHeroTower({ w: 0.64, h: 2.05, d: 0.46, style: 'limestone', setback: false, seed: 3 });
+    const e1 = createManhattanTower({ w: 0.88, h: 0.65, d: 0.62, style: 'limestone', setback: false, hvac: false, seed: 2 });
+    const e2 = createManhattanTower({ w: 0.64, h: 2.08, d: 0.46, style: 'limestone', setback: false, hvac: false, seed: 3 });
     e2.position.y = 0.65;
-    const e3 = createHeroTower({ w: 0.42, h: 0.72, d: 0.34, style: 'limestone', setback: false, seed: 4 });
-    e3.position.y = 2.7;
-    const eCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.17, 0.46, 12), warmBeacon);
-    eCrown.position.y = 3.65;
-    const eNeedle = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.036, 0.78, 8), steelCrown);
-    eNeedle.position.y = 4.24;
-    const eTip = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), beaconRed);
-    eTip.position.y = 4.66;
-    esb.add(e1, e2, e3, eCrown, eNeedle, eTip);
-    esb.position.set(-3.6, 0.22, -1.0);
+    const e3 = createManhattanTower({ w: 0.42, h: 0.72, d: 0.34, style: 'limestone', setback: false, hvac: false, seed: 4 });
+    e3.position.y = 2.73;
+    const eCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.17, 0.46, 12), nycWarmBeacon);
+    eCrown.position.y = 3.68;
+    const eNeedle = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.036, 0.8, 8), nycSteelCrown);
+    eNeedle.position.y = 4.28;
+    esb.add(e1, e2, e3, eCrown, eNeedle);
+    registerFaaBeacon(esb, 0, 4.71, 0, 1.5);
+    esb.position.set(-3.6, 0.23, -1.0);
     parent.add(esb);
 
-    // Chrysler Building (Art Deco Sunburst Steel Arches!)
+    // Chrysler Building (Art Deco Limestone + Sunburst Terraced Stainless Arches + Needle!)
     const chrysler = new THREE.Group();
-    const chBase = createHeroTower({ w: 0.62, h: 2.25, d: 0.62, style: 'limestone', setback: false, seed: 5 });
+    const chBase = createManhattanTower({ w: 0.62, h: 2.25, d: 0.62, style: 'limestone', setback: false, hvac: false, seed: 5 });
     chrysler.add(chBase);
     for (let tier = 0; tier < 4; tier++) {
       const r = 0.27 - tier * 0.052;
-      const arch = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.82, r, 0.22, 8), steelCrown);
+      const arch = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.82, r, 0.22, 8), nycSteelCrown);
       arch.position.y = 2.38 + tier * 0.19;
       chrysler.add(arch);
+      const glowTrim = new THREE.Mesh(new THREE.TorusGeometry(r * 0.88, 0.01, 6, 16), nycWarmBeacon);
+      glowTrim.rotation.x = Math.PI / 2;
+      glowTrim.position.y = 2.42 + tier * 0.19;
+      chrysler.add(glowTrim);
     }
-    const chNeedle = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.028, 0.72, 8), steelCrown);
+    const chNeedle = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.028, 0.72, 8), nycSteelCrown);
     chNeedle.position.y = 3.45;
     chrysler.add(chNeedle);
-    chrysler.position.set(-1.95, 0.22, -1.65);
+    registerFaaBeacon(chrysler, 0, 3.84, 0, 2.7);
+    chrysler.position.set(-1.95, 0.23, -1.65);
     parent.add(chrysler);
 
-    // Curated Hero Manhattan & DUMBO Ensemble (~20 bespoke architectural pieces — ZERO clutter!)
+    // Curated Hero Manhattan & DUMBO Ensemble with crisp 512x1024 facades, HVAC, water towers, helipads & FAA beacons
     const heroTowers = [
       // Lower Manhattan FiDi Cluster around One WTC
-      { x: -2.15, z: 4.35, w: 0.74, h: 2.45, d: 0.64, style: 'glass', setback: true, helipad: true, seed: 1 },
-      { x: -2.0, z: 2.65, w: 0.68, h: 2.1, d: 0.68, style: 'bronze', setback: true, seed: 2 },
-      { x: -5.45, z: 4.25, w: 0.72, h: 2.2, d: 0.62, style: 'limestone', setback: true, waterTower: true, seed: 3 },
-      { x: -3.7, z: 2.4, w: 0.66, h: 1.75, d: 0.62, style: 'glass', setback: true, seed: 4 },
+      { x: -2.15, z: 4.35, w: 0.74, h: 2.48, d: 0.64, style: 'glass', setback: true, helipad: true, beacon: true, seed: 1 },
+      { x: -2.0, z: 2.65, w: 0.68, h: 2.15, d: 0.68, style: 'bronze', setback: true, seed: 2 },
+      { x: -5.45, z: 4.25, w: 0.72, h: 2.25, d: 0.62, style: 'limestone', setback: true, waterTower: true, seed: 3 },
+      { x: -3.7, z: 2.4, w: 0.66, h: 1.78, d: 0.62, style: 'glass', setback: true, seed: 4 },
       { x: -5.3, z: 2.35, w: 0.68, h: 1.45, d: 0.58, style: 'brick', setback: false, waterTower: true, seed: 5 },
       // Midtown & Billionaires' Row Cluster
-      { x: -1.9, z: 0.45, w: 0.68, h: 2.55, d: 0.58, style: 'glass', setback: true, seed: 6 },
-      { x: -5.35, z: -0.95, w: 0.62, h: 2.95, d: 0.54, style: 'glass', setback: true, seed: 7 }, // 30 Hudson Yards
-      { x: -3.6, z: -3.0, w: 0.36, h: 3.5, d: 0.36, style: 'limestone', setback: false, seed: 8 }, // 432 Park Ave
-      { x: -1.9, z: -3.2, w: 0.42, h: 3.75, d: 0.42, style: 'glass', setback: true, seed: 9 }, // Central Park Tower
+      { x: -1.9, z: 0.45, w: 0.68, h: 2.58, d: 0.58, style: 'glass', setback: true, beacon: true, seed: 6 },
+      { x: -5.35, z: -0.95, w: 0.62, h: 2.98, d: 0.54, style: 'glass', setback: true, beacon: true, seed: 7 }, // 30 Hudson Yards
+      { x: -2.55, z: -3.15, w: 0.36, h: 3.55, d: 0.36, style: 'limestone', setback: false, beacon: true, seed: 8 }, // 432 Park Ave
+      { x: -1.72, z: -3.35, w: 0.42, h: 3.8, d: 0.42, style: 'glass', setback: true, beacon: true, seed: 9 }, // Central Park Tower
       { x: -5.3, z: 0.65, w: 0.66, h: 1.65, d: 0.6, style: 'bronze', setback: true, waterTower: true, seed: 10 },
-      { x: -1.9, z: -4.9, w: 0.64, h: 1.55, d: 0.6, style: 'limestone', setback: true, waterTower: true, seed: 11 },
+      { x: -1.9, z: -4.95, w: 0.64, h: 1.58, d: 0.6, style: 'limestone', setback: true, waterTower: true, seed: 11 },
       // DUMBO & Brooklyn Heights Red-Brick Waterfront Lofts (Warm Contrast across East River!)
-      { x: 2.05, z: 4.15, w: 0.85, h: 0.92, d: 0.72, style: 'brick', setback: false, waterTower: true, seed: 12 },
-      { x: 2.05, z: 2.15, w: 0.82, h: 0.84, d: 0.68, style: 'brick', setback: false, waterTower: true, seed: 13 },
-      { x: 3.85, z: 4.15, w: 0.76, h: 1.15, d: 0.68, style: 'limestone', setback: true, waterTower: true, seed: 14 },
-      { x: 3.85, z: 2.15, w: 0.78, h: 0.78, d: 0.66, style: 'brick', setback: false, seed: 15 },
-      { x: 2.05, z: -0.95, w: 0.76, h: 1.35, d: 0.66, style: 'glass', setback: true, seed: 16 },
-      { x: 2.05, z: -3.15, w: 0.82, h: 0.88, d: 0.68, style: 'brick', setback: false, waterTower: true, seed: 17 },
-      { x: 3.85, z: -1.0, w: 0.74, h: 0.95, d: 0.66, style: 'brick', setback: false, waterTower: true, seed: 18 },
-      { x: 5.45, z: 0.55, w: 0.78, h: 0.82, d: 0.68, style: 'brick', setback: false, seed: 19 }
+      { x: 2.15, z: 4.15, w: 0.85, h: 0.94, d: 0.72, style: 'brick', setback: false, waterTower: true, seed: 12 },
+      { x: 2.15, z: 2.15, w: 0.82, h: 0.86, d: 0.68, style: 'brick', setback: false, waterTower: true, seed: 13 },
+      { x: 3.85, z: 4.15, w: 0.76, h: 1.18, d: 0.68, style: 'limestone', setback: true, waterTower: true, seed: 14 },
+      { x: 3.85, z: 2.15, w: 0.78, h: 0.8, d: 0.66, style: 'brick', setback: false, seed: 15 },
+      { x: 2.15, z: -0.95, w: 0.76, h: 1.38, d: 0.66, style: 'glass', setback: true, seed: 16 },
+      { x: 2.15, z: -3.15, w: 0.82, h: 0.9, d: 0.68, style: 'brick', setback: false, waterTower: true, seed: 17 },
+      { x: 3.85, z: -1.0, w: 0.74, h: 0.96, d: 0.66, style: 'brick', setback: false, waterTower: true, seed: 18 },
+      { x: 5.45, z: 0.55, w: 0.78, h: 0.84, d: 0.68, style: 'brick', setback: false, seed: 19 }
     ];
     for (const cfg of heroTowers) {
-      const t = createHeroTower(cfg);
+      const t = createManhattanTower(cfg);
       t.position.set(cfg.x, 0.23, cfg.z);
       parent.add(t);
     }
 
-    // 4. LUSH CENTRAL PARK (NW Manhattan) + STATUE OF LIBERTY (Harbor)
-    const cpLawn = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.08, 3.6), new THREE.MeshStandardMaterial({ color: '#275734', roughness: 0.92 }));
-    cpLawn.position.set(-4.55, 0.22, -4.35);
-    const cpLake = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.3), new THREE.MeshStandardMaterial({ color: '#143b59', roughness: 0.1, metalness: 0.75 }));
-    cpLake.rotation.x = -Math.PI / 2;
-    cpLake.position.set(-4.55, 0.27, -4.45);
-    parent.add(cpLawn, cpLake);
+    // 3. 10 ICONIC NYC STOREFRONTS / CAFÉS / JAZZ CLUBS WITH STRIPED AWNINGS & BRASS TRIM!
+    const nycStorefronts = [
+      { name: "Katz's Deli", x: -1.35, z: 1.45, rot: 0, awningA: '#b91c1c', awningB: '#fef3c7', wall: '#8c4738', neon: '#ff5252' },
+      { name: 'Balthazar', x: -3.18, z: 1.45, rot: 0, awningA: '#991b1b', awningB: '#f5c542', wall: '#d6cbb8', neon: '#ffd27a' },
+      { name: 'Blue Note Jazz', x: -5.05, z: 1.45, rot: 0, awningA: '#1e3a8a', awningB: '#fbbf24', wall: '#3c4352', neon: '#38bdf8' },
+      { name: "Grimaldi's DUMBO", x: 1.55, z: 3.25, rot: Math.PI, awningA: '#dc2626', awningB: '#f8fafc', wall: '#8d4b3c', neon: '#ff9e75' },
+      { name: "Joe's Pizza", x: -4.18, z: 0.72, rot: -Math.PI / 2, awningA: '#dc2626', awningB: '#facc15', wall: '#945240', neon: '#ffe066' },
+      { name: 'Veselka', x: -1.35, z: -0.45, rot: 0, awningA: '#1d4ed8', awningB: '#facc15', wall: '#cfc3b0', neon: '#60a5fa' },
+      { name: 'Russ & Daughters', x: -1.35, z: 3.45, rot: 0, awningA: '#0f766e', awningB: '#fef9c3', wall: '#d9d2c5', neon: '#5eead4' },
+      { name: 'Stone St Tavern', x: -3.15, z: 5.15, rot: -Math.PI / 2, awningA: '#15803d', awningB: '#d97706', wall: '#784234', neon: '#fbbf24' },
+      { name: 'Fulton Oyster Bar', x: -1.35, z: 5.15, rot: 0, awningA: '#0f2942', awningB: '#f8fafc', wall: '#855343', neon: '#93c5fd' },
+      { name: 'Stumptown SoHo', x: 1.55, z: 1.15, rot: Math.PI, awningA: '#065f46', awningB: '#fbbf24', wall: '#7a4538', neon: '#fde68a' }
+    ];
+    for (const sf of nycStorefronts) {
+      const shop = createNycStorefront(sf);
+      shop.position.set(sf.x, 0.236, sf.z);
+      shop.rotation.y = sf.rot;
+      parent.add(shop);
+    }
 
+    // 4. LUSH CENTRAL PARK (Reservoir, Stone Rim, Winding Pathways, Footbridge) + BATTERY PARK + BROOKLYN BRIDGE PARK + STATUE OF LIBERTY
+    const parkGrassMat = new THREE.MeshStandardMaterial({ color: '#275935', roughness: 0.9 });
+    const pathStoneMat = new THREE.MeshStandardMaterial({ color: '#c4b8a3', roughness: 0.85 });
+    const cpLawn = new THREE.Mesh(new THREE.BoxGeometry(3.35, 0.08, 3.8), parkGrassMat);
+    cpLawn.position.set(-4.58, 0.22, -4.15);
+    cpLawn.receiveShadow = true;
+    const cpRim = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.032, 1.44), graniteMat);
+    cpRim.position.set(-4.58, 0.264, -4.35);
+    const cpLake = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.12, 1.32),
+      new THREE.MeshPhysicalMaterial({ color: '#143c5e', roughness: 0.08, metalness: 0.72, clearcoat: 1.0 })
+    );
+    cpLake.rotation.x = -Math.PI / 2;
+    cpLake.position.set(-4.58, 0.282, -4.35);
+    // Crisp Central Park stone walking paths + arched footbridge
+    const pathNS = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 3.55), pathStoneMat);
+    pathNS.rotation.x = -Math.PI / 2;
+    pathNS.position.set(-3.75, 0.266, -4.15);
+    const pathEW = new THREE.Mesh(new THREE.PlaneGeometry(3.15, 0.14), pathStoneMat);
+    pathEW.rotation.x = -Math.PI / 2;
+    pathEW.position.set(-4.58, 0.266, -3.35);
+    const cpBridge = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.075, 0.16), artDecoLimestone);
+    cpBridge.position.set(-4.58, 0.305, -3.72);
+    parent.add(cpLawn, cpRim, cpLake, pathNS, pathEW, cpBridge);
+
+    // Battery Park Southern Tip Waterfront Green + Brooklyn Bridge Park Waterfront Ribbon
+    const batteryLawn = new THREE.Mesh(new THREE.BoxGeometry(3.45, 0.055, 0.85), parkGrassMat);
+    batteryLawn.position.set(-3.7, 0.215, 5.88);
+    batteryLawn.receiveShadow = true;
+    const bbpLawn = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.055, 10.6), parkGrassMat);
+    bbpLawn.position.set(1.42, 0.212, 0.35);
+    bbpLawn.receiveShadow = true;
+    parent.add(batteryLawn, bbpLawn);
+
+    // Sharpened Statue of Liberty on Star-Shaped Fort Wood Pedestal
     const sol = new THREE.Group();
-    const isl = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.6, 0.14, 10), new THREE.MeshStandardMaterial({ color: '#45614a', roughness: 0.9 }));
-    const ped = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.42, 0.26), artDecoLimestone);
-    ped.position.y = 0.27;
-    const copper = new THREE.MeshStandardMaterial({ color: '#6cb8a6', roughness: 0.42, metalness: 0.35 });
-    const robe = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.11, 0.5, 10), copper);
-    robe.position.y = 0.72;
-    const torch = new THREE.Mesh(new THREE.SphereGeometry(0.046, 8, 8), warmBeacon);
-    torch.position.set(0.08, 1.12, 0);
-    sol.add(isl, ped, robe, torch);
+    const isl = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.64, 0.15, 10), new THREE.MeshStandardMaterial({ color: '#426149', roughness: 0.9 }));
+    const fort = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.33, 0.14, 11), graniteMat);
+    fort.position.y = 0.14;
+    const ped = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.44, 0.24), artDecoLimestone);
+    ped.position.y = 0.38;
+    const copper = new THREE.MeshStandardMaterial({ color: '#6ec2ae', roughness: 0.38, metalness: 0.38 });
+    const robe = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.115, 0.54, 10), copper);
+    robe.position.y = 0.86;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), copper);
+    head.position.y = 1.16;
+    const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.018, 0.26, 6), copper);
+    arm.position.set(0.075, 1.16, 0);
+    arm.rotation.z = -0.35;
+    const torch = new THREE.Mesh(new THREE.SphereGeometry(0.048, 8, 8), nycWarmBeacon);
+    torch.position.set(0.12, 1.3, 0);
+    const torchHalo = new THREE.Mesh(
+      new THREE.SphereGeometry(0.11, 8, 8),
+      new THREE.MeshBasicMaterial({ color: '#ffdf8c', transparent: true, opacity: 0.32, depthWrite: false })
+    );
+    torchHalo.position.copy(torch.position);
+    sol.add(isl, fort, ped, robe, head, arm, torch, torchHalo);
     sol.position.set(-6.0, 0.02, 8.2);
     parent.add(sol);
 
-    // 5. TRUE OPEN-ARCH GOTHIC BROOKLYN BRIDGE, MANHATTAN BRIDGE & WILLIAMSBURG BRIDGE!
-    const bridgeRoad = new THREE.MeshStandardMaterial({ color: '#242b38', roughness: 0.85 });
-    const manhattanBlue = new THREE.MeshStandardMaterial({ color: '#4a739c', roughness: 0.38, metalness: 0.5 });
+    // 5. TRUE PIERCED OPEN-ARCH GOTHIC BROOKLYN BRIDGE, MANHATTAN BRIDGE & WILLIAMSBURG BRIDGE!
+    const bridgeRoad = new THREE.MeshStandardMaterial({ color: '#222936', roughness: 0.72, metalness: 0.16 });
+    const manhattanBlue = new THREE.MeshStandardMaterial({ color: '#4673a1', roughness: 0.36, metalness: 0.56 });
+    const deckY = 0.5; // Generous clearance so the orange-and-white Staten Island Ferry glides cleanly underneath!
 
     for (const b of MAPS.nyc.bridges) {
       const wz = (b.y / GRID_SIZE - 0.5) * WORLD_SPAN;
       const bg = new THREE.Group();
       const span = 2.95;
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(span, 0.09, 0.38), bridgeRoad);
-      deck.position.set(0, 0.38, 0);
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(span, 0.085, 0.42), bridgeRoad);
+      deck.position.set(0, deckY, 0);
       deck.castShadow = true;
       bg.add(deck);
 
+      // Smooth approach ramps connecting bridge deck seamlessly down to Manhattan & Brooklyn streets
+      for (const side of [-1, 1]) {
+        const ramp = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.06, 0.38), bridgeRoad);
+        ramp.position.set(side * (span / 2 + 0.32), (deckY + 0.22) / 2, 0);
+        ramp.rotation.z = side * -0.34;
+        bg.add(ramp);
+      }
+
       const isBrooklyn = b.id === 'brooklyn';
-      const towerMat = isBrooklyn ? artDecoLimestone : (b.id === 'manhattan' ? manhattanBlue : steelCrown);
+      const towerMat = isBrooklyn ? artDecoLimestone : (b.id === 'manhattan' ? manhattanBlue : nycSteelCrown);
 
       for (const tx of [-0.68, 0.68]) {
-        // Real open-arch construction: 3 separate vertical granite piers + upper corbel cornice (SKY VISIBLE THROUGH ARCHES!)
-        for (const pz of [-0.18, 0, 0.18]) {
-          const pier = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.32, 0.085), towerMat);
-          pier.position.set(tx, 0.66, pz);
+        // Real open-arch Gothic piers (sky & water cleanly visible through both arched portals!)
+        for (const pz of [-0.19, 0, 0.19]) {
+          const pier = new THREE.Mesh(new THREE.BoxGeometry(0.24, 1.54, 0.075), towerMat);
+          pier.position.set(tx, 0.77, pz);
           pier.castShadow = true;
           bg.add(pier);
         }
-        const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.38, 0.46), towerMat);
-        plinth.position.set(tx, 0.19, 0);
-        const cornice = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.48), towerMat);
-        cornice.position.set(tx, 1.26, 0);
+        // Lower masonry water fender plinth + Gothic pointed upper spandrel cornice
+        const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.48, 0.48), towerMat);
+        plinth.position.set(tx, 0.22, 0);
+        const cornice = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.24, 0.5), towerMat);
+        cornice.position.set(tx, 1.46, 0);
         cornice.castShadow = true;
         bg.add(plinth, cornice);
+
+        if (isBrooklyn) {
+          // Pointed Gothic arch capstones between piers + radiating diagonal stay cables!
+          for (const az of [-0.095, 0.095]) {
+            const archCap = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.14, 4), towerMat);
+            archCap.rotation.y = Math.PI / 4;
+            archCap.position.set(tx, 1.28, az);
+            bg.add(archCap);
+          }
+          // Iconic Brooklyn Bridge diagonal stay fan cables
+          const stays = [-0.55, -0.38, -0.22, 0.22, 0.38, 0.55];
+          for (const dx of stays) {
+            for (const sz of [-0.18, 0.18]) {
+              const p1 = new THREE.Vector3(tx, 1.42, sz);
+              const p2 = new THREE.Vector3(tx + dx, deckY + 0.04, sz);
+              const len = p1.distanceTo(p2);
+              const stay = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, len, 4), nycSteelCrown);
+              stay.position.copy(p1).lerp(p2, 0.5);
+              stay.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), p2.clone().sub(p1).normalize());
+              bg.add(stay);
+            }
+          }
+        }
       }
 
-      // Sweeping Catenary Cables + Glowing Pearl-Necklace Lights!
-      for (const sz of [-0.17, 0.17]) {
+      // Sweeping Catenary Main Cables + Glowing Pearl-Necklace Lights!
+      for (const sz of [-0.19, 0.19]) {
         const pts = [];
         for (let i = 0; i <= 24; i++) {
           const x = -span / 2 + (i / 24) * span;
           const cy = Math.abs(x) <= 0.68
-            ? 0.5 + 0.78 * Math.pow(x / 0.68, 2)
-            : 1.28 - 0.85 * ((Math.abs(x) - 0.68) / (span / 2 - 0.68));
+            ? deckY + 0.14 + 0.84 * Math.pow(x / 0.68, 2)
+            : 1.48 - 0.92 * ((Math.abs(x) - 0.68) / (span / 2 - 0.68));
           pts.push(new THREE.Vector3(x, cy, sz));
           if (i % 2 === 0 && i > 0 && i < 24) {
             const pearl = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 6), pearlGlow);
@@ -1810,44 +2749,563 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
             bg.add(pearl);
           }
         }
-        bg.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 32, 0.017, 5, false), steelCrown));
+        bg.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 32, 0.017, 5, false), nycSteelCrown));
       }
       bg.position.set(0, 0, wz);
       parent.add(bg);
     }
 
-    // 6. SUCCESSION EXECUTIVE HELICOPTER + EAST RIVER FERRY & YACHTS
+    // 6. GLOWING ELEVATED MTA SUBWAY TRAIN gliding across the Manhattan Bridge!
+    const manhattanBr = MAPS.nyc.bridges.find(b => b.id === 'manhattan');
+    nycSubwayBaseZ = ((manhattanBr ? manhattanBr.y : 530) / GRID_SIZE - 0.5) * WORLD_SPAN;
+    nycSubwayTrain = new THREE.Group();
+    const mtaSteel = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.24, metalness: 0.88 });
+    const mtaBlue = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.35, metalness: 0.3 });
+    const mtaWindowGlow = new THREE.MeshBasicMaterial({ color: '#ffe5a3' });
+    const mtaHeadlight = new THREE.MeshBasicMaterial({ color: '#fffbe6' });
+    for (let c = 0; c < 4; c++) {
+      const car = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.078, 0.072), mtaSteel);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.264, 0.016, 0.075), mtaBlue);
+      stripe.position.y = -0.016;
+      const winBand = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.028, 0.076), mtaWindowGlow);
+      winBand.position.y = 0.012;
+      car.add(body, stripe, winBand);
+      car.position.x = (c - 1.5) * 0.285;
+      nycSubwayTrain.add(car);
+    }
+    // Warm front headlights & ruby rear markers
+    for (const lz of [-0.02, 0.02]) {
+      const hl = new THREE.Mesh(new THREE.SphereGeometry(0.013, 6, 6), mtaHeadlight);
+      hl.position.set(0.565, 0, lz);
+      const tl = new THREE.Mesh(new THREE.SphereGeometry(0.012, 6, 6), nycBeaconRed);
+      tl.position.set(-0.565, 0, lz);
+      nycSubwayTrain.add(hl, tl);
+    }
+    nycSubwayTrain.position.set(0, deckY + 0.088, nycSubwayBaseZ + 0.15);
+    parent.add(nycSubwayTrain);
+
+    // 7. 10 RISING TRANSLUCENT NYC STREET STEAM PLUMES AT MANHATTAN INTERSECTIONS!
+    steamPuffs.length = 0;
+    const steamTex = createSoftSteamTexture();
+    const steamIntersections = [
+      [-2.77, -2.03], [-4.58, -2.03], [-2.77, 0.0], [-4.58, 0.0], [-2.77, 2.03],
+      [-4.58, 2.03], [-2.77, 4.07], [-4.58, 4.07], [-1.05, 1.15], [-1.05, 3.65]
+    ];
+    for (let i = 0; i < steamIntersections.length; i++) {
+      const [sx, sz] = steamIntersections[i];
+      for (let p = 0; p < 3; p++) {
+        const sMat = new THREE.SpriteMaterial({
+          map: steamTex,
+          color: '#dde9f7',
+          transparent: true,
+          opacity: 0.28,
+          depthWrite: false
+        });
+        const spr = new THREE.Sprite(sMat);
+        spr.position.set(sx, 0.3, sz);
+        spr.scale.setScalar(0.24);
+        parent.add(spr);
+        steamPuffs.push({
+          sprite: spr,
+          mat: sMat,
+          baseX: sx,
+          baseZ: sz,
+          phase: (i * 0.37 + p * 0.33) % 1,
+          speed: 0.16 + (i % 4) * 0.025
+        });
+      }
+    }
+
+    // 8. 3D DISTANT OUTER-BOROUGH SKYLINE SILHOUETTE RING (JERSEY CITY, QUEENS/LIC, UPTOWN MANHATTAN) + TWILIGHT CIRRUS CLOUDS!
+    const distLandMat = new THREE.MeshStandardMaterial({ color: '#141c2b', roughness: 0.92 });
+    const jcLand = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.26, 19.5), distLandMat);
+    jcLand.position.set(-10.8, -0.02, 0);
+    const licLand = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.26, 18.0), distLandMat);
+    licLand.position.set(10.9, -0.02, -0.5);
+    const uptownLand = new THREE.Mesh(new THREE.BoxGeometry(11.5, 0.26, 4.8), distLandMat);
+    uptownLand.position.set(-3.0, -0.02, -11.4);
+    parent.add(jcLand, licLand, uptownLand);
+
+    const distTex = createManhattanFacadeTexture('glass');
+    const distTowerMat = new THREE.MeshStandardMaterial({
+      color: '#1b2940',
+      map: distTex.map,
+      emissive: '#ffdcb0',
+      emissiveMap: distTex.emissiveMap,
+      emissiveIntensity: 0.34,
+      roughness: 0.55,
+      metalness: 0.35
+    });
+    const distSpecs = [];
+    let dRng = 5519;
+    const dRnd = () => { dRng = (dRng * 1664525 + 1013904223) >>> 0; return dRng / 4294967296; };
+    // Jersey City waterfront towers (west)
+    for (let i = 0; i < 24; i++) {
+      const z = -7.6 + (i / 23) * 15.2 + (dRnd() - 0.5) * 0.4;
+      const x = -9.5 - dRnd() * 2.1;
+      const h = (Math.abs(z - 1.5) < 3.0 ? 1.5 : 0.75) + dRnd() * 1.65;
+      distSpecs.push([x, z, 0.45 + dRnd() * 0.45, h, 0.45 + dRnd() * 0.45]);
+    }
+    // Queens / Long Island City skyline (east)
+    for (let i = 0; i < 24; i++) {
+      const z = -7.2 + (i / 23) * 14.0 + (dRnd() - 0.5) * 0.4;
+      const x = 9.4 + dRnd() * 2.4;
+      const h = (Math.abs(z + 1.5) < 2.8 ? 1.45 : 0.7) + dRnd() * 1.6;
+      distSpecs.push([x, z, 0.48 + dRnd() * 0.46, h, 0.48 + dRnd() * 0.46]);
+    }
+    // Upper Midtown / Uptown silhouette wall (north behind Central Park)
+    for (let i = 0; i < 28; i++) {
+      const x = -7.8 + (i / 27) * 9.8 + (dRnd() - 0.5) * 0.3;
+      const z = -9.6 - dRnd() * 2.8;
+      const h = 0.9 + dRnd() * 2.15;
+      distSpecs.push([x, z, 0.42 + dRnd() * 0.45, h, 0.42 + dRnd() * 0.45]);
+    }
+    const distMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), distTowerMat, distSpecs.length);
+    const dDummy = new THREE.Object3D();
+    for (let i = 0; i < distSpecs.length; i++) {
+      const [dx, dz, dw, dh, dd] = distSpecs[i];
+      dDummy.position.set(dx, 0.1 + dh / 2, dz);
+      dDummy.scale.set(dw, dh, dd);
+      dDummy.rotation.set(0, 0, 0);
+      dDummy.updateMatrix();
+      distMesh.setMatrixAt(i, dDummy.matrix);
+    }
+    distMesh.instanceMatrix.needsUpdate = true;
+    parent.add(distMesh);
+
+    // Subtle distant waterfront promenade glow ribbons (Jersey City & Queens)
+    const promGlowMat = new THREE.MeshBasicMaterial({ color: '#ffcf86', transparent: true, opacity: 0.42 });
+    const jcProm = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 15.5), promGlowMat);
+    jcProm.rotation.x = -Math.PI / 2;
+    jcProm.position.set(-8.82, 0.13, 0);
+    const licProm = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 14.5), promGlowMat);
+    licProm.rotation.x = -Math.PI / 2;
+    licProm.position.set(8.88, 0.13, -0.5);
+    parent.add(jcProm, licProm);
+
+    // Soft Multi-Layered Drifting Twilight Cirrus Clouds high above the metropolis!
+    twilightClouds = new THREE.Group();
+    const cirrusTex = createCirrusCloudTexture();
+    const cloudMatA = new THREE.MeshBasicMaterial({ map: cirrusTex, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide, fog: false });
+    const cloudMatB = new THREE.MeshBasicMaterial({ map: cirrusTex, color: '#ffd4b8', transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide, fog: false });
+    for (let c = 0; c < 14; c++) {
+      const ang = (c / 14) * Math.PI * 2 + 0.25;
+      const rad = 22 + (c % 3) * 10;
+      const cl = new THREE.Mesh(new THREE.PlaneGeometry(18 + (c % 4) * 5, 7 + (c % 3) * 2.5), c % 2 === 0 ? cloudMatA : cloudMatB);
+      cl.position.set(Math.cos(ang) * rad, 12.6 + (c % 4) * 1.45, Math.sin(ang) * rad);
+      cl.rotation.x = Math.PI / 2 + (c % 2 === 0 ? 0.16 : -0.14);
+      cl.rotation.z = ang + Math.PI / 2;
+      twilightClouds.add(cl);
+    }
+    parent.add(twilightClouds);
+
+    // 9. BANKING SUCCESSION EXECUTIVE HELICOPTER + EAST RIVER STATEN ISLAND FERRY & HARBOR VESSELS!
     helicopter = new THREE.Group();
-    const heliPaint = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.18, metalness: 0.85 });
+    const heliPaint = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.16, metalness: 0.88 });
     const hBody = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), heliPaint);
-    hBody.scale.set(1.6, 0.75, 0.72);
-    const hTail = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.055, 0.52, 8), heliPaint);
+    hBody.scale.set(1.65, 0.76, 0.74);
+    const hGlass = new THREE.Mesh(
+      new THREE.SphereGeometry(0.135, 10, 8),
+      new THREE.MeshBasicMaterial({ color: '#ffdf9e', transparent: true, opacity: 0.75 })
+    );
+    hGlass.scale.set(1.1, 0.65, 0.75);
+    hGlass.position.set(0.11, 0.02, 0);
+    const hTail = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.056, 0.56, 8), heliPaint);
     hTail.rotation.z = Math.PI / 2;
-    hTail.position.set(-0.42, 0.04, 0);
-    const hRotor = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.012, 0.04), steelCrown);
-    hRotor.position.y = 0.17;
+    hTail.position.set(-0.44, 0.04, 0);
+    const hRotor = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.012, 0.042), nycSteelCrown);
+    hRotor.position.y = 0.175;
     hRotor.name = 'mainRotor';
-    const hStrobe = new THREE.Mesh(new THREE.SphereGeometry(0.028, 6, 6), beaconRed);
-    hStrobe.position.set(-0.68, 0.08, 0);
-    helicopter.add(hBody, hTail, hRotor, hStrobe);
+    const hTailRotor = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.22, 0.028), nycSteelCrown);
+    hTailRotor.position.set(-0.7, 0.06, 0.03);
+    hTailRotor.name = 'tailRotor';
+    const hSkidL = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.44, 5), nycSteelCrown);
+    hSkidL.rotation.z = Math.PI / 2;
+    hSkidL.position.set(0.02, -0.14, 0.1);
+    const hSkidR = hSkidL.clone();
+    hSkidR.position.z = -0.1;
+    const hStrobe = new THREE.Mesh(new THREE.SphereGeometry(0.03, 6, 6), nycBeaconRed);
+    hStrobe.position.set(-0.72, 0.11, 0);
+    helicopter.add(hBody, hGlass, hTail, hRotor, hTailRotor, hSkidL, hSkidR, hStrobe);
     helicopter.position.set(-1.2, 4.4, 2.2);
     parent.add(helicopter);
 
-    addBayVessels(parent);
+    addNycHarborVessels(parent);
   }
+  function resetEvolution() {
+    disposeGroup(evolutionGroup);
+    for (let i = faaBeacons.length - 1; i >= 0; i--) {
+      if (faaBeacons[i].isEvolution) faaBeacons.splice(i, 1);
+    }
+    dynamicVehicles.length = 0;
+    popInAnims.length = 0;
+    evolutionCount = 0;
+    activeAtmosphereName = 'twilight-dusk';
+    atmosphereTarget = ATMOSPHERE_PRESETS['twilight-dusk'];
+    atmosphereOverrideActive = false;
+    setRain(currentMapId === 'nyc' ? 0.45 : 0);
+  }
+
+  function resolveSpawnCoords(sp, idx) {
+    let wx = typeof sp.x === 'number' && Number.isFinite(sp.x) ? sp.x : null;
+    let wz = typeof sp.z === 'number' && Number.isFinite(sp.z) ? sp.z : null;
+    if (wx !== null && Math.abs(wx) > 14) wx = (wx / GRID_SIZE - 0.5) * WORLD_SPAN;
+    if (wz !== null && Math.abs(wz) > 14) wz = (wz / GRID_SIZE - 0.5) * WORLD_SPAN;
+    if (wx === null || wz === null) {
+      const defaults = currentMapId === 'nyc'
+        ? [[-3.1, 0.8], [3.1, 0.6], [-4.3, 3.2], [2.9, -2.1], [-2.7, -0.4], [4.5, 3.1], [-1.5, 3.6], [3.2, 5.1]]
+        : [[1.2, -1.8], [-1.4, 1.1], [2.6, 1.9], [-2.4, -2.2], [3.8, -0.4], [0.4, 3.2]];
+      const [dx, dz] = defaults[(evolutionCount + idx) % defaults.length];
+      if (wx === null) wx = dx;
+      if (wz === null) wz = dz;
+    }
+    const wy = currentMapId === 'nyc' ? 0.235 : Math.max(0.12, getTerrainHeight(currentMapId || 'sf', wx, wz));
+    return { wx, wy, wz };
+  }
+
+  function registerPopIn(obj, targetScale = 1) {
+    obj.scale.setScalar(0.01);
+    popInAnims.push({ obj, targetScale, elapsed: 0, duration: 0.68 });
+  }
+
+  function applyCityMutation(mutation) {
+    if (!mutation || typeof mutation !== 'object') {
+      return { ok: false, evolutionCount, spawnedCount: 0, atmosphere: activeAtmosphereName, rain: rainIntensity };
+    }
+
+    if (typeof mutation.atmosphere === 'string' && ATMOSPHERE_PRESETS[mutation.atmosphere]) {
+      activeAtmosphereName = mutation.atmosphere;
+      atmosphereTarget = ATMOSPHERE_PRESETS[mutation.atmosphere];
+      atmosphereOverrideActive = true;
+      if (mutation.rain == null) {
+        if (mutation.atmosphere === 'midnight-rain') setRain(0.75);
+        else if (mutation.atmosphere === 'monsoon-storm') setRain(1.0);
+        else if (mutation.atmosphere === 'crisp-dawn' || mutation.atmosphere === 'golden-hour') setRain(0);
+      }
+    }
+
+    if (mutation.rain != null) {
+      setRain(mutation.rain);
+    }
+
+    let spawnedCount = 0;
+    const spawns = Array.isArray(mutation.spawns) ? mutation.spawns : [];
+    for (let idx = 0; idx < spawns.length; idx++) {
+      const sp = spawns[idx];
+      if (!sp || typeof sp !== 'object' || !sp.kind) continue;
+      const { wx, wy, wz } = resolveSpawnCoords(sp, idx);
+      const scale = typeof sp.scale === 'number' && sp.scale > 0 ? Math.min(2.5, Math.max(0.4, sp.scale)) : 1;
+      const accent = sp.color || (activeAtmosphereName === 'cyberpunk-neon' ? '#38f2d8' : '#ffd166');
+      let node = null;
+
+      if (sp.kind === 'supertall') {
+        const rawStyle = String(sp.style || '').toLowerCase();
+        const style = /cyber|neon|holo|futur/.test(rawStyle)
+          ? 'cyber'
+          : (rawStyle === 'bronze' || rawStyle === 'limestone' || rawStyle === 'brick' || rawStyle === 'glass')
+            ? rawStyle
+            : (activeAtmosphereName === 'cyberpunk-neon' ? 'cyber' : 'glass');
+        const h = (2.9 + ((evolutionCount + idx) % 3) * 0.55);
+        node = createManhattanTower({
+          w: 0.58,
+          h,
+          d: 0.58,
+          style,
+          setback: true,
+          beacon: true,
+          crownColor: accent,
+          tintColor: sp.color || null,
+          seed: 100 + evolutionCount + idx,
+          isEvolution: true
+        });
+        // Add slender illuminated vertical crown fins on bespoke mutated supertalls
+        const finGlow = new THREE.MeshBasicMaterial({ color: accent });
+        for (const sx of [-0.295, 0.295]) {
+          const led = new THREE.Mesh(new THREE.BoxGeometry(0.022, h * 0.86, 0.022), finGlow);
+          led.position.set(sx, h * 0.45, 0.295);
+          node.add(led);
+        }
+        node.position.set(wx, wy, wz);
+        evolutionGroup.add(node);
+        registerPopIn(node, scale);
+      } else if (sp.kind === 'park') {
+        node = new THREE.Group();
+        const curb = new THREE.Mesh(
+          new THREE.BoxGeometry(1.18, 0.06, 1.18),
+          new THREE.MeshStandardMaterial({ color: '#c4b8a3', roughness: 0.82 })
+        );
+        curb.position.y = 0.03;
+        const grass = new THREE.Mesh(
+          new THREE.BoxGeometry(1.06, 0.068, 1.06),
+          new THREE.MeshStandardMaterial({ color: '#2b6a3c', roughness: 0.88 })
+        );
+        grass.position.y = 0.036;
+        const fountain = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.16, 0.19, 0.06, 16),
+          new THREE.MeshStandardMaterial({ color: '#22a6d8', emissive: '#1e6e99', emissiveIntensity: 0.45, roughness: 0.15 })
+        );
+        fountain.position.y = 0.065;
+        node.add(curb, grass, fountain);
+        const offsets = [[-0.36, -0.34], [0.36, -0.32], [-0.34, 0.34], [0.35, 0.36], [0, -0.4]];
+        for (let t = 0; t < offsets.length; t++) {
+          const [ox, oz] = offsets[t];
+          const tpl = (t % 2 === 0 ? cypressTemplate : pineTemplate) || cypressTemplate || pineTemplate;
+          if (tpl) {
+            const tree = tpl.clone(true);
+            tree.userData.fromGlb = true;
+            tree.position.set(ox, 0.065, oz);
+            tree.rotation.y = t * 1.4;
+            tree.scale.multiplyScalar(0.68 + (t % 3) * 0.1);
+            node.add(tree);
+          } else {
+            const cone = new THREE.Mesh(
+              new THREE.ConeGeometry(0.11, 0.42, 7),
+              new THREE.MeshStandardMaterial({ color: '#2e6b3f', roughness: 0.85 })
+            );
+            cone.position.set(ox, 0.27, oz);
+            node.add(cone);
+          }
+        }
+        addGlowingStreetLamp(node, 0.44, 0.065, 0.0);
+        node.position.set(wx, wy, wz);
+        evolutionGroup.add(node);
+        registerPopIn(node, scale);
+      } else if (sp.kind === 'cafe-district') {
+        node = new THREE.Group();
+        const s1 = createNycStorefront({ awningA: sp.color || '#b91c1c', awningB: '#fef3c7', wall: '#8d4b3c', neon: '#ffd166' });
+        s1.position.set(-0.24, 0, -0.24);
+        const s2 = createNycStorefront({ awningA: '#0f766e', awningB: '#fef9c3', wall: '#d6cbb8', neon: '#5eead4' });
+        s2.position.set(-0.24, 0, 0.26);
+        node.add(s1, s2);
+        for (const pz of [-0.24, 0.26]) {
+          if (cafeSetTemplate) {
+            const patio = cafeSetTemplate.clone(true);
+            patio.userData.fromGlb = true;
+            patio.position.set(0.08, 0.005, pz);
+            patio.rotation.y = pz > 0 ? 0.5 : -0.4;
+            node.add(patio);
+          } else {
+            const tbl = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.065, 0.065, 0.07, 10),
+              new THREE.MeshStandardMaterial({ color: '#f5e6c8', roughness: 0.6 })
+            );
+            tbl.position.set(0.08, 0.035, pz);
+            node.add(tbl);
+          }
+        }
+        addGlowingStreetLamp(node, 0.28, 0, -0.42);
+        addGlowingStreetLamp(node, 0.28, 0, 0.44);
+        node.position.set(wx, wy, wz);
+        evolutionGroup.add(node);
+        registerPopIn(node, scale);
+      } else if (sp.kind === 'ferris-wheel') {
+        node = new THREE.Group();
+        const wheelR = 0.88;
+        const hubY = 1.08;
+        const frameMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.25, metalness: 0.88 });
+        const glowMat = new THREE.MeshBasicMaterial({ color: accent });
+        const base = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.09, 0.62), nycRoofDark);
+        base.position.y = 0.045;
+        node.add(base);
+        // Twin A-frame steel legs
+        for (const sz of [-0.18, 0.18]) {
+          for (const sx of [-0.32, 0.32]) {
+            const p1 = new THREE.Vector3(sx, 0.06, sz * 1.3);
+            const p2 = new THREE.Vector3(0, hubY, sz * 0.72);
+            const len = p1.distanceTo(p2);
+            const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.032, len, 6), frameMat);
+            leg.position.copy(p1).lerp(p2, 0.5);
+            leg.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), p2.clone().sub(p1).normalize());
+            node.add(leg);
+          }
+        }
+        const rotor = new THREE.Group();
+        rotor.position.y = hubY;
+        const rim1 = new THREE.Mesh(new THREE.TorusGeometry(wheelR, 0.028, 10, 40), glowMat);
+        rim1.position.z = 0.09;
+        const rim2 = rim1.clone();
+        rim2.position.z = -0.09;
+        const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.26, 12), glowMat);
+        hub.rotation.x = Math.PI / 2;
+        rotor.add(rim1, rim2, hub);
+        const gondolaMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', emissive: accent, emissiveIntensity: 0.85, roughness: 0.2 });
+        const spokes = 16;
+        for (let i = 0; i < spokes; i++) {
+          const ang = (i / spokes) * Math.PI * 2;
+          const spk = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, wheelR * 2, 5), frameMat);
+          spk.rotation.z = ang;
+          if (i < spokes / 2) rotor.add(spk);
+          const pod = new THREE.Mesh(new THREE.SphereGeometry(0.068, 8, 8), gondolaMat);
+          pod.position.set(Math.cos(ang) * wheelR, Math.sin(ang) * wheelR, 0);
+          rotor.add(pod);
+        }
+        node.add(rotor);
+        node.position.set(wx, wy, wz);
+        evolutionGroup.add(node);
+        registerPopIn(node, scale);
+        dynamicVehicles.push({ kind: 'ferris-wheel', rotor, speed: 0.34 });
+      } else if (sp.kind === 'blimp') {
+        node = new THREE.Group();
+        const hull = new THREE.Mesh(
+          new THREE.SphereGeometry(0.28, 18, 14),
+          new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.32, metalness: 0.55 })
+        );
+        hull.scale.set(2.35, 0.92, 0.92);
+        const neonBand = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.265, 0.265, 0.44, 18, 1, true),
+          new THREE.MeshBasicMaterial({ color: accent, side: THREE.DoubleSide })
+        );
+        neonBand.rotation.z = Math.PI / 2;
+        const gondola = new THREE.Mesh(
+          new THREE.BoxGeometry(0.28, 0.09, 0.11),
+          new THREE.MeshBasicMaterial({ color: '#ffe5a8' })
+        );
+        gondola.position.y = -0.27;
+        for (const fAng of [0, Math.PI / 2, Math.PI, (3 * Math.PI) / 2]) {
+          const fin = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.02), nycSteelCrown);
+          fin.position.set(-0.56, Math.sin(fAng) * 0.16, Math.cos(fAng) * 0.16);
+          fin.rotation.x = fAng;
+          node.add(fin);
+        }
+        node.add(hull, neonBand, gondola);
+        const alt = 4.9 + (dynamicVehicles.length % 3) * 0.65;
+        node.position.set(wx, alt, wz);
+        evolutionGroup.add(node);
+        registerPopIn(node, scale);
+        dynamicVehicles.push({
+          kind: 'blimp',
+          mesh: node,
+          cx: wx * 0.35,
+          cz: wz * 0.35,
+          rx: 4.6 + (dynamicVehicles.length % 3) * 0.85,
+          rz: 4.2 + (dynamicVehicles.length % 2) * 1.1,
+          alt,
+          speed: 0.11 + (dynamicVehicles.length % 3) * 0.025,
+          phase: evolutionCount * 1.3 + idx
+        });
+      } else if (sp.kind === 'chopper') {
+        node = new THREE.Group();
+        const cPaint = new THREE.MeshStandardMaterial({ color: sp.color || '#1e293b', roughness: 0.18, metalness: 0.86 });
+        const cBody = new THREE.Mesh(new THREE.SphereGeometry(0.17, 12, 10), cPaint);
+        cBody.scale.set(1.6, 0.74, 0.72);
+        const cTail = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.052, 0.52, 8), cPaint);
+        cTail.rotation.z = Math.PI / 2;
+        cTail.position.set(-0.42, 0.04, 0);
+        const cRotor = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.012, 0.038), nycSteelCrown);
+        cRotor.position.y = 0.165;
+        const cStrobe = new THREE.Mesh(new THREE.SphereGeometry(0.028, 6, 6), nycBeaconRed);
+        cStrobe.position.set(-0.68, 0.09, 0);
+        node.add(cBody, cTail, cRotor, cStrobe);
+        const alt = 3.7 + (dynamicVehicles.length % 4) * 0.48;
+        node.position.set(wx, alt, wz);
+        evolutionGroup.add(node);
+        registerPopIn(node, scale);
+        dynamicVehicles.push({
+          kind: 'chopper',
+          mesh: node,
+          rotor: cRotor,
+          cx: wx * 0.4,
+          cz: wz * 0.4,
+          rx: 3.1 + (dynamicVehicles.length % 3) * 0.7,
+          rz: 3.6 + (dynamicVehicles.length % 2) * 0.9,
+          alt,
+          speed: -0.26 - (dynamicVehicles.length % 3) * 0.04,
+          phase: evolutionCount * 1.9 + idx
+        });
+      } else if (sp.kind === 'yacht') {
+        node = new THREE.Group();
+        const yWhite = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.25, metalness: 0.18 });
+        const yHull = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.065, 0.16), yWhite);
+        yHull.position.y = 0.035;
+        const yCab = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.08, 0.13), yWhite);
+        yCab.position.set(-0.02, 0.1, 0);
+        const yWin = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.036, 0.14), new THREE.MeshBasicMaterial({ color: '#ffe3a3' }));
+        yWin.position.set(-0.01, 0.105, 0);
+        const yLed = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.016, 0.168), new THREE.MeshBasicMaterial({ color: accent }));
+        yLed.position.y = 0.062;
+        node.add(yHull, yCab, yWin, yLed);
+        const riverX = currentMapId === 'nyc' ? ((dynamicVehicles.length % 2 === 0 ? -0.22 : 0.24)) : wx;
+        node.position.set(riverX, 0.01, wz);
+        evolutionGroup.add(node);
+        registerPopIn(node, scale);
+        dynamicVehicles.push({
+          kind: 'yacht',
+          mesh: node,
+          x: currentMapId === 'nyc' ? riverX : Math.max(5.8, wx),
+          zBase: wz,
+          zSpan: currentMapId === 'nyc' ? 5.6 : 2.6,
+          speed: 0.18 + (dynamicVehicles.length % 3) * 0.04,
+          phase: evolutionCount * 1.1 + idx
+        });
+      } else if (sp.kind === 'neon-arch') {
+        node = new THREE.Group();
+        const neonA = new THREE.MeshBasicMaterial({ color: sp.color || '#ec4899' });
+        const neonB = new THREE.MeshBasicMaterial({ color: '#22e3b8' });
+        for (const ox of [-0.55, 0.55]) {
+          const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.86, 0.08), nycSteelFin);
+          pillar.position.set(ox, 0.43, 0);
+          const strip = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.78, 0.025), neonB);
+          strip.position.set(ox, 0.43, 0);
+          node.add(pillar, strip);
+        }
+        const arch = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.036, 10, 28, Math.PI), neonA);
+        arch.position.y = 0.82;
+        const holo = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.76, 0.24),
+          new THREE.MeshBasicMaterial({ color: sp.color || '#ec4899', transparent: true, opacity: 0.48, side: THREE.DoubleSide, depthWrite: false })
+        );
+        holo.position.y = 1.06;
+        node.add(arch, holo);
+        node.position.set(wx, wy, wz);
+        evolutionGroup.add(node);
+        registerPopIn(node, scale);
+      }
+
+      if (node) {
+        if (sp.label) {
+          node.userData.label = String(sp.label);
+          const gPt = worldToGrid(wx, wz);
+          spawnPopText(gPt.gx, gPt.gy, `+ ${sp.label}`, 'mint');
+        }
+        spawnedCount++;
+        evolutionCount++;
+      }
+    }
+
+    if (mutation.atmosphere || mutation.rain != null) {
+      if (spawnedCount === 0) evolutionCount++;
+    }
+
+    return {
+      ok: true,
+      evolutionCount,
+      spawnedCount,
+      atmosphere: activeAtmosphereName,
+      rain: rainIntensity
+    };
+  }
+
   function buildMapGeometry(mapId) {
     disposeGroup(mapGroup);
+    resetEvolution();
     ferryBoat = null;
     cargoShip = null;
     cableCar = null;
     lighthouseBeam = null;
     helicopter = null;
+    nycFerry = null;
+    nycSubwayTrain = null;
+    twilightClouds = null;
     sailboats.length = 0;
+    nycBoats.length = 0;
+    steamPuffs.length = 0;
+    faaBeacons.length = 0;
     currentMapId = mapId;
     const map = MAPS[mapId] || MAPS.sf;
     const isNyc = mapId === 'nyc';
 
-    // Continuous 128x128 Sculpted Terrain Mesh (Real SF Peninsula Coastline & Hills!)
+    // Continuous 96x96 Sculpted Terrain Mesh (Real SF Peninsula Coastline & Sleek Wet-Twilight NYC Asphalt!)
     const tGeo = new THREE.PlaneGeometry(WORLD_SPAN, WORLD_SPAN, 96, 96);
     tGeo.rotateX(-Math.PI / 2);
     const tPos = tGeo.attributes.position;
@@ -1859,13 +3317,14 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     tGeo.computeVertexNormals();
     const terrainMat = isNyc
       ? new THREE.MeshStandardMaterial({
-          color: '#3a414d',
+          color: '#28303e',
           map: asphaltDiff,
           normalMap: asphaltNor,
-          normalScale: new THREE.Vector2(0.75, 0.75),
+          normalScale: new THREE.Vector2(0.55, 0.55),
           roughnessMap: asphaltRough,
-          roughness: 0.78,
-          metalness: 0.08
+          roughness: 0.34,
+          metalness: 0.18,
+          envMapIntensity: 1.4
         })
       : new THREE.MeshStandardMaterial({
           map: createSfGroundMapTexture(mapId),
@@ -1874,18 +3333,22 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
           roughness: 0.86,
           metalness: 0.05
         });
+    activeTerrainMat = terrainMat;
     const terrain = new THREE.Mesh(tGeo, terrainMat);
     terrain.receiveShadow = true;
     terrain.castShadow = false;
     mapGroup.add(terrain);
 
     if (mapId === 'sf') {
+      setRain(0);
       addSanFranciscoArchitecture(mapGroup);
       populateRealTreesAndLamps('sf');
     } else if (isNyc) {
+      setRain(0.45);
       populateRealTreesAndLamps('nyc');
       addSuccessionManhattan(mapGroup);
     } else {
+      setRain(0);
       populateRealTreesAndLamps('stadium');
       const bowl = new THREE.Mesh(
         new THREE.TorusGeometry(1.6, 0.36, 18, 56),
@@ -2165,16 +3628,144 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     }
     controls.update();
 
-    // Animate shimmering sunset Bay waves
+    // Smooth real-time Atmosphere & Wetness transition driven by applyCityMutation()
+    const lerpAmt = reducedMotion ? 1.0 : 0.06;
+    if (atmosphereTarget) {
+      skyMat.uniforms.uZenith.value.lerp(atmosphereTarget.zenith, lerpAmt);
+      skyMat.uniforms.uMidSky.value.lerp(atmosphereTarget.midSky, lerpAmt);
+      skyMat.uniforms.uHorizon.value.lerp(atmosphereTarget.horizon, lerpAmt);
+      scene.fog.color.lerp(atmosphereTarget.fogColor, lerpAmt);
+      scene.fog.density += (atmosphereTarget.fogDensity - scene.fog.density) * lerpAmt;
+      sun.color.lerp(atmosphereTarget.sunColor, lerpAmt);
+      sun.intensity += (atmosphereTarget.sunIntensity - sun.intensity) * lerpAmt;
+      hemi.color.lerp(atmosphereTarget.hemiSky, lerpAmt);
+      hemi.groundColor.lerp(atmosphereTarget.hemiGround, lerpAmt);
+      hemi.intensity += (atmosphereTarget.hemiIntensity - hemi.intensity) * lerpAmt;
+      bloomPass.strength += (atmosphereTarget.bloomStrength - bloomPass.strength) * lerpAmt;
+      waterMat.uniforms.uDeepColor.value.lerp(atmosphereTarget.waterDeep, lerpAmt);
+      waterMat.uniforms.uShallowColor.value.lerp(atmosphereTarget.waterShallow, lerpAmt);
+      waterMat.uniforms.uSkyReflect.value.lerp(atmosphereTarget.waterSky, lerpAmt);
+      waterMat.uniforms.uWarmHorizon.value.lerp(atmosphereTarget.waterWarm, lerpAmt);
+      if (activeTerrainMat) {
+        const baseRough = atmosphereOverrideActive
+          ? atmosphereTarget.asphaltRoughness
+          : (state.mapId === 'nyc' ? 0.34 : 0.86);
+        const baseMetal = atmosphereOverrideActive
+          ? atmosphereTarget.asphaltMetalness
+          : (state.mapId === 'nyc' ? 0.18 : 0.05);
+        const targetRough = rainIntensity > 0.02
+          ? Math.min(baseRough, Math.max(0.14, 0.36 - rainIntensity * 0.22))
+          : baseRough;
+        const targetMetal = rainIntensity > 0.02
+          ? Math.max(baseMetal, 0.16 + rainIntensity * 0.22)
+          : baseMetal;
+        activeTerrainMat.roughness += (targetRough - activeTerrainMat.roughness) * lerpAmt;
+        activeTerrainMat.metalness += (targetMetal - activeTerrainMat.metalness) * lerpAmt;
+      }
+    }
+
+    // Animate shimmering sunset Bay / East River waves
     waterMat.uniforms.uTime.value = reducedMotion ? 0 : timeSec;
 
-    // Animate Succession Helicopter rotor & banking flight path over NYC!
+    // Animate falling silver-blue rain streaks when rainIntensity > 0
+    if (rainIntensity > 0.01 && !reducedMotion) {
+      const activeCount = Math.round(RAIN_COUNT * rainIntensity);
+      const dt = 0.016;
+      for (let i = 0; i < activeCount; i++) {
+        const idx = i * 6;
+        const fall = rainSpeeds[i] * dt;
+        rainPositions[idx + 1] -= fall;
+        rainPositions[idx + 4] -= fall;
+        rainPositions[idx] += 0.012;
+        rainPositions[idx + 3] += 0.012;
+        if (rainPositions[idx + 4] < 0.05) {
+          const resetY = 10.5 + (i % 7) * 0.35;
+          const baseX = ((i * 73) % 180) * 0.1 - 9.0;
+          const baseZ = ((i * 131) % 180) * 0.1 - 9.0;
+          rainPositions[idx] = baseX;
+          rainPositions[idx + 1] = resetY;
+          rainPositions[idx + 2] = baseZ;
+          rainPositions[idx + 3] = baseX + 0.045;
+          rainPositions[idx + 4] = resetY - 0.44;
+          rainPositions[idx + 5] = baseZ + 0.025;
+        }
+      }
+      rainGeo.attributes.position.needsUpdate = true;
+    }
+
+    // Animate Succession Helicopter rotor, tail rotor & graceful banking flight path over NYC!
     if (helicopter && !reducedMotion) {
       const hAng = timeSec * 0.22;
-      helicopter.position.set(-1.5 + Math.cos(hAng) * 3.8, 4.3 + Math.sin(timeSec * 0.8) * 0.16, 1.6 + Math.sin(hAng) * 4.4);
+      helicopter.position.set(-1.5 + Math.cos(hAng) * 3.8, 4.35 + Math.sin(timeSec * 0.8) * 0.16, 1.6 + Math.sin(hAng) * 4.4);
       helicopter.rotation.y = -hAng + Math.PI / 2;
+      helicopter.rotation.z = -0.18 - Math.sin(timeSec * 0.44) * 0.05;
       const rotor = helicopter.getObjectByName('mainRotor');
       if (rotor) rotor.rotation.y = timeSec * 28;
+      const tailRotor = helicopter.getObjectByName('tailRotor');
+      if (tailRotor) tailRotor.rotation.z = timeSec * 36;
+    }
+
+    // Animate blinking red FAA aviation beacons on Manhattan skyscrapers
+    if (faaBeacons.length > 0) {
+      for (const b of faaBeacons) {
+        const pulse = reducedMotion ? 1.0 : Math.pow(0.5 + 0.5 * Math.sin(timeSec * 2.8 + b.phase), 3);
+        b.core.scale.setScalar(0.75 + pulse * 0.55);
+        b.halo.scale.setScalar(0.65 + pulse * 0.95);
+        b.haloMat.opacity = 0.08 + pulse * 0.48;
+      }
+    }
+
+    // Animate multi-layered drifting twilight cirrus clouds
+    if (twilightClouds && !reducedMotion) {
+      twilightClouds.rotation.y = timeSec * 0.008;
+    }
+
+    // Animate elastic pop-in transitions for newly spawned City Evolution objects
+    for (let i = popInAnims.length - 1; i >= 0; i--) {
+      const anim = popInAnims[i];
+      anim.elapsed += reducedMotion ? anim.duration : 0.016;
+      const t = Math.min(1, anim.elapsed / anim.duration);
+      // Smooth elastic back-out easing so towers/parks/Ferris wheels rise vividly into the city!
+      const c1 = 1.55;
+      const c3 = c1 + 1;
+      const ease = 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+      anim.obj.scale.setScalar(Math.max(0.01, ease * anim.targetScale));
+      if (t >= 1) {
+        anim.obj.scale.setScalar(anim.targetScale);
+        popInAnims.splice(i, 1);
+      }
+    }
+
+    // Animate dynamic mutation vehicles (rotating Ferris wheels, sky-blimps, extra choppers, yachts)
+    if (!reducedMotion && dynamicVehicles.length > 0) {
+      for (const v of dynamicVehicles) {
+        if (v.kind === 'ferris-wheel' && v.rotor) {
+          v.rotor.rotation.z = timeSec * v.speed;
+        } else if (v.kind === 'blimp' && v.mesh) {
+          const ang = timeSec * v.speed + v.phase;
+          const nx = v.cx + Math.cos(ang) * v.rx;
+          const nz = v.cz + Math.sin(ang) * v.rz;
+          const vx = -Math.sin(ang) * v.rx * v.speed;
+          const vz = Math.cos(ang) * v.rz * v.speed;
+          v.mesh.position.set(nx, v.alt + Math.sin(timeSec * 0.7 + v.phase) * 0.14, nz);
+          v.mesh.rotation.y = Math.atan2(-vz, vx);
+        } else if (v.kind === 'chopper' && v.mesh) {
+          const ang = timeSec * v.speed + v.phase;
+          const nx = v.cx + Math.cos(ang) * v.rx;
+          const nz = v.cz + Math.sin(ang) * v.rz;
+          const vx = -Math.sin(ang) * v.rx * v.speed;
+          const vz = Math.cos(ang) * v.rz * v.speed;
+          v.mesh.position.set(nx, v.alt + Math.sin(timeSec * 1.1 + v.phase) * 0.12, nz);
+          v.mesh.rotation.y = Math.atan2(-vz, vx);
+          v.mesh.rotation.z = 0.18 * Math.sign(v.speed);
+          if (v.rotor) v.rotor.rotation.y = timeSec * 30;
+        } else if (v.kind === 'yacht' && v.mesh) {
+          const s = Math.sin(timeSec * v.speed + v.phase);
+          const dir = Math.cos(timeSec * v.speed + v.phase) >= 0 ? 1 : -1;
+          v.mesh.position.set(v.x + Math.sin(timeSec * 0.4 + v.phase) * 0.05, 0.01, v.zBase * 0.15 + s * v.zSpan);
+          v.mesh.rotation.y = dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+        }
+      }
     }
 
     rebuildQuadtreeVisuals(state);
@@ -2200,6 +3791,54 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       }
       if (lighthouseBeam) {
         lighthouseBeam.rotation.y = timeSec * 1.05;
+      }
+    }
+
+    // Animate living NYC East River Staten Island Ferry, Harbor Yachts & Tugboats, Elevated MTA Subway & Rising Street Steam!
+    if (!reducedMotion && state.mapId === 'nyc') {
+      if (nycFerry) {
+        const fPhase = timeSec * 0.12;
+        const fz = Math.sin(fPhase) * 6.2;
+        const fDir = Math.cos(fPhase) >= 0 ? 1 : -1;
+        nycFerry.position.set(Math.sin(timeSec * 0.22) * 0.08, 0.005 + Math.sin(timeSec * 2.1) * 0.006, fz);
+        nycFerry.rotation.y = fDir > 0 ? -Math.PI / 2 : Math.PI / 2;
+      }
+      for (const b of nycBoats) {
+        if (b.kind === 'harborOrbit') {
+          const ang = timeSec * b.speed + b.phase;
+          const nx = b.cx + Math.cos(ang) * b.rx;
+          const nz = b.cz + Math.sin(ang) * b.rz;
+          const vx = -Math.sin(ang) * b.rx * b.speed;
+          const vz = Math.cos(ang) * b.rz * b.speed;
+          b.mesh.position.set(nx, 0.006, nz);
+          b.mesh.rotation.y = Math.atan2(-vz, vx);
+        } else if (b.kind === 'riverShuttle') {
+          const u = Math.sin(timeSec * b.speed + b.phase);
+          const dir = Math.cos(timeSec * b.speed + b.phase) >= 0 ? 1 : -1;
+          const mid = (b.zMin + b.zMax) * 0.5;
+          const amp = (b.zMax - b.zMin) * 0.5;
+          b.mesh.position.set(b.x, 0.006, mid + u * amp);
+          b.mesh.rotation.y = dir > 0 ? -Math.PI / 2 : Math.PI / 2;
+        }
+      }
+      if (nycSubwayTrain) {
+        const tx = Math.sin(timeSec * 0.52) * 1.48;
+        nycSubwayTrain.position.x = tx;
+        nycSubwayTrain.position.z = nycSubwayBaseZ + 0.15;
+        nycSubwayTrain.rotation.y = Math.cos(timeSec * 0.52) >= 0 ? 0 : Math.PI;
+      }
+      for (const st of steamPuffs) {
+        const age = (timeSec * st.speed + st.phase) % 1;
+        st.sprite.position.set(
+          st.baseX + age * 0.28 + Math.sin(timeSec * 1.4 + st.phase * 6) * 0.05,
+          0.25 + age * 1.25,
+          st.baseZ + age * 0.18
+        );
+        const s = 0.16 + age * 0.44;
+        st.sprite.scale.set(s, s * 1.15, 1);
+        const fadeIn = Math.min(1, age / 0.18);
+        const fadeOut = 1 - Math.max(0, (age - 0.28) / 0.72);
+        st.mat.opacity = 0.32 * fadeIn * fadeOut;
       }
     }
 
@@ -2409,6 +4048,9 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     render,
     resize,
     spawnPopText,
+    applyCityMutation,
+    resetEvolution,
+    getEvolutionCount() { return evolutionCount; },
     toggleCameraView() {
       const order = ['aerial', 'skyline', 'flyover'];
       const next = order[(order.indexOf(cameraPreset) + 1) % order.length];
@@ -2423,6 +4065,9 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       controls.dispose();
       disposeGroup(mapGroup);
       disposeGroup(gridGroup);
+      disposeGroup(evolutionGroup);
+      rainGeo.dispose();
+      rainMat.dispose();
       renderer.dispose();
     }
   };

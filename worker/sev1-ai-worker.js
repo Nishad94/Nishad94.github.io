@@ -1043,15 +1043,15 @@ async function handleSev2(request, env, endpoint) {
 }
 
 export default {
-  async fetch(request, env = {}) {
+  async fetch(request, env = {}, _ctx = null) {
     const endpoint = SEV2_ENDPOINTS.get(new URL(request.url).pathname);
     if (endpoint) return handleSev2(request, env, endpoint);
-    return coreWorker.fetch(request, env);
+    return coreWorker.fetch(request, env, _ctx);
   }
 };
 
 const coreWorker = {
-  async fetch(request, env = {}) {
+  async fetch(request, env = {}, _ctx = null) {
     const url = new URL(request.url);
     const pathname = url.pathname;
     const method = request.method.toUpperCase();
@@ -1082,11 +1082,87 @@ const coreWorker = {
       );
     }
 
-    if (pathname !== '/' && pathname !== '/chat' && pathname !== '/tts' && pathname !== '/presence') {
+    if (pathname !== '/' && pathname !== '/chat' && pathname !== '/tts' && pathname !== '/presence' && pathname !== '/fogsplit/room') {
       if (origin && !allowed) {
         return jsonResponse({ error: 'origin_not_allowed' }, 403, headers);
       }
       return jsonResponse({ error: 'not_found' }, 404, headers);
+    }
+
+    if (pathname === '/fogsplit/room') {
+      if (method === 'OPTIONS') {
+        if (!allowed) return jsonResponse({ error: 'origin_not_allowed' }, 403, headers);
+        return new Response(null, { status: 204, headers });
+      }
+      if (origin && !allowed) {
+        return jsonResponse({ error: 'origin_not_allowed' }, 403, headers);
+      }
+      const rawRoom = (url.searchParams.get('room') || 'nyc-global').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 32) || 'nyc-global';
+      const cosmosEnabled = Boolean(env?.COSMOS_ENDPOINT && env?.COSMOS_KEY);
+      const storageBackend = cosmosEnabled ? 'cloudflare-sqlite+azure-cosmosdb' : 'cloudflare-durable-sqlite';
+
+      if (method === 'GET') {
+        const since = Math.max(0, Number(url.searchParams.get('since') || 0) || 0);
+        if (!env?.PRESENCE) {
+          return jsonResponse({ roomId: rawRoom, seq: 0, players: [], events: [], worldSave: null, storageBackend: 'ephemeral-fallback', cosmosEnabled }, 200, headers);
+        }
+        const stub = env.PRESENCE.get(env.PRESENCE.idFromName(`fogsplit-room:${rawRoom}`));
+        const resp = await stub.fetch(`https://presence.internal/room/sync?since=${since}`);
+        const data = await resp.json();
+        return jsonResponse({ ...data, roomId: rawRoom, storageBackend, cosmosEnabled }, 200, headers);
+      }
+
+      if (method !== 'POST') {
+        return jsonResponse({ error: 'method_not_allowed' }, 405, headers);
+      }
+      if (!allowed) {
+        return jsonResponse({ error: 'origin_not_allowed' }, 403, headers);
+      }
+
+      const parsed = await readJsonBody(request, 24 * 1024);
+      if (parsed.error) {
+        return jsonResponse({ error: parsed.error }, parsed.status, headers);
+      }
+      const body = parsed.body || {};
+      const roomId = String(body.roomId || rawRoom).toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 32) || 'nyc-global';
+      const playerId = String(body.playerId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+      if (!playerId) {
+        return jsonResponse({ error: 'invalid_player_id' }, 400, headers);
+      }
+      const playerName = String(body.playerName || 'Player').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 28) || 'Player';
+      const device = ['phone', 'tablet', 'laptop'].includes(body.device) ? body.device : 'laptop';
+      const allowedKinds = new Set(['HEARTBEAT', 'SLICE', 'MERGE', 'BATCH', 'CITY_EVOLVE', 'STORY_PITCH', 'STOCK_TRADE', 'SAVE_WORLD', 'PING_CHAT']);
+      const kind = allowedKinds.has(body.kind) ? body.kind : 'HEARTBEAT';
+      const since = Math.max(0, Number(body.since || 0) || 0);
+
+      if (!env?.PRESENCE) {
+        return jsonResponse({ ok: true, roomId, seq: 0, players: [], events: [], worldSave: body.worldSave || null, storageBackend: 'ephemeral-fallback', cosmosEnabled }, 200, headers);
+      }
+
+      const stub = env.PRESENCE.get(env.PRESENCE.idFromName(`fogsplit-room:${roomId}`));
+      const resp = await stub.fetch('https://presence.internal/room/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomId,
+          playerId,
+          playerName,
+          device,
+          kind,
+          since,
+          payload: body.payload && typeof body.payload === 'object' ? body.payload : {},
+          worldSave: body.worldSave && typeof body.worldSave === 'object' ? body.worldSave : null
+        })
+      });
+      const data = await resp.json();
+
+      // Optional non-blocking mirror to Azure Cosmos DB when COSMOS_ENDPOINT & COSMOS_KEY secrets are configured
+      if (cosmosEnabled && data.worldSave && (kind === 'SAVE_WORLD' || kind === 'CITY_EVOLVE' || kind === 'STORY_PITCH')) {
+        const task = mirrorWorldSaveToCosmos(env, roomId, data.worldSave).catch(() => {});
+        if (typeof _ctx?.waitUntil === 'function') _ctx.waitUntil(task);
+      }
+
+      return jsonResponse({ ok: true, ...data, roomId, storageBackend, cosmosEnabled }, 200, headers);
     }
 
     if (pathname === '/presence') {
@@ -1303,7 +1379,50 @@ const coreWorker = {
   }
 };
 
-// SQLite-backed Durable Object storing anonymous live players (65s TTL) & idempotent persistent total views
+// Optional Azure Cosmos DB SQL REST API upsert helper (enabled only when COSMOS_ENDPOINT & COSMOS_KEY secrets exist)
+async function mirrorWorldSaveToCosmos(env, roomId, worldSave) {
+  const endpoint = String(env.COSMOS_ENDPOINT || '').replace(/\/+$/, '');
+  const masterKey = String(env.COSMOS_KEY || '').trim();
+  const dbName = String(env.COSMOS_DB || 'fogsplit').trim();
+  const containerName = String(env.COSMOS_CONTAINER || 'worlds').trim();
+  if (!endpoint || !masterKey) return false;
+
+  const resourceType = 'docs';
+  const resourceLink = `dbs/${dbName}/colls/${containerName}`;
+  const xDate = new Date().toUTCString();
+  const payload = `post\n${resourceType}\n${resourceLink}\n${xDate.toLowerCase()}\n\n`;
+
+  const rawKey = Uint8Array.from(atob(masterKey), c => c.charCodeAt(0));
+  const cryptoKey = await crypto.subtle.importKey('raw', rawKey, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sigBuf = await crypto.subtle.sign('HMAC', cryptoKey, new TextEncoder().encode(payload));
+  const sigB64 = btoa(String.fromCharCode(...new Uint8Array(sigBuf)));
+  const authHeader = encodeURIComponent(`type=master&ver=1.0&sig=${sigB64}`);
+
+  const doc = {
+    id: `world-${roomId}`,
+    roomId,
+    schema: 'fogsplit.world-save.v1',
+    savedAt: new Date().toISOString(),
+    ...worldSave
+  };
+
+  const resp = await fetch(`${endpoint}/${resourceLink}/docs`, {
+    method: 'POST',
+    headers: {
+      'Authorization': authHeader,
+      'x-ms-date': xDate,
+      'x-ms-version': '2018-12-31',
+      'x-ms-documentdb-is-upsert': 'true',
+      'x-ms-documentdb-partitionkey': JSON.stringify([roomId]),
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(doc)
+  });
+  return resp.ok;
+}
+
+// SQLite-backed Durable Object storing anonymous live players (65s TTL), persistent total views,
+// and cross-device FOGSPLIT multiplayer rooms + durable world saves!
 export class PresenceCounter {
   constructor(state) {
     this.sql = state.storage.sql;
@@ -1320,8 +1439,66 @@ export class PresenceCounter {
         session_id TEXT PRIMARY KEY,
         seen_at_ms INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS fog_world_state (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        state_json TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS fog_room_players (
+        player_id TEXT PRIMARY KEY,
+        player_name TEXT NOT NULL,
+        device TEXT NOT NULL,
+        last_seen_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS fog_room_events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts_ms INTEGER NOT NULL,
+        player_id TEXT NOT NULL,
+        player_name TEXT NOT NULL,
+        device TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
       INSERT OR IGNORE INTO counters (name, value) VALUES ('total_views', 0);
     `);
+  }
+
+  getRoomSnapshot(nowMs, sinceSeq = 0) {
+    const playerCutoff = nowMs - 35000;
+    this.sql.exec('DELETE FROM fog_room_players WHERE last_seen_ms < ?', playerCutoff);
+    const players = this.sql.exec(
+      'SELECT player_id AS id, player_name AS name, device, last_seen_ms AS lastSeenMs FROM fog_room_players ORDER BY last_seen_ms DESC'
+    ).toArray();
+
+    const maxRow = this.sql.exec('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM fog_room_events').one();
+    const seq = Number(maxRow?.max_seq || 0);
+
+    const eventRows = this.sql.exec(
+      'SELECT seq, ts_ms AS ts, player_id AS playerId, player_name AS playerName, device, kind, payload_json AS payloadJson FROM fog_room_events WHERE seq > ? ORDER BY seq ASC LIMIT 40',
+      sinceSeq
+    ).toArray();
+    const events = eventRows.map(r => {
+      let payload = {};
+      try { payload = JSON.parse(r.payloadJson); } catch {}
+      return {
+        seq: Number(r.seq),
+        ts: Number(r.ts),
+        playerId: r.playerId,
+        playerName: r.playerName,
+        device: r.device,
+        kind: r.kind,
+        payload
+      };
+    });
+
+    const saveRows = this.sql.exec('SELECT state_json AS stateJson, updated_at_ms AS updatedAt FROM fog_world_state WHERE id = 1').toArray();
+    let worldSave = null;
+    if (saveRows.length) {
+      try {
+        worldSave = { ...JSON.parse(saveRows[0].stateJson), updatedAt: Number(saveRows[0].updatedAt) };
+      } catch {}
+    }
+    return { seq, players, events, worldSave };
   }
 
   getSnapshot(nowMs) {
@@ -1339,6 +1516,48 @@ export class PresenceCounter {
   async fetch(request) {
     const url = new URL(request.url);
     const nowMs = Date.now();
+
+    if (url.pathname === '/room/sync' && request.method === 'GET') {
+      const since = Math.max(0, Number(url.searchParams.get('since') || 0) || 0);
+      return Response.json(this.getRoomSnapshot(nowMs, since));
+    }
+
+    if (url.pathname === '/room/action' && request.method === 'POST') {
+      const { playerId, playerName, device, kind, since = 0, payload = {}, worldSave = null } = await request.json();
+      this.sql.exec(
+        'INSERT INTO fog_room_players (player_id, player_name, device, last_seen_ms) VALUES (?, ?, ?, ?) ON CONFLICT(player_id) DO UPDATE SET player_name = excluded.player_name, device = excluded.device, last_seen_ms = excluded.last_seen_ms',
+        playerId,
+        playerName,
+        device,
+        nowMs
+      );
+
+      if (kind !== 'HEARTBEAT') {
+        this.sql.exec(
+          'INSERT INTO fog_room_events (ts_ms, player_id, player_name, device, kind, payload_json) VALUES (?, ?, ?, ?, ?, ?)',
+          nowMs,
+          playerId,
+          playerName,
+          device,
+          kind,
+          JSON.stringify(payload).slice(0, 4096)
+        );
+        // Keep event table compact (latest 120 events per room)
+        this.sql.exec('DELETE FROM fog_room_events WHERE seq NOT IN (SELECT seq FROM fog_room_events ORDER BY seq DESC LIMIT 120)');
+      }
+
+      if (worldSave && typeof worldSave === 'object') {
+        const compactSave = JSON.stringify(worldSave).slice(0, 18000);
+        this.sql.exec(
+          'INSERT INTO fog_world_state (id, state_json, updated_at_ms) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json, updated_at_ms = excluded.updated_at_ms',
+          compactSave,
+          nowMs
+        );
+      }
+
+      return Response.json(this.getRoomSnapshot(nowMs, Math.max(0, Number(since) || 0)));
+    }
+
     if (url.pathname === '/heartbeat' && request.method === 'POST') {
       const { sessionId, isNewVisit } = await request.json();
       this.sql.exec(

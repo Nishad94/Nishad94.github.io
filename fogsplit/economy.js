@@ -45,7 +45,8 @@ export const PAYMENT_RAILS = Object.freeze({
 export const BASE_ACTION_TOKENS = Object.freeze({
   SPLIT_CELL: 2.0,
   MERGE_PARENT: 1.0,
-  BATCH_HOLD_START: 4.5
+  BATCH_HOLD_START: 4.5,
+  CITY_EVOLVE: 8.0
 });
 
 export const STORY_CREATIVE_FEE_TOKENS = 12.0;

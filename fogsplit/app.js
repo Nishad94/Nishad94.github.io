@@ -30,6 +30,17 @@ import {
   triggerAgentCommission,
   commissionStoryCreative
 } from './economy.js';
+import {
+  CITY_UPGRADE_FEE_TOKENS,
+  CITY_PROMPT_PRESETS,
+  createCityEvolutionState,
+  applyPromptToEvolution,
+  pickAutonomousAgentUpgradePrompt
+} from './city-mutator.js';
+import {
+  createMultiplayerClient,
+  parseRoomFromHash
+} from './multiplayer.js';
 
 const viewportEl = document.getElementById('viewport');
 const overlayLayer = document.getElementById('overlay-layer');
@@ -37,6 +48,8 @@ const startModal = document.getElementById('start-modal');
 const summaryModal = document.getElementById('summary-modal');
 const helpModal = document.getElementById('help-modal');
 const econDrawer = document.getElementById('econ-drawer');
+const evolveDrawer = document.getElementById('evolve-drawer');
+const mpModal = document.getElementById('mp-modal');
 const liveObjective = document.getElementById('live-objective');
 const guideCard = document.getElementById('guide-card');
 const guideStepPill = document.getElementById('guide-step-pill');
@@ -53,6 +66,8 @@ let selectedMapId = 'sf';
 let activeSeed = 104729;
 let simState = null;
 let ledger = createEconomyLedger({ initialRail: 'FOG', agentStartingTokens: 250 });
+let cityEvo = createCityEvolutionState('sf');
+let appliedSavedPrompts = new Set();
 let running = false;
 let guideEnabled = true;
 let guideStep = 0; // 0=off/done, 1=wait slice, 2=wait merge, 3=wait batch
@@ -65,12 +80,18 @@ let captionHideAt = 0;
 let lastReceiptRenderKey = '';
 let lastCommissionRenderKey = '';
 
-// Parse optional deterministic #seed=sf-9k4m2p deep link
+// Parse optional deterministic #seed=sf-9k4m2p or #room=nyc-prime&map=nyc deep link
 const hashParsed = parseSeedHash(window.location.hash);
 if (hashParsed) {
   selectedMapId = hashParsed.mapId;
   activeSeed = hashParsed.seed;
 }
+const hashMapMatch = String(window.location.hash || '').match(/(?:^|[#&])map=(sf|nyc|stadium)/i);
+if (hashMapMatch) {
+  selectedMapId = hashMapMatch[1].toLowerCase();
+  cityEvo = createCityEvolutionState(selectedMapId);
+}
+const initialHashRoom = parseRoomFromHash(window.location.hash);
 
 function showCaption(text) {
   captionPill.textContent = text;
@@ -113,6 +134,7 @@ const world = createFogsplitWorld({
     audio.unlock();
     if (applyCommand(simState, { type: 'SPLIT_CELL', cellId })) {
       settleActionPayment(ledger, simState, { actor: 'human', actionType: 'SPLIT_CELL', idempotencyKey: `h-slice-${cellId}-${simState.tick}` });
+      mp?.send('SLICE', { cellId });
       audio.playSlice();
       const node = simState.nodes[cellId];
       if (node) world.spawnPopText(node.x + node.size / 2, node.y + node.size / 2, 'SLICED · 4× FASTER!', 'mint');
@@ -131,6 +153,7 @@ const world = createFogsplitWorld({
     audio.unlock();
     if (applyCommand(simState, { type: 'MERGE_PARENT', parentId })) {
       settleActionPayment(ledger, simState, { actor: 'human', actionType: 'MERGE_PARENT', idempotencyKey: `h-merge-${parentId}-${simState.tick}` });
+      mp?.send('MERGE', { parentId });
       audio.playMerge();
       const node = simState.nodes[parentId];
       if (node) world.spawnPopText(node.x + node.size / 2, node.y + node.size / 2, 'MERGED QUIET BLOCK!', 'gold');
@@ -166,6 +189,14 @@ function initShift(mapId, seed, endless = false) {
   const keepAuto = ledger.agentAutoPilot;
   ledger = createEconomyLedger({ initialRail: keepRail, archetypeId: keepArch, agentStartingTokens: 250 });
   ledger.agentAutoPilot = keepAuto;
+  if (cityEvo.mapId !== selectedMapId) {
+    const keepEvoAuto = cityEvo.autoEvolve;
+    cityEvo = createCityEvolutionState(selectedMapId);
+    cityEvo.autoEvolve = keepEvoAuto;
+    appliedSavedPrompts.clear();
+    world.resetEvolution?.();
+    renderEvolutionDrawer();
+  }
   lastReceiptRenderKey = '';
   lastCommissionRenderKey = '';
   focusedLeafId = null;
@@ -656,13 +687,285 @@ document.getElementById('story-pitch-form').addEventListener('submit', e => {
   e.preventDefault();
   if (!simState || !ledger) return;
   const inputEl = document.getElementById('story-prompt-input');
-  const res = commissionStoryCreative(ledger, simState, inputEl ? inputEl.value : '');
+  const promptVal = inputEl ? inputEl.value : '';
+  const res = commissionStoryCreative(ledger, simState, promptVal);
   if (inputEl) inputEl.value = '';
   if (res?.ok) {
     ledger.metrics.lastAgentDecision = `[SCRV Syndicate] ${res.commission.summary}`;
     showCaption(`🎭 SCRV pitched "${res.commission.title}" · ${res.commission.displayFee} → signaled ${res.signalTickers.join(' & ')}!`);
+    mp.send('STORY_PITCH', { prompt: promptVal || res.commission.title }, buildWorldSaveSnapshot());
   }
   renderEconomyDesk();
+});
+
+// --- LIVE EVER-IMPROVING CITY ENGINE + CROSS-DEVICE MULTIPLAYER & CLOUD WORLD SAVES ---
+function escHtml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function buildWorldSaveSnapshot() {
+  const stocks = {};
+  if (ledger?.market?.stocks) {
+    for (const [k, s] of Object.entries(ledger.market.stocks)) {
+      stocks[k] = {
+        sharePrice: s.sharePrice,
+        playerShares: s.playerShares,
+        tasksCompleted: s.tasksCompleted
+      };
+    }
+  }
+  return {
+    schema: 'fogsplit.world-save.v1',
+    mapId: selectedMapId,
+    seed: activeSeed,
+    generation: cityEvo.generation,
+    atmosphere: cityEvo.atmosphere,
+    rain: cityEvo.rain,
+    totalServed: simState?.stats?.served || 0,
+    prompts: [...cityEvo.chronicle].reverse().slice(-14).map(c => ({
+      generation: c.generation,
+      actor: c.actor,
+      prompt: c.prompt
+    })),
+    stocks,
+    commissions: (ledger?.market?.commissions || []).slice(0, 8)
+  };
+}
+
+function renderEvolutionDrawer() {
+  const genPill = document.getElementById('hud-city-gen');
+  const badge = document.getElementById('evolve-gen-badge');
+  if (genPill) genPill.textContent = `Gen #${cityEvo.generation}`;
+  if (badge) badge.textContent = `LIVE DYNAMIC WORLD GEN · GEN #${cityEvo.generation} (${cityEvo.totalSpawns} spawns)`;
+
+  const aiBtn = document.getElementById('btn-ai-upgrade-now');
+  if (aiBtn) aiBtn.textContent = `🤖 AI Agent Upgrade (${formatRailAmount(ledger.activeRail, CITY_UPGRADE_FEE_TOKENS)})`;
+
+  const listEl = document.getElementById('evolve-chronicle');
+  if (!listEl) return;
+  if (!cityEvo.chronicle.length) {
+    listEl.innerHTML = '<li class="receipt-empty">Send any prompt above or click AI Agent Upgrade to evolve this city live...</li>';
+    return;
+  }
+  listEl.innerHTML = cityEvo.chronicle.map(item => `
+    <li class="commission-item ${item.actor === 'Human Director' ? '' : 'story-syndicate'}">
+      <div class="comm-top">
+        <span class="comm-pair">Gen #${item.generation} · ${escHtml(item.actor)}</span>
+        <span class="comm-fee">+${item.spawnCount} 3D</span>
+      </div>
+      <div class="comm-story">"${escHtml(item.prompt)}"</div>
+      <div class="comm-outcome">${escHtml(item.summary)}</div>
+    </li>
+  `).join('');
+}
+
+function evolveCityWithPrompt(promptText, { actor = 'Human Director', broadcast = true, settleFee = false } = {}) {
+  const clean = String(promptText || '').trim();
+  if (!clean || !simState) return null;
+  if (settleFee) {
+    settleActionPayment(ledger, simState, {
+      actor,
+      actionType: 'CITY_EVOLVE',
+      idempotencyKey: `evolve-${cityEvo.generation + 1}-${simState.tick}`
+    });
+  }
+  const mutation = applyPromptToEvolution(cityEvo, clean, { actor });
+  world.applyCityMutation?.(mutation);
+  appliedSavedPrompts.add(`${mutation.actor}:${mutation.prompt}`);
+  renderEvolutionDrawer();
+  renderEconomyDesk();
+  showCaption(`🏙️ Gen #${mutation.generation} (${actor}): ${mutation.summary.slice(0, 72)}`);
+  if (broadcast) {
+    mp.send('CITY_EVOLVE', { prompt: clean, actor }, buildWorldSaveSnapshot());
+  }
+  return mutation;
+}
+
+function hydrateWorldSave(save, sourceLabel) {
+  if (!save || typeof save !== 'object') return;
+  if (save.mapId && MAPS[save.mapId] && save.mapId !== selectedMapId) {
+    selectedMapId = save.mapId;
+    initShift(selectedMapId, save.seed || activeSeed, false);
+  }
+  if (Array.isArray(save.prompts)) {
+    for (const p of save.prompts) {
+      const key = `${p.actor || 'Saved'}:${p.prompt}`;
+      if (!p.prompt || appliedSavedPrompts.has(key)) continue;
+      appliedSavedPrompts.add(key);
+      const mutation = applyPromptToEvolution(cityEvo, p.prompt, { actor: p.actor || 'Saved World' });
+      world.applyCityMutation?.(mutation);
+    }
+    renderEvolutionDrawer();
+  }
+  if (save.stocks && ledger?.market?.stocks) {
+    for (const [k, vals] of Object.entries(save.stocks)) {
+      if (ledger.market.stocks[k] && typeof vals?.sharePrice === 'number') {
+        ledger.market.stocks[k].sharePrice = vals.sharePrice;
+      }
+    }
+  }
+  const saveStatus = document.getElementById('mp-save-status');
+  if (saveStatus) saveStatus.textContent = `Loaded (${sourceLabel})`;
+  renderEconomyDesk();
+}
+
+const mp = createMultiplayerClient({
+  onRemoteEvent(ev) {
+    if (!simState || !ev) return;
+    const tag = `${ev.device === 'phone' ? '📱' : ev.device === 'tablet' ? '📲' : '💻'} ${ev.playerName}`;
+    if (ev.kind === 'SLICE' && ev.payload?.cellId) {
+      if (applyCommand(simState, { type: 'SPLIT_CELL', cellId: ev.payload.cellId })) {
+        audio.playSlice();
+        showCaption(`${tag} sliced cell ${ev.payload.cellId}`);
+      }
+    } else if (ev.kind === 'MERGE' && ev.payload?.parentId) {
+      if (applyCommand(simState, { type: 'MERGE_PARENT', parentId: ev.payload.parentId })) {
+        audio.playMerge();
+        showCaption(`${tag} merged ${ev.payload.parentId}`);
+      }
+    } else if (ev.kind === 'BATCH') {
+      applyCommand(simState, { type: 'BATCH_HOLD_START' });
+      showCaption(`${tag} started 2s Batch Sweep!`);
+    } else if (ev.kind === 'CITY_EVOLVE' && ev.payload?.prompt) {
+      evolveCityWithPrompt(ev.payload.prompt, { actor: `${tag}`, broadcast: false, settleFee: false });
+    } else if (ev.kind === 'STORY_PITCH' && ev.payload?.prompt) {
+      commissionStoryCreative(ledger, simState, ev.payload.prompt);
+      renderEconomyDesk();
+      showCaption(`${tag} pitched Story Creative: "${String(ev.payload.prompt).slice(0, 40)}"`);
+    } else if (ev.kind === 'PING_CHAT' && ev.payload?.text) {
+      showCoach(`${tag}: ${ev.payload.text}`, 4500);
+    }
+  },
+  onWorldLoaded(save, source) {
+    hydrateWorldSave(save, source);
+  },
+  onStatusChange(status) {
+    const mpBtn = document.getElementById('btn-multiplayer');
+    if (mpBtn) {
+      mpBtn.classList.toggle('connected', status.connected);
+      mpBtn.textContent = status.connected ? `🌐 ${status.roomId} (${status.players.length})` : '🌐 Room · Save';
+    }
+    const countEl = document.getElementById('mp-player-count');
+    if (countEl) countEl.textContent = String(status.players.length);
+    const badgeEl = document.getElementById('mp-backend-badge');
+    if (badgeEl) {
+      const storeLabel = status.cosmosEnabled
+        ? 'DURABLE SQLITE + AZURE COSMOS DB'
+        : status.storageBackend.toUpperCase();
+      badgeEl.textContent = `CROSS-DEVICE MULTIPLAYER · ${storeLabel}`;
+    }
+    const listEl = document.getElementById('mp-players-list');
+    if (listEl) {
+      listEl.innerHTML = status.players.map(p => {
+        const icon = p.device === 'phone' ? '📱' : p.device === 'tablet' ? '📲' : '💻';
+        const isMe = p.id === status.identity.id ? ' (you)' : '';
+        return `<span class="mp-player-chip">${icon} ${escHtml(p.name)}${isMe}</span>`;
+      }).join('');
+    }
+    const urlEl = document.getElementById('mp-invite-url');
+    if (urlEl) urlEl.textContent = mp.getInviteUrl(selectedMapId);
+    const saveEl = document.getElementById('mp-save-status');
+    if (saveEl && status.lastSavedAt) {
+      saveEl.textContent = `Saved ${new Date(status.lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+    }
+  }
+});
+
+// Render quick Evolution Preset buttons
+const presetsEl = document.getElementById('evolve-presets');
+if (presetsEl) {
+  presetsEl.innerHTML = CITY_PROMPT_PRESETS.map(p =>
+    `<button type="button" class="evolve-preset-btn" data-city-preset="${escHtml(p.prompt)}">${escHtml(p.label)}</button>`
+  ).join('');
+  presetsEl.querySelectorAll('[data-city-preset]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      evolveCityWithPrompt(btn.dataset.cityPreset, { actor: 'Human Director', broadcast: true, settleFee: false });
+    });
+  });
+}
+
+document.getElementById('btn-evolve-city').addEventListener('click', e => {
+  const open = evolveDrawer.hidden;
+  evolveDrawer.hidden = !open;
+  e.currentTarget.setAttribute('aria-pressed', String(open));
+  if (open) renderEvolutionDrawer();
+});
+document.getElementById('btn-close-evolve').addEventListener('click', () => {
+  evolveDrawer.hidden = true;
+  document.getElementById('btn-evolve-city').setAttribute('aria-pressed', 'false');
+});
+document.getElementById('city-evolve-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const input = document.getElementById('city-prompt-input');
+  if (!input || !input.value.trim()) return;
+  evolveCityWithPrompt(input.value.trim(), { actor: 'Human Director', broadcast: true, settleFee: false });
+  input.value = '';
+});
+document.getElementById('btn-ai-upgrade-now').addEventListener('click', () => {
+  const proposal = pickAutonomousAgentUpgradePrompt(cityEvo, simState);
+  evolveCityWithPrompt(proposal.prompt, { actor: proposal.actor, broadcast: true, settleFee: true });
+});
+document.getElementById('btn-ai-autoevolve').addEventListener('click', e => {
+  cityEvo.autoEvolve = !cityEvo.autoEvolve;
+  e.currentTarget.classList.toggle('active', cityEvo.autoEvolve);
+  e.currentTarget.setAttribute('aria-pressed', String(cityEvo.autoEvolve));
+  showCaption(cityEvo.autoEvolve ? '⚡ AI Agents will continuously evolve the city!' : 'AI Auto-Evolve paused');
+  if (cityEvo.autoEvolve) {
+    const proposal = pickAutonomousAgentUpgradePrompt(cityEvo, simState);
+    evolveCityWithPrompt(proposal.prompt, { actor: proposal.actor, broadcast: true, settleFee: true });
+  }
+});
+document.getElementById('btn-city-reset').addEventListener('click', () => {
+  cityEvo = createCityEvolutionState(selectedMapId);
+  appliedSavedPrompts.clear();
+  world.resetEvolution?.();
+  renderEvolutionDrawer();
+  showCaption('City mutations reset to Gen #1');
+});
+
+// Multiplayer & Cloud Save Modal Wiring
+const mpRoomInput = document.getElementById('mp-room-input');
+const mpNameInput = document.getElementById('mp-name-input');
+if (mpNameInput) mpNameInput.value = mp.getIdentity().name;
+if (mpRoomInput) mpRoomInput.value = initialHashRoom || mp.getRoomId();
+
+document.getElementById('btn-multiplayer').addEventListener('click', () => {
+  mpModal.hidden = false;
+  if (mpRoomInput) mpRoomInput.value = mp.getRoomId();
+  if (mpNameInput) mpNameInput.value = mp.getIdentity().name;
+  const urlEl = document.getElementById('mp-invite-url');
+  if (urlEl) urlEl.textContent = mp.getInviteUrl(selectedMapId);
+});
+document.getElementById('btn-close-mp').addEventListener('click', () => { mpModal.hidden = true; });
+document.getElementById('btn-mp-join').addEventListener('click', async () => {
+  const room = mpRoomInput?.value || 'nyc-prime';
+  const name = mpNameInput?.value || '';
+  const joined = await mp.join(room, { playerName: name });
+  window.history.replaceState(null, '', `#room=${joined}&map=${selectedMapId}`);
+  showCaption(`🌐 Joined live room #${joined} (synced & cloud-saved)`);
+});
+document.getElementById('btn-mp-save-now').addEventListener('click', async () => {
+  await mp.send('SAVE_WORLD', { generation: cityEvo.generation }, buildWorldSaveSnapshot());
+  showCaption(`💾 Saved ${selectedMapId.toUpperCase()} Gen #${cityEvo.generation} to cloud & local storage!`);
+});
+document.getElementById('btn-mp-copy-link').addEventListener('click', async () => {
+  const url = mp.getInviteUrl(selectedMapId);
+  try {
+    await navigator.clipboard.writeText(url);
+    showCaption('📋 Copied Laptop/Phone room invite link!');
+  } catch {
+    showCaption(`Invite URL: ${url}`);
+  }
+});
+document.getElementById('mp-ping-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const input = document.getElementById('mp-ping-input');
+  const text = input?.value.trim();
+  if (!text) return;
+  if (!mp.isConnected()) await mp.join(mpRoomInput?.value || mp.getRoomId(), { playerName: mpNameInput?.value });
+  await mp.send('PING_CHAT', { text });
+  showCoach(`You: ${text}`, 3000);
+  input.value = '';
 });
 
 document.getElementById('btn-camera').addEventListener('click', e => {
@@ -749,6 +1052,10 @@ document.getElementById('btn-replay-same').addEventListener('click', () => {
 window.__FOGSPLIT__ = {
   getState: () => simState,
   getLedger: () => ledger,
+  getCityEvolution: () => cityEvo,
+  evolveCity: (prompt, actor = 'Human Director') => evolveCityWithPrompt(prompt, { actor, broadcast: true }),
+  getWorldSave: () => buildWorldSaveSnapshot(),
+  getMultiplayer: () => mp,
   getDrawCalls: () => world.getDrawCalls(),
   start: startShift,
   command: cmd => simState && applyCommand(simState, cmd)
@@ -756,6 +1063,10 @@ window.__FOGSPLIT__ = {
 
 // Initialize live animated diorama immediately behind the sleek start card
 initShift(selectedMapId, activeSeed, false);
+renderEvolutionDrawer();
+if (initialHashRoom) {
+  mp.join(initialHashRoom);
+}
 
 let lastFrameAt = performance.now();
 let accumulatorMs = 0;
@@ -783,6 +1094,13 @@ function animate(now) {
         if (comm) {
           ledger.metrics.lastAgentDecision = `[Commission] ${comm.hirerName} hired ${comm.hireeName} for "${comm.storyline}" (${formatRailAmount(ledger.activeRail, comm.feeTokens)}).`;
         }
+      }
+
+      // Autonomous AI Agent Continuous City Evolution (every ~320 ticks = 16s when Auto-Evolve is ON!)
+      if (cityEvo.autoEvolve && simState.tick - cityEvo.lastAutoTick >= 320) {
+        cityEvo.lastAutoTick = simState.tick;
+        const proposal = pickAutonomousAgentUpgradePrompt(cityEvo, simState);
+        evolveCityWithPrompt(proposal.prompt, { actor: proposal.actor, broadcast: true, settleFee: true });
       }
 
       // Autonomous AI Agent Crucible Loop (uses ONLY public buildAgentObservation -> settle -> applyCommand!)

@@ -26,6 +26,7 @@
       <a class="home-link" href="/" title="Back to nishad.ai">nishad://</a>
       <span class="game-title">FOGSPLIT</span>
       <span class="map-chip" id="hud-map-name">San Francisco</span>
+      <span class="gen-chip" id="hud-city-gen" title="Dynamic City Evolution Generation">Gen #1</span>
     </div>
 
     <div class="dials-bar" aria-label="City health dials">
@@ -91,6 +92,8 @@
     </button>
 
     <div class="dock-right">
+      <button type="button" class="util-btn util-evolve" id="btn-evolve-city" title="Evolve the live 3D city with human &amp; AI agent prompts" aria-pressed="false">🏙️ Evolve City</button>
+      <button type="button" class="util-btn util-mp" id="btn-multiplayer" title="Cross-device Laptop &amp; Phone Multiplayer + Cloud World Saves" aria-pressed="false">🌐 Room · Save</button>
       <button type="button" class="util-btn util-accent" id="btn-economy" title="Open AI Agent Customer & Multi-Rail Token Payment Desk" aria-pressed="false">⚡ Agent Economy</button>
       <button type="button" class="util-btn" id="btn-camera" title="Switch between Aerial Dispatch & Sunset Skyline view (V)">Skyline (V)</button>
       <button type="button" class="util-btn" id="btn-help" title="How to play & visual legend">? Guide</button>
@@ -205,6 +208,83 @@
         <button type="button" class="btn-secondary" id="btn-copy-seed">Copy #seed Link</button>
         <button type="button" class="btn-secondary" id="btn-replay-same">Replay Seed</button>
       </div>
+    </section>
+  </div>
+
+  <!-- Live Ever-Improving City Prompt & AI Agent World-Gen Drawer (Left Side) -->
+  <aside class="evolve-drawer" id="evolve-drawer" aria-label="Dynamic Ever-Improving City Prompt Engine" hidden>
+    <div class="econ-head">
+      <div>
+        <span class="econ-badge" id="evolve-gen-badge">LIVE DYNAMIC WORLD GEN · GEN #1</span>
+        <h3>Ever-Improving City Engine</h3>
+      </div>
+      <button type="button" class="econ-close" id="btn-close-evolve" aria-label="Close City Evolution Engine">&times;</button>
+    </div>
+
+    <p class="evolve-sub">Prompt the live 3D city yourself or let our <strong>World Builder, Art Director &amp; Story Creative AI agents</strong> upgrade architecture, weather, lighting, parks, cafes &amp; transit in real time.</p>
+
+    <form class="story-pitch-controls" id="city-evolve-form">
+      <input type="text" id="city-prompt-input" class="story-prompt-input" maxlength="160" placeholder="e.g. Cyberpunk neon rain, Ferris wheel, jazz cafes..." aria-label="City evolution prompt">
+      <button type="submit" class="btn-story-pitch" id="btn-city-evolve-submit">✨ Evolve</button>
+    </form>
+
+    <div class="evolve-presets" id="evolve-presets" role="group" aria-label="Quick city evolution prompts"></div>
+
+    <div class="evolve-ai-row">
+      <button type="button" class="btn-agent-toggle" id="btn-ai-upgrade-now" style="flex:1;">🤖 AI Agent Upgrade (8 FOG)</button>
+      <button type="button" class="rail-tab" id="btn-ai-autoevolve" aria-pressed="false" style="padding:7px 9px;">⚡ Auto-Evolve</button>
+      <button type="button" class="rail-tab" id="btn-city-reset" title="Reset added mutations" style="padding:7px 8px;">↺</button>
+    </div>
+
+    <div class="econ-section-label">City Evolution Chronicle (Human ↔ AI Prompts)</div>
+    <ul class="commission-feed" id="evolve-chronicle" style="max-height:190px;">
+      <li class="receipt-empty">Send any prompt above or click AI Agent Upgrade to evolve this city live...</li>
+    </ul>
+  </aside>
+
+  <!-- Cross-Device Multiplayer (Laptop <-> Phone) & Cloud World Save Modal -->
+  <div class="modal-backdrop" id="mp-modal" hidden>
+    <section class="card mp-card" role="dialog" aria-modal="true" aria-labelledby="mp-title">
+      <div class="summary-head" style="margin-bottom:10px;">
+        <div>
+          <div class="eyebrow" id="mp-backend-badge">CROSS-DEVICE MULTIPLAYER &middot; CLOUD WORLD SAVES</div>
+          <h2 id="mp-title">Laptop &harr; Phone Live Room</h2>
+        </div>
+        <button type="button" class="econ-close" id="btn-close-mp" aria-label="Close Multiplayer panel">&times;</button>
+      </div>
+
+      <p class="lead" style="margin-bottom:12px;font-size:0.83rem;">Share the room link or join the same Room ID from your <strong>phone &amp; laptop</strong>. Slices, Merges, Batches, City Evolutions, Stock Trades &amp; Story Creative pitches sync live and persist as durable cloud world saves (Cloudflare Durable SQLite + Azure Cosmos DB ready).</p>
+
+      <div class="mp-form-grid">
+        <label class="mp-field">
+          <span>Room ID</span>
+          <input type="text" id="mp-room-input" class="story-prompt-input" maxlength="32" value="nyc-prime" placeholder="e.g. nyc-prime">
+        </label>
+        <label class="mp-field">
+          <span>Your Name</span>
+          <input type="text" id="mp-name-input" class="story-prompt-input" maxlength="28" placeholder="Laptop / Phone">
+        </label>
+      </div>
+
+      <div class="mp-btn-row">
+        <button type="button" class="btn-primary" id="btn-mp-join" style="padding:9px 16px;font-size:0.8rem;">Join / Sync Room</button>
+        <button type="button" class="btn-secondary" id="btn-mp-save-now">💾 Save World Now</button>
+        <button type="button" class="btn-secondary" id="btn-mp-copy-link">📋 Copy Phone Invite Link</button>
+      </div>
+
+      <div class="mp-status-box">
+        <div class="econ-section-head">
+          <span class="econ-section-label">Connected Devices (<span id="mp-player-count">1</span>)</span>
+          <span class="portfolio-pill" id="mp-save-status">Auto-save ready</span>
+        </div>
+        <div class="mp-players-list" id="mp-players-list"></div>
+        <div class="mp-invite-url" id="mp-invite-url">https://nishad.ai/fogsplit/#room=nyc-prime</div>
+      </div>
+
+      <form class="story-pitch-controls" id="mp-ping-form" style="margin-top:10px;">
+        <input type="text" id="mp-ping-input" class="story-prompt-input" maxlength="100" placeholder="Send a quick cross-device ping to players in this room...">
+        <button type="submit" class="btn-story-pitch">📡 Ping Room</button>
+      </form>
     </section>
   </div>
 
