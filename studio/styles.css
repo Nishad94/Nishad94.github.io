@@ -193,6 +193,12 @@ html, body {
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 .btn-ghost:hover { border-color: var(--mint); background: var(--bg-card); }
+.studio-nav-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 
 .studio-shell {
   max-width: 1460px;
