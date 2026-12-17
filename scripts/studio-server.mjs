@@ -1,6 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs';
-import { readdir, readFile, stat, writeFile, mkdir } from 'node:fs/promises';
+import { readdir, readFile, stat, writeFile, mkdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
@@ -10,7 +10,9 @@ const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const STUDIO_DIR = path.join(REPO_ROOT, 'studio');
+const AGENTS_ROOT = path.join(REPO_ROOT, 'sev1', 'agent-harness', 'agents');
 const PLAN_STREAM_OUT = path.join(STUDIO_DIR, 'data', 'plan-stream.json');
+const AGENTS_CATALOG_OUT = path.join(STUDIO_DIR, 'data', 'agents-catalog.json');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -445,6 +447,201 @@ export async function collectPlanStream({ planFile, statusFile, intervalSec = 20
   };
 }
 
+const AGENT_CATEGORIES = ['studios', 'universe', 'craft', 'review', 'coordination', 'custom'];
+
+const DEFAULT_STARTERS_BY_CATEGORY = {
+  studios: [
+    'Pitch one bold 60-second viral mechanic in your world palette.',
+    'How would AI agents play and pay inside your world?',
+    'Give me 3 unforgettable story beats for players aged 18-40.'
+  ],
+  universe: [
+    'Design a 5-minute playable gateway into a 5-hour persistent world.',
+    'How do 4 subsystems couple together so player actions ripple across hours?',
+    'Who is the most memorable recurring character in this universe and why?'
+  ],
+  craft: [
+    'Critique the current prototype visual/audio craft and suggest 3 high-impact upgrades.',
+    'What is the cheapest deterministic invariant we should verify in unit tests?',
+    'How do we hit photorealistic high-craft fidelity without bloating payload?'
+  ],
+  review: [
+    'Give your sharpest blind objection to our top finalist and a concrete repair.',
+    'Audit our active Node Factory graph for exploits, pacing flaws, or retention drops.',
+    'Design a falsifiable 5-player test to validate our core bet.'
+  ],
+  coordination: [
+    'Synthesize our current ideas into a single crisp executive roadmap.',
+    'Which conflicting patches or scope cuts should we make right now?'
+  ],
+  custom: [
+    'Introduce yourself and propose your signature contribution to this studio.',
+    'Evaluate our active world idea through your specialist lens.'
+  ]
+};
+
+export function sanitizeAgentSlug(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+}
+
+export function parseAgentMarkdown(md, { category = 'custom', filename = 'agent.md', builtIn = true } = {}) {
+  const text = String(md || '').replace(/^\uFEFF/, '');
+  const lines = text.split(/\r?\n/);
+  const fallbackSlug = sanitizeAgentSlug(filename.replace(/\.md$/i, '')) || 'agent';
+
+  let heading = fallbackSlug;
+  let tagline = '';
+  let roleId = '';
+  let stages = '';
+  let lens = '';
+  let customCategory = '';
+  let factoryLayer = null;
+  let factoryCost = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line.startsWith('# ') && heading === fallbackSlug) {
+      const full = line.slice(2).trim();
+      const split = full.split(/\s+[—–-]\s+/);
+      heading = split[0].trim();
+      if (split.length > 1) tagline = split.slice(1).join(' — ').trim();
+      continue;
+    }
+    const roleMatch = line.match(/^-\s*Role ID:\s*(.+)$/i);
+    if (roleMatch && !roleId) { roleId = sanitizeAgentSlug(roleMatch[1]); continue; }
+    const stageMatch = line.match(/^-\s*(?:Track:.*·\s*)?Stage\(s\):\s*(.+)$/i);
+    if (stageMatch && !stages) { stages = stageMatch[1].trim(); continue; }
+    const lensMatch = line.match(/^-\s*Lens:\s*(.+)$/i);
+    if (lensMatch && !lens) { lens = lensMatch[1].trim(); continue; }
+    const catMatch = line.match(/^-\s*Category:\s*(.+)$/i);
+    if (catMatch && !customCategory) { customCategory = catMatch[1].trim().toLowerCase(); continue; }
+    const layerMatch = line.match(/^-\s*Factory Layer:\s*(\d+)/i);
+    if (layerMatch) { factoryLayer = Number(layerMatch[1]); continue; }
+    const costMatch = line.match(/^-\s*Factory Cost:\s*(\d+(?:\.\d+)?)/i);
+    if (costMatch) { factoryCost = Number(costMatch[1]); continue; }
+  }
+
+  // Extract ## Mission section (or first body paragraph)
+  let mission = '';
+  const missionMatch = text.match(/##\s+(?:Mission|System Prompt|Persona)\s*\r?\n([\s\S]*?)(?=\r?\n##\s+|$)/i);
+  if (missionMatch) {
+    mission = missionMatch[1].trim().replace(/\s+/g, ' ').slice(0, 420);
+  }
+  if (!mission) {
+    const bodyLines = lines.filter(l => l.trim() && !l.trim().startsWith('#') && !l.trim().startsWith('- '));
+    mission = bodyLines.slice(0, 3).join(' ').replace(/\s+/g, ' ').slice(0, 360);
+  }
+
+  const effectiveCat = AGENT_CATEGORIES.includes(customCategory)
+    ? customCategory
+    : (AGENT_CATEGORIES.includes(category) ? category : 'custom');
+
+  // Compact system prompt preserving the agent's real Markdown specification within ~1800 chars
+  const systemPrompt = text
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .trim()
+    .slice(0, 1850);
+
+  const roleStarters = (roleId || fallbackSlug) === 'story-creative'
+    ? [
+        'Pitch a midnight Manhattan surge heist where Kestrel & Vulture agents bet against each other.',
+        'Turn a monsoon power-grid blackout in Pune into a 3-beat heist & community trust storyline.',
+        'Invent a stock-market riddle that forces Steward and Vulture to cooperate.'
+      ]
+    : (DEFAULT_STARTERS_BY_CATEGORY[effectiveCat] || DEFAULT_STARTERS_BY_CATEGORY.custom);
+
+  return {
+    id: roleId || fallbackSlug,
+    name: heading,
+    tagline: tagline || lens.slice(0, 90),
+    category: effectiveCat,
+    builtIn,
+    stages: stages || (builtIn ? 'All' : 'Custom'),
+    lens: lens || tagline || 'Specialist studio agent',
+    mission,
+    systemPrompt,
+    starterPrompts: roleStarters,
+    factoryLayer: factoryLayer && factoryLayer >= 1 && factoryLayer <= 4 ? factoryLayer : null,
+    factoryCost: Number.isFinite(factoryCost) ? factoryCost : null
+  };
+}
+
+export function formatCustomAgentMarkdown(spec) {
+  const id = sanitizeAgentSlug(spec.id || spec.name);
+  if (!id || !/^[a-z0-9][a-z0-9-]{0,47}$/.test(id)) {
+    throw new Error('Invalid agent slug: use lowercase letters, numbers, and hyphens.');
+  }
+  const name = String(spec.name || '').trim().slice(0, 80);
+  if (!name) throw new Error('Agent name is required.');
+  const category = AGENT_CATEGORIES.includes(spec.category) ? spec.category : 'custom';
+  const lens = String(spec.lens || '').trim().slice(0, 260) || 'Custom Creative Intelligence Specialist';
+  const stages = String(spec.stages || 'Custom').trim().slice(0, 40);
+  const tagline = String(spec.tagline || lens.slice(0, 80)).trim().slice(0, 120);
+  const systemPrompt = String(spec.systemPrompt || spec.mission || '').trim().slice(0, 4000);
+  if (!systemPrompt) throw new Error('System prompt / instructions are required.');
+
+  const meta = [
+    `# ${name} — ${tagline}`,
+    `- Role ID: ${id}`,
+    `- Category: ${category}`,
+    `- Stage(s): ${stages}`,
+    `- Lens: ${lens}`
+  ];
+  if (spec.factoryLayer >= 1 && spec.factoryLayer <= 4) {
+    meta.push(`- Factory Layer: ${Number(spec.factoryLayer)}`);
+    meta.push(`- Factory Cost: ${Math.max(1, Number(spec.factoryCost) || 15)}`);
+  }
+
+  return `${meta.join('\n')}\n\n## Mission\n${systemPrompt}\n`;
+}
+
+export async function collectAgentCatalog(agentsRoot = AGENTS_ROOT) {
+  const agents = [];
+  for (const cat of AGENT_CATEGORIES) {
+    const dir = path.join(agentsRoot, cat);
+    let entries = [];
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+      const content = await safeReadText(path.join(dir, entry.name));
+      if (!content) continue;
+      agents.push(parseAgentMarkdown(content, {
+        category: cat,
+        filename: entry.name,
+        builtIn: cat !== 'custom'
+      }));
+    }
+  }
+  return {
+    schema: 'sev1.studio-agents.v1',
+    generated_at: new Date().toISOString(),
+    count: agents.length,
+    categories: AGENT_CATEGORIES,
+    agents
+  };
+}
+
+async function readJsonBody(req, maxBytes = 64 * 1024) {
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > maxBytes) throw new Error('Request body too large');
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  return raw ? JSON.parse(raw) : {};
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const getArg = flag => {
@@ -460,9 +657,17 @@ async function main() {
   const statusFile = statusFileArg ? path.resolve(statusFileArg) : null;
   const intervalSec = Math.max(5, Number(getArg('--snapshot-interval') || process.env.STUDIO_SNAPSHOT_INTERVAL || 20));
 
-  if (!runDir && !planFile) {
-    console.error('Usage: node scripts/studio-server.mjs --run-dir <path> [--plan-file <plan.md>] [--plan-status <status.json>] [--snapshot-interval 20] [--port 8787] [--export <out.json>] [--export-plan <out.json>]');
+  if (!runDir && !planFile && !args.includes('--export-agents')) {
+    console.error('Usage: node scripts/studio-server.mjs --run-dir <path> [--plan-file <plan.md>] [--plan-status <status.json>] [--snapshot-interval 20] [--port 8787] [--export <out.json>] [--export-plan <out.json>] [--export-agents]');
     process.exit(1);
+  }
+
+  if (args.includes('--export-agents')) {
+    const catalog = await collectAgentCatalog();
+    await mkdir(path.dirname(AGENTS_CATALOG_OUT), { recursive: true });
+    await writeFile(AGENTS_CATALOG_OUT, JSON.stringify(catalog, null, 2) + '\n', 'utf8');
+    console.log(`Exported agent catalog to ${AGENTS_CATALOG_OUT} (${catalog.count} agents)`);
+    if (!runDir && !planFile) return;
   }
 
   const exportIndex = args.indexOf('--export');
@@ -495,6 +700,29 @@ async function main() {
   let lastHash = '';
   let planHistory = [];
   let latestPlanPayload = null;
+  let latestAgentsCatalog = null;
+
+  async function refreshAndBroadcastAgents() {
+    try {
+      const catalog = await collectAgentCatalog();
+      latestAgentsCatalog = catalog;
+      const body = JSON.stringify(catalog);
+      const sse = `event: agents\ndata: ${body}\n\n`;
+      for (const res of clients) {
+        try {
+          res.write(sse);
+        } catch {
+          clients.delete(res);
+        }
+      }
+      await mkdir(path.dirname(AGENTS_CATALOG_OUT), { recursive: true });
+      await writeFile(AGENTS_CATALOG_OUT, JSON.stringify(catalog, null, 2) + '\n', 'utf8');
+      return catalog;
+    } catch (err) {
+      console.error('Agent catalog refresh error:', err.message);
+      return latestAgentsCatalog;
+    }
+  }
 
   async function broadcastIfChanged(force = false) {
     if (!runDir) return;
@@ -582,6 +810,7 @@ async function main() {
 
   await broadcastIfChanged(true);
   await broadcastPlanSnapshot('startup');
+  await refreshAndBroadcastAgents();
 
   const ALLOWED_ORIGINS = new Set(['https://nishad.ai', 'http://127.0.0.1:8000', `http://127.0.0.1:${port}`, `http://localhost:${port}`]);
   function corsHeaders(req) {
@@ -604,7 +833,7 @@ async function main() {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         ...cors,
-        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type'
       });
       res.end();
@@ -619,8 +848,108 @@ async function main() {
         runDir: runDir ? path.basename(runDir) : null,
         planStreaming: Boolean(planFile),
         snapshotIntervalSec: intervalSec,
-        planSnapshots: planHistory.length
+        planSnapshots: planHistory.length,
+        agentCount: latestAgentsCatalog?.count || 0
       }));
+      return;
+    }
+
+    if (pathname === '/api/agents' && req.method === 'GET') {
+      const catalog = await refreshAndBroadcastAgents();
+      res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(catalog));
+      return;
+    }
+
+    if (pathname === '/api/agents' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const slug = sanitizeAgentSlug(body.id || body.name);
+        if (!slug) throw new Error('Agent name or valid slug is required.');
+        const existing = latestAgentsCatalog || await collectAgentCatalog();
+        const conflict = existing.agents.find(a => a.id === slug && a.builtIn);
+        if (conflict) {
+          res.writeHead(409, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: `Cannot overwrite built-in studio agent "${slug}". Choose a distinct ID.` }));
+          return;
+        }
+        const md = formatCustomAgentMarkdown({ ...body, id: slug });
+        const customDir = path.join(AGENTS_ROOT, 'custom');
+        await mkdir(customDir, { recursive: true });
+        await writeFile(path.join(customDir, `${slug}.md`), md, 'utf8');
+        const catalog = await refreshAndBroadcastAgents();
+        const created = catalog.agents.find(a => a.id === slug);
+        res.writeHead(201, { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, agent: created, catalog }));
+      } catch (err) {
+        res.writeHead(400, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return;
+    }
+
+    if (pathname.startsWith('/api/agents/') && req.method === 'DELETE') {
+      try {
+        const slug = sanitizeAgentSlug(pathname.slice('/api/agents/'.length));
+        if (!slug) throw new Error('Missing agent ID');
+        const target = path.join(AGENTS_ROOT, 'custom', `${slug}.md`);
+        await unlink(target);
+        const catalog = await refreshAndBroadcastAgents();
+        res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: true, deleted: slug, catalog }));
+      } catch (err) {
+        res.writeHead(404, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: `Custom agent not found or protected (${err.message})` }));
+      }
+      return;
+    }
+
+    if (pathname === '/api/agent-chat' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req, 128 * 1024);
+        const messages = Array.isArray(body.messages) ? body.messages : [];
+        if (!messages.length) throw new Error('messages array required');
+
+        // Try local loopback llama-server (8082), local gateway (8095), and public Qwen gateway
+        const targets = [
+          { url: 'http://127.0.0.1:8082/v1/chat/completions', headers: { 'Content-Type': 'application/json' }, payload: { messages, stream: true, temperature: 0.7 } },
+          { url: 'http://127.0.0.1:8095/chat', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } },
+          { url: 'https://nishad-ai-laptop.nishad-dawkhar94.workers.dev', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } }
+        ];
+        let upstream = null;
+        for (const t of targets) {
+          try {
+            const resp = await fetch(t.url, {
+              method: 'POST',
+              headers: t.headers,
+              body: JSON.stringify(t.payload)
+            });
+            if (resp.ok && resp.body) {
+              upstream = resp;
+              break;
+            }
+          } catch {
+            // Try next target
+          }
+        }
+        if (!upstream) {
+          res.writeHead(503, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: 'Local loopback LLM (8082/8095) is not running.' }));
+          return;
+        }
+        res.writeHead(200, {
+          ...cors,
+          'Content-Type': upstream.headers.get('content-type') || 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform'
+        });
+        for await (const chunk of upstream.body) {
+          res.write(chunk);
+        }
+        res.end();
+      } catch (err) {
+        res.writeHead(400, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
       return;
     }
 
@@ -662,8 +991,25 @@ async function main() {
       if (latestPlanPayload) {
         res.write(`event: plan\ndata: ${JSON.stringify(latestPlanPayload)}\n\n`);
       }
+      if (latestAgentsCatalog) {
+        res.write(`event: agents\ndata: ${JSON.stringify(latestAgentsCatalog)}\n\n`);
+      }
       req.on('close', () => clients.delete(res));
       return;
+    }
+
+    // Allowlist public deployment.js so /studio/ modules resolve ../deployment.js on loopback too
+    if (pathname === '/deployment.js') {
+      try {
+        const content = await readFile(path.join(REPO_ROOT, 'deployment.js'));
+        res.writeHead(200, { ...cors, 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(content);
+        return;
+      } catch {
+        res.writeHead(404);
+        res.end('Not Found');
+        return;
+      }
     }
 
     // Serve /studio/* or /* from STUDIO_DIR

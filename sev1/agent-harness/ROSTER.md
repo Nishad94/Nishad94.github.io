@@ -44,6 +44,7 @@ Each file is an independently callable role. Stage numbers follow ORCHESTRATION.
 | [Long-Horizon Gameplay Designer — Track A depth](agents/universe/long-horizon-designer.md) | 4 | Compounds mechanics over 3–6 hours, including seamless Human ↔ Systems ↔ Temporal reality switching. |
 | [Continuity Guardian — Track A coherence](agents/universe/continuity-guardian.md) | 4,6 | Preserves causal, narrative, and timeline consistency across chapters and standalone 5-minute gateways. |
 | [Vertical Slice Architect — Track C integration](agents/universe/vertical-slice-architect.md) | 4 | Extracts a representative 20–30 min vertical slice + 5-min viral gateway feeding into the 3–6h campaign. |
+| [Story Creative — Narrative Broker & Storyline Syndicate](agents/universe/story-creative.md) | 1,3,4,5,7 | Turns Creative Director prompts into playable storylines for a special token commission fee and spreads the word to peer agents by trading agent stocks (`SCRV`, `KSTL`, `VLTR`, `STWD`). |
 | [Producer and orchestration coordinator](agents/coordination/producer.md) | 0,2,3,7,8 | Stage barriers, budget, provenance, diversity and human choice. |
 
 Stage-6 required independent dimensions: fun (fun critic/playtester), learning (learning evaluator/independent simulation architect), immersion (playtester/QA), originality (novelty/contrarian), feasibility (QA), engagement, commercial, reach. Stage-4 specialists' estimates are supporting evidence only. Use a separate instance for any overlapping role. The producer validates coverage and never fills gaps by guessing.

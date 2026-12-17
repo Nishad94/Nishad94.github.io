@@ -48,6 +48,8 @@ export const BASE_ACTION_TOKENS = Object.freeze({
   BATCH_HOLD_START: 4.5
 });
 
+export const STORY_CREATIVE_FEE_TOKENS = 12.0;
+
 export const AGENT_ARCHETYPES = Object.freeze({
   kestrel: Object.freeze({
     id: 'kestrel',
@@ -136,11 +138,11 @@ function clampStockPrice(value) {
   return Number(Math.max(4.0, Math.min(120.0, value)).toFixed(2));
 }
 
-function createInitialStock(id, ticker, initialPrice) {
+function createInitialStock(id, ticker, initialPrice, customName) {
   return {
     id,
     ticker,
-    name: AGENT_ARCHETYPES[id].name,
+    name: customName || AGENT_ARCHETYPES[id].name,
     sharePrice: initialPrice,
     prevPrice: initialPrice,
     playerShares: 0,
@@ -184,7 +186,8 @@ export function createEconomyLedger({ initialRail = 'FOG', agentStartingTokens =
       stocks: {
         kestrel: createInitialStock('kestrel', 'KSTL', 14.0),
         vulture: createInitialStock('vulture', 'VLTR', 11.5),
-        steward: createInitialStock('steward', 'STWD', 12.8)
+        steward: createInitialStock('steward', 'STWD', 12.8),
+        storyteller: createInitialStock('storyteller', 'SCRV', 16.0, 'Story Creative')
       },
       commissions: [],
       lastCommissionTick: -100,
@@ -424,7 +427,7 @@ export function updateAgentStockMarket(ledger, simState) {
   ledger.metrics.riderPanicIndex = mkt.riderPanicIndex;
   ledger.metrics.driverTrustIndex = mkt.driverTrustIndex;
 
-  const { kestrel, vulture, steward } = ledger.market.stocks;
+  const { kestrel, vulture, steward, storyteller } = ledger.market.stocks;
   const served = simState.stats?.served || 0;
   const missed = simState.stats?.missed || 0;
   const combo = simState.stats?.combo || 1;
@@ -470,6 +473,19 @@ export function updateAgentStockMarket(ledger, simState) {
   pushStockPrice(kestrel, kestrel.sharePrice + (kestrelTarget - kestrel.sharePrice) * 0.35);
   pushStockPrice(vulture, vulture.sharePrice + (vultureTarget - vulture.sharePrice) * 0.35);
   pushStockPrice(steward, steward.sharePrice + (stewardTarget - steward.sharePrice) * 0.35);
+
+  // SCRV appreciates gently with narrative commission momentum and city served activity
+  if (storyteller) {
+    const activeCommissions = ledger.market.commissions?.length || 0;
+    const storytellerTarget = 16.0
+      + served * 0.14
+      + activeCommissions * 0.45
+      + storyteller.earningsTokens * 0.22
+      + storyteller.tasksCompleted * 0.85
+      + ((happiness - 70) / 30) * 1.2
+      - missed * 0.4;
+    pushStockPrice(storyteller, storyteller.sharePrice + (storytellerTarget - storyteller.sharePrice) * 0.28);
+  }
 
   ledger.market.lastStockTick = simState.tick;
   return ledger.market.stocks;
@@ -625,6 +641,135 @@ export function stepAgentCommissions(ledger, simState, { intervalTicks = 45 } = 
   if (tick < intervalTicks) return null;
   if (tick - ledger.market.lastCommissionTick < intervalTicks) return null;
   return triggerAgentCommission(ledger, simState);
+}
+
+// Player pays Story Creative (SCRV) a fixed token fee to generate a storyline and spread word via peer stock trades
+export function commissionStoryCreative(ledger, simState, rawPrompt) {
+  const cleanedPrompt = typeof rawPrompt === 'string'
+    ? rawPrompt.replace(/\s+/g, ' ').trim().slice(0, 96)
+    : '';
+  const promptText = cleanedPrompt || 'Midnight Surge Heist across Manhattan';
+
+  const feeTokens = STORY_CREATIVE_FEE_TOKENS;
+  const rail = PAYMENT_RAILS[ledger.activeRail] || PAYMENT_RAILS.FOG;
+  const tick = simState?.tick || 0;
+  const mkt = simState?.nodes
+    ? computeMarketState(simState)
+    : { congestionMultiplier: ledger.metrics.congestionMultiplier || 1.0 };
+
+  // Ensure wallet liquidity (auto-tops up sandbox faucet + totalSupplyMinted so double-entry invariant always holds)
+  ensureWalletLiquidity(ledger, feeTokens);
+
+  // Split 12.0 token fee: 70% (8.4) to Story Creative syndicate earnings pool (driverPoolTokens), 30% (3.6) to platformTreasuryTokens
+  const syndicateShare = Number((feeTokens * 0.7).toFixed(4));
+  const treasuryShare = Number((feeTokens - syndicateShare).toFixed(4));
+  ledger.accounts.agentWalletTokens = Number((ledger.accounts.agentWalletTokens - feeTokens).toFixed(4));
+  ledger.accounts.driverPoolTokens = Number((ledger.accounts.driverPoolTokens + syndicateShare).toFixed(4));
+  ledger.accounts.platformTreasuryTokens = Number((ledger.accounts.platformTreasuryTokens + treasuryShare).toFixed(4));
+
+  const storyteller = ledger.market.stocks.storyteller;
+  storyteller.tasksCompleted += 1;
+  storyteller.earningsTokens = Number((storyteller.earningsTokens + syndicateShare).toFixed(3));
+  pushStockPrice(storyteller, storyteller.sharePrice * 1.04);
+
+  // Deterministically route word-of-mouth stock trade signals to 1-2 peer agent stocks based on prompt keywords
+  const hasFair = /fair|trust|union|peace/i.test(promptText);
+  const hasSurge = /surge|greed|heist|crash|market/i.test(promptText);
+  let signalPlan;
+  if (hasFair && hasSurge) {
+    signalPlan = [
+      { id: 'vulture', action: 'BUY', boostPct: 5.2 },
+      { id: 'steward', action: 'BUY', boostPct: 4.2 }
+    ];
+  } else if (hasFair) {
+    signalPlan = [
+      { id: 'steward', action: 'BUY', boostPct: 4.8 }
+    ];
+  } else if (hasSurge) {
+    signalPlan = [
+      { id: 'vulture', action: 'BUY', boostPct: 5.4 }
+    ];
+  } else {
+    signalPlan = [
+      { id: 'kestrel', action: 'BUY', boostPct: 4.5 },
+      { id: 'steward', action: 'ACCUMULATE', boostPct: 3.5 }
+    ];
+  }
+
+  const signals = [];
+  for (const plan of signalPlan) {
+    const peer = ledger.market.stocks[plan.id];
+    if (!peer) continue;
+    pushStockPrice(peer, peer.sharePrice * (1 + plan.boostPct / 100));
+    peer.tasksCompleted += 1;
+    signals.push({
+      id: peer.id,
+      ticker: peer.ticker,
+      action: plan.action,
+      boostPct: plan.boostPct,
+      newPrice: peer.sharePrice
+    });
+  }
+
+  const signalTickers = signals.map(s => s.ticker);
+  const displayFee = formatRailAmount(rail.id, feeTokens);
+  const signalText = signals.map(s => `${s.action} ${s.ticker} (+${s.boostPct.toFixed(1)}%)`).join(' & ');
+  const title = promptText;
+  const summary = `Paid ${displayFee} fee → SCRV traded ${signalText} to spread the storyline across peer agents!`;
+
+  ledger.market.commissionSeq = (ledger.market.commissionSeq || 0) + 1;
+  ledger.metrics.txCount += 1;
+  ledger.metrics.grossTokensSettled = Number((ledger.metrics.grossTokensSettled + feeTokens).toFixed(4));
+
+  const commission = {
+    id: `story_${String(ledger.market.commissionSeq).padStart(4, '0')}`,
+    tick,
+    hirerId: 'you',
+    hirerTicker: 'YOU',
+    hirerName: 'You',
+    hireeId: 'storyteller',
+    hireeTicker: 'SCRV',
+    hireeName: 'Story Creative',
+    domain: 'Story Syndicate · Stock Signal',
+    title,
+    storyline: title,
+    task: `Stock-trade broadcast (${signalTickers.join(' & ')})`,
+    summary,
+    outcome: summary,
+    feeTokens,
+    railId: rail.id,
+    displayFee,
+    signalTickers,
+    signals
+  };
+  ledger.market.commissions.unshift(commission);
+  if (ledger.market.commissions.length > 16) ledger.market.commissions.pop();
+
+  const receipt = {
+    txId: `tx_${rail.id.toLowerCase()}_${String(ledger.metrics.txCount).padStart(4, '0')}`,
+    idempotencyKey: `story-${commission.id}-${tick}`,
+    tick,
+    actor: 'YOU->SCRV',
+    actionType: 'STORY_FEE',
+    storyline: title,
+    signalTickers,
+    railId: rail.id,
+    tokenCost: feeTokens,
+    displayCost: displayFee,
+    surge: mkt.congestionMultiplier,
+    status: '200 SETTLED · WORD SPREAD'
+  };
+  ledger.receipts.unshift(receipt);
+  if (ledger.receipts.length > 24) ledger.receipts.pop();
+
+  return {
+    ok: true,
+    commission,
+    receipt,
+    signalTickers,
+    signals,
+    storytellerPrice: storyteller.sharePrice
+  };
 }
 
 export function verifyLedgerBalanceInvariant(ledger) {

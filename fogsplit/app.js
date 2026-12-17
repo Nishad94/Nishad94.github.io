@@ -17,6 +17,7 @@ import { createAudioEngine } from './audio.js';
 import { createFogsplitWorld } from './world.js';
 import {
   AGENT_ARCHETYPES,
+  STORY_CREATIVE_FEE_TOKENS,
   createEconomyLedger,
   settleActionPayment,
   syncServedEconomicReturns,
@@ -26,7 +27,8 @@ import {
   updateAgentStockMarket,
   tradeAgentStock,
   stepAgentCommissions,
-  triggerAgentCommission
+  triggerAgentCommission,
+  commissionStoryCreative
 } from './economy.js';
 
 const viewportEl = document.getElementById('viewport');
@@ -262,6 +264,15 @@ function updateHud() {
   renderEconomyDesk();
 }
 
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function renderEconomyDesk() {
   if (!simState || !ledger) return;
   const r = ledger.activeRail;
@@ -272,6 +283,12 @@ function renderEconomyDesk() {
   document.getElementById('econ-driver-pool').textContent = formatRailAmount(r, ledger.accounts.driverPoolTokens);
   document.getElementById('econ-surge').textContent = `${ledger.metrics.congestionMultiplier.toFixed(2)}×`;
 
+  const storyFeeDisplay = formatRailAmount(r, STORY_CREATIVE_FEE_TOKENS);
+  const storyPriceEl = document.getElementById('story-pitch-price');
+  if (storyPriceEl) storyPriceEl.textContent = storyFeeDisplay;
+  const storyMetaEl = document.getElementById('story-fee-meta');
+  if (storyMetaEl) storyMetaEl.textContent = `(${storyFeeDisplay} fee → Spreads via Stock Trades)`;
+
   const panicPct = Math.round(ledger.metrics.riderPanicIndex * 100);
   const trustPct = Math.round(ledger.metrics.driverTrustIndex * 100);
   document.getElementById('psych-panic-bar').style.width = `${panicPct}%`;
@@ -279,11 +296,11 @@ function renderEconomyDesk() {
   document.getElementById('psych-trust-bar').style.width = `${trustPct}%`;
   document.getElementById('psych-trust-val').textContent = `${trustPct}%`;
 
-  // Update Simulated Agent Stock Market rows (KSTL, VLTR, STWD) in-place without DOM thrashing
+  // Update Simulated Agent Stock Market rows (KSTL, VLTR, STWD, SCRV) in-place without DOM thrashing
   const stocks = ledger.market?.stocks;
   if (stocks) {
     let portfolioTokens = 0;
-    for (const id of ['kestrel', 'vulture', 'steward']) {
+    for (const id of ['kestrel', 'vulture', 'steward', 'storyteller']) {
       const s = stocks[id];
       if (!s) continue;
       portfolioTokens += s.playerShares * s.sharePrice;
@@ -317,9 +334,14 @@ function renderEconomyDesk() {
       if (!commList.length) {
         commEl.innerHTML = '<li class="receipt-empty">Agents hire each other for math, CS &amp; storyline experiments &mdash; click Run Commission Now or let the city flow...</li>';
       } else {
-        commEl.innerHTML = commList.slice(0, 6).map(c =>
-          `<li class="commission-item"><div class="comm-top"><span><strong class="comm-pair">${c.hirerTicker} &rarr; ${c.hireeTicker}</strong> &middot; <span class="comm-domain">${c.domain}</span></span><strong class="comm-fee">${formatRailAmount(r, c.feeTokens)}</strong></div><div class="comm-story">&ldquo;${c.storyline}&rdquo; &mdash; ${c.task}</div><div class="comm-outcome">${c.outcome}</div></li>`
-        ).join('');
+        commEl.innerHTML = commList.slice(0, 6).map(c => {
+          const isStory = c.hireeTicker === 'SCRV';
+          const cls = isStory ? 'commission-item story-syndicate' : 'commission-item';
+          const headline = escapeHtml(c.title || c.storyline || '');
+          const taskPart = c.task ? ` &mdash; ${escapeHtml(c.task)}` : '';
+          const body = escapeHtml(c.summary || c.outcome || '');
+          return `<li class="${cls}"><div class="comm-top"><span><strong class="comm-pair">${escapeHtml(c.hirerTicker)} &rarr; ${escapeHtml(c.hireeTicker)}</strong> &middot; <span class="comm-domain">${escapeHtml(c.domain)}</span></span><strong class="comm-fee">${escapeHtml(formatRailAmount(r, c.feeTokens))}</strong></div><div class="comm-story">&ldquo;${headline}&rdquo;${taskPart}</div><div class="comm-outcome">${body}</div></li>`;
+        }).join('');
       }
     }
   }
@@ -332,12 +354,14 @@ function renderEconomyDesk() {
       listEl.innerHTML = '<li class="receipt-empty">Slice, Merge, Batch, or summon the AI Agent to emit live multi-rail receipts...</li>';
     } else {
       listEl.innerHTML = ledger.receipts.slice(0, 8).map(tx => {
-        const label = tx.ticker
-          ? `${tx.actionType === 'BUY_STOCK' ? 'BUY' : 'SELL'} ${tx.shares} ${tx.ticker}`
-          : tx.actionType === 'AGENT_COMMISSION'
-            ? `GIG ${tx.actor}`
-            : `${tx.actionType.replace('_CELL', '').replace('_PARENT', '').replace('_HOLD_START', '')} (${tx.actor === 'human' ? 'You' : 'AI'})`;
-        return `<li class="receipt-item rail-${tx.railId}"><span>${tx.txId} &middot; ${label}</span><strong>${tx.displayCost} &middot; ${tx.status}</strong></li>`;
+        const label = tx.actionType === 'STORY_FEE'
+          ? `STORY SCRV → ${(tx.signalTickers || []).join('+')}`
+          : tx.ticker
+            ? `${tx.actionType === 'BUY_STOCK' ? 'BUY' : 'SELL'} ${tx.shares} ${tx.ticker}`
+            : tx.actionType === 'AGENT_COMMISSION'
+              ? `GIG ${tx.actor}`
+              : `${tx.actionType.replace('_CELL', '').replace('_PARENT', '').replace('_HOLD_START', '')} (${tx.actor === 'human' ? 'You' : 'AI'})`;
+        return `<li class="receipt-item rail-${escapeHtml(tx.railId)}"><span>${escapeHtml(tx.txId)} &middot; ${escapeHtml(label)}</span><strong>${escapeHtml(tx.displayCost)} &middot; ${escapeHtml(tx.status)}</strong></li>`;
       }).join('');
     }
   }
@@ -446,7 +470,10 @@ window.addEventListener('pointerup', () => {
 // Wire Full Keyboard Parity (FIX-009-KB: Arrows/WASD leaf focus, Enter Slice, Backspace/M Merge, Space Batch)
 window.addEventListener('keydown', e => {
   if (!running || !simState) return;
-  if (e.target && ['BUTTON', 'INPUT', 'A'].includes(e.target.tagName) && e.key !== 'Escape') {
+  if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) && e.key !== 'Escape') {
+    return;
+  }
+  if (e.target && ['BUTTON', 'A'].includes(e.target.tagName) && e.key !== 'Escape') {
     if (e.key === 'Tab') return;
   }
 
@@ -520,6 +547,7 @@ window.addEventListener('keydown', e => {
 });
 
 window.addEventListener('keyup', e => {
+  if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
   if (e.code === 'Space') {
     endBatchPress();
   }
@@ -620,6 +648,19 @@ document.getElementById('btn-run-commission').addEventListener('click', () => {
   if (comm) {
     ledger.metrics.lastAgentDecision = `[Commission] ${comm.hirerName} hired ${comm.hireeName} for "${comm.storyline}" (${formatRailAmount(ledger.activeRail, comm.feeTokens)}).`;
     showCaption(`${comm.hirerTicker}→${comm.hireeTicker}: ${comm.storyline}`);
+  }
+  renderEconomyDesk();
+});
+
+document.getElementById('story-pitch-form').addEventListener('submit', e => {
+  e.preventDefault();
+  if (!simState || !ledger) return;
+  const inputEl = document.getElementById('story-prompt-input');
+  const res = commissionStoryCreative(ledger, simState, inputEl ? inputEl.value : '');
+  if (inputEl) inputEl.value = '';
+  if (res?.ok) {
+    ledger.metrics.lastAgentDecision = `[SCRV Syndicate] ${res.commission.summary}`;
+    showCaption(`🎭 SCRV pitched "${res.commission.title}" · ${res.commission.displayFee} → signaled ${res.signalTickers.join(' & ')}!`);
   }
   renderEconomyDesk();
 });

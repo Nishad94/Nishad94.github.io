@@ -4,6 +4,7 @@ import { createInitialState, applyCommand, step, TICK_MS } from '../fogsplit/sim
 import {
   PAYMENT_RAILS,
   AGENT_COMMISSION_SCENARIOS,
+  STORY_CREATIVE_FEE_TOKENS,
   createEconomyLedger,
   quoteAction,
   settleActionPayment,
@@ -15,7 +16,8 @@ import {
   updateAgentStockMarket,
   tradeAgentStock,
   stepAgentCommissions,
-  triggerAgentCommission
+  triggerAgentCommission,
+  commissionStoryCreative
 } from '../fogsplit/economy.js';
 
 test('Double-entry virtual ledger conserves totalSupplyMinted across all 4 payment rails (USD, INR/UPI, USDC/x402, FOG)', () => {
@@ -233,4 +235,82 @@ test('Agent-to-agent storyline commissions credit hired agent earnings/tasks and
   assert.equal(seenStorylines.size, AGENT_COMMISSION_SCENARIOS.length);
   assert.equal(ledger.market.commissions.length, 16);
   assert.equal(ledger.receipts[0].actionType, 'AGENT_COMMISSION');
+});
+
+test('Story Creative (SCRV) commission charges 12 FOG fee, spreads stock-trade signal to peer stocks, and conserves ledger invariant across rails', () => {
+  const sim = createInitialState(104729, { mapId: 'sf', maxDepth: 3 });
+  const ledger = createEconomyLedger({ initialRail: 'FOG', agentStartingTokens: 100 });
+
+  assert.equal(STORY_CREATIVE_FEE_TOKENS, 12.0);
+  const scrv = ledger.market.stocks.storyteller;
+  assert.ok(scrv);
+  assert.equal(scrv.ticker, 'SCRV');
+  assert.equal(scrv.name, 'Story Creative');
+  assert.equal(scrv.sharePrice, 16.0);
+
+  const beforeVltrPrice = ledger.market.stocks.vulture.sharePrice;
+  const beforeVltrTasks = ledger.market.stocks.vulture.tasksCompleted;
+
+  const res = commissionStoryCreative(ledger, sim, 'Heist on Brooklyn Bridge');
+  assert.equal(res.ok, true);
+  assert.equal(ledger.accounts.agentWalletTokens, 88.0);
+  assert.equal(ledger.accounts.driverPoolTokens, 8.4);
+  assert.equal(ledger.accounts.platformTreasuryTokens, 3.6);
+  assert.ok(verifyLedgerBalanceInvariant(ledger), 'SCRV commission broke double-entry invariant');
+
+  // SCRV stock boosted +4% and credited with syndicate earnings & task
+  assert.equal(scrv.tasksCompleted, 1);
+  assert.equal(scrv.earningsTokens, 8.4);
+  assert.equal(scrv.sharePrice, 16.64);
+
+  // Heist keyword triggers VLTR peer stock-trade signal (+3%..+6% wave & tasksCompleted++)
+  assert.deepEqual(res.signalTickers, ['VLTR']);
+  assert.ok(ledger.market.stocks.vulture.sharePrice > beforeVltrPrice);
+  assert.equal(ledger.market.stocks.vulture.tasksCompleted, beforeVltrTasks + 1);
+
+  // Storyline commission & STORY_FEE receipt logged cleanly
+  const comm = ledger.market.commissions[0];
+  assert.equal(comm.hirerTicker, 'YOU');
+  assert.equal(comm.hireeTicker, 'SCRV');
+  assert.equal(comm.domain, 'Story Syndicate · Stock Signal');
+  assert.equal(comm.title, 'Heist on Brooklyn Bridge');
+  assert.equal(comm.feeTokens, 12.0);
+  assert.equal(comm.displayFee, '12.00 FOG');
+  assert.deepEqual(comm.signalTickers, ['VLTR']);
+  assert.ok(comm.summary.includes('VLTR'));
+
+  const receipt = ledger.receipts[0];
+  assert.equal(receipt.actionType, 'STORY_FEE');
+  assert.equal(receipt.status, '200 SETTLED · WORD SPREAD');
+  assert.equal(receipt.tokenCost, 12.0);
+  assert.equal(receipt.displayCost, '12.00 FOG');
+
+  // Verify keyword routing, blank default prompt, auto-top-up faucet, and rail formatting across USD, INR, CRYPTO
+  const lowWalletLedger = createEconomyLedger({ initialRail: 'USD', agentStartingTokens: 5 });
+  const usdRes = commissionStoryCreative(lowWalletLedger, sim, 'Union Peace Pact in Queens');
+  assert.equal(usdRes.commission.displayFee, '$0.0120');
+  assert.deepEqual(usdRes.signalTickers, ['STWD']);
+  assert.ok(verifyLedgerBalanceInvariant(lowWalletLedger), 'USD low-wallet auto-top-up broke invariant');
+
+  lowWalletLedger.activeRail = 'INR';
+  const inrRes = commissionStoryCreative(lowWalletLedger, sim, 'Foggy Rooftop Jazz Chase');
+  assert.equal(inrRes.commission.displayFee, '₹1.02');
+  assert.deepEqual(inrRes.signalTickers, ['KSTL', 'STWD']);
+  assert.ok(verifyLedgerBalanceInvariant(lowWalletLedger), 'INR commission broke invariant');
+
+  lowWalletLedger.activeRail = 'CRYPTO';
+  const blankRes = commissionStoryCreative(lowWalletLedger, sim, '   ');
+  assert.equal(blankRes.commission.title, 'Midnight Surge Heist across Manhattan');
+  assert.equal(blankRes.commission.displayFee, '0.0120 USDC');
+  assert.deepEqual(blankRes.signalTickers, ['VLTR']);
+  assert.equal(lowWalletLedger.receipts[0].actionType, 'STORY_FEE');
+  assert.ok(verifyLedgerBalanceInvariant(lowWalletLedger), 'CRYPTO blank-prompt commission broke invariant');
+
+  // Verify SCRV stock can be bought/sold and updates gently via updateAgentStockMarket
+  const buyScrv = tradeAgentStock(lowWalletLedger, sim, { tickerId: 'SCRV', side: 'BUY', shares: 1 });
+  assert.equal(buyScrv.ok, true);
+  assert.equal(lowWalletLedger.market.stocks.storyteller.playerShares, 1);
+  updateAgentStockMarket(lowWalletLedger, sim);
+  assert.ok(lowWalletLedger.market.stocks.storyteller.sharePrice >= 4.0 && lowWalletLedger.market.stocks.storyteller.sharePrice <= 120.0);
+  assert.ok(verifyLedgerBalanceInvariant(lowWalletLedger));
 });

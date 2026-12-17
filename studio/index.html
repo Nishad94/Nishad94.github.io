@@ -22,6 +22,9 @@
     </div>
 
     <div class="topbar-right">
+      <button type="button" class="agent-hub-chip" id="agent-hub-btn" title="Chat directly with any studio agent or create a new agent">
+        <span>🤖 Agent Hub</span>
+      </button>
       <button type="button" class="plan-pulse-chip" id="plan-pulse-btn" title="Jump to live 20-second plan &amp; build stream">
         <span class="pulse-dot"></span>
         <span id="plan-pulse-text">Plan Stream · 20s</span>
@@ -114,7 +117,8 @@
     <section class="panel workspace-panel">
       <div class="workspace-toolbar">
         <div class="view-tabs" role="tablist" aria-label="Workspace views">
-          <button type="button" class="view-tab active" data-view="liveplan" role="tab" aria-selected="true">📡 Live Plan (20s)</button>
+          <button type="button" class="view-tab active" data-view="agents" role="tab" aria-selected="true">🤖 Agent Hub</button>
+          <button type="button" class="view-tab" data-view="liveplan" role="tab" aria-selected="false">📡 Live Plan (20s)</button>
           <button type="button" class="view-tab" data-view="factory" role="tab" aria-selected="false">⚡ Node Factory</button>
           <button type="button" class="view-tab" data-view="ideas" role="tab" aria-selected="false">Idea Gallery</button>
           <button type="button" class="view-tab" data-view="stage" role="tab" aria-selected="false">Stage Explorer</button>
@@ -151,6 +155,124 @@
       <nav class="drawer-tabs" id="drawer-tabs" role="tablist" aria-label="Candidate lifecycle stages"></nav>
       <div class="drawer-body" id="drawer-body"></div>
     </aside>
+  </div>
+
+  <!-- Create Custom Agent Modal -->
+  <div class="modal-backdrop" id="create-agent-backdrop" hidden>
+    <section class="studio-modal" role="dialog" aria-modal="true" aria-labelledby="create-agent-title">
+      <header class="drawer-head">
+        <div>
+          <span class="tag tag-mint">CUSTOM STUDIO AGENT</span>
+          <h2 id="create-agent-title">Create New AI Agent</h2>
+          <p class="drawer-pitch">Define a brand-new specialist agent. Saves immediately to your browser catalog and persists to <code>sev1/agent-harness/agents/custom/</code> when connected locally.</p>
+        </div>
+        <button type="button" class="btn-close" id="create-agent-close" aria-label="Close modal">&times;</button>
+      </header>
+
+      <form id="create-agent-form" class="modal-form">
+        <div class="form-row">
+          <label class="form-label">Quick Persona Template</label>
+          <div class="pill-group" id="agent-template-pills">
+            <button type="button" class="filter-pill" data-template="storyboard">World Storyboarder</button>
+            <button type="button" class="filter-pill" data-template="critic">Ruthless Critic</button>
+            <button type="button" class="filter-pill" data-template="economy">Token / Payments Designer</button>
+            <button type="button" class="filter-pill" data-template="physics">UE5 / Physics Architect</button>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <label class="form-field">
+            <span>Agent Name *</span>
+            <input type="text" id="new-agent-name" required maxlength="80" placeholder="e.g. Cyberpunk Storyboarder">
+          </label>
+          <label class="form-field">
+            <span>Role ID / Slug *</span>
+            <input type="text" id="new-agent-id" required maxlength="48" placeholder="cyberpunk-storyboarder">
+          </label>
+        </div>
+
+        <div class="form-grid-2">
+          <label class="form-field">
+            <span>Catalog Category</span>
+            <select id="new-agent-category">
+              <option value="custom" selected>Custom Specialist</option>
+              <option value="studios">Creative Studio (Seed Ideation)</option>
+              <option value="universe">Universe Architect</option>
+              <option value="craft">Craft &amp; Engineering</option>
+              <option value="review">Critic / Final Gate</option>
+              <option value="coordination">Orchestration &amp; Synthesis</option>
+            </select>
+          </label>
+          <label class="form-field">
+            <span>Pipeline Stages</span>
+            <input type="text" id="new-agent-stages" maxlength="40" value="1, 4, 6" placeholder="e.g. 1, 4, 6">
+          </label>
+        </div>
+
+        <label class="form-field">
+          <span>Specialty / Lens (1-line summary) *</span>
+          <input type="text" id="new-agent-lens" required maxlength="240" placeholder="e.g. High-stakes neon megacity storylines, emergent faction intrigue, and player agency.">
+        </label>
+
+        <label class="form-field">
+          <span>System Prompt &amp; Behavior Instructions *</span>
+          <textarea id="new-agent-prompt" rows="5" required maxlength="4000" placeholder="Describe how this agent thinks, critiques, designs worlds, and responds to prompts..."></textarea>
+        </label>
+
+        <div class="factory-wire-box">
+          <label class="toggle-chip" style="border-radius:8px;">
+            <input type="checkbox" id="new-agent-add-factory" checked>
+            <span>Also add as a node in ⚡ Node Factory DAG</span>
+          </label>
+          <div class="form-grid-2" id="new-agent-factory-opts" style="margin-top:8px;">
+            <label class="form-field">
+              <span>Node Factory Layer</span>
+              <select id="new-agent-layer">
+                <option value="1">L1 · AI Storyboard Agents</option>
+                <option value="2">L2 · Sim, Economy &amp; Renderer</option>
+                <option value="3">L3 · Storylines &amp; Psychology</option>
+                <option value="4">L4 · Critics &amp; Final Gates</option>
+              </select>
+            </label>
+            <label class="form-field">
+              <span>Sandbox Node Cost (STUDIO)</span>
+              <input type="number" id="new-agent-cost" min="1" max="200" value="18">
+            </label>
+          </div>
+        </div>
+
+        <div class="form-error" id="create-agent-error" hidden></div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn-ghost" id="create-agent-cancel">Cancel</button>
+          <button type="submit" class="btn-primary-studio">Create &amp; Open Chat →</button>
+        </div>
+      </form>
+    </section>
+  </div>
+
+  <!-- Optional BYOK OpenAI Key Modal -->
+  <div class="modal-backdrop" id="byok-backdrop" hidden>
+    <section class="studio-modal" style="max-width:480px;" role="dialog" aria-modal="true" aria-labelledby="byok-title">
+      <header class="drawer-head">
+        <div>
+          <span class="tag tag-purple">OPTIONAL OVERRIDE</span>
+          <h2 id="byok-title">AI Route &amp; Optional BYOK Key</h2>
+          <p class="drawer-pitch">By default, Agent Hub streams keyless from Nishad's self-hosted Qwen3.5-9B gateway. Optionally set your own OpenAI key (stored only in this browser's localStorage) as an override.</p>
+        </div>
+        <button type="button" class="btn-close" id="byok-close" aria-label="Close modal">&times;</button>
+      </header>
+      <div class="modal-form">
+        <label class="form-field">
+          <span>OpenAI API Key (optional, leave blank to use keyless Qwen3.5-9B)</span>
+          <input type="password" id="byok-key-input" placeholder="sk-...">
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn-ghost" id="byok-clear">Clear Key (Use Keyless Default)</button>
+          <button type="button" class="btn-primary-studio" id="byok-save">Save Override</button>
+        </div>
+      </div>
+    </section>
   </div>
 
   <footer class="studio-footer">

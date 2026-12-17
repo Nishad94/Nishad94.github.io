@@ -1,3 +1,103 @@
+import {
+  sendDirectAgentPrompt,
+  buildAgentSystemPrompt,
+  buildOfflinePersonaDraft,
+  getSavedByokKey,
+  setSavedByokKey
+} from './agent-chat.js';
+
+const CUSTOM_AGENTS_STORAGE = 'nishad_studio_custom_agents_v1';
+const AGENT_THREADS_STORAGE = 'nishad_studio_agent_threads_v1';
+
+const AGENT_CATEGORY_META = {
+  custom: { label: 'Custom Agents', tagCls: 'tag-mint' },
+  studios: { label: 'Creative Studios', tagCls: 'tag-yellow' },
+  universe: { label: 'Universe Architects', tagCls: 'tag-purple' },
+  craft: { label: 'Craft & Engineering', tagCls: 'tag-purple' },
+  review: { label: 'Critics & Final Gates', tagCls: 'tag-pink' },
+  coordination: { label: 'Coordination', tagCls: 'tag-mint' }
+};
+
+const AGENT_TEMPLATES = {
+  storyboard: {
+    name: 'Neon Megacity Storyboarder',
+    category: 'studios',
+    stages: '1, 4',
+    lens: 'Cinematic urban worldbuilding, high-agency player fantasies, and iconic 15-second visual hooks.',
+    layer: 1,
+    cost: 20,
+    prompt: 'You are an elite World Storyboard Agent. When given a city, theme, or mechanic, pitch vivid spatial scenes, tactile interactions, and unforgettable 60-second moments. Always tie visuals directly to gameplay rules and explain how AI agents could participate.'
+  },
+  critic: {
+    name: 'Ruthless Retention Critic',
+    category: 'review',
+    stages: '2, 6',
+    lens: 'First-60-second hook clarity, cognitive load, difficulty balance, and falsifiable playtest experiments.',
+    layer: 4,
+    cost: 14,
+    prompt: 'You are an uncompromising Game Critic. Identify the single biggest reason a smart 18-40 player would bounce within 60 seconds. Provide: (1) Strongest Case, (2) Sharpest Objection, (3) Concrete 1-hour Repair, and (4) Cheapest Falsifier.'
+  },
+  economy: {
+    name: 'Virtual Payments & Token Architect',
+    category: 'review',
+    stages: '4, 6, 7',
+    lens: 'Multi-rail agent settlement (USD/Stripe, INR/UPI, USDC/x402, native tokens), double-entry conservation, and behavioral economics.',
+    layer: 2,
+    cost: 24,
+    prompt: 'You design real-world virtual economies and agent-to-agent markets. Specify pricing units, sinks/faucets, anti-arbitrage invariants, idempotency guarantees, and clear compliance boundaries separating sandboxed simulations from live fiat/crypto settlement.'
+  },
+  physics: {
+    name: 'RTX PC UE5 & Physics Director',
+    category: 'craft',
+    stages: '4, 5',
+    lens: 'Unreal Engine 5.5 Nanite/Lumen/Chaos Physics, Cesium Google Photorealistic 3D Tiles, and deterministic WebSocket sim sync.',
+    layer: 2,
+    cost: 32,
+    prompt: 'You bridge engine-agnostic deterministic simulations with photorealistic high-end RTX PC renderers (UE5 + Cesium 3D Tiles). Give concrete performance budgets, LOD streaming strategies, shader/lighting craft guidance, and crisp WebSocket state schemas.'
+  }
+};
+
+function loadLocalCustomAgents() {
+  try {
+    const raw = localStorage.getItem(CUSTOM_AGENTS_STORAGE);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalCustomAgents(list) {
+  try {
+    localStorage.setItem(CUSTOM_AGENTS_STORAGE, JSON.stringify(list));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function loadAgentThreads() {
+  try {
+    const raw = localStorage.getItem(AGENT_THREADS_STORAGE);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveAgentThreads(threads) {
+  try {
+    // Trim to 20 messages per agent before storing
+    const compact = {};
+    for (const [id, msgs] of Object.entries(threads)) {
+      if (Array.isArray(msgs) && msgs.length) compact[id] = msgs.slice(-20);
+    }
+    localStorage.setItem(AGENT_THREADS_STORAGE, JSON.stringify(compact));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
 const FACTORY_RAILS = {
   STUDIO: { id: 'STUDIO', label: 'STUDIO Token', sym: '', suffix: ' STUDIO', rate: 1, decimals: 1, protocol: 'Closed-Loop Double-Entry Ledger' },
   USD: { id: 'USD', label: 'USD · Stripe', sym: '$', suffix: '', rate: 0.05, decimals: 2, protocol: 'Stripe Metered API (Idempotency-Key)' },
@@ -33,6 +133,7 @@ const FACTORY_LAYERS = [
     title: 'L3 · Storylines & Agent Psychology',
     badge: 'Meaning & Play',
     nodes: [
+      { id: 'st-story-creative', name: 'Story Creative · Narrative Broker (SCRV)', cost: 22, tag: 'Paid Prompts + Ticker', desc: 'Turns your thoughts into playable storylines for a special 12 STUDIO fee and spreads the word to peer agents by trading KSTL/VLTR/STWD stocks.' },
       { id: 'st-commissions', name: 'Agent-to-Agent Paid Storylines', cost: 20, tag: 'Crucible Loop', desc: 'Agents hire & pay each other to play storylines, math, CS & economy experiments to find meaning and work.' },
       { id: 'st-cast', name: 'Persistent Cast & Memory Director', cost: 18, tag: 'Narrative Arcs', desc: 'Tracks faction grudges, favors owed, and evolving dialogue across multi-hour campaigns.' },
       { id: 'st-onboarding', name: 'Zero-Confusion 3-Step Onboarding', cost: 14, tag: 'Playability', desc: 'Builds illustrated Before->After visual cards & interactive step pauses so anyone learns in 60s.' }
@@ -64,23 +165,45 @@ const state = {
   liveOrigin: '',
   blindMode: false,
   activeStage: 1,
-  activeView: new URLSearchParams(window.location.search).get('tab') || 'liveplan',
+  activeView: new URLSearchParams(window.location.search).get('tab') || 'agents',
   activeAnalytics: 'funnel',
   filterStatus: 'all',
   searchQuery: '',
   selectedCandidateId: null,
   drawerTab: 'overview',
   selectedDossierSlug: null,
+  agentsHub: {
+    serverAgents: [],
+    localCustomAgents: loadLocalCustomAgents(),
+    catalog: [],
+    selectedId: 'story-creative',
+    categoryFilter: 'all',
+    search: '',
+    includeContext: true,
+    showPromptPreview: false,
+    threads: loadAgentThreads(),
+    streaming: false,
+    abortController: null,
+    draftPrompt: ''
+  },
   factory: {
     rail: 'STUDIO',
     walletTokens: 300,
     spentTokens: 0,
     totalMinted: 300,
-    ownedIds: new Set(['sb-manhattan', 'sim-quadtree', 'st-commissions', 'cr-g7']),
-    activeIds: new Set(['sb-manhattan', 'sim-quadtree', 'st-commissions', 'cr-g7']),
+    ownedIds: new Set(['sb-manhattan', 'sim-quadtree', 'st-story-creative', 'st-commissions', 'cr-g7']),
+    activeIds: new Set(['sb-manhattan', 'sim-quadtree', 'st-story-creative', 'st-commissions', 'cr-g7']),
     receipts: [],
     lastBlueprint: null,
-    runCount: 0
+    runCount: 0,
+    storyFeeTokens: 12,
+    syndicateStocks: {
+      SCRV: { ticker: 'SCRV', name: 'Story Creative', price: 16.0, prev: 16.0, signaled: false },
+      KSTL: { ticker: 'KSTL', name: 'Kestrel Optimizer', price: 14.0, prev: 14.0, signaled: false },
+      VLTR: { ticker: 'VLTR', name: 'Vulture Surge', price: 11.5, prev: 11.5, signaled: false },
+      STWD: { ticker: 'STWD', name: 'Steward Fairness', price: 12.8, prev: 12.8, signaled: false }
+    },
+    syndicateTape: []
   }
 };
 
@@ -1140,12 +1263,467 @@ function renderNodeFactoryView() {
   `;
 }
 
+function syncCustomAgentsIntoFactory(agents) {
+  for (const agent of agents) {
+    if (agent.builtIn || !agent.factoryLayer) continue;
+    const layerObj = FACTORY_LAYERS[agent.factoryLayer - 1];
+    if (!layerObj) continue;
+    const nodeId = `custom-${agent.id}`;
+    if (!layerObj.nodes.some(n => n.id === nodeId)) {
+      layerObj.nodes.push({
+        id: nodeId,
+        name: agent.name,
+        cost: Number(agent.factoryCost) || 18,
+        tag: 'Custom Agent',
+        desc: agent.lens || agent.mission || 'User-created Studio Agent'
+      });
+      state.factory.ownedIds.add(nodeId);
+      state.factory.activeIds.add(nodeId);
+    }
+  }
+}
+
+function syncMergedAgentCatalog() {
+  const hub = state.agentsHub;
+  const byId = new Map();
+  for (const a of hub.serverAgents) byId.set(a.id, a);
+  for (const a of hub.localCustomAgents) {
+    if (!byId.has(a.id) || !byId.get(a.id).builtIn) {
+      byId.set(a.id, { ...a, builtIn: false });
+    }
+  }
+  const order = { custom: 0, studios: 1, universe: 2, craft: 3, review: 4, coordination: 5 };
+  hub.catalog = [...byId.values()].sort((a, b) => {
+    const ca = a.builtIn ? (order[a.category] ?? 9) : -1;
+    const cb = b.builtIn ? (order[b.category] ?? 9) : -1;
+    if (ca !== cb) return ca - cb;
+    return a.name.localeCompare(b.name);
+  });
+  syncCustomAgentsIntoFactory(hub.catalog);
+  if (!hub.catalog.some(a => a.id === hub.selectedId) && hub.catalog.length) {
+    hub.selectedId = hub.catalog[0].id;
+  }
+}
+
+function getSelectedAgent() {
+  const hub = state.agentsHub;
+  return hub.catalog.find(a => a.id === hub.selectedId) || hub.catalog[0] || null;
+}
+
+function getActiveFactoryNodeNames() {
+  return [...state.factory.activeIds]
+    .map(id => findFactoryNode(id)?.node.name)
+    .filter(Boolean);
+}
+
+function settleStoryCreativeAndBroadcastStockSignal(promptText) {
+  const f = state.factory;
+  const fee = f.storyFeeTokens || 12;
+  if (f.walletTokens < fee) {
+    const refill = 150;
+    f.walletTokens += refill;
+    f.totalMinted += refill;
+  }
+  f.walletTokens = Number((f.walletTokens - fee).toFixed(2));
+  f.spentTokens = Number((f.spentTokens + fee).toFixed(2));
+
+  // Clear previous signal highlights and compute deterministic stock-trade word-of-mouth signals
+  const lower = String(promptText || '').toLowerCase();
+  for (const s of Object.values(f.syndicateStocks)) {
+    s.prev = s.price;
+    s.signaled = false;
+  }
+
+  // Story Creative (SCRV) always appreciates on a commissioned storyline
+  const scrv = f.syndicateStocks.SCRV;
+  scrv.price = Number(Math.min(120, scrv.price * 1.045).toFixed(2));
+  scrv.signaled = true;
+
+  const trades = [];
+  if (/surge|greed|heist|crash|market|short|bet|casino|money|stock|crypto|token/.test(lower)) {
+    const vltr = f.syndicateStocks.VLTR;
+    vltr.price = Number(Math.min(120, vltr.price * 1.062).toFixed(2));
+    vltr.signaled = true;
+    trades.push('BUY +6.2% VLTR (alerts Vulture Surge)');
+  }
+  if (/fair|trust|union|peace|community|ethics|karma|co-?op|steward|society/.test(lower)) {
+    const stwd = f.syndicateStocks.STWD;
+    stwd.price = Number(Math.min(120, stwd.price * 1.055).toFixed(2));
+    stwd.signaled = true;
+    trades.push('ACCUMULATE +5.5% STWD (alerts Steward)');
+  }
+  if (trades.length === 0) {
+    const kstl = f.syndicateStocks.KSTL;
+    const stwd = f.syndicateStocks.STWD;
+    kstl.price = Number(Math.min(120, kstl.price * 1.048).toFixed(2));
+    kstl.signaled = true;
+    stwd.price = Number(Math.min(120, stwd.price * 1.028).toFixed(2));
+    stwd.signaled = true;
+    trades.push('BUY +4.8% KSTL (alerts Kestrel)', 'ACCUMULATE +2.8% STWD (alerts Steward)');
+  }
+
+  const rail = FACTORY_RAILS[f.rail] || FACTORY_RAILS.STUDIO;
+  const displayFee = formatFactoryPrice(rail.id, fee);
+  const receipt = {
+    txId: `story_${f.rail.toLowerCase()}_${String(f.receipts.length + 1).padStart(4, '0')}`,
+    at: new Date().toISOString(),
+    nodeId: 'story-creative',
+    nodeName: `Story Creative Fee -> ${trades.join(' & ')}`,
+    rail: rail.id,
+    displayCost: displayFee,
+    protocol: rail.protocol,
+    status: '200 SETTLED · WORD SPREAD'
+  };
+  f.receipts.unshift(receipt);
+  if (f.receipts.length > 20) f.receipts.pop();
+
+  const summary = `📣 Paid ${displayFee} fee to Story Creative (SCRV +4.5%) · Spread storyline word via stock trades: ${trades.join(' · ')}`;
+  f.syndicateTape.unshift({ ts: Date.now(), summary, snippet: String(promptText).slice(0, 70) });
+  if (f.syndicateTape.length > 10) f.syndicateTape.pop();
+  return { receipt, summary, displayFee, trades };
+}
+
+function renderStorySyndicateStrip() {
+  const f = state.factory;
+  const feeStr = formatFactoryPrice(f.rail, f.storyFeeTokens || 12);
+  const walletStr = formatFactoryPrice(f.rail, f.walletTokens);
+  const latest = f.syndicateTape[0];
+  return `
+    <div class="syndicate-strip">
+      <div class="syndicate-top">
+        <div class="plan-meta-pills">
+          <span class="tag tag-yellow">🎭 SPECIAL STORYLINE FEE: ${esc(feeStr)} / PROMPT</span>
+          <span class="tag tag-mint">Wallet: ${esc(walletStr)}</span>
+          <span class="tag tag-purple">Spreads Word via Peer Stock Trades</span>
+        </div>
+        <div class="pill-group" role="group" aria-label="Story Creative payment rail">
+          ${Object.values(FACTORY_RAILS).map(r => `
+            <button type="button" class="cat-pill ${f.rail === r.id ? 'active' : ''}" data-story-rail="${esc(r.id)}">${esc(r.id)}</button>
+          `).join('')}
+        </div>
+      </div>
+      <div class="syndicate-tickers">
+        ${Object.values(f.syndicateStocks).map(s => {
+          const pct = s.prev ? (((s.price - s.prev) / s.prev) * 100) : 0;
+          const sign = pct >= 0 ? '+' : '';
+          const cls = pct >= 0 ? 'ticker-delta-up' : 'ticker-delta-dn';
+          return `
+            <div class="ticker-pill ${s.signaled ? 'signaled' : ''}">
+              <div class="ticker-pill-head">
+                <strong>${esc(s.ticker)}</strong>
+                <span class="${cls}">${sign}${pct.toFixed(1)}%</span>
+              </div>
+              <span style="color:var(--text-soft);">${esc(formatFactoryPrice(f.rail, s.price))}</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+      ${latest ? `<div class="syndicate-tape">${esc(latest.summary)}</div>` : '<div class="syndicate-tape">📣 Send Story Creative your thoughts below — he charges a special token fee, crafts your storyline, and trades SCRV/KSTL/VLTR/STWD to spread the word to peer agents!</div>'}
+    </div>
+  `;
+}
+
+function renderAgentHubView() {
+  const hub = state.agentsHub;
+  const agents = hub.catalog;
+  const q = hub.search.trim().toLowerCase();
+
+  const counts = { all: agents.length, custom: 0, studios: 0, universe: 0, craft: 0, review: 0, coordination: 0 };
+  for (const a of agents) {
+    if (!a.builtIn) counts.custom++;
+    if (counts[a.category] !== undefined && a.builtIn) counts[a.category]++;
+  }
+
+  const filtered = agents.filter(a => {
+    if (hub.categoryFilter === 'custom' && a.builtIn) return false;
+    if (hub.categoryFilter !== 'all' && hub.categoryFilter !== 'custom' && a.category !== hub.categoryFilter) return false;
+    if (q) {
+      const hay = `${a.id} ${a.name} ${a.tagline || ''} ${a.lens || ''} ${a.category}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const selected = getSelectedAgent();
+  const thread = selected ? (hub.threads[selected.id] || []) : [];
+  const hasByok = Boolean(getSavedByokKey());
+  const routeBadge = hasByok
+    ? '🔑 OpenAI BYOK Active'
+    : state.liveMode
+      ? '⚡ Qwen3.5-9B / Local Proxy'
+      : '⚡ Qwen3.5-9B (Keyless)';
+
+  // Build grouped <optgroup> options for the explicit Agent Selector dropdown
+  const grouped = { custom: [], studios: [], universe: [], craft: [], review: [], coordination: [] };
+  for (const a of agents) {
+    const key = !a.builtIn ? 'custom' : (grouped[a.category] ? a.category : 'custom');
+    grouped[key].push(a);
+  }
+  const selectGroupsHtml = Object.entries(grouped)
+    .filter(([, list]) => list.length > 0)
+    .map(([key, list]) => {
+      const label = AGENT_CATEGORY_META[key]?.label || key;
+      return `<optgroup label="${esc(label)} (${list.length})">${list.map(a =>
+        `<option value="${esc(a.id)}" ${selected && a.id === selected.id ? 'selected' : ''}>${esc(a.name)} [${esc(a.id)}]</option>`
+      ).join('')}</optgroup>`;
+    }).join('');
+
+  const catButtons = [
+    { key: 'all', label: `All (${counts.all})` },
+    { key: 'custom', label: `Custom (${counts.custom})` },
+    { key: 'studios', label: `Studios (${counts.studios})` },
+    { key: 'universe', label: `Universe (${counts.universe})` },
+    { key: 'craft', label: `Craft (${counts.craft})` },
+    { key: 'review', label: `Critics (${counts.review})` },
+    { key: 'coordination', label: `Coord (${counts.coordination})` }
+  ];
+
+  const promptPreview = selected && hub.showPromptPreview
+    ? buildAgentSystemPrompt(selected, {
+        includeContext: hub.includeContext,
+        snapshot: state.snapshot,
+        planStream: state.planStream,
+        factoryActiveNames: getActiveFactoryNodeNames()
+      })
+    : '';
+
+  return `
+    <div class="agent-hub-grid">
+      <section class="agent-catalog-panel" aria-label="Studio Agent Catalog">
+        <div class="catalog-head">
+          <div class="catalog-head-row">
+            <h3>Agent Catalog (${agents.length})</h3>
+            <button type="button" class="btn-primary-studio" id="btn-open-create-agent">+ Create Agent</button>
+          </div>
+          <input type="search" id="catalog-search-input" class="search-input" style="width:100%;" value="${esc(hub.search)}" placeholder="Search 41+ agents by name, lens, specialty..." aria-label="Search agent catalog">
+          <div class="catalog-cats" role="group" aria-label="Filter agents by category">
+            ${catButtons.map(c => `
+              <button type="button" class="cat-pill ${hub.categoryFilter === c.key ? 'active' : ''}" data-agent-cat="${esc(c.key)}">${esc(c.label)}</button>
+            `).join('')}
+          </div>
+        </div>
+
+        <div class="catalog-list">
+          ${filtered.length ? filtered.map(a => {
+            const isSel = selected && a.id === selected.id;
+            const catMeta = AGENT_CATEGORY_META[a.builtIn ? a.category : 'custom'] || { tagCls: 'tag' };
+            const msgCount = (hub.threads[a.id] || []).length;
+            return `
+              <button type="button" class="catalog-card ${isSel ? 'selected' : ''}" data-select-agent="${esc(a.id)}">
+                <div class="catalog-card-top">
+                  <span class="tag ${esc(catMeta.tagCls)}">${esc(a.builtIn ? a.category : 'custom')}</span>
+                  <span style="font-family:var(--font-mono);font-size:0.67rem;color:var(--text-dim);">
+                    ${msgCount ? `💬 ${msgCount} · ` : ''}${esc(a.id)}
+                  </span>
+                </div>
+                <div class="catalog-card-name">${esc(a.name)}</div>
+                <div class="catalog-card-lens">${esc(a.lens || a.tagline || '')}</div>
+              </button>
+            `;
+          }).join('') : '<div class="empty-box" style="padding:18px;">No agents match this filter. Click <strong>+ Create Agent</strong> to build one!</div>'}
+        </div>
+      </section>
+
+      <section class="agent-chat-panel" aria-label="Direct Agent Prompt Console">
+        <div class="chat-topbar">
+          <div class="agent-selector-wrap">
+            <label for="agent-chat-selector">Talk to Agent:</label>
+            <select id="agent-chat-selector" class="agent-select">
+              ${selectGroupsHtml || '<option value="">Loading catalog...</option>'}
+            </select>
+          </div>
+          <div class="factory-actions">
+            <button type="button" class="btn-ghost" id="btn-open-byok" title="Configure optional OpenAI BYOK override">${esc(routeBadge)}</button>
+            ${selected && !selected.builtIn ? `<button type="button" class="btn-ghost" id="btn-delete-custom-agent" style="border-color:rgba(255,92,119,0.45);color:var(--danger);">Delete Agent</button>` : ''}
+            <button type="button" class="btn-ghost" id="btn-clear-agent-thread">Clear Thread</button>
+          </div>
+        </div>
+
+        ${selected ? `
+          <div class="chat-persona-strip">
+            <div class="chat-persona-head">
+              <div class="plan-meta-pills">
+                <strong>${esc(selected.name)}</strong>
+                <span class="tag tag-mint">${esc(selected.id)}</span>
+                <span class="tag">Stages: ${esc(selected.stages || 'All')}</span>
+                ${!selected.builtIn ? '<span class="tag tag-yellow">User-Created</span>' : ''}
+              </div>
+              <div class="plan-meta-pills">
+                <label class="toggle-chip" style="padding:3px 9px;font-size:0.73rem;">
+                  <input type="checkbox" id="toggle-agent-context" ${hub.includeContext ? 'checked' : ''}>
+                  <span>Inject Run &amp; DAG Context</span>
+                </label>
+                <button type="button" class="btn-ghost" id="btn-toggle-prompt-preview" style="padding:4px 9px;font-size:0.73rem;">
+                  ${hub.showPromptPreview ? 'Hide System Prompt' : 'Inspect Prompt'}
+                </button>
+              </div>
+            </div>
+            <p class="chat-persona-lens">${esc(selected.lens || selected.mission || '')}</p>
+            ${hub.showPromptPreview ? `<pre class="chat-prompt-preview">${esc(promptPreview)}</pre>` : ''}
+          </div>
+
+          <div class="chat-starters">
+            ${(selected.starterPrompts || []).slice(0, 3).map(sp => `
+              <button type="button" class="starter-chip" data-starter-prompt="${esc(sp)}">✦ ${esc(sp)}</button>
+            `).join('')}
+          </div>
+
+          ${selected.id === 'story-creative' ? renderStorySyndicateStrip() : ''}
+
+          <div class="chat-messages" id="agent-chat-messages">
+            ${thread.length ? thread.map(msg => `
+              <div class="chat-msg ${esc(msg.role)}">
+                <div class="chat-msg-meta">
+                  <span>${msg.role === 'user' ? 'You (Creative Director)' : msg.role === 'error' ? 'Connection Notice' : esc(selected.name)}</span>
+                  <span>${esc(msg.provider || '')} ${esc(shortTime(msg.ts))}</span>
+                </div>
+                <div class="chat-msg-body">${msg.role === 'user' ? `<p>${esc(msg.content)}</p>` : renderMarkdownSafe(msg.content || (msg.streaming ? 'Thinking...' : ''))}</div>
+              </div>
+            `).join('') : `
+              <div class="empty-box" style="margin:auto;">
+                <strong>Direct Channel Open with ${esc(selected.name)}</strong><br>
+                Pick any agent from the selector or catalog, click a starter chip above, or type your custom prompt below to converse directly in character.
+              </div>
+            `}
+          </div>
+
+          <form class="chat-composer" id="agent-chat-form">
+            <textarea id="agent-prompt-input" rows="2" placeholder="Prompt ${esc(selected.name)} directly... (Enter to send, Shift+Enter for newline)" ${hub.streaming ? 'disabled' : ''}>${esc(hub.draftPrompt)}</textarea>
+            ${hub.streaming
+              ? `<button type="button" class="btn-ghost" id="btn-stop-agent-stream" style="border-color:var(--danger);color:var(--danger);">■ Stop</button>`
+              : `<button type="submit" class="btn-primary-studio" id="btn-send-agent-prompt">Send →</button>`}
+          </form>
+        ` : '<div class="empty-box">Loading studio agent catalog...</div>'}
+      </section>
+    </div>
+  `;
+}
+
+async function handleDirectAgentSend(rawPrompt) {
+  const hub = state.agentsHub;
+  const agent = getSelectedAgent();
+  const prompt = String(rawPrompt || '').trim();
+  if (!agent || !prompt || hub.streaming) return;
+
+  if (!hub.threads[agent.id]) hub.threads[agent.id] = [];
+  const thread = hub.threads[agent.id];
+  const priorHistory = thread.filter(m => m.role === 'user' || m.role === 'assistant');
+
+  // Special token fee + Stock-Trade Word-of-Mouth Propagation for Story Creative!
+  let syndicateSignal = null;
+  if (agent.id === 'story-creative') {
+    syndicateSignal = settleStoryCreativeAndBroadcastStockSignal(prompt);
+  }
+
+  thread.push({
+    role: 'user',
+    content: prompt,
+    ts: Date.now(),
+    provider: syndicateSignal ? `Fee Settled: ${syndicateSignal.displayFee}` : ''
+  });
+  const assistantMsg = { role: 'assistant', content: '', ts: Date.now(), streaming: true, provider: 'Streaming...' };
+  thread.push(assistantMsg);
+
+  hub.draftPrompt = '';
+  hub.streaming = true;
+  hub.abortController = new AbortController();
+  saveAgentThreads(hub.threads);
+  renderWorkspace();
+  scrollChatToBottom();
+
+  try {
+    const result = await sendDirectAgentPrompt({
+      agent,
+      prompt: syndicateSignal
+        ? `${prompt}\n\n[Syndicate Settlement Confirmed: ${syndicateSignal.summary}. Explicitly weave these stock trades into your Ticker Broadcast so peer agents receive the storyline signal.]`
+        : prompt,
+      history: priorHistory,
+      includeContext: hub.includeContext,
+      snapshot: state.snapshot,
+      planStream: state.planStream,
+      factoryActiveNames: getActiveFactoryNodeNames(),
+      liveMode: state.liveMode,
+      liveOrigin: state.liveOrigin,
+      signal: hub.abortController.signal,
+      onDelta: partial => {
+        assistantMsg.content = partial;
+        updateStreamingBubble(partial);
+      }
+    });
+    assistantMsg.content = syndicateSignal
+      ? `${result.text}\n\n---\n**${syndicateSignal.summary}**`
+      : result.text;
+    assistantMsg.provider = result.provider;
+    assistantMsg.streaming = false;
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      assistantMsg.content = (assistantMsg.content || '') + '\n\n*(Generation stopped)*';
+      assistantMsg.provider = 'Stopped';
+      assistantMsg.streaming = false;
+    } else {
+      // Live LLM offline -> deliver an explicitly labeled Offline Persona Draft (never pretends to be live LLM)
+      assistantMsg.content = buildOfflinePersonaDraft(agent, prompt, {
+        syndicateSummary: syndicateSignal?.summary || ''
+      });
+      assistantMsg.provider = 'Offline Persona Draft (Live LLM Paused)';
+      assistantMsg.streaming = false;
+    }
+  } finally {
+    hub.streaming = false;
+    hub.abortController = null;
+    saveAgentThreads(hub.threads);
+    if (state.activeView === 'agents') {
+      renderWorkspace();
+      scrollChatToBottom();
+    }
+  }
+}
+
+function scrollChatToBottom() {
+  const el = document.getElementById('agent-chat-messages');
+  if (el) el.scrollTop = el.scrollHeight;
+}
+
+function updateStreamingBubble(partialText) {
+  const container = document.getElementById('agent-chat-messages');
+  if (!container) return;
+  const lastBody = container.querySelector('.chat-msg.assistant:last-child .chat-msg-body');
+  if (lastBody) {
+    lastBody.innerHTML = renderMarkdownSafe(partialText);
+    container.scrollTop = container.scrollHeight;
+  }
+}
+
+async function deleteSelectedCustomAgent() {
+  const hub = state.agentsHub;
+  const agent = getSelectedAgent();
+  if (!agent || agent.builtIn) return;
+
+  hub.localCustomAgents = hub.localCustomAgents.filter(a => a.id !== agent.id);
+  saveLocalCustomAgents(hub.localCustomAgents);
+
+  if (state.liveMode) {
+    try {
+      await fetch(`${state.liveOrigin}/api/agents/${encodeURIComponent(agent.id)}`, { method: 'DELETE' });
+    } catch {
+      // Local custom list already cleaned
+    }
+  }
+
+  hub.serverAgents = hub.serverAgents.filter(a => a.id !== agent.id);
+  delete hub.threads[agent.id];
+  saveAgentThreads(hub.threads);
+  syncMergedAgentCatalog();
+  renderWorkspace();
+}
+
 function renderWorkspace() {
   const container = document.getElementById('workspace-content');
   const filters = document.getElementById('idea-filters');
   filters.style.display = state.activeView === 'ideas' ? 'flex' : 'none';
 
-  if (state.activeView === 'liveplan') container.innerHTML = renderLivePlanView();
+  if (state.activeView === 'agents') container.innerHTML = renderAgentHubView();
+  else if (state.activeView === 'liveplan') container.innerHTML = renderLivePlanView();
   else if (state.activeView === 'factory') container.innerHTML = renderNodeFactoryView();
   else if (state.activeView === 'ideas') container.innerHTML = renderIdeaGallery();
   else if (state.activeView === 'stage') container.innerHTML = renderStageExplorer();
@@ -1162,6 +1740,84 @@ function renderWorkspace() {
       renderWorkspace();
     });
   });
+
+  // Wire Agent Hub interactive controls
+  if (state.activeView === 'agents') {
+    const searchInput = container.querySelector('#catalog-search-input');
+    searchInput?.addEventListener('input', e => {
+      state.agentsHub.search = e.target.value;
+      const pos = e.target.selectionStart;
+      renderWorkspace();
+      const next = document.getElementById('catalog-search-input');
+      if (next) {
+        next.focus();
+        next.setSelectionRange(pos, pos);
+      }
+    });
+    container.querySelectorAll('[data-agent-cat]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.agentsHub.categoryFilter = btn.dataset.agentCat;
+        renderWorkspace();
+      });
+    });
+    container.querySelectorAll('[data-select-agent]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.agentsHub.selectedId = btn.dataset.selectAgent;
+        renderWorkspace();
+        scrollChatToBottom();
+      });
+    });
+    container.querySelector('#agent-chat-selector')?.addEventListener('change', e => {
+      state.agentsHub.selectedId = e.target.value;
+      renderWorkspace();
+      scrollChatToBottom();
+    });
+    container.querySelector('#btn-open-create-agent')?.addEventListener('click', () => openCreateAgentModal());
+    container.querySelector('#btn-open-byok')?.addEventListener('click', () => openByokModal());
+    container.querySelector('#btn-delete-custom-agent')?.addEventListener('click', () => deleteSelectedCustomAgent());
+    container.querySelector('#btn-clear-agent-thread')?.addEventListener('click', () => {
+      const sel = getSelectedAgent();
+      if (!sel) return;
+      state.agentsHub.threads[sel.id] = [];
+      saveAgentThreads(state.agentsHub.threads);
+      renderWorkspace();
+    });
+    container.querySelector('#toggle-agent-context')?.addEventListener('change', e => {
+      state.agentsHub.includeContext = e.target.checked;
+      if (state.agentsHub.showPromptPreview) renderWorkspace();
+    });
+    container.querySelector('#btn-toggle-prompt-preview')?.addEventListener('click', () => {
+      state.agentsHub.showPromptPreview = !state.agentsHub.showPromptPreview;
+      renderWorkspace();
+    });
+    container.querySelectorAll('[data-starter-prompt]').forEach(btn => {
+      btn.addEventListener('click', () => handleDirectAgentSend(btn.dataset.starterPrompt));
+    });
+    container.querySelectorAll('[data-story-rail]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.factory.rail = btn.dataset.storyRail;
+        renderWorkspace();
+      });
+    });
+    const promptInput = container.querySelector('#agent-prompt-input');
+    promptInput?.addEventListener('input', e => {
+      state.agentsHub.draftPrompt = e.target.value;
+    });
+    promptInput?.addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        handleDirectAgentSend(promptInput.value);
+      }
+    });
+    container.querySelector('#agent-chat-form')?.addEventListener('submit', e => {
+      e.preventDefault();
+      handleDirectAgentSend(promptInput?.value || '');
+    });
+    container.querySelector('#btn-stop-agent-stream')?.addEventListener('click', () => {
+      state.agentsHub.abortController?.abort();
+    });
+    scrollChatToBottom();
+  }
 
   // Wire Live Plan manual refresh button
   container.querySelector('#btn-refresh-plan')?.addEventListener('click', () => fetchPlanStreamNow());
@@ -1437,7 +2093,75 @@ function applySnapshot(snapshot, isLive) {
   indicator.classList.toggle('static', !isLive);
   statusText.textContent = isLive ? 'LIVE STREAM' : 'STATIC SNAPSHOT';
 
-  renderAll();
+  renderTopAndKpis();
+  renderStageRail();
+  renderSummaries();
+  renderAnalytics();
+  // Never wipe active chat typing/streaming or custom DAG wiring on background snapshot ticks
+  if (state.activeView !== 'agents' && state.activeView !== 'factory') {
+    renderWorkspace();
+  }
+  if (state.selectedCandidateId) renderDrawer();
+}
+
+function applyAgentsCatalog(payload) {
+  if (!payload || !Array.isArray(payload.agents)) return;
+  state.agentsHub.serverAgents = payload.agents;
+  syncMergedAgentCatalog();
+  if (state.activeView === 'agents' && !state.agentsHub.streaming) {
+    renderWorkspace();
+  }
+}
+
+async function fetchAgentsCatalogNow() {
+  try {
+    const url = state.liveMode
+      ? `${state.liveOrigin}/api/agents?t=${Date.now()}`
+      : `./data/agents-catalog.json?t=${Date.now()}`;
+    const res = await fetch(url, { cache: 'no-store' });
+    if (res.ok) {
+      applyAgentsCatalog(await res.json());
+      return;
+    }
+  } catch {
+    // Fallback to static catalog
+  }
+  try {
+    const res = await fetch(`./data/agents-catalog.json?t=${Date.now()}`, { cache: 'no-store' });
+    if (res.ok) applyAgentsCatalog(await res.json());
+  } catch {
+    syncMergedAgentCatalog();
+  }
+}
+
+function openCreateAgentModal() {
+  const errEl = document.getElementById('create-agent-error');
+  if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+  document.getElementById('create-agent-backdrop').hidden = false;
+  document.getElementById('new-agent-name')?.focus();
+}
+
+function closeCreateAgentModal() {
+  document.getElementById('create-agent-backdrop').hidden = true;
+}
+
+function openByokModal() {
+  const input = document.getElementById('byok-key-input');
+  if (input) input.value = getSavedByokKey();
+  document.getElementById('byok-backdrop').hidden = false;
+}
+
+function closeByokModal() {
+  document.getElementById('byok-backdrop').hidden = true;
+}
+
+function slugifyClient(val) {
+  return String(val || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
 }
 
 async function fetchStaticSnapshot() {
@@ -1522,6 +2246,7 @@ async function connectLiveOrStatic() {
       state.liveOrigin = base;
       applySnapshot(snap, true);
       fetchPlanStreamNow();
+      fetchAgentsCatalogNow();
       const es = new EventSource(`${base}/api/events`);
       es.addEventListener('snapshot', event => {
         try {
@@ -1533,6 +2258,13 @@ async function connectLiveOrStatic() {
       es.addEventListener('plan', event => {
         try {
           applyPlanStream(JSON.parse(event.data), true);
+        } catch {
+          // Ignore transient parse error
+        }
+      });
+      es.addEventListener('agents', event => {
+        try {
+          applyAgentsCatalog(JSON.parse(event.data));
         } catch {
           // Ignore transient parse error
         }
@@ -1552,7 +2284,8 @@ async function connectLiveOrStatic() {
     document.getElementById('workspace-content').innerHTML =
       `<div class="empty-box">Could not load studio snapshot (${esc(err.message)}). Start <code>node scripts/studio-server.mjs</code> for live streaming or export a static snapshot.</div>`;
   }
-  await fetchPlanStreamNow();
+  await Promise.all([fetchPlanStreamNow(), fetchAgentsCatalogNow()]);
+  if (state.activeView === 'agents' || state.activeView === 'factory') renderWorkspace();
 }
 
 // 1-second pulse countdown + automatic 20-second static polling when not on SSE
@@ -1561,12 +2294,151 @@ setInterval(() => {
   if (!state.planLiveMode) fetchPlanStreamNow();
 }, 20000);
 
-// Wire controls
+// Wire topbar & modal controls
+document.getElementById('agent-hub-btn')?.addEventListener('click', () => {
+  state.activeView = 'agents';
+  syncViewTabs();
+  renderWorkspace();
+  document.querySelector('.workspace-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
 document.getElementById('plan-pulse-btn')?.addEventListener('click', () => {
   state.activeView = 'liveplan';
   syncViewTabs();
   renderWorkspace();
   document.querySelector('.workspace-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
+// Create Custom Agent Modal Wiring
+const nameInput = document.getElementById('new-agent-name');
+const idInput = document.getElementById('new-agent-id');
+let idEditedManually = false;
+idInput?.addEventListener('input', () => { idEditedManually = true; });
+nameInput?.addEventListener('input', () => {
+  if (!idEditedManually && idInput) idInput.value = slugifyClient(nameInput.value);
+});
+
+document.getElementById('new-agent-add-factory')?.addEventListener('change', e => {
+  const opts = document.getElementById('new-agent-factory-opts');
+  if (opts) opts.style.display = e.target.checked ? 'grid' : 'none';
+});
+
+document.querySelectorAll('#agent-template-pills [data-template]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const tpl = AGENT_TEMPLATES[btn.dataset.template];
+    if (!tpl) return;
+    idEditedManually = false;
+    document.getElementById('new-agent-name').value = tpl.name;
+    document.getElementById('new-agent-id').value = slugifyClient(tpl.name);
+    document.getElementById('new-agent-category').value = tpl.category;
+    document.getElementById('new-agent-stages').value = tpl.stages;
+    document.getElementById('new-agent-lens').value = tpl.lens;
+    document.getElementById('new-agent-prompt').value = tpl.prompt;
+    document.getElementById('new-agent-layer').value = String(tpl.layer);
+    document.getElementById('new-agent-cost').value = String(tpl.cost);
+  });
+});
+
+document.getElementById('create-agent-form')?.addEventListener('submit', async e => {
+  e.preventDefault();
+  const errEl = document.getElementById('create-agent-error');
+  const showErr = msg => {
+    if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+  };
+
+  const name = document.getElementById('new-agent-name').value.trim();
+  const id = slugifyClient(document.getElementById('new-agent-id').value || name);
+  const category = document.getElementById('new-agent-category').value;
+  const stages = document.getElementById('new-agent-stages').value.trim() || 'Custom';
+  const lens = document.getElementById('new-agent-lens').value.trim();
+  const systemPrompt = document.getElementById('new-agent-prompt').value.trim();
+  const addFactory = document.getElementById('new-agent-add-factory').checked;
+  const factoryLayer = addFactory ? Number(document.getElementById('new-agent-layer').value) : null;
+  const factoryCost = addFactory ? Number(document.getElementById('new-agent-cost').value) || 18 : null;
+
+  if (!name || !id || !lens || !systemPrompt) {
+    showErr('Please fill in Agent Name, Role ID, Lens, and System Prompt.');
+    return;
+  }
+  const builtInConflict = state.agentsHub.catalog.find(a => a.id === id && a.builtIn);
+  if (builtInConflict) {
+    showErr(`Role ID "${id}" belongs to a built-in studio agent. Please pick a unique slug.`);
+    return;
+  }
+
+  const newAgent = {
+    id,
+    name,
+    tagline: lens.slice(0, 90),
+    category,
+    builtIn: false,
+    stages,
+    lens,
+    mission: systemPrompt.slice(0, 320),
+    systemPrompt,
+    starterPrompts: [
+      `Introduce your strategy as ${name} and propose one bold experiment.`,
+      'Critique our active Studio finalists from your specialist perspective.'
+    ],
+    factoryLayer,
+    factoryCost
+  };
+
+  // Persist to localStorage immediately (works on static nishad.ai too!)
+  const hub = state.agentsHub;
+  hub.localCustomAgents = [newAgent, ...hub.localCustomAgents.filter(a => a.id !== id)];
+  saveLocalCustomAgents(hub.localCustomAgents);
+
+  // Also persist to real repo disk via studio-server.mjs when running locally!
+  if (state.liveMode) {
+    try {
+      const resp = await fetch(`${state.liveOrigin}/api/agents`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newAgent)
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data.catalog) applyAgentsCatalog(data.catalog);
+      }
+    } catch {
+      // Already saved locally
+    }
+  }
+
+  syncMergedAgentCatalog();
+  hub.selectedId = id;
+  hub.categoryFilter = 'all';
+  state.activeView = 'agents';
+  idEditedManually = false;
+  e.target.reset();
+  closeCreateAgentModal();
+  syncViewTabs();
+  renderWorkspace();
+});
+
+document.getElementById('create-agent-close')?.addEventListener('click', closeCreateAgentModal);
+document.getElementById('create-agent-cancel')?.addEventListener('click', closeCreateAgentModal);
+document.getElementById('create-agent-backdrop')?.addEventListener('click', e => {
+  if (e.target.id === 'create-agent-backdrop') closeCreateAgentModal();
+});
+
+// BYOK Modal Wiring
+document.getElementById('byok-close')?.addEventListener('click', closeByokModal);
+document.getElementById('byok-backdrop')?.addEventListener('click', e => {
+  if (e.target.id === 'byok-backdrop') closeByokModal();
+});
+document.getElementById('byok-save')?.addEventListener('click', () => {
+  setSavedByokKey(document.getElementById('byok-key-input')?.value || '');
+  closeByokModal();
+  if (state.activeView === 'agents') renderWorkspace();
+});
+document.getElementById('byok-clear')?.addEventListener('click', () => {
+  setSavedByokKey('');
+  const input = document.getElementById('byok-key-input');
+  if (input) input.value = '';
+  closeByokModal();
+  if (state.activeView === 'agents') renderWorkspace();
 });
 
 document.getElementById('blind-mode-toggle').addEventListener('change', event => {
@@ -1623,7 +2495,11 @@ document.getElementById('drawer-backdrop').addEventListener('click', event => {
   if (event.target.id === 'drawer-backdrop') closeDrawer();
 });
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && state.selectedCandidateId) closeDrawer();
+  if (event.key === 'Escape') {
+    if (state.selectedCandidateId) closeDrawer();
+    if (!document.getElementById('create-agent-backdrop')?.hidden) closeCreateAgentModal();
+    if (!document.getElementById('byok-backdrop')?.hidden) closeByokModal();
+  }
 });
 
 connectLiveOrStatic();

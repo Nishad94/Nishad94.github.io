@@ -328,7 +328,37 @@
           <button type="button" class="stock-btn stock-sell" data-trade-stock="steward" data-trade-side="SELL" id="btn-sell-steward" disabled>-1 Sell</button>
         </div>
       </div>
+      <div class="stock-row" data-stock-row="storyteller">
+        <div class="stock-meta">
+          <div class="stock-title-line">
+            <strong class="stock-ticker">SCRV</strong>
+            <span class="stock-name">Story Creative</span>
+            <span class="stock-delta flat" id="stock-delta-storyteller">0.0%</span>
+          </div>
+          <div class="stock-sub-line">
+            <span id="stock-price-storyteller">16.00 FOG</span>
+            <span>&middot;</span>
+            <span id="stock-shares-storyteller">0 sh</span>
+            <span>&middot;</span>
+            <span id="stock-tasks-storyteller">0 gigs</span>
+          </div>
+        </div>
+        <div class="stock-actions">
+          <button type="button" class="stock-btn stock-buy" data-trade-stock="storyteller" data-trade-side="BUY">+1 Buy</button>
+          <button type="button" class="stock-btn stock-sell" data-trade-stock="storyteller" data-trade-side="SELL" id="btn-sell-storyteller" disabled>-1 Sell</button>
+        </div>
+      </div>
     </div>
+
+    <form class="story-pitch-box" id="story-pitch-form" aria-label="Pitch Story Creative">
+      <div class="story-pitch-head">
+        <label for="story-prompt-input" class="story-pitch-title">&#127917; Pitch Story Creative <span id="story-fee-meta">(12.00 FOG fee &rarr; Spreads via Stock Trades)</span></label>
+      </div>
+      <div class="story-pitch-controls">
+        <input type="text" id="story-prompt-input" class="story-prompt-input" maxlength="96" placeholder="e.g. Heist on Brooklyn Bridge, Union Peace..." autocomplete="off">
+        <button type="submit" class="btn-story-pitch" id="btn-story-pitch">&#10024; Pitch (<span id="story-pitch-price">12.00 FOG</span>)</button>
+      </div>
+    </form>
 
     <div class="econ-section-head">
       <span class="econ-section-label">Agent-to-Agent Commissions</span>
