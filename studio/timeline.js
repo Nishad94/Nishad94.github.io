@@ -41,6 +41,84 @@ export async function checkProduction() {
   return { head: data.head, checked: lastCheck, deployed: releases[0]?.ts };
 }
 
+// Production telemetry strip. Each source is summarized independently; null means the
+// source was unavailable or malformed and must be shown as such, never as zero.
+const finite = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+
+export function relativeAge(ts, now = Date.now()) {
+  const seconds = Math.round((now - ts) / 1000);
+  if (!Number.isFinite(seconds)) return null;
+  if (seconds < 0) return 'just now';
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+  return `${Math.floor(seconds / 86400)}d ago`;
+}
+
+export function summarizeRelease(data, now = Date.now()) {
+  if (!data || typeof data.head !== 'string' || !/^[a-f0-9]{40}$/.test(data.head)) return null;
+  const ts = finite(Array.isArray(data.releases) ? data.releases[0]?.ts : null);
+  const deployedAt = ts && ts > 0 ? new Date(ts).toISOString() : null;
+  return {
+    sha: data.head.slice(0, 7),
+    subject: typeof data.subject === 'string' ? data.subject.slice(0, 120) : '',
+    deployedAt,
+    age: deployedAt ? relativeAge(ts, now) : null
+  };
+}
+
+export function summarizeCatalog(data) {
+  if (!data || !Array.isArray(data.agents)) return null;
+  const counts = new Map();
+  for (const agent of data.agents) {
+    const category = typeof agent?.category === 'string' && agent.category ? agent.category : 'other';
+    counts.set(category, (counts.get(category) || 0) + 1);
+  }
+  const categories = [...counts].map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  return { total: data.agents.length, categories };
+}
+
+export function summarizeMetrics(data) {
+  if (!data || data.schema !== 'nishad.inference-operations.v1') return null;
+  const service = name => {
+    const up = data.services?.[name]?.up;
+    return typeof up === 'boolean' ? up : null;
+  };
+  const queue = data.inference?.queue || {};
+  return {
+    availability: finite(data.host?.availability_pct),
+    gateway: service('Python gateway'),
+    model: service('Model API'),
+    latencyMs: finite(data.inference?.latency?.duration_ms?.p50),
+    active: finite(queue.active),
+    waiting: finite(queue.waiting)
+  };
+}
+
+export async function loadTelemetry({ metricsUrl, fetchImpl = fetch, timeoutMs = 8000, now = Date.now } = {}) {
+  const get = async url => {
+    const res = await fetchImpl(url, { cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) throw new Error(`Telemetry request failed (${res.status}).`);
+    return res.json();
+  };
+  const [release, catalog, metrics] = await Promise.allSettled([
+    get(`./data/releases.json?check=${now()}`),
+    get('./data/agents-catalog.json'),
+    metricsUrl ? get(metricsUrl) : Promise.reject(new Error('Metrics disabled.'))
+  ]);
+  const value = (result, summarize) => {
+    if (result.status !== 'fulfilled') return null;
+    try { return summarize(result.value); } catch { return null; }
+  };
+  return {
+    release: value(release, data => summarizeRelease(data, now())),
+    catalog: value(catalog, summarizeCatalog),
+    metrics: value(metrics, summarizeMetrics),
+    checkedAt: now()
+  };
+}
+
 export async function publicHistory(route, signal) {
   if (route.startsWith('/commit?')) {
     const head = new URLSearchParams(route.split('?')[1]).get('sha');

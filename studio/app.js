@@ -7,7 +7,8 @@ import {
   setSavedByokKey
 } from './agent-chat.js';
 import { mountHistory } from './history.js';
-import { checkProduction } from './timeline.js';
+import { checkProduction, loadTelemetry } from './timeline.js';
+import { INFERENCE_METRICS_ENDPOINT } from '../deployment.js';
 
 let timeline;
 
@@ -2873,6 +2874,81 @@ async function loadJson(url) {
   return res.json();
 }
 
+const UNAVAILABLE = 'Unavailable';
+
+function setTelemetry(id, text, { unavailable = false, title = '' } = {}) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text;
+  el.title = title;
+  el.classList.toggle('is-unavailable', unavailable);
+}
+
+function upLabel(value) {
+  return value === true ? 'up' : value === false ? 'down' : 'unknown';
+}
+
+function renderTelemetry({ release, catalog, metrics, checkedAt }) {
+  if (release) {
+    setTelemetry('tele-release', release.sha, { title: release.subject });
+    const sub = document.getElementById('tele-release-sub');
+    if (release.deployedAt) {
+      sub.dateTime = release.deployedAt;
+      setTelemetry('tele-release-sub', `${release.age} · ${release.deployedAt}`, { title: release.deployedAt });
+    } else {
+      sub.removeAttribute('datetime');
+      setTelemetry('tele-release-sub', 'Release time unavailable', { unavailable: true });
+    }
+  } else {
+    setTelemetry('tele-release', UNAVAILABLE, { unavailable: true });
+    document.getElementById('tele-release-sub')?.removeAttribute('datetime');
+    setTelemetry('tele-release-sub', 'Release record unreachable', { unavailable: true });
+  }
+
+  if (catalog) {
+    setTelemetry('tele-agents', String(catalog.total));
+    const breakdown = catalog.categories
+      .map(({ name, count }) => `${AGENT_CATEGORY_META[name]?.label || name} ${count}`).join(' · ');
+    setTelemetry('tele-agents-sub', breakdown || 'No categories', { title: breakdown });
+  } else {
+    setTelemetry('tele-agents', UNAVAILABLE, { unavailable: true });
+    setTelemetry('tele-agents-sub', 'Agent catalog unreachable', { unavailable: true });
+  }
+
+  if (metrics) {
+    const pct = metrics.availability;
+    setTelemetry('tele-availability', pct === null ? UNAVAILABLE : `${Math.round(pct * 10) / 10}%`, { unavailable: pct === null });
+    setTelemetry('tele-services', `Gateway ${upLabel(metrics.gateway)} · Model ${upLabel(metrics.model)}`);
+    const ms = metrics.latencyMs;
+    setTelemetry('tele-latency', ms === null ? UNAVAILABLE : `${Math.round(ms)} ms p50`, { unavailable: ms === null });
+    const queue = metrics.active === null || metrics.waiting === null
+      ? 'Queue unavailable' : `Queue ${metrics.active} active · ${metrics.waiting} waiting`;
+    setTelemetry('tele-queue', queue, { unavailable: metrics.active === null || metrics.waiting === null });
+  } else {
+    setTelemetry('tele-availability', UNAVAILABLE, { unavailable: true });
+    setTelemetry('tele-services', 'Inference metrics unreachable', { unavailable: true });
+    setTelemetry('tele-latency', UNAVAILABLE, { unavailable: true });
+    setTelemetry('tele-queue', 'Queue unavailable', { unavailable: true });
+  }
+  setTelemetry('tele-checked', `Checked ${shortTime(checkedAt)}`);
+}
+
+let telemetryPending = null;
+function refreshTelemetry() {
+  if (telemetryPending) return telemetryPending;
+  const strip = document.getElementById('telemetry-strip');
+  strip?.setAttribute('aria-busy', 'true');
+  setTelemetry('tele-checked', 'Refreshing…');
+  telemetryPending = loadTelemetry({ metricsUrl: INFERENCE_METRICS_ENDPOINT })
+    .then(renderTelemetry)
+    .catch(() => setTelemetry('tele-checked', 'Telemetry unavailable', { unavailable: true }))
+    .finally(() => {
+      strip?.setAttribute('aria-busy', 'false');
+      telemetryPending = null;
+    });
+  return telemetryPending;
+}
+
 function applyPlanStream(planPayload, isLive) {
   if (!planPayload || planPayload.schema !== 'sev1.studio-plan-stream.v1') return;
   const changed = state.planStream?.generated_at !== planPayload.generated_at;
@@ -2933,6 +3009,7 @@ export async function startStudio({ owner, copilot, tab, askCopilot, gpu }) {
   state.activeView = Array.from(document.querySelectorAll('.view-tab')).some(button => button.dataset.view === tab)
     && (owner || ['agents', 'factory', 'history'].includes(tab)) ? tab : 'agents';
   syncViewTabs();
+  refreshTelemetry();
   if (!owner) {
     hub.localCustomAgents = loadLocalCustomAgents().filter(a => a.id !== 'sentinel-monitor');
     hub.threads = loadAgentThreads();
@@ -3147,6 +3224,7 @@ document.getElementById('blind-mode-toggle').addEventListener('change', event =>
 });
 
 document.getElementById('refresh-btn').addEventListener('click', async () => {
+  const telemetry = refreshTelemetry();
   try {
     if (state.liveMode) applySnapshot(await loadJson('/api/live'), true);
     applyAgentsCatalog(await loadJson(state.liveMode ? '/api/agents' : './data/agents-catalog.json'));
@@ -3154,7 +3232,10 @@ document.getElementById('refresh-btn').addEventListener('click', async () => {
     document.getElementById('live-status-text').textContent = error.message;
   }
   await fetchPlanStreamNow();
+  await telemetry;
 });
+
+document.getElementById('telemetry-refresh')?.addEventListener('click', () => refreshTelemetry());
 
 document.querySelectorAll('.mini-tab').forEach(btn => {
   btn.addEventListener('click', () => {
