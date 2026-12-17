@@ -1,10 +1,15 @@
 import {
   sendDirectAgentPrompt,
+  sendCopilotPrompt,
   buildAgentSystemPrompt,
   buildOfflinePersonaDraft,
   getSavedByokKey,
   setSavedByokKey
 } from './agent-chat.js';
+import { mountHistory } from './history.js';
+import { checkProduction } from './timeline.js';
+
+let timeline;
 
 const CUSTOM_AGENTS_STORAGE = 'nishad_studio_custom_agents_v1';
 const AGENT_THREADS_STORAGE = 'nishad_studio_agent_threads_v1';
@@ -86,6 +91,7 @@ function loadAgentThreads() {
 }
 
 function saveAgentThreads(threads) {
+  if (state.liveMode) return;
   try {
     // Trim to 20 messages per agent before storing
     const compact = {};
@@ -158,10 +164,6 @@ function formatFactoryPrice(railId, studioUnits) {
   return `${r.sym}${val}${r.suffix}`;
 }
 
-const SENTINEL_TELEMETRY_KEY = 'nishad_fogsplit_sentinel_telemetry_v1';
-const SENTINEL_DIRECTIVE_KEY = 'nishad_fogsplit_sentinel_directive_v1';
-const SENTINEL_AUDIT_KEY = 'nishad_studio_sentinel_audit_v1';
-
 const NEURAL_TRANSFER_SOURCES = [
   { id: 'sf-waterfront-craft', label: 'SF Waterfront Visual Craft (Trees, Cafés, Sunset PBR)' },
   { id: 'succession-nyc-noir', label: 'Succession Manhattan Dusk & Glass Curtain-Wall Priors' },
@@ -194,21 +196,7 @@ const SUBWORLD_OFFLOAD_DEFAULTS = [
   { id: 'parallax-l5', name: 'Parallax Harbor · L5 Ring', hardwareId: 'aws-g6e', bidPoolUsd: 12.00, targetBidUsd: 20.00, fidelityTier: 'Cloud GPU Offload Target' }
 ];
 
-function loadLiveWorldTelemetry() {
-  try {
-    const raw = localStorage.getItem(SENTINEL_TELEMETRY_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
 let sentinelChannel = null;
-try {
-  if (typeof BroadcastChannel !== 'undefined') {
-    sentinelChannel = new BroadcastChannel('fogsplit-sentinel-telemetry');
-  }
-} catch {}
 
 const state = {
   snapshot: null,
@@ -227,14 +215,17 @@ const state = {
   selectedDossierSlug: null,
   agentsHub: {
     serverAgents: [],
-    localCustomAgents: loadLocalCustomAgents(),
+    localCustomAgents: [],
     catalog: [],
     selectedId: 'story-creative',
     categoryFilter: 'all',
     search: '',
-    includeContext: true,
+    includeContext: false,
     showPromptPreview: false,
-    threads: loadAgentThreads(),
+    threads: {},
+    copilotThreads: {},
+    copilotAvailable: false,
+    useCopilot: false,
     streaming: false,
     abortController: null,
     draftPrompt: ''
@@ -265,7 +256,7 @@ const state = {
     blockedBids: 0,
     sweepCount: 0,
     autoImprove: false,
-    liveWorldTelemetry: loadLiveWorldTelemetry(),
+    liveWorldTelemetry: null,
     pipelineStages: [],
     transferSource: 'sf-waterfront-craft',
     transferTarget: 'nyc-3d-world',
@@ -1052,7 +1043,7 @@ function renderLivePlanView() {
       <div>
         <div class="plan-meta-pills" style="margin-bottom:6px;">
           <span class="tag tag-mint">${esc(streamModeLabel)}</span>
-          <span class="tag tag-yellow">Snapshots: #${esc(ps.snapshot_count || snaps.length)}</span>
+          <span class="tag tag-yellow">Snapshot #${esc(snaps[0]?.seq || 0)} · ${esc(shortTime(ps.generated_at))}</span>
           <span class="tag tag-purple">${esc(ps.git?.branch || 'branch')} @ ${esc(ps.git?.head || 'HEAD')}</span>
           <span class="tag">Hash: ${esc(ps.plan_hash || '—')}</span>
         </div>
@@ -1101,7 +1092,8 @@ function renderLivePlanView() {
         </section>
 
         <section class="detail-card">
-          <h3>20-Second Rolling Snapshot Timeline (${snaps.length})</h3>
+          <h3>Latest 20-second snapshots</h3>
+          <button class="btn-ghost" type="button" id="open-history">Explore 6 days of snapshots &amp; production pushes →</button>
           <ul class="snap-timeline">
             ${snaps.map((s, idx) => `
               <li class="snap-row ${idx === 0 ? 'latest' : ''}">
@@ -1537,7 +1529,8 @@ function renderAgentHubView() {
   });
 
   const selected = getSelectedAgent();
-  const thread = selected ? (hub.threads[selected.id] || []) : [];
+  const threads = hub.useCopilot ? hub.copilotThreads : hub.threads;
+  const thread = selected ? (threads[selected.id] || []) : [];
   const hasByok = Boolean(getSavedByokKey());
   const routeBadge = hasByok
     ? '🔑 OpenAI BYOK Active'
@@ -1587,7 +1580,7 @@ function renderAgentHubView() {
             <h3>Agent Catalog (${agents.length})</h3>
             <button type="button" class="btn-primary-studio" id="btn-open-create-agent">+ Create Agent</button>
           </div>
-          <input type="search" id="catalog-search-input" class="search-input" style="width:100%;" value="${esc(hub.search)}" placeholder="Search 41+ agents by name, lens, specialty..." aria-label="Search agent catalog">
+          <input type="search" id="catalog-search-input" class="search-input" style="width:100%;" value="${esc(hub.search)}" placeholder="Search agents by name or specialty…" aria-label="Search agent catalog">
           <div class="catalog-cats" role="group" aria-label="Filter agents by category">
             ${catButtons.map(c => `
               <button type="button" class="cat-pill ${hub.categoryFilter === c.key ? 'active' : ''}" data-agent-cat="${esc(c.key)}">${esc(c.label)}</button>
@@ -1596,10 +1589,16 @@ function renderAgentHubView() {
         </div>
 
         <div class="catalog-list">
+          ${['all', 'coordination'].includes(hub.categoryFilter) && 'sentinel admin monitor'.includes(q) ? `
+            <a class="catalog-card" style="text-decoration:none" id="sentinel-catalog" href="${state.liveMode ? '?tab=sentinel' : 'http://127.0.0.1:8787/studio/?tab=sentinel'}">
+              <span class="tag tag-mint">${state.liveMode ? 'Verified owner' : 'Owner only · No password'}</span>
+              <strong class="catalog-card-name">Sentinel Admin →</strong>
+              <span class="catalog-card-lens">${state.liveMode ? 'Diagnostics, history and GPU approval' : 'Open the local Studio and confirm with GitHub CLI.'}</span>
+            </a>` : ''}
           ${filtered.length ? filtered.map(a => {
             const isSel = selected && a.id === selected.id;
             const catMeta = AGENT_CATEGORY_META[a.builtIn ? a.category : 'custom'] || { tagCls: 'tag' };
-            const msgCount = (hub.threads[a.id] || []).length;
+            const msgCount = (threads[a.id] || []).length;
             return `
               <button type="button" class="catalog-card ${isSel ? 'selected' : ''}" data-select-agent="${esc(a.id)}">
                 <div class="catalog-card-top">
@@ -1625,10 +1624,15 @@ function renderAgentHubView() {
             </select>
           </div>
           <div class="factory-actions">
-            <button type="button" class="btn-ghost" id="btn-open-byok" title="Configure optional OpenAI BYOK override">${esc(routeBadge)}</button>
+            ${state.liveMode ? `<select class="agent-select" id="agent-provider" aria-label="Reply provider" ${hub.streaming ? 'disabled' : ''}>
+              <option value="studio">Studio AI</option>
+              <option value="copilot" ${hub.copilotAvailable ? '' : 'disabled'} ${hub.useCopilot ? 'selected' : ''}>GitHub Copilot${hub.copilotAvailable ? '' : ' (start with --copilot)'}</option>
+            </select>` : ''}
+            ${hub.useCopilot ? '' : `<button type="button" class="btn-ghost" id="btn-open-byok" title="Configure optional OpenAI BYOK override">${esc(routeBadge)}</button>`}
             ${selected && !selected.builtIn ? `<button type="button" class="btn-ghost" id="btn-delete-custom-agent" style="border-color:rgba(255,92,119,0.45);color:var(--danger);">Delete Agent</button>` : ''}
-            <button type="button" class="btn-ghost" id="btn-clear-agent-thread">Clear Thread</button>
+            <button type="button" class="btn-ghost" id="btn-clear-agent-thread" ${hub.streaming ? 'disabled' : ''}>Clear Thread</button>
           </div>
+          ${hub.useCopilot ? '<p class="chat-route-note">Text only · No tools. Sends the selected role, prompt and up to four previous exchanges to GitHub Copilot. Replies saved on this machine. Copilot usage applies.</p>' : ''}
         </div>
 
         ${selected ? `
@@ -1651,6 +1655,8 @@ function renderAgentHubView() {
               </div>
             </div>
             <p class="chat-persona-lens">${esc(selected.lens || selected.mission || '')}</p>
+            ${selected.id === 'cloud-finance-broker' && state.liveMode ?
+              '<button type="button" id="review-gpu" class="btn-ghost">Review a GPU request from my draft →</button>' : ''}
             ${hub.showPromptPreview ? `<pre class="chat-prompt-preview">${esc(promptPreview)}</pre>` : ''}
           </div>
 
@@ -1680,7 +1686,7 @@ function renderAgentHubView() {
           </div>
 
           <form class="chat-composer" id="agent-chat-form">
-            <textarea id="agent-prompt-input" rows="2" placeholder="Prompt ${esc(selected.name)} directly... (Enter to send, Shift+Enter for newline)" ${hub.streaming ? 'disabled' : ''}>${esc(hub.draftPrompt)}</textarea>
+            <textarea id="agent-prompt-input" rows="2" aria-label="Agent prompt" ${hub.useCopilot ? 'maxlength="4000"' : ''} placeholder="Prompt ${esc(selected.name)} directly... (Enter to send, Shift+Enter for newline)" ${hub.streaming ? 'disabled' : ''}>${esc(hub.draftPrompt)}</textarea>
             ${hub.streaming
               ? `<button type="button" class="btn-ghost" id="btn-stop-agent-stream" style="border-color:var(--danger);color:var(--danger);">■ Stop</button>`
               : `<button type="submit" class="btn-primary-studio" id="btn-send-agent-prompt">Send →</button>`}
@@ -1697,13 +1703,14 @@ async function handleDirectAgentSend(rawPrompt) {
   const prompt = String(rawPrompt || '').trim();
   if (!agent || !prompt || hub.streaming) return;
 
-  if (!hub.threads[agent.id]) hub.threads[agent.id] = [];
-  const thread = hub.threads[agent.id];
+  const copilot = hub.useCopilot;
+  const threads = copilot ? hub.copilotThreads : hub.threads;
+  const thread = threads[agent.id] ??= [];
   const priorHistory = thread.filter(m => m.role === 'user' || m.role === 'assistant');
 
   // Special token fee + Stock-Trade Word-of-Mouth Propagation for Story Creative!
   let syndicateSignal = null;
-  if (agent.id === 'story-creative') {
+  if (!copilot && agent.id === 'story-creative') {
     syndicateSignal = settleStoryCreativeAndBroadcastStockSignal(prompt);
   }
 
@@ -1724,7 +1731,8 @@ async function handleDirectAgentSend(rawPrompt) {
   scrollChatToBottom();
 
   try {
-    const result = await sendDirectAgentPrompt({
+    const send = copilot ? sendCopilotPrompt : sendDirectAgentPrompt;
+    const result = await send({
       agent,
       prompt: syndicateSignal
         ? `${prompt}\n\n[Syndicate Settlement Confirmed: ${syndicateSignal.summary}. Explicitly weave these stock trades into your Ticker Broadcast so peer agents receive the storyline signal.]`
@@ -1739,16 +1747,24 @@ async function handleDirectAgentSend(rawPrompt) {
       signal: hub.abortController.signal,
       onDelta: partial => {
         assistantMsg.content = partial;
-        updateStreamingBubble(partial);
+        if (hub.selectedId === agent.id && state.activeView === 'agents') updateStreamingBubble(partial);
       }
     });
+    if (copilot && agent.id === 'story-creative') {
+      syndicateSignal = settleStoryCreativeAndBroadcastStockSignal(prompt);
+    }
     assistantMsg.content = syndicateSignal
       ? `${result.text}\n\n---\n**${syndicateSignal.summary}**`
       : result.text;
     assistantMsg.provider = result.provider;
     assistantMsg.streaming = false;
   } catch (err) {
-    if (err?.name === 'AbortError') {
+    if (copilot) {
+      assistantMsg.role = 'error';
+      assistantMsg.content = err.name === 'AbortError' ? 'Generation stopped.' : err.message;
+      assistantMsg.provider = 'GitHub Copilot';
+      assistantMsg.streaming = false;
+    } else if (err?.name === 'AbortError') {
       assistantMsg.content = (assistantMsg.content || '') + '\n\n*(Generation stopped)*';
       assistantMsg.provider = 'Stopped';
       assistantMsg.streaming = false;
@@ -1761,6 +1777,7 @@ async function handleDirectAgentSend(rawPrompt) {
       assistantMsg.streaming = false;
     }
   } finally {
+    if (copilot) threads[agent.id] = thread.slice(-20);
     hub.streaming = false;
     hub.abortController = null;
     saveAgentThreads(hub.threads);
@@ -1791,15 +1808,17 @@ async function deleteSelectedCustomAgent() {
   const agent = getSelectedAgent();
   if (!agent || agent.builtIn) return;
 
-  hub.localCustomAgents = hub.localCustomAgents.filter(a => a.id !== agent.id);
-  saveLocalCustomAgents(hub.localCustomAgents);
-
   if (state.liveMode) {
     try {
-      await fetch(`${state.liveOrigin}/api/agents/${encodeURIComponent(agent.id)}`, { method: 'DELETE' });
-    } catch {
-      // Local custom list already cleaned
+      const response = await fetch(`/api/agents/${encodeURIComponent(agent.id)}`, { method: 'DELETE' });
+      if (!response.ok) throw new Error(`Delete failed (${response.status}).`);
+    } catch (error) {
+      window.alert(error.message);
+      return;
     }
+  } else {
+    hub.localCustomAgents = hub.localCustomAgents.filter(a => a.id !== agent.id);
+    saveLocalCustomAgents(hub.localCustomAgents);
   }
 
   hub.serverAgents = hub.serverAgents.filter(a => a.id !== agent.id);
@@ -1813,22 +1832,25 @@ function logSentinelAudit(code, detail) {
   const s = state.sentinel;
   s.auditLog.unshift({ ts: Date.now(), code, detail, actor: s.adminActor || 'Unauthenticated' });
   if (s.auditLog.length > 40) s.auditLog.pop();
-  try { localStorage.setItem(SENTINEL_AUDIT_KEY, JSON.stringify(s.auditLog.slice(0, 20))); } catch {}
 }
 
 function dispatchDirectiveToWorld(directive) {
   const payload = { ...directive, id: `dir_${Date.now()}`, ts: Date.now(), issuer: state.sentinel.adminActor || 'Super Admin' };
-  try { localStorage.setItem(SENTINEL_DIRECTIVE_KEY, JSON.stringify(payload)); } catch {}
-  try { sentinelChannel?.postMessage({ type: 'directive', payload }); } catch {}
+  sentinelChannel?.postMessage({ type: 'directive', payload });
   return payload;
 }
 
 function runStudioSentinelSweep() {
   const s = state.sentinel;
   if (!s.unlocked) return;
+  if (!s.liveWorldTelemetry || Date.now() - s.liveWorldTelemetry.ts > 30000) {
+    s.pipelineStages = [];
+    logSentinelAudit('AWAITING_WORLD', 'No recent game telemetry; no sweep performed.');
+    renderWorkspace();
+    return;
+  }
   s.sweepCount++;
-  const wt = s.liveWorldTelemetry || loadLiveWorldTelemetry();
-  s.liveWorldTelemetry = wt;
+  const wt = s.liveWorldTelemetry;
 
   const fps = wt?.graphics?.fps ?? 60;
   const draws = wt?.graphics?.drawCalls ?? 1;
@@ -1919,42 +1941,14 @@ function executeNeuralTransferAndPrompt({ sourceId, targetId, weight, instructio
 
 function renderSentinelAdminView() {
   const s = state.sentinel;
-  const wt = s.liveWorldTelemetry || loadLiveWorldTelemetry();
-  s.liveWorldTelemetry = wt;
+  const wt = s.liveWorldTelemetry;
   const topChip = document.getElementById('sentinel-top-btn');
   if (topChip) {
     topChip.classList.toggle('unlocked', s.unlocked);
     topChip.innerHTML = s.unlocked ? '<span>🛡️ Sentinel · ROOT</span>' : '<span>🛡️ Sentinel Admin</span>';
   }
 
-  if (!s.unlocked) {
-    return `
-      <div class="sentinel-banner">
-        <div>
-          <div class="plan-meta-pills" style="margin-bottom:6px;">
-            <span class="tag tag-danger">🔒 SUPER-ADMIN ONLY · NON-BIDDABLE AGENT</span>
-            <span class="tag tag-yellow">Blocked Non-Admin Bids: ${s.blockedBids}</span>
-          </div>
-          <h3 style="margin:0 0 4px;">Sentinel Monitoring Observatory &amp; Neural Transfer Lab</h3>
-          <div class="muted" style="font-size:0.82rem;">Nobody except verified Super Admins can bid on, unlock, or command Sentinel and its 4-agent self-improvement pipeline.</div>
-        </div>
-        <div class="factory-actions">
-          <button type="button" class="btn-ghost" id="btn-studio-test-403" style="border-color:rgba(255,92,119,0.5);color:var(--danger);">Test Non-Admin Bid (403)</button>
-          <button type="button" class="btn-primary-studio" id="btn-studio-root-quick">🔑 Super-Admin Unlock (Owner)</button>
-        </div>
-      </div>
-
-      <div class="detail-card" style="max-width:560px;">
-        <h3>Super-Admin Authentication Gate</h3>
-        <p>Enter your Super-Admin passphrase (sandbox demo key: <code>NISHAD-ROOT</code>) to access all 4 Sentinel subpages: <strong>Live Diagnostics</strong>, <strong>4-Agent Monitoring Pipeline</strong>, <strong>Neural Transfer &amp; Prompt Lab</strong>, and <strong>Security Audit Ledger</strong>.</p>
-        <form id="studio-sentinel-auth-form" style="display:flex;gap:8px;margin-top:10px;">
-          <input type="password" id="studio-sentinel-key" class="search-input" style="flex:1;" placeholder="Enter Super-Admin key (NISHAD-ROOT)">
-          <button type="submit" class="btn-primary-studio">🔓 Unlock Root</button>
-        </form>
-        <p class="muted" style="font-size:0.75rem;margin-top:10px;">Security boundary: this browser unlock is a sandbox session gate; production enforcement requires server-side GitHub immutable-owner auth (<code>dashboard/</code>).</p>
-      </div>
-    `;
-  }
+  if (!s.unlocked) return '<div class="empty-box">Open the local owner workspace to access Sentinel.</div>';
 
   const subpages = [
     { id: 'diagnostics', label: '📊 1. Live Diagnostics' },
@@ -1968,10 +1962,10 @@ function renderSentinelAdminView() {
   if (s.subpage === 'diagnostics') {
     const fps = wt?.graphics?.fps ?? 'Open /fogsplit/';
     const draws = wt?.graphics?.drawCalls ?? '—';
-    const health = wt?.healthScore ?? 98;
-    const gen = wt?.graphics?.generation ?? 1;
-    const mapLabel = wt?.simulation?.mapId ? wt.simulation.mapId.toUpperCase() : 'NYC (Standby)';
-    const ledgerStatus = wt ? (wt.economy?.ledgerBalanced ? '✓ EXACT' : '⚠ DRIFT') : '✓ EXACT';
+    const health = wt?.healthScore ?? '—';
+    const gen = wt?.graphics?.generation ?? '—';
+    const mapLabel = wt?.simulation?.mapId ? wt.simulation.mapId.toUpperCase() : 'Standby';
+    const ledgerStatus = wt ? (wt.economy?.ledgerBalanced ? '✓ EXACT' : '⚠ DRIFT') : 'No data';
     const anomalies = wt?.anomalies || [];
 
     bodyHtml = `
@@ -1990,9 +1984,9 @@ function renderSentinelAdminView() {
             <p><strong>Spatial Quadtree:</strong> ${esc(wt.simulation?.leafCount)} leaves · ${esc(wt.simulation?.overloadedCells)} overloaded · ${esc(wt.simulation?.waitingPings)} waiting · ${esc(wt.simulation?.served)} served</p>
             <p><strong>Player Dials:</strong> Happy ${esc(wt.simulation?.happiness)} · Speed ${esc(wt.simulation?.speed)} · Fair ${esc(wt.simulation?.fairness)}</p>
             <p><strong>Atmosphere &amp; Graphics:</strong> ${esc(wt.graphics?.atmosphere)} · Rain ${Math.round((wt.graphics?.rain || 0) * 100)}% · Frame ${esc(wt.graphics?.frameMs)}ms</p>
-            <p><strong>Detected Anomalies (${anomalies.length}):</strong> ${anomalies.length ? anomalies.map(a => `<span class="tag tag-pink">${esc(a)}</span>`).join(' ') : '<span class="tag tag-mint">None — Nominal</span>'}</p>
+            <p><strong>Detected Anomalies (${anomalies.length}):</strong> ${anomalies.length ? anomalies.map(a => `<span class="tag tag-pink">${esc(a.code || a)}</span>`).join(' ') : '<span class="tag tag-mint">None — Nominal</span>'}</p>
           ` : `
-            <p>Open <a href="/fogsplit/" target="_blank" style="color:var(--mint);">/fogsplit/</a> in another tab to stream real-time 3D GPU/FPS, Quadtree, Economy &amp; Multiplayer diagnostics live into this console via <code>BroadcastChannel</code> + <code>localStorage</code>!</p>
+            <p>Open <a href="/fogsplit/" target="_blank" style="color:var(--mint);">/fogsplit/</a> in another local tab and activate Sentinel to stream diagnostics to this session.</p>
             <p><strong>Studio Telemetry Active:</strong> ${state.agentsHub.catalog.length} agents indexed · ${state.planStream?.snapshot_count || 0} rolling 20s plan snapshots · ${state.factory.activeIds.size} Node Factory DAG nodes wired.</p>
           `}
         </section>
@@ -2099,12 +2093,26 @@ function renderSentinelAdminView() {
   } else if (s.subpage === 'cloud') {
     const plan = s.lastMcpPlan;
     bodyHtml = `
+      <section class="detail-card" style="margin-bottom:14px">
+        <h3>FOGSPLIT · AWS GPU stream</h3>
+        <p>Cloud Finance Broker · Review the estimate, then start your configured fleet in AWS. Return here when a seat is ready. AWS bills the owner. Stop the fleet in AWS after testing.</p>
+        <form id="gpu-pool" class="factory-actions">
+          <button type="button" class="btn-ghost" data-pool="status">Check fleet</button>
+          <input class="search-input" id="gpu-code" required maxlength="15" aria-label="Player render request" value="${esc(s.playerRequest || '')}" placeholder="Player code, e.g. nyc-28t5">
+          <button class="btn-primary-studio" type="submit" data-pool="quote">Review cost</button>
+          <div class="chat-route-note" id="pool-quote"></div>
+          <button type="button" class="btn-primary-studio" data-pool="approve" hidden>Approve estimate &amp; open AWS ↗</button>
+          <button type="button" class="btn-primary-studio" data-pool="invite" hidden>Issue 2-minute link</button>
+        </form>
+        <p id="pool-status" role="status">Copy a map and seed from Room · Save. Only share a stream link privately. Paste it in <a class="brand-back" target="_blank" rel="noreferrer" href="https://nishad.ai/fogsplit/?stream=1">FOGSPLIT Remote Play</a>.</p>
+        <button class="btn-ghost" id="copy-stream" hidden>Copy private stream link</button>
+      </section>
       <div class="detail-card" style="margin-bottom:14px;">
         <div class="idea-card-head" style="margin-bottom:8px;">
           <h3>Sub-World Hardware Offloading, Player Graphics Bids &amp; Real-World USD Stripe/AWS/Azure MCP</h3>
           <span class="tag tag-yellow">SANDBOX DRY-RUN · NO REAL USD CHARGED</span>
         </div>
-        <p>Players &amp; agents place bids via <code>graphics-bid-broker</code> to fund higher graphic fidelity and offload specific sub-worlds onto dedicated GPU hardware (Local RTX, AWS EC2 G6e, Azure A100/H100 + Cosmos DB) orchestrated by <code>cloud-finance-broker</code> over native MCP tool calls &amp; Stripe USD metering.</p>
+        <p>Planning only. The JSON below illustrates proposed tools and example prices. It is not an executable MCP server, does not fund the fleet above, and cannot start hardware or bill Stripe.</p>
         <div class="data-table-wrap" style="margin-top:10px;">
           <table class="studio-table">
             <thead>
@@ -2199,6 +2207,12 @@ function renderWorkspace() {
   const container = document.getElementById('workspace-content');
   const filters = document.getElementById('idea-filters');
   filters.style.display = state.activeView === 'ideas' ? 'flex' : 'none';
+  if (state.activeView === 'history') {
+    timeline ??= mountHistory(container, { copilot: state.agentsHub.copilotAvailable, owner: state.liveMode });
+    return;
+  }
+  timeline?.destroy();
+  timeline = null;
 
   if (state.activeView === 'agents') container.innerHTML = renderAgentHubView();
   else if (state.activeView === 'sentinel') container.innerHTML = renderSentinelAdminView();
@@ -2254,11 +2268,44 @@ function renderWorkspace() {
     container.querySelector('#btn-open-create-agent')?.addEventListener('click', () => openCreateAgentModal());
     container.querySelector('#btn-open-byok')?.addEventListener('click', () => openByokModal());
     container.querySelector('#btn-delete-custom-agent')?.addEventListener('click', () => deleteSelectedCustomAgent());
-    container.querySelector('#btn-clear-agent-thread')?.addEventListener('click', () => {
+    const hub = state.agentsHub;
+    container.querySelector('#review-gpu')?.addEventListener('click', () => {
+      const request = hub.draftPrompt.toLowerCase();
+      state.sentinel.playerRequest = request.match(/\b(?:nyc|sf|stadium)-[a-z0-9]{1,7}\b/)?.[0] ||
+        (/\b(nyc|manhattan|new york)\b/.test(request) ? 'nyc-28t5' :
+          /\b(sf|san francisco)\b/.test(request) ? 'sf-28t5' : '');
+      state.sentinel.subpage = 'cloud';
+      state.activeView = 'sentinel';
+      syncViewTabs();
+      renderWorkspace();
+    });
+    if (hub.streaming) {
+      container.querySelectorAll('[data-starter-prompt],#btn-delete-custom-agent,#btn-open-create-agent,[data-story-rail]')
+        .forEach(button => { button.disabled = true; });
+    }
+    container.querySelector('#agent-provider')?.addEventListener('change', event => {
+      hub.useCopilot = hub.copilotAvailable && event.target.value === 'copilot';
+      hub.includeContext = false;
+      renderWorkspace();
+    });
+    container.querySelector('#btn-clear-agent-thread')?.addEventListener('click', async () => {
       const sel = getSelectedAgent();
       if (!sel) return;
-      state.agentsHub.threads[sel.id] = [];
-      saveAgentThreads(state.agentsHub.threads);
+      if (hub.useCopilot) {
+        try {
+          const res = await fetch('/api/copilot', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ agentId: sel.id, clear: true })
+          });
+          if (!res.ok) throw new Error(`Cannot clear Copilot thread (${res.status}).`);
+          delete hub.copilotThreads[sel.id];
+        } catch (err) {
+          window.alert(err.message);
+        }
+      } else {
+        hub.threads[sel.id] = [];
+        saveAgentThreads(hub.threads);
+      }
       renderWorkspace();
     });
     container.querySelector('#toggle-agent-context')?.addEventListener('change', e => {
@@ -2283,7 +2330,7 @@ function renderWorkspace() {
       state.agentsHub.draftPrompt = e.target.value;
     });
     promptInput?.addEventListener('keydown', e => {
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         handleDirectAgentSend(promptInput.value);
       }
@@ -2300,36 +2347,13 @@ function renderWorkspace() {
 
   // Wire Sentinel Admin subpages & controls
   if (state.activeView === 'sentinel') {
-    const unlockNow = key => {
-      const k = String(key || '').trim().toUpperCase();
-      if (k === 'NISHAD-ROOT' || k === 'MULTIVERSE-ADMIN') {
-        state.sentinel.unlocked = true;
-        state.sentinel.adminActor = 'Super Admin (Nishad)';
-        logSentinelAudit('SUPER_ADMIN_UNLOCKED', 'Super-Admin privilege verified; 4-agent monitoring pipeline & neural transfer lab enabled.');
-        runStudioSentinelSweep();
-      } else {
-        logSentinelAudit('AUTH_DENIED', 'Invalid Super-Admin key submitted.');
-        renderWorkspace();
-      }
-    };
-    container.querySelector('#btn-studio-root-quick')?.addEventListener('click', () => unlockNow('NISHAD-ROOT'));
-    container.querySelector('#studio-sentinel-auth-form')?.addEventListener('submit', e => {
-      e.preventDefault();
-      unlockNow(container.querySelector('#studio-sentinel-key')?.value || '');
-    });
     const simBid403 = () => {
       state.sentinel.blockedBids++;
       logSentinelAudit('BID_REJECTED_403', '403 FORBIDDEN_SUPER_ADMIN_ONLY: Rejected external bid (100 STUDIO) on non-biddable Sentinel Monitor.');
       renderWorkspace();
     };
-    container.querySelector('#btn-studio-test-403')?.addEventListener('click', simBid403);
     container.querySelector('#btn-sent-test-403-unlocked')?.addEventListener('click', simBid403);
-    container.querySelector('#btn-studio-lock-sentinel')?.addEventListener('click', () => {
-      state.sentinel.unlocked = false;
-      state.sentinel.adminActor = null;
-      logSentinelAudit('SUPER_ADMIN_LOCKED', 'Super-Admin session locked.');
-      renderWorkspace();
-    });
+    container.querySelector('#btn-studio-lock-sentinel')?.addEventListener('click', lockStudio);
     container.querySelectorAll('[data-sentinel-sub]').forEach(btn => {
       btn.addEventListener('click', () => {
         state.sentinel.subpage = btn.dataset.sentinelSub;
@@ -2382,6 +2406,86 @@ function renderWorkspace() {
       syncViewTabs();
       renderWorkspace();
     });
+    const pool = container.querySelector('#gpu-pool');
+    if (pool) {
+      const status = container.querySelector('#pool-status');
+      const copy = container.querySelector('#copy-stream');
+      const estimate = pool.querySelector('#pool-quote');
+      const approve = pool.querySelector('[data-pool="approve"]');
+      const issue = pool.querySelector('[data-pool="invite"]');
+      let quoteId;
+      pool.querySelector('input').oninput = () => {
+        quoteId = undefined;
+        estimate.textContent = '';
+        approve.hidden = issue.hidden = copy.hidden = true;
+      };
+      let invite;
+      let expiry;
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(invite);
+          status.textContent = 'Copied. Share only with the intended player, not in chat or the public room.';
+        } catch {
+          status.textContent = 'Clipboard access denied. Allow clipboard access in this browser and retry.';
+        }
+      };
+      const operate = async action => {
+        if (action === 'invite' && !window.confirm('Authorize one real AWS streaming link at the reviewed rates? AWS usage may incur charges.')) return;
+        const provider = action === 'approve' ? window.open('about:blank', '_blank') : null;
+        if (action === 'approve' && !provider) {
+          status.textContent = 'Allow the AWS window and try again. No approval was sent.';
+          return;
+        }
+        if (provider) provider.opener = null;
+        if (action === 'quote') pool.querySelector('input').oninput();
+        clearTimeout(expiry);
+        copy.hidden = true;
+        invite = null;
+        const buttons = pool.querySelectorAll('button');
+        buttons.forEach(button => { button.disabled = true; });
+        pool.querySelector('input').readOnly = true;
+        status.textContent = 'Contacting the local GPU broker…';
+        try {
+          const res = await fetch('/api/render-pool', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, code: pool.querySelector('input').value.trim(), quoteId })
+          });
+          const result = await res.json();
+          if (!res.ok) throw new Error(result.error);
+          if (action === 'quote') {
+            quoteId = result.quoteId;
+            estimate.textContent = `${result.fleet} · ${result.region} · ${result.gpu} · $${result.hourly}/hour × ${result.minutes} minutes + $${result.fees} fees = $${result.total} USD estimated active cost. Idle: $${result.idle}/hour extra until stopped. Operator-configured rates, not a cap. Excludes taxes and network charges.`;
+            approve.hidden = false;
+            status.textContent = 'Review within 5 minutes. Approval opens AWS for the final transaction; nothing starts automatically.';
+          } else if (action === 'approve') {
+            provider.location.replace(result.provider);
+            approve.hidden = true;
+            issue.hidden = false;
+            status.textContent = 'Confirm fleet and prices in AWS. Once running, issue a link here within 15 minutes.';
+          } else if (result.url) {
+            issue.hidden = true;
+            invite = result.url;
+            copy.hidden = false;
+            status.textContent = 'Link issued. Copy it now. This starts a new shift on the requested map and seed.';
+            expiry = setTimeout(() => {
+              invite = null;
+              copy.hidden = true;
+              status.textContent = 'Link expired.';
+            }, 120000);
+          } else {
+            status.textContent = [result.state, result.gpu, result.available != null ? `Available: ${result.available}` : 'Check fleet for completion.'].filter(Boolean).join(' · ');
+          }
+        } catch (error) {
+          provider?.close();
+          status.textContent = error.message;
+        } finally {
+          pool.querySelector('input').readOnly = false;
+          buttons.forEach(button => { button.disabled = false; });
+        }
+      };
+      pool.onsubmit = event => { event.preventDefault(); operate('quote'); };
+      pool.querySelectorAll('[type="button"]').forEach(button => { button.onclick = () => operate(button.dataset.pool); });
+    }
     container.querySelectorAll('[data-offload-hw]').forEach(sel => {
       sel.addEventListener('change', e => {
         const sw = state.sentinel.subworlds.find(w => w.id === sel.dataset.offloadHw);
@@ -2435,6 +2539,10 @@ function renderWorkspace() {
 
   // Wire Live Plan manual refresh button
   container.querySelector('#btn-refresh-plan')?.addEventListener('click', () => fetchPlanStreamNow());
+  container.querySelector('#open-history')?.addEventListener('click', () => {
+    document.querySelector('[data-view="history"]').click();
+    container.scrollIntoView({ block: 'start' });
+  });
 
   // Wire Node Factory interactive controls
   container.querySelectorAll('[data-factory-node]').forEach(btn => {
@@ -2729,27 +2837,6 @@ function applyAgentsCatalog(payload) {
   }
 }
 
-async function fetchAgentsCatalogNow() {
-  try {
-    const url = state.liveMode
-      ? `${state.liveOrigin}/api/agents?t=${Date.now()}`
-      : `./data/agents-catalog.json?t=${Date.now()}`;
-    const res = await fetch(url, { cache: 'no-store' });
-    if (res.ok) {
-      applyAgentsCatalog(await res.json());
-      return;
-    }
-  } catch {
-    // Fallback to static catalog
-  }
-  try {
-    const res = await fetch(`./data/agents-catalog.json?t=${Date.now()}`, { cache: 'no-store' });
-    if (res.ok) applyAgentsCatalog(await res.json());
-  } catch {
-    syncMergedAgentCatalog();
-  }
-}
-
 function openCreateAgentModal() {
   const errEl = document.getElementById('create-agent-error');
   if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
@@ -2780,32 +2867,18 @@ function slugifyClient(val) {
     .slice(0, 48);
 }
 
-async function fetchStaticSnapshot() {
-  const res = await fetch(`./data/run-snapshot.json?t=${Date.now()}`, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+async function loadJson(url) {
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`Studio request failed (${res.status}).`);
   return res.json();
-}
-
-async function probeLiveOrigin(originBase, timeoutMs = 1200) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${originBase}/api/live`, { cache: 'no-store', signal: controller.signal });
-    if (!res.ok) return null;
-    const snap = await res.json();
-    if (snap && snap.schema === 'sev1.studio-snapshot.v1') return snap;
-    return null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function applyPlanStream(planPayload, isLive) {
   if (!planPayload || planPayload.schema !== 'sev1.studio-plan-stream.v1') return;
+  const changed = state.planStream?.generated_at !== planPayload.generated_at;
   state.planStream = planPayload;
   state.planLiveMode = isLive;
+  if (changed) timeline?.notify();
   updatePlanPulseBadge();
   if (state.activeView === 'liveplan') renderWorkspace();
 }
@@ -2824,91 +2897,97 @@ function updatePlanPulseBadge() {
     ? Math.max(0, Math.ceil((nextAt - Date.now()) / 1000))
     : intervalSec;
   const modePrefix = state.planLiveMode ? 'LIVE' : 'POLL';
-  el.textContent = `${modePrefix} Plan · #${ps.snapshot_count || 0} · ${rem}s`;
+  el.textContent = `${modePrefix} Plan · #${ps.snapshots.at(-1)?.seq || 0} · ${rem ? `${rem}s` : 'Awaiting snapshot'}`;
 }
 
 async function fetchPlanStreamNow() {
   try {
-    const url = state.liveMode
-      ? `${state.liveOrigin}/api/plan?t=${Date.now()}`
-      : `./data/plan-stream.json?t=${Date.now()}`;
-    const res = await fetch(url, { cache: 'no-store' });
-    if (res.ok) applyPlanStream(await res.json(), state.liveMode);
-  } catch {
-    // Fallback to static plan-stream.json if live /api/plan is absent
-    try {
-      const res = await fetch(`./data/plan-stream.json?t=${Date.now()}`, { cache: 'no-store' });
-      if (res.ok) applyPlanStream(await res.json(), false);
-    } catch {
-      // Plan stream not yet exported
-    }
-  }
-}
-
-async function connectLiveOrStatic() {
-  syncViewTabs();
-  const params = new URLSearchParams(window.location.search);
-  const requestedLive = params.get('live');
-  const candidates = [''];
-  if (requestedLive && /^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(requestedLive)) {
-    candidates.push(requestedLive);
-  } else if (window.location.origin !== 'http://127.0.0.1:8787') {
-    candidates.push('http://127.0.0.1:8787');
-  }
-
-  for (const base of candidates) {
-    const snap = await probeLiveOrigin(base);
-    if (snap) {
-      state.liveOrigin = base;
-      applySnapshot(snap, true);
-      fetchPlanStreamNow();
-      fetchAgentsCatalogNow();
-      const es = new EventSource(`${base}/api/events`);
-      es.addEventListener('snapshot', event => {
-        try {
-          applySnapshot(JSON.parse(event.data), true);
-        } catch {
-          // Ignore transient parse error
-        }
-      });
-      es.addEventListener('plan', event => {
-        try {
-          applyPlanStream(JSON.parse(event.data), true);
-        } catch {
-          // Ignore transient parse error
-        }
-      });
-      es.addEventListener('agents', event => {
-        try {
-          applyAgentsCatalog(JSON.parse(event.data));
-        } catch {
-          // Ignore transient parse error
-        }
-      });
-      es.onerror = () => {
-        document.getElementById('live-status-text').textContent = 'RECONNECTING...';
-      };
-      return;
-    }
-  }
-
-  try {
-    const snap = await fetchStaticSnapshot();
-    applySnapshot(snap, false);
+    if (state.liveMode) applyPlanStream(await loadJson('/api/plan'), true);
   } catch (err) {
-    document.getElementById('live-status-text').textContent = 'NO RUN DATA';
-    document.getElementById('workspace-content').innerHTML =
-      `<div class="empty-box">Could not load studio snapshot (${esc(err.message)}). Start <code>node scripts/studio-server.mjs</code> for live streaming or export a static snapshot.</div>`;
+    document.getElementById('plan-pulse-text').textContent = err.message;
   }
-  await Promise.all([fetchPlanStreamNow(), fetchAgentsCatalogNow()]);
-  if (state.activeView === 'agents' || state.activeView === 'factory') renderWorkspace();
 }
 
-// 1-second pulse countdown + automatic 20-second static polling when not on SSE
-setInterval(() => updatePlanPulseBadge(), 1000);
-setInterval(() => {
-  if (!state.planLiveMode) fetchPlanStreamNow();
-}, 20000);
+let events;
+function closeWorkspace() {
+  events?.close();
+  state.agentsHub.abortController?.abort();
+  document.getElementById('studio-workspace').replaceChildren();
+  window.location.reload();
+}
+
+async function lockStudio() {
+  try {
+    const response = await fetch('/api/session', { method: 'DELETE' });
+    if (!response.ok && response.status !== 403) throw new Error('Lock failed.');
+    sentinelChannel?.postMessage({ type: 'lock' });
+    closeWorkspace();
+  } catch {
+    window.alert('Could not confirm sign-out. Close this tab and stop the local server.');
+  }
+}
+
+export async function startStudio({ owner, copilot, tab, askCopilot, gpu }) {
+  const hub = state.agentsHub;
+  if (!owner && tab === 'liveplan') tab = 'history';
+  state.activeView = Array.from(document.querySelectorAll('.view-tab')).some(button => button.dataset.view === tab)
+    && (owner || ['agents', 'factory', 'history'].includes(tab)) ? tab : 'agents';
+  syncViewTabs();
+  if (!owner) {
+    hub.localCustomAgents = loadLocalCustomAgents().filter(a => a.id !== 'sentinel-monitor');
+    hub.threads = loadAgentThreads();
+    applyAgentsCatalog(await loadJson('./data/agents-catalog.json'));
+    document.getElementById('live-status-text').textContent = 'Public catalog';
+    const badge = document.getElementById('production-check');
+    badge.hidden = false;
+    const check = async () => {
+      try {
+        const { head, checked, deployed } = await checkProduction();
+        document.getElementById('run-id-pill').textContent = `Build ${head.slice(0, 8)}${deployed ? ` · Release ${new Date(deployed).toLocaleString()}` : ''}`;
+        badge.textContent = `Checked ${shortTime(checked)} · every 20s`;
+      } catch {
+        badge.textContent = 'Check failed · retrying in 20s';
+      }
+      timeline?.notify();
+    };
+    await check();
+    setInterval(check, 20000);
+    document.getElementById('footer-commit').textContent = 'Live plans and Copilot require owner access.';
+    renderWorkspace();
+    return;
+  }
+
+  const [snapshot, catalog, history] = await Promise.all([
+    loadJson('/api/live'), loadJson('/api/agents'), copilot ? loadJson('/api/copilot') : null
+  ]);
+  hub.copilotAvailable = copilot;
+  hub.useCopilot = copilot && askCopilot;
+  if (gpu) state.sentinel.subpage = 'cloud';
+  hub.copilotThreads = history?.threads || {};
+  state.sentinel.unlocked = true;
+  state.sentinel.adminActor = 'Verified GitHub owner';
+  logSentinelAudit('SUPER_ADMIN_UNLOCKED', 'Local approval and GitHub owner verified.');
+  applySnapshot(snapshot, true);
+  applyAgentsCatalog(catalog);
+  await fetchPlanStreamNow();
+  document.getElementById('owner-lock').addEventListener('click', lockStudio);
+  setInterval(updatePlanPulseBadge, 1000);
+  events = new EventSource('/api/events');
+  events.addEventListener('snapshot', event => applySnapshot(JSON.parse(event.data), true));
+  events.addEventListener('plan', event => applyPlanStream(JSON.parse(event.data), true));
+  events.addEventListener('agents', event => applyAgentsCatalog(JSON.parse(event.data)));
+  events.addEventListener('locked', closeWorkspace);
+  events.onerror = closeWorkspace;
+  if (typeof BroadcastChannel !== 'undefined') {
+    sentinelChannel = new BroadcastChannel('fogsplit-sentinel-telemetry');
+    sentinelChannel.onmessage = ({ data }) => {
+      if (data?.type === 'lock') return closeWorkspace();
+      if (data?.type !== 'telemetry' || !data.payload) return;
+      state.sentinel.liveWorldTelemetry = data.payload;
+      if (state.activeView === 'sentinel' && state.sentinel.subpage === 'diagnostics') renderWorkspace();
+    };
+  }
+}
 
 // Wire topbar & modal controls
 document.getElementById('sentinel-top-btn')?.addEventListener('click', () => {
@@ -2917,15 +2996,6 @@ document.getElementById('sentinel-top-btn')?.addEventListener('click', () => {
   renderWorkspace();
   document.querySelector('.workspace-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
-
-if (sentinelChannel) {
-  sentinelChannel.onmessage = msg => {
-    if (msg?.data?.type === 'telemetry' && msg.data.payload) {
-      state.sentinel.liveWorldTelemetry = msg.data.payload;
-      if (state.activeView === 'sentinel' && state.sentinel.subpage === 'diagnostics') renderWorkspace();
-    }
-  };
-}
 
 document.getElementById('agent-hub-btn')?.addEventListener('click', () => {
   state.activeView = 'agents';
@@ -2993,7 +3063,7 @@ document.getElementById('create-agent-form')?.addEventListener('submit', async e
     return;
   }
   const builtInConflict = state.agentsHub.catalog.find(a => a.id === id && a.builtIn);
-  if (builtInConflict) {
+  if (builtInConflict || id === 'sentinel-monitor' || Object.hasOwn(Object.prototype, id)) {
     showErr(`Role ID "${id}" belongs to a built-in studio agent. Please pick a unique slug.`);
     return;
   }
@@ -3016,12 +3086,7 @@ document.getElementById('create-agent-form')?.addEventListener('submit', async e
     factoryCost
   };
 
-  // Persist to localStorage immediately (works on static nishad.ai too!)
   const hub = state.agentsHub;
-  hub.localCustomAgents = [newAgent, ...hub.localCustomAgents.filter(a => a.id !== id)];
-  saveLocalCustomAgents(hub.localCustomAgents);
-
-  // Also persist to real repo disk via studio-server.mjs when running locally!
   if (state.liveMode) {
     try {
       const resp = await fetch(`${state.liveOrigin}/api/agents`, {
@@ -3029,13 +3094,16 @@ document.getElementById('create-agent-form')?.addEventListener('submit', async e
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newAgent)
       });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.catalog) applyAgentsCatalog(data.catalog);
-      }
-    } catch {
-      // Already saved locally
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Could not save agent.');
+      applyAgentsCatalog(data.catalog);
+    } catch (error) {
+      showErr(error.message);
+      return;
     }
+  } else {
+    hub.localCustomAgents = [newAgent, ...hub.localCustomAgents.filter(a => a.id !== id)];
+    saveLocalCustomAgents(hub.localCustomAgents);
   }
 
   syncMergedAgentCatalog();
@@ -3080,11 +3148,10 @@ document.getElementById('blind-mode-toggle').addEventListener('change', event =>
 
 document.getElementById('refresh-btn').addEventListener('click', async () => {
   try {
-    const url = state.liveMode ? `${state.liveOrigin}/api/live` : `./data/run-snapshot.json?t=${Date.now()}`;
-    const res = await fetch(url, { cache: 'no-store' });
-    if (res.ok) applySnapshot(await res.json(), state.liveMode);
-  } catch {
-    // Ignore manual refresh failure
+    if (state.liveMode) applySnapshot(await loadJson('/api/live'), true);
+    applyAgentsCatalog(await loadJson(state.liveMode ? '/api/agents' : './data/agents-catalog.json'));
+  } catch (error) {
+    document.getElementById('live-status-text').textContent = error.message;
   }
   await fetchPlanStreamNow();
 });
@@ -3133,5 +3200,3 @@ document.addEventListener('keydown', event => {
     if (!document.getElementById('byok-backdrop')?.hidden) closeByokModal();
   }
 });
-
-connectLiveOrStatic();

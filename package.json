@@ -13,6 +13,7 @@
     "benchmark:web-enrichment": "node scripts/benchmark-web-enrichment.mjs",
     "test": "node --test tests/*.test.mjs && playwright test",
     "test:syntax": "node tests/check-syntax.mjs",
+    "check:staging": "node scripts/check-staging.mjs",
     "test:blog": "node --test tests/blog.test.mjs && playwright test tests/blog.spec.js"
   },
   "devDependencies": {

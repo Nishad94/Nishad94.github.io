@@ -10,6 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -41,6 +42,14 @@ jobs:
           THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
         run: python3 scripts/check_threads_health.py --output metrics/threads-status.json
       - run: npm run build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STUDIO_PAGES_HISTORY: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - name: Include the pinned AWS WorkSpaces Applications embed kit
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/appstream.zip" https://clients.amazonappstream.com/embed/appstream_embed_1.0.0.zip
+          echo "ee74de235337d5c3c520325200175efbcac9f6709c2157c8f18e7682827c9093  $RUNNER_TEMP/appstream.zip" | sha256sum -c -
+          unzip -j "$RUNNER_TEMP/appstream.zip" '*/appstream_embed.js' '*/COPYRIGHT.txt' '*/THIRD_PARTY_NOTICES.txt' -d _site/fogsplit
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: _site

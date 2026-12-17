@@ -16,6 +16,7 @@ import {
   findLeafIdAt,
   isWaterPoint
 } from './sim.js';
+import { SUBWAY_STATIONS } from './subway.js';
 
 const WORLD_SPAN = 14; // Generous real-scale peninsula span [-7..+7]
 const MAX_DRIVERS = 48;
@@ -733,6 +734,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   });
   // Dynamic 4K HDR Rendering (honors native high-DPI up to 4K!)
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
+  // Count the whole frame, rather than only the composer's last fullscreen pass.
+  renderer.info.autoReset = false;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.18;
   renderer.shadowMap.enabled = true;
@@ -753,8 +756,12 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   controls.dampingFactor = 0.07;
   controls.maxPolarAngle = Math.PI * 0.46;
   controls.minPolarAngle = Math.PI * 0.1;
-  controls.minDistance = 6.5;
+  controls.minDistance = 2.1;
   controls.maxDistance = 32;
+  controls.touches.ONE = THREE.TOUCH.PAN;
+  controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+  controls.screenSpacePanning = false;
+  controls.zoomToCursor = true;
   // Right-click drag orbits so Left-click stays 0ms instant Slice!
   controls.mouseButtons = {
     LEFT: null,
@@ -766,9 +773,15 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   const camTargetGoal = new THREE.Vector3(0.2, 0.4, 0.0);
   const camPosGoal = new THREE.Vector3(11.5, 15.8, 12.8);
   let camTransitioning = false;
+  let manualView = false;
+  controls.addEventListener('start', () => {
+    manualView = true;
+    camTransitioning = false;
+  });
   let helicopter = null;
 
   function applyCameraPreset(preset, instant = false) {
+    manualView = false;
     cameraPreset = preset;
     if (preset === 'skyline') {
       if (currentMapId === 'nyc') {
@@ -1178,6 +1191,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   // NYC animated scene elements & Live Dynamic City Evolution state
   let nycFerry = null;
   let nycSubwayTrain = null;
+  let subwayRoute = null;
   let nycSubwayBaseZ = 0.246;
   const nycBoats = [];
   const steamPuffs = [];
@@ -2785,6 +2799,32 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     nycSubwayTrain.position.set(0, deckY + 0.088, nycSubwayBaseZ + 0.15);
     parent.add(nycSubwayTrain);
 
+    // Keep the transit overlay off the dispatch grid until the rider opens it.
+    subwayRoute = new THREE.Group();
+    const points = SUBWAY_STATIONS.map(({ x, z }) => new THREE.Vector3(x, 0.45, z));
+    const gold = new THREE.MeshBasicMaterial({ color: '#ffcb16', depthTest: false, depthWrite: false });
+    const line = new THREE.CatmullRomCurve3(points);
+    subwayRoute.userData.line = line;
+    const track = new THREE.Mesh(new THREE.TubeGeometry(
+      line, points.length * 8, 0.025, 5, false
+    ), gold);
+    track.renderOrder = 10;
+    subwayRoute.add(track);
+    const stopGeometry = new THREE.SphereGeometry(0.073, 10, 6);
+    const pearl = new THREE.MeshBasicMaterial({ color: '#ffffff', depthTest: false, depthWrite: false });
+    for (const point of points) {
+      const stop = new THREE.Mesh(stopGeometry, pearl);
+      stop.position.copy(point);
+      stop.renderOrder = 11;
+      subwayRoute.add(stop);
+    }
+    const trainDot = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 8),
+      new THREE.MeshBasicMaterial({ color: '#18f0bc', depthTest: false, depthWrite: false }));
+    trainDot.name = 'rider';
+    trainDot.renderOrder = 12;
+    subwayRoute.add(trainDot);
+    parent.add(subwayRoute);
+
     // 7. 10 RISING TRANSLUCENT NYC STREET STEAM PLUMES AT MANHATTAN INTERSECTIONS!
     steamPuffs.length = 0;
     const steamTex = createSoftSteamTexture();
@@ -3296,6 +3336,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     helicopter = null;
     nycFerry = null;
     nycSubwayTrain = null;
+    subwayRoute = null;
     twilightClouds = null;
     sailboats.length = 0;
     nycBoats.length = 0;
@@ -3473,6 +3514,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   }
 
   function syncOverlayPills(state) {
+    const street = controls.getDistance() < 6;
     for (const el of landmarkEls) {
       const gx = Number(el.dataset.gx);
       const gy = Number(el.dataset.gy);
@@ -3480,7 +3522,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         ? new THREE.Vector3((gx / GRID_SIZE - 0.5) * WORLD_SPAN, 1.3, -8.2)
         : gridToWorld(gx, gy, state.mapId, 0.9);
       const scr = projectToScreen(pt);
-      el.style.display = scr.visible ? '' : 'none';
+      el.style.display = scr.visible && !street ? '' : 'none';
       el.style.transform = `translate(${scr.x.toFixed(1)}px, ${scr.y.toFixed(1)}px) translate(-50%, -50%)`;
     }
 
@@ -3574,7 +3616,13 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     return worldToGrid(hit.x, hit.z);
   }
 
+  const touches = new Set();
+  let tap = null;
   renderer.domElement.addEventListener('pointermove', e => {
+    if (e.pointerType === 'touch') {
+      if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 8) tap = null;
+      return;
+    }
     if (!latestSimState) return;
     const g = hitTestGrid(e.clientX, e.clientY);
     if (!g) { hoveredLeafId = null; return; }
@@ -3585,7 +3633,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     }
   });
 
-  renderer.domElement.addEventListener('pointerdown', e => {
+  function selectCell(e) {
     if (!latestSimState) return;
     if (e.button === 0) {
       const g = hitTestGrid(e.clientX, e.clientY);
@@ -3599,7 +3647,23 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         onSliceCell(lid);
       }
     }
+  }
+
+  renderer.domElement.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch') return selectCell(e);
+    touches.add(e.pointerId);
+    hoveredLeafId = null;
+    tap = touches.size === 1 && e.isPrimary ? { x: e.clientX, y: e.clientY, id: e.pointerId } : null;
   });
+  function finishTouch(e) {
+    if (!touches.delete(e.pointerId)) return;
+    if (e.type === 'pointerup' && tap?.id === e.pointerId &&
+        Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 8) selectCell(e);
+    tap = null;
+  }
+  renderer.domElement.addEventListener('pointerup', finishTouch);
+  renderer.domElement.addEventListener('pointercancel', finishTouch);
+  renderer.domElement.addEventListener('lostpointercapture', finishTouch);
 
   renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
   window.addEventListener('resize', resize);
@@ -3608,7 +3672,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   const dummy = new THREE.Object3D();
   const colorTmp = new THREE.Color();
 
-  function render(state, timeSec) {
+  function render(state, timeSec, trip = null, showTransit = false) {
     latestSimState = state;
     if (state.mapId !== currentMapId) {
       buildMapGeometry(state.mapId);
@@ -3616,7 +3680,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     }
 
     // Smooth Succession Helicopter Orbit Flyover when cameraPreset === 'flyover'
-    if (cameraPreset === 'flyover' && !reducedMotion) {
+    if (cameraPreset === 'flyover' && !manualView && !reducedMotion) {
       const ang = timeSec * 0.14;
       camera.position.set(Math.cos(ang) * 11.2, 4.4 + Math.sin(timeSec * 0.25) * 0.6, Math.sin(ang) * 11.2);
       controls.target.set(state.mapId === 'nyc' ? -2.0 : 0.2, 1.5, state.mapId === 'nyc' ? 0.6 : -0.2);
@@ -3627,6 +3691,22 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       if (camera.position.distanceTo(camPosGoal) < 0.08) camTransitioning = false;
     }
     controls.update();
+    if (manualView) {
+      for (const axis of ['x', 'z']) {
+        const bounded = THREE.MathUtils.clamp(controls.target[axis], -WORLD_SPAN / 2, WORLD_SPAN / 2);
+        camera.position[axis] += bounded - controls.target[axis];
+        controls.target[axis] = bounded;
+      }
+    }
+    if (subwayRoute) {
+      subwayRoute.visible = showTransit || !!trip;
+      const marker = subwayRoute.getObjectByName('rider');
+      marker.visible = !!trip;
+      if (trip) {
+        const index = THREE.MathUtils.lerp(trip.from, trip.to, trip.progress);
+        subwayRoute.userData.line.getPoint(index / (SUBWAY_STATIONS.length - 1), marker.position);
+      }
+    }
 
     // Smooth real-time Atmosphere & Wetness transition driven by applyCityMutation()
     const lerpAmt = reducedMotion ? 1.0 : 0.06;
@@ -4041,6 +4121,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     while (popQueue.length && popQueue[0].expiresAt <= now) popQueue.shift().el.remove();
 
     syncOverlayPills(state);
+    renderer.info.reset();
     composer.render();
   }
 
@@ -4060,6 +4141,17 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     setFocusedLeaf(leafId) { focusedLeafId = leafId; },
     setReducedMotion(flag) { reducedMotion = Boolean(flag); },
     getDrawCalls() { return renderer.info.render.calls; },
+    getCameraPreset() { return cameraPreset; },
+    getView() { return { center: controls.target.toArray(), distance: controls.getDistance() }; },
+    setCameraPreset(preset) { applyCameraPreset(preset, true); },
+    getRenderTarget() {
+      const gl = renderer.getContext();
+      const debug = gl.getExtension('WEBGL_debug_renderer_info');
+      return {
+        device: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : 'GPU hidden by browser',
+        resolution: `${gl.drawingBufferWidth} × ${gl.drawingBufferHeight}`
+      };
+    },
     dispose() {
       window.removeEventListener('resize', resize);
       controls.dispose();

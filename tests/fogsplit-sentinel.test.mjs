@@ -2,15 +2,40 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  SUPER_ADMIN_DEMO_KEY,
   MONITORING_SUBAGENTS,
   createSentinelState,
-  unlockSuperAdmin,
-  lockSuperAdmin,
+  createSentinelSession,
   attemptBidOnSentinel,
   collectLiveDiagnostics,
   runMonitoringPipeline,
 } from '../fogsplit/sentinel-monitor.js';
+
+function studio(t, origin = 'http://127.0.0.1:8787') {
+  const originalLocation = globalThis.location;
+  const originalChannel = globalThis.BroadcastChannel;
+  const channels = [];
+  const directives = [];
+  globalThis.location = new URL('/fogsplit/', origin);
+  globalThis.BroadcastChannel = class {
+    messages = [];
+    constructor(name) {
+      this.name = name;
+      channels.push(this);
+    }
+    postMessage(message) { this.messages.push(message); }
+    close() { this.closed = true; }
+  };
+  const session = createSentinelSession({ onDirective: payload => directives.push(payload) });
+  t.after(() => {
+    session.lock();
+    globalThis.BroadcastChannel = originalChannel;
+    if (originalLocation === undefined) delete globalThis.location;
+    else globalThis.location = originalLocation;
+  });
+  const owner = { authenticated: true, role: 'super_admin', expiresAt: Date.now() + 60000, copilot: false };
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(owner));
+  return { session, fetch, owner, channels, directives };
+}
 
 function makeSimState({
   tick = 20,
@@ -98,7 +123,7 @@ test('non-admin bids and locked pipeline executions are rejected with 403 and au
   assert.equal(lockedAdminBid.code, 'FORBIDDEN_SUPER_ADMIN_ONLY');
   assert.equal(state.blockedBidCount, 2);
 
-  const lockedSweep = runMonitoringPipeline(state, collectLiveDiagnostics({}));
+  const lockedSweep = runMonitoringPipeline(state);
   assert.equal(lockedSweep.ok, false);
   assert.equal(lockedSweep.status, 403);
   assert.equal(lockedSweep.code, 'FORBIDDEN_SUPER_ADMIN_ONLY');
@@ -112,20 +137,98 @@ test('non-admin bids and locked pipeline executions are rejected with 403 and au
   assert.equal(state.blockedBidCount, 37);
 });
 
-test('Super-Admin unlock validates passphrase and governs monitoring pipeline access', () => {
-  const state = createSentinelState();
+test('public FogSplit never contacts Studio, samples diagnostics, or opens a channel', async t => {
+  const { session, fetch, channels } = studio(t, 'https://nishad.ai');
+  for (const origin of ['https://nishad.ai', 'http://localhost.example:8787', 'http://192.168.1.1']) {
+    globalThis.location = new URL(origin);
+    assert.equal(await session.verify(), false);
+  }
+  session.state.unlocked = true;
+  session.state.expiresAt = Date.now() + 60000;
+  assert.equal(collectLiveDiagnostics(session.state), null);
+  assert.equal(runMonitoringPipeline(session.state).status, 403);
+  session.publish({ healthScore: 99 });
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(channels.length, 0);
+});
 
-  const badUnlock = unlockSuperAdmin(state, 'not-the-key', 'Intruder');
-  assert.equal(badUnlock.ok, false);
-  assert.equal(badUnlock.code, 'INVALID_SUPER_ADMIN_KEY');
-  assert.equal(state.unlocked, false);
-  assert.equal(state.auditLog[0].type, 'AUTH_DENIED');
+test('loopback fails closed on missing, malformed, expired, denied or unavailable owner sessions', async t => {
+  const { session, owner, channels, fetch } = studio(t);
+  for (const result of [
+    { authenticated: false }, { ...owner, authenticated: 'true' }, { ...owner, role: 'viewer' },
+    { ...owner, expiresAt: Date.now() }, { ...owner, expiresAt: String(owner.expiresAt) },
+    { ...owner, expiresAt: undefined },
+  ]) {
+    fetch.mock.mockImplementation(async () => Response.json(result));
+    assert.equal(await session.verify(), false);
+  }
+  fetch.mock.mockImplementation(async () => Response.json(owner, { status: 403 }));
+  assert.equal(await session.verify(), false);
+  fetch.mock.mockImplementation(async () => new Response('<html>not Studio</html>'));
+  assert.equal(await session.verify(), false);
+  fetch.mock.mockImplementation(async () => { throw new Error('offline'); });
+  assert.equal(await session.verify(), false);
+  assert.equal(session.active, false);
+  assert.equal(channels.length, 0);
+});
 
-  const okUnlock = unlockSuperAdmin(state, `  ${SUPER_ADMIN_DEMO_KEY.toLowerCase()}  `);
-  assert.equal(okUnlock.ok, true);
-  assert.equal(okUnlock.actor, 'Super Admin (Nishad)');
-  assert.equal(state.unlocked, true);
-  assert.equal(state.auditLog[0].type, 'SUPER_ADMIN_UNLOCKED');
+test('a cross-tab lock clears monitoring and invalidates an in-flight recheck', async t => {
+  const { session, fetch, owner, channels, directives } = studio(t, 'http://localhost:9911');
+  assert.equal(await session.verify(), true);
+  const [url, options] = fetch.mock.calls[0].arguments;
+  assert.equal(url, '/api/session');
+  assert.equal(options.method, 'GET');
+  assert.equal(options.credentials, 'same-origin');
+  assert.equal(options.cache, 'no-store');
+  assert.equal(options.redirect, 'error');
+  const [channel] = channels;
+  assert.equal(channel.name, 'fogsplit-sentinel-telemetry');
+  const receive = channel.onmessage;
+  receive({ data: { type: 'directive', payload: { prompt: 'local' } } });
+  assert.deepEqual(directives, [{ prompt: 'local' }]);
+  session.publish({ healthScore: 80 });
+  assert.deepEqual(channel.messages, [{ type: 'telemetry', payload: { healthScore: 80 } }]);
+  session.state.autoSelfImprove = true;
+  runMonitoringPipeline(session.state);
+  let resolve;
+  fetch.mock.mockImplementation(() => new Promise(done => { resolve = done; }));
+  const recheck = session.verify();
+  receive({ data: { type: 'lock' } });
+  resolve(Response.json(owner));
+  assert.equal(await recheck, false);
+  assert.equal(channel.closed, true);
+  assert.equal(session.active, false);
+  assert.deepEqual(session.state, createSentinelState());
+  receive({ data: { type: 'directive', payload: { prompt: 'stale' } } });
+  session.publish({ healthScore: 90 });
+  assert.equal(directives.length, 1);
+  assert.equal(channel.messages.length, 1);
+  fetch.mock.mockImplementation(async () => Response.json(owner));
+  assert.equal(await session.verify(), true);
+  receive({ data: { type: 'directive', payload: { prompt: 'previous session' } } });
+  assert.equal(directives.length, 1);
+});
+
+test('expiry and periodic server revocation each stop an active session', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  const { session, owner, channels, fetch } = studio(t);
+  fetch.mock.mockImplementationOnce(async () => Response.json({ ...owner, expiresAt: Date.now() + 1000 }));
+  assert.equal(await session.verify(), true);
+  t.mock.timers.tick(1000);
+  assert.equal(session.active, false);
+  assert.equal(channels[0].closed, true);
+  assert.equal(await session.verify(), true);
+  fetch.mock.mockImplementation(async () => Response.json({ authenticated: false }));
+  t.mock.timers.tick(15000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(session.active, false);
+  assert.equal(channels[1].closed, true);
+});
+
+test('a current Studio owner session governs monitoring pipeline access', async t => {
+  const { session } = studio(t);
+  assert.equal(await session.verify(), true);
+  const { state } = session;
 
   const commission = attemptBidOnSentinel(state, {
     bidder: 'Super Admin',
@@ -136,7 +239,7 @@ test('Super-Admin unlock validates passphrase and governs monitoring pipeline ac
   assert.equal(commission.status, 200);
   assert.equal(state.auditLog[0].type, 'SUPER_ADMIN_COMMISSION');
 
-  const diag = collectLiveDiagnostics({
+  const diag = collectLiveDiagnostics(state, {
     simState: makeSimState(),
     ledger: makeLedger(),
     cityEvo: { totalSpawns: 4, generation: 2, atmosphere: 'twilight-dusk', rain: 0 },
@@ -156,23 +259,21 @@ test('Super-Admin unlock validates passphrase and governs monitoring pipeline ac
   assert.equal(state.auditLog[0].type, 'PIPELINE_SWEEP');
 
   state.autoSelfImprove = true;
-  lockSuperAdmin(state);
-  assert.equal(state.unlocked, false);
+  session.lock();
+  assert.equal(session.active, false);
   assert.equal(state.autoSelfImprove, false);
-  assert.equal(state.auditLog[0].type, 'SUPER_ADMIN_LOCKED');
+  assert.equal(state.auditLog.length, 0);
+  assert.equal(collectLiveDiagnostics(state), null);
 
   const afterLock = runMonitoringPipeline(state, diag);
   assert.equal(afterLock.status, 403);
   assert.equal(afterLock.code, 'FORBIDDEN_SUPER_ADMIN_ONLY');
-
-  // Alternate admin passphrase also unlocks
-  const altUnlock = unlockSuperAdmin(state, 'multiverse-admin', 'Ops Root');
-  assert.equal(altUnlock.ok, true);
-  assert.equal(state.adminActor, 'Ops Root');
 });
 
-test('collectLiveDiagnostics captures graphics, simulation, ledger conservation, multiplayer, anomalies, and healthScore', () => {
-  const healthy = collectLiveDiagnostics({
+test('collectLiveDiagnostics captures graphics, simulation, ledger conservation, multiplayer, anomalies, and healthScore', async t => {
+  const { session } = studio(t);
+  await session.verify();
+  const healthy = collectLiveDiagnostics(session.state, {
     simState: makeSimState({ tick: 15, overloaded: 0, waitingUrgency: 0.1, fairness: 95, happiness: 96, speed: 94 }),
     ledger: makeLedger({ balanced: true, activeRail: 'USDC', txCount: 28 }),
     cityEvo: { totalSpawns: 8, generation: 3, atmosphere: 'golden-hour', rain: 0 },
@@ -196,7 +297,7 @@ test('collectLiveDiagnostics captures graphics, simulation, ledger conservation,
   assert.equal(healthy.anomalies.length, 0);
   assert.equal(healthy.healthScore, 100);
 
-  const degraded = collectLiveDiagnostics({
+  const degraded = collectLiveDiagnostics(session.state, {
     simState: makeSimState({ tick: 25, overloaded: 2, waitingUrgency: 0.85, fairness: 48, happiness: 55 }),
     ledger: makeLedger({ balanced: false, activeRail: 'FOG', txCount: 99 }),
     cityEvo: { totalSpawns: 1, generation: 1, atmosphere: 'monsoon-storm', rain: 0.8 },
@@ -216,12 +317,13 @@ test('collectLiveDiagnostics captures graphics, simulation, ledger conservation,
   assert.equal(degraded.healthScore >= 0, true);
 });
 
-test('runMonitoringPipeline emits actionable graphics and simulation proposals gated by sentinel-gatekeeper', () => {
-  const state = createSentinelState();
-  unlockSuperAdmin(state, SUPER_ADMIN_DEMO_KEY);
+test('runMonitoringPipeline emits actionable graphics and simulation proposals gated by sentinel-gatekeeper', async t => {
+  const { session } = studio(t);
+  await session.verify();
+  const { state } = session;
 
   // Case 1: High FPS + low spawns + overloaded quadtree -> skyline upgrade + AUTO_BALANCE_QUADTREE
-  const overloadedDiag = collectLiveDiagnostics({
+  const overloadedDiag = collectLiveDiagnostics(state, {
     simState: makeSimState({ tick: 30, mapId: 'mumbai', overloaded: 2, fairness: 85 }),
     ledger: makeLedger({ balanced: true }),
     cityEvo: { totalSpawns: 2, generation: 1, atmosphere: 'twilight-dusk', rain: 0 },
@@ -238,7 +340,7 @@ test('runMonitoringPipeline emits actionable graphics and simulation proposals g
   assert.equal(state.pendingProposals.length, 2);
 
   // Case 2: Low FPS + heavy rain + calm grid -> dawn framerate recovery + STORY_SYNDICATE_WAVE
-  const lowFpsDiag = collectLiveDiagnostics({
+  const lowFpsDiag = collectLiveDiagnostics(state, {
     simState: makeSimState({ tick: 40, mapId: 'sf', overloaded: 0, waitingUrgency: 0.1, fairness: 90 }),
     ledger: makeLedger({ balanced: true }),
     cityEvo: { totalSpawns: 7, generation: 3, atmosphere: 'monsoon-storm', rain: 0.9 },
@@ -254,7 +356,7 @@ test('runMonitoringPipeline emits actionable graphics and simulation proposals g
   assert.ok(sim2.storyPrompt && sim2.storyPrompt.length > 10);
 
   // Case 3: Broken ledger balance -> sentinel-gatekeeper holds autonomous self-improvement
-  const driftDiag = collectLiveDiagnostics({
+  const driftDiag = collectLiveDiagnostics(state, {
     simState: makeSimState({ tick: 50, overloaded: 1 }),
     ledger: makeLedger({ balanced: false }),
     cityEvo: { totalSpawns: 4, generation: 2, atmosphere: 'twilight-dusk', rain: 0 },

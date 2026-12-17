@@ -1,10 +1,17 @@
 import { verifyLedgerBalanceInvariant, computeMarketState } from './economy.js';
 import { getLeafList } from './sim.js';
 
-export const SUPER_ADMIN_DEMO_KEY = 'NISHAD-ROOT';
-
-const ALT_ADMIN_DEMO_KEY = 'MULTIVERSE-ADMIN';
 const AUDIT_LOG_CAP = 30;
+const sessionExpiries = new WeakMap();
+
+export function isStudioOrigin() {
+  const location = globalThis.location;
+  return location?.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(location.hostname);
+}
+
+function hasOwnerSession(state) {
+  return Date.now() < sessionExpiries.get(state);
+}
 
 export const MONITORING_SUBAGENTS = Object.freeze([
   Object.freeze({
@@ -54,7 +61,6 @@ function recordAudit(sentinelState, type, actor, detail) {
 
 export function createSentinelState() {
   return {
-    unlocked: false,
     adminActor: null,
     biddable: false,
     autoSelfImprove: false,
@@ -65,35 +71,90 @@ export function createSentinelState() {
     pendingProposals: [],
     auditLog: [],
     blockedBidCount: 0,
+    frameMs: 16.6,
+    mpStatus: null,
   };
 }
 
-export function unlockSuperAdmin(sentinelState, passphrase, actor = 'Super Admin (Nishad)') {
-  const normalized = String(passphrase || '').trim().toUpperCase();
-  if (normalized === SUPER_ADMIN_DEMO_KEY || normalized === ALT_ADMIN_DEMO_KEY) {
-    sentinelState.unlocked = true;
-    sentinelState.adminActor = actor;
-    recordAudit(sentinelState, 'SUPER_ADMIN_UNLOCKED', actor, 'Unlocked Super-Admin observatory sandbox gate.');
-    return { ok: true, actor };
-  }
-  recordAudit(sentinelState, 'AUTH_DENIED', actor, 'Rejected invalid Super-Admin passphrase.');
-  return { ok: false, code: 'INVALID_SUPER_ADMIN_KEY' };
-}
+// Local UI only. The channel carries game data, never proof of identity.
+export function createSentinelSession({ onChange, onDirective } = {}) {
+  const state = createSentinelState();
+  let channel;
+  let refreshTimer;
+  let expiryTimer;
+  let revision = 0;
 
-export function lockSuperAdmin(sentinelState) {
-  const prevActor = sentinelState.adminActor || 'Super Admin';
-  sentinelState.unlocked = false;
-  sentinelState.autoSelfImprove = false;
-  sentinelState.adminActor = null;
-  recordAudit(sentinelState, 'SUPER_ADMIN_LOCKED', prevActor, 'Locked Super-Admin observatory session.');
-  return { ok: true, unlocked: false };
+  function lock() {
+    ++revision;
+    clearTimeout(refreshTimer);
+    clearTimeout(expiryTimer);
+    sessionExpiries.delete(state);
+    if (channel) {
+      channel.onmessage = null;
+      channel.close();
+      channel = null;
+    }
+    Object.assign(state, createSentinelState());
+    onChange?.();
+  }
+
+  async function verify() {
+    if (!isStudioOrigin()) return false;
+    const request = ++revision;
+    let session;
+    try {
+      const response = await fetch('/api/session', {
+        method: 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (response.ok) session = await response.json();
+    } catch { /* Unavailable Studio is not an authenticated session. */ }
+    if (request !== revision) return false;
+    if (session?.authenticated !== true || session.role !== 'super_admin'
+      || !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= Date.now()) {
+      lock();
+      return false;
+    }
+
+    const starting = !hasOwnerSession(state);
+    if (starting && sessionExpiries.has(state)) lock();
+    sessionExpiries.set(state, session.expiresAt);
+    clearTimeout(refreshTimer);
+    clearTimeout(expiryTimer);
+    refreshTimer = setTimeout(verify, 15000);
+    expiryTimer = setTimeout(lock, Math.min(session.expiresAt - Date.now(), 2147483647));
+    if (starting) {
+      state.adminActor = 'Studio owner';
+      try {
+        const connection = new BroadcastChannel('fogsplit-sentinel-telemetry');
+        channel = connection;
+        connection.onmessage = ({ data }) => {
+          if (channel !== connection) return;
+          if (data?.type === 'lock') lock();
+          else if (data?.type === 'directive' && hasOwnerSession(state)) onDirective?.(data.payload);
+        };
+      } catch { /* Local controls can work without cross-tab messaging. */ }
+      onChange?.();
+    }
+    return true;
+  }
+
+  return {
+    state, verify, lock,
+    get active() { return hasOwnerSession(state); },
+    publish(diagnostics) {
+      if (hasOwnerSession(state) && diagnostics) {
+        channel?.postMessage({ type: 'telemetry', payload: diagnostics });
+      }
+    },
+  };
 }
 
 export function attemptBidOnSentinel(
   sentinelState,
   { bidder = 'External AI Agent', amountTokens = 50, isSuperAdmin = false } = {}
 ) {
-  if (!isSuperAdmin || !sentinelState.unlocked) {
+  if (!isSuperAdmin || !hasOwnerSession(sentinelState)) {
     sentinelState.blockedBidCount = (sentinelState.blockedBidCount || 0) + 1;
     const message = `Blocked bid (${amountTokens} tokens) from ${bidder}: Sentinel Monitor & its monitoring pipeline are strictly Super-Admin gated and non-biddable.`;
     recordAudit(sentinelState, 'BID_REJECTED_403', bidder, message);
@@ -114,7 +175,8 @@ export function attemptBidOnSentinel(
   };
 }
 
-export function collectLiveDiagnostics({ simState, ledger, cityEvo, perf = {}, mpStatus = {} } = {}) {
+export function collectLiveDiagnostics(state, { simState, ledger, cityEvo, perf = {}, mpStatus = {} } = {}) {
+  if (!hasOwnerSession(state)) return null;
   const leaves = simState?.nodes ? getLeafList(simState.nodes) : [];
   const leafCount = leaves.length;
   const overloadedCells = leaves.filter(l => l.status === 'overloaded').length;
@@ -348,16 +410,16 @@ function buildSimulationProposal(diagnostics, sweep) {
 }
 
 export function runMonitoringPipeline(sentinelState, diagnostics) {
-  if (!sentinelState?.unlocked) {
+  const snapshot = diagnostics || collectLiveDiagnostics(sentinelState);
+  if (!hasOwnerSession(sentinelState) || !snapshot) {
     return {
       ok: false,
       status: 403,
       code: 'FORBIDDEN_SUPER_ADMIN_ONLY',
-      message: 'Unlock Super-Admin privilege to execute the monitoring pipeline.',
+      message: 'Sign in to local Studio as the owner to execute the monitoring pipeline.',
     };
   }
 
-  const snapshot = diagnostics || collectLiveDiagnostics({});
   const nextSweep = (sentinelState.sweepCount || 0) + 1;
 
   const probeStage = {

@@ -7,8 +7,26 @@
   <title>Game AI Studio | SEV1 Creative Intelligence | nishad.ai</title>
   <meta name="description" content="Real-time multi-agent creative tournament observatory for discovering, critiquing, and synthesizing original scientific and computational games.">
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./history.css">
 </head>
 <body>
+  <main id="owner-entry" class="owner-gate panel">
+    <span class="brand-badge">GAME AI STUDIO</span>
+    <h1>Welcome to Sentinel</h1>
+    <p class="muted">No password needed. Use your signed-in GitHub account and confirm once in the local Studio terminal.</p>
+    <form id="owner-request" hidden>
+      <button class="btn-primary-studio" type="submit">Continue with GitHub CLI →</button>
+      <details>
+        <summary>Choose a workspace with a note (optional)</summary>
+        <input id="owner-intent" class="search-input" maxlength="200" autocomplete="off" aria-label="Workspace note" placeholder="Show me recent releases">
+        <small>Only used in this tab to pick a view. Never stored or used for identification.</small>
+      </details>
+    </form>
+    <div id="owner-status" role="status" aria-live="polite">Checking for the local Studio…</div>
+    <a id="owner-local" class="brand-back" href="http://127.0.0.1:8787/studio/" hidden>Open local Studio →</a>
+  </main>
+
+  <div id="studio-workspace" hidden>
   <a class="skip-link" href="#main-content">Skip to studio workspace</a>
 
   <header class="topbar">
@@ -19,6 +37,7 @@
         <h1>Game AI Studio</h1>
       </div>
       <span class="run-pill" id="run-id-pill">Loading run...</span>
+      <span class="run-pill" id="production-check" hidden></span>
     </div>
 
     <div class="topbar-right">
@@ -41,6 +60,7 @@
         <span id="live-status-text">Connecting...</span>
       </div>
       <button type="button" class="btn-ghost" id="refresh-btn" title="Refresh studio state">Refresh</button>
+      <button type="button" class="btn-ghost" id="owner-lock">Lock Studio</button>
     </div>
   </header>
 
@@ -121,6 +141,7 @@
       <div class="workspace-toolbar">
         <div class="view-tabs" role="tablist" aria-label="Workspace views">
           <button type="button" class="view-tab active" data-view="agents" role="tab" aria-selected="true">🤖 Agent Hub</button>
+          <button type="button" class="view-tab" data-view="history" role="tab" aria-selected="false">20s history · Prod</button>
           <button type="button" class="view-tab" data-view="sentinel" role="tab" aria-selected="false">🛡️ Sentinel Admin</button>
           <button type="button" class="view-tab" data-view="liveplan" role="tab" aria-selected="false">📡 Live Plan (20s)</button>
           <button type="button" class="view-tab" data-view="factory" role="tab" aria-selected="false">⚡ Node Factory</button>
@@ -168,7 +189,7 @@
         <div>
           <span class="tag tag-mint">CUSTOM STUDIO AGENT</span>
           <h2 id="create-agent-title">Create New AI Agent</h2>
-          <p class="drawer-pitch">Define a brand-new specialist agent. Saves immediately to your browser catalog and persists to <code>sev1/agent-harness/agents/custom/</code> when connected locally.</p>
+          <p class="drawer-pitch">Define a specialist. Private agents stay in your local Studio profile, outside the website.</p>
         </div>
         <button type="button" class="btn-close" id="create-agent-close" aria-label="Close modal">&times;</button>
       </header>
@@ -284,6 +305,7 @@
     <span id="footer-commit">Source revision pinned</span>
   </footer>
 
-  <script type="module" src="./app.js"></script>
+  </div>
+  <script type="module" src="./access.js"></script>
 </body>
 </html>

@@ -9,8 +9,11 @@ built so that AI agents and human contributors can work on it safely and quickly
   copies public files and generates blog HTML from Markdown into `_site/`.
 - To change **what the AI knows/says**, edit **`ontology.js`** (not `index.html`).
 - To change **UI/behavior**, edit the inline `<script type="module">` in `index.html`.
-- Deploy = commit + push to `master` after the one-time Pages source switch to
-  **GitHub Actions** documented in README. Do not deploy without user authorization.
+- **Staging = loopback.** "Push to staging" means make and verify local changes
+  only. Do not push to a remote or deploy.
+- **Prod = `https://nishad.ai`.** "Push to prod" means deploy the requested
+  changes live: commit, push to `origin/master` and verify Pages and the live site.
+  Do not deploy without user authorization. This does not authorize paid resources.
 
 ## Layout
 
@@ -204,7 +207,7 @@ GitHub Pages Actions auto-rebuilds on push after manual source setup. Verify liv
 - **Time-box subagent budgets**: Give each subagent a tool-call ceiling (<=12-20 calls). Forbid open-ended polish loops; skip full suites when the orchestrator runs batched verification.
 - **Batch & target verification**: Read/edit independent files in parallel. Run fastest checks first (`npm run test:syntax` + relevant `node --test` + single Playwright spec), reserve full suite for final ship.
 - **Reuse proven commands**: Keep the ARM64 Node + x64 Wrangler deploy one-liner and Playwright offline Three.js stub fast without re-discovering paths.
-- **Automatic Game AI Studio observatory**: Whenever running the `sev1/agent-harness/` Creative Intelligence Studio, automatically start `node scripts/studio-server.mjs --run-dir <private-run-dir> --plan-file <path> --snapshot-interval 20 --port 8787` at Stage 0, open the live UI (`http://127.0.0.1:8787/studio/`), and update `summaries.json` after each stage. It streams live implementation plans and 20-second rolling snapshots into `studio/data/plan-stream.json` and `https://nishad.ai/studio/` (`📡 Live Plan` tab), auto-upgrading to loopback SSE when the local server is running and falling back to `studio/data/run-snapshot.json` and `studio/data/plan-stream.json` statically.
+- **Automatic Game AI Studio observatory**: For `sev1/agent-harness/` runs, use the owner setup in README. Start `node scripts/studio-server.mjs --run-dir <private-run-dir> --plan-file <path> --snapshot-interval 20 --port 8787` in an interactive terminal at Stage 0, open `http://127.0.0.1:8787/studio/` and update `summaries.json` after each stage. Only the owner may approve sign-in. Never publish private runs, plans, custom agents or Copilot checkpoints to Pages.
 
 ## Game AI Fallback & Cross-Platform Local LLM Runbook (`/sev1/` & `/sev2/`)
 

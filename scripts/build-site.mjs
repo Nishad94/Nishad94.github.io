@@ -12,6 +12,8 @@ import typescript from 'highlight.js/lib/languages/typescript';
 import json from 'highlight.js/lib/languages/json';
 import python from 'highlight.js/lib/languages/python';
 import { PRIVATE_DASHBOARD_ORIGIN, ANALYTICS_ENDPOINT, PUBLIC_ACTIVITY_ENDPOINT } from '../deployment.js';
+import { collectAgentCatalog } from './studio-server.mjs';
+import { publishedRuns } from './studio-history.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const origin = 'https://nishad.ai';
@@ -308,9 +310,25 @@ export async function buildSite() {
   await mkdir(output, { recursive: true });
   for (const path of ['index.html', 'ontology.js', 'spotify.js', 'spotify-ui.js', 'report-client.js',
     'spotify-callback.html', 'spotify-privacy.html', 'preview.html', 'pipeline-smoke.html', 'assets', 'night-shift', 'CNAME', '.nojekyll',
-    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'ads.txt', 'metrics', 'shell', 'studio', 'fogsplit']) {
+    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'ads.txt', 'metrics', 'shell', 'fogsplit']) {
     await cp(join(root, path), join(output, path), { recursive: true });
   }
+  // Only the playground ships to Pages. Never copy a local Studio data directory.
+  await mkdir(join(output, 'studio'), { recursive: true });
+  for (const name of ['index.html', 'styles.css', 'access.js', 'app.js', 'agent-chat.js', 'history.js', 'timeline.js', 'history.css']) {
+    await cp(join(root, 'studio', name), join(output, 'studio', name));
+  }
+  const catalog = await collectAgentCatalog();
+  const agents = catalog.agents.filter(agent => agent.builtIn && agent.id !== 'sentinel-monitor');
+  pages.set('studio/data/agents-catalog.json', JSON.stringify({ ...catalog, agents, count: agents.length }));
+  const { stdout } = await execFileAsync('git', ['log', '-1', '--format=%H%n%s']);
+  const [head, subject] = stdout.trim().split(/\r?\n/);
+  const releases = process.env.STUDIO_PAGES_HISTORY === '1' ? await publishedRuns() : [];
+  if (process.env.GITHUB_EVENT_NAME === 'push' && !releases.some(event => event.head === head)) {
+    // This artifact is discoverable only once Pages actually serves it.
+    releases.unshift({ type: 'prod', ts: Date.now(), head, note: subject, runId: Number(process.env.GITHUB_RUN_ID) });
+  }
+  pages.set('studio/data/releases.json', JSON.stringify({ head, subject, releases }));
   for (const gameDir of ['sev1', 'sev2']) {
     await cp(join(root, gameDir), join(output, gameDir), {
       recursive: true,

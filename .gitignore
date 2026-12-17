@@ -8,3 +8,8 @@ worker/.dev.vars
 .wrangler/
 _site/
 .test-site/
+studio/data/plan-stream.json
+studio/data/run-snapshot.json
+studio/data/agents-catalog.json
+.github/extensions/*/.source-write.lock
+sev1/agent-harness/agents/custom/

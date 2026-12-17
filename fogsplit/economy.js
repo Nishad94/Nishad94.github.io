@@ -50,6 +50,7 @@ export const BASE_ACTION_TOKENS = Object.freeze({
 });
 
 export const STORY_CREATIVE_FEE_TOKENS = 12.0;
+export const SUBWAY_FARE_TOKENS = 3;
 
 export const AGENT_ARCHETYPES = Object.freeze({
   kestrel: Object.freeze({
@@ -168,7 +169,8 @@ export function createEconomyLedger({ initialRail = 'FOG', agentStartingTokens =
       platformTreasuryTokens: 0,
       driverPoolTokens: 0,
       reputationCollateralTokens: 25,
-      exchangeEscrowTokens: 0
+      exchangeEscrowTokens: 0,
+      transitFundTokens: 0
     },
     // Strict double-entry invariant: sum of all token accounts === totalSupplyMinted
     totalSupplyMinted: agentStartingTokens + 25,
@@ -248,6 +250,13 @@ export function computeMarketState(simState) {
 }
 
 export function quoteAction(ledger, simState, actionType) {
+  if (actionType === 'SUBWAY_FARE') {
+    return {
+      actionType, railId: 'FOG', tokenCost: SUBWAY_FARE_TOKENS, rebateApplied: false,
+      displayCost: formatRailAmount('FOG', SUBWAY_FARE_TOKENS), congestionMultiplier: 1,
+      protocol: PAYMENT_RAILS.FOG.protocol, httpStatus: '200 SETTLED'
+    };
+  }
   const base = BASE_ACTION_TOKENS[actionType] ?? 1.0;
   const mkt = computeMarketState(simState);
   // High driver trust grants up to 20% reputation-collateral fee rebate!
@@ -275,20 +284,29 @@ export function settleActionPayment(ledger, simState, { actor = 'human', actionT
   }
 
   const quote = quoteAction(ledger, simState, actionType);
-  // Auto-top-up sandbox credit faucet for demo continuity (tracked transparently in totalSupplyMinted!)
-  if (ledger.accounts.agentWalletTokens < quote.tokenCost) {
-    const topup = 100;
-    ledger.accounts.agentWalletTokens += topup;
-    ledger.totalSupplyMinted += topup;
+  if (actionType === 'SUBWAY_FARE') {
+    // Public transit never draws on the sandbox faucet or pays out to operators.
+    if (simState.mapId !== 'nyc' || (actor !== 'human' && actor !== 'agent')) {
+      return { ok: false, error: 'invalid_commute', receipt: null };
+    }
+    if (!Number.isFinite(ledger.accounts.agentWalletTokens) || ledger.accounts.agentWalletTokens < quote.tokenCost) {
+      return { ok: false, error: 'insufficient_funds', receipt: null };
+    }
+    ledger.accounts.transitFundTokens += quote.tokenCost;
+  } else {
+    if (ledger.accounts.agentWalletTokens < quote.tokenCost) {
+      const topup = 100;
+      ledger.accounts.agentWalletTokens += topup;
+      ledger.totalSupplyMinted += topup;
+    }
+
+    // Double-entry split: 70% platform compute treasury, 30% driver fairness incentive pool!
+    const platformShare = Number((quote.tokenCost * 0.7).toFixed(4));
+    const driverShare = Number((quote.tokenCost - platformShare).toFixed(4));
+    ledger.accounts.platformTreasuryTokens = Number((ledger.accounts.platformTreasuryTokens + platformShare).toFixed(4));
+    ledger.accounts.driverPoolTokens = Number((ledger.accounts.driverPoolTokens + driverShare).toFixed(4));
   }
-
-  // Double-entry split: 70% platform compute treasury, 30% driver fairness incentive pool!
-  const platformShare = Number((quote.tokenCost * 0.7).toFixed(4));
-  const driverShare = Number((quote.tokenCost - platformShare).toFixed(4));
-
   ledger.accounts.agentWalletTokens = Number((ledger.accounts.agentWalletTokens - quote.tokenCost).toFixed(4));
-  ledger.accounts.platformTreasuryTokens = Number((ledger.accounts.platformTreasuryTokens + platformShare).toFixed(4));
-  ledger.accounts.driverPoolTokens = Number((ledger.accounts.driverPoolTokens + driverShare).toFixed(4));
 
   ledger.seenIdempotencyKeys.add(key);
   ledger.metrics.txCount++;
@@ -298,7 +316,7 @@ export function settleActionPayment(ledger, simState, { actor = 'human', actionT
   }
 
   const receipt = {
-    txId: `tx_${ledger.activeRail.toLowerCase()}_${String(ledger.metrics.txCount).padStart(4, '0')}`,
+    txId: `tx_${quote.railId.toLowerCase()}_${String(ledger.metrics.txCount).padStart(4, '0')}`,
     idempotencyKey: key,
     tick: simState.tick,
     actor,
@@ -509,7 +527,7 @@ export function tradeAgentStock(ledger, simState, { tickerId, side = 'BUY', shar
   const totalTokens = Number((stock.sharePrice * qty).toFixed(4));
 
   if (normalizedSide === 'BUY') {
-    if (stock.playerShares + qty > stock.totalMarketShares) {
+    if (stock.playerShares + (stock.riderShares || 0) + qty > stock.totalMarketShares) {
       return { ok: false, error: 'insufficient_market_shares', receipt: null };
     }
     ensureWalletLiquidity(ledger, totalTokens);
@@ -778,6 +796,7 @@ export function verifyLedgerBalanceInvariant(ledger) {
     + ledger.accounts.platformTreasuryTokens
     + ledger.accounts.driverPoolTokens
     + ledger.accounts.reputationCollateralTokens
-    + (ledger.accounts.exchangeEscrowTokens || 0);
+    + (ledger.accounts.exchangeEscrowTokens || 0)
+    + (ledger.accounts.transitFundTokens ?? 0);
   return Math.abs(sum - ledger.totalSupplyMinted) < 0.01;
 }

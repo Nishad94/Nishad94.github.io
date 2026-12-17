@@ -3,15 +3,23 @@
 // with instant BroadcastChannel + localStorage fallback for local & offline sessions.
 
 const DEFAULT_ROOM_ENDPOINT = 'https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/fogsplit/room';
-const PLAYER_ID_KEY = 'nishad_fogsplit_player_id_v1';
-const PLAYER_NAME_KEY = 'nishad_fogsplit_player_name_v1';
 const WORLD_SAVE_PREFIX = 'nishad_fogsplit_world_save_v1:';
 
-export function detectDeviceKind() {
-  const ua = (typeof navigator !== 'undefined' ? navigator.userAgent : '') || '';
-  if (/iPad|Tablet/i.test(ua)) return 'tablet';
-  if (/Mobi|Android|iPhone/i.test(ua) || (typeof window !== 'undefined' && window.innerWidth <= 760)) return 'phone';
-  return 'laptop';
+// Coarse display labels only. Never transmit a raw user agent or infer identity from it.
+export function deviceLabel({ userAgent: ua = '', maxTouchPoints = 0 } = globalThis.navigator ?? {}) {
+  if (/iPhone|iPod/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && maxTouchPoints > 1)) return 'iPad';
+  if (/Android/i.test(ua)) return /Mobile/i.test(ua) ? 'Android phone' : 'Android tablet';
+  if (/Windows/i.test(ua)) return 'Windows laptop';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'MacBook';
+  if (/CrOS/i.test(ua)) return 'Chromebook';
+  if (/Linux/i.test(ua)) return 'Linux PC';
+  return /Mobi/i.test(ua) ? 'Phone' : 'Computer';
+}
+
+export function detectDeviceKind(label = deviceLabel()) {
+  if (/iPad|tablet/i.test(label)) return 'tablet';
+  return /phone/i.test(label) ? 'phone' : 'laptop';
 }
 
 export function sanitizeRoomId(raw) {
@@ -24,34 +32,14 @@ export function sanitizeRoomId(raw) {
 }
 
 export function parseRoomFromHash(hash) {
-  const m = String(hash || '').match(/(?:^|[#&])room=([a-z0-9-]{2,32})/i);
+  const m = String(hash || '').match(/(?:^|[#&])room=([a-z0-9-]{1,32})(?:&|$)/i);
   return m ? sanitizeRoomId(m[1]) : null;
 }
 
 export function getOrCreatePlayerIdentity() {
-  const device = detectDeviceKind();
-  let id = '';
-  let name = '';
-  try {
-    id = localStorage.getItem(PLAYER_ID_KEY) || '';
-    name = localStorage.getItem(PLAYER_NAME_KEY) || '';
-  } catch {}
-  if (!id) {
-    id = `p_${Math.random().toString(36).slice(2, 10)}`;
-    try { localStorage.setItem(PLAYER_ID_KEY, id); } catch {}
-  }
-  if (!name) {
-    const tag = id.slice(-4).toUpperCase();
-    name = device === 'phone' ? `Phone-${tag}` : device === 'tablet' ? `Tablet-${tag}` : `Laptop-${tag}`;
-    try { localStorage.setItem(PLAYER_NAME_KEY, name); } catch {}
-  }
-  return { id, name, device };
-}
-
-export function savePlayerName(newName) {
-  const clean = String(newName || '').trim().slice(0, 28);
-  if (!clean) return;
-  try { localStorage.setItem(PLAYER_NAME_KEY, clean); } catch {}
+  const name = deviceLabel();
+  const id = `p_${crypto.getRandomValues(new Uint32Array(2)).join('_')}`;
+  return { id, name, device: detectDeviceKind(name) };
 }
 
 export function loadLocalWorldSave(roomId) {
@@ -98,6 +86,8 @@ export function createMultiplayerClient({
   let cosmosEnabled = false;
   let players = [{ id: identity.id, name: identity.name, device: identity.device, lastSeenMs: Date.now() }];
   let lastSavedAt = 0;
+  let membership = 0;
+  let eventNumber = 0;
   const seenEventKeys = new Set();
 
   function emitStatus() {
@@ -117,7 +107,8 @@ export function createMultiplayerClient({
     for (const ev of events) {
       if (!ev) continue;
       if (typeof ev.seq === 'number' && ev.seq > lastSeq) lastSeq = ev.seq;
-      const dedupeKey = ev.seq ? `seq:${ev.seq}` : `local:${ev.ts}:${ev.playerId}:${ev.kind}`;
+      const dedupeKey = ev.payload?.eventId ? `${ev.playerId}:${ev.payload.eventId}`
+        : ev.seq ? `seq:${ev.seq}` : `local:${ev.ts}:${ev.playerId}:${ev.kind}`;
       if (seenEventKeys.has(dedupeKey)) continue;
       seenEventKeys.add(dedupeKey);
       if (seenEventKeys.size > 300) {
@@ -149,19 +140,18 @@ export function createMultiplayerClient({
 
   async function pollCloud() {
     if (!connected) return;
+    const epoch = membership;
     try {
       const resp = await fetch(`${endpoint}?room=${encodeURIComponent(roomId)}&since=${lastSeq}`, {
         method: 'GET',
-        cache: 'no-store'
+        cache: 'no-store', signal: AbortSignal.timeout(5000)
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
+      if (epoch !== membership || data.roomId !== roomId) return;
       storageBackend = data.storageBackend || 'cloudflare-durable-sqlite';
       cosmosEnabled = Boolean(data.cosmosEnabled);
       if (Array.isArray(data.players) && data.players.length) players = data.players;
-      if (typeof data.seq === 'number' && data.seq > lastSeq && lastSeq === 0) {
-        lastSeq = data.seq;
-      }
       if (data.worldSave && (!lastSavedAt || (data.worldSave.updatedAt || 0) > lastSavedAt)) {
         lastSavedAt = data.worldSave.updatedAt || Date.now();
         persistLocalWorldSave(roomId, data.worldSave);
@@ -170,23 +160,25 @@ export function createMultiplayerClient({
       handleIncomingEvents(data.events || []);
       emitStatus();
     } catch {
+      if (epoch !== membership) return;
       // Cloud endpoint unavailable (e.g. offline/localhost CORS) -> stay cleanly in local + BroadcastChannel mode
       storageBackend = 'local-browser+broadcast';
       emitStatus();
     }
   }
 
-  async function join(nextRoomId, { playerName } = {}) {
+  async function join(nextRoomId) {
+    const epoch = ++membership;
+    clearInterval(pollTimer);
     roomId = sanitizeRoomId(nextRoomId || roomId);
-    if (playerName) {
-      identity.name = String(playerName).trim().slice(0, 28) || identity.name;
-      savePlayerName(identity.name);
-    }
+    players = [identity];
+    storageBackend = 'connecting';
     connected = true;
     lastSeq = 0;
     lastSavedAt = 0;
     seenEventKeys.clear();
     attachBroadcastChannel(roomId);
+    emitStatus();
 
     // Immediately hydrate from local save first so refreshes are instant!
     const localSave = loadLocalWorldSave(roomId);
@@ -198,15 +190,18 @@ export function createMultiplayerClient({
     // Send initial cloud heartbeat & sync authoritative cloud world save!
     await send('HEARTBEAT', {});
 
-    if (pollTimer) clearInterval(pollTimer);
+    if (epoch !== membership) return null;
+    let polls = 0;
     pollTimer = setInterval(() => {
-      pollCloud();
+      if (++polls % 12 === 0) send('HEARTBEAT');
+      else pollCloud();
     }, 1500);
     emitStatus();
     return roomId;
   }
 
   function leave() {
+    membership++;
     connected = false;
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     if (channel) { try { channel.close(); } catch {} channel = null; }
@@ -214,6 +209,8 @@ export function createMultiplayerClient({
   }
 
   async function send(kind, payload = {}, worldSave = null) {
+    const epoch = membership;
+    if (kind !== 'HEARTBEAT') payload = { ...payload, eventId: ++eventNumber };
     if (worldSave) {
       lastSavedAt = Date.now();
       persistLocalWorldSave(roomId, worldSave);
@@ -229,11 +226,12 @@ export function createMultiplayerClient({
     if (channel && kind !== 'HEARTBEAT') {
       try { channel.postMessage({ type: 'event', playerId: identity.id, event: localEvent }); } catch {}
     }
-    if (!connected && kind !== 'SAVE_WORLD') return { ok: true, localOnly: true };
+    if (!connected) return { ok: true, localOnly: true };
 
     try {
       const resp = await fetch(endpoint, {
         method: 'POST',
+        signal: AbortSignal.timeout(5000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           roomId,
@@ -248,6 +246,8 @@ export function createMultiplayerClient({
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
+      if (epoch !== membership || data.roomId !== roomId) return { ok: false };
+      if (data.storageBackend === 'ephemeral-fallback') throw new Error('No room backend');
       storageBackend = data.storageBackend || 'cloudflare-durable-sqlite';
       cosmosEnabled = Boolean(data.cosmosEnabled);
       if (Array.isArray(data.players) && data.players.length) players = data.players;
@@ -256,11 +256,11 @@ export function createMultiplayerClient({
         persistLocalWorldSave(roomId, data.worldSave);
         onWorldLoaded?.(data.worldSave, storageBackend);
       }
-      if (typeof data.seq === 'number' && data.seq > lastSeq) lastSeq = data.seq;
       handleIncomingEvents(data.events || []);
       emitStatus();
       return { ok: true, cloud: true, data };
     } catch {
+      if (epoch !== membership) return { ok: false };
       storageBackend = 'local-browser+broadcast';
       emitStatus();
       return { ok: true, localOnly: true };
@@ -274,11 +274,6 @@ export function createMultiplayerClient({
     getRoomId: () => roomId,
     isConnected: () => connected,
     getIdentity: () => ({ ...identity }),
-    setPlayerName(name) {
-      identity.name = String(name || '').trim().slice(0, 28) || identity.name;
-      savePlayerName(identity.name);
-      emitStatus();
-    },
     getInviteUrl: (mapId = 'nyc') => buildRoomInviteUrl(roomId, mapId)
   };
 }

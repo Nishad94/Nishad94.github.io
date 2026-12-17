@@ -49,6 +49,30 @@ html, body {
 }
 .skip-link:focus { left: 12px; }
 
+.owner-gate.panel {
+  max-width: 32rem;
+  margin: 14vh auto 0;
+  padding: clamp(18px, 5vw, 36px);
+  background: linear-gradient(145deg, #14243a, var(--bg-elev) 64%);
+}
+#owner-entry[hidden], #studio-workspace[hidden], #owner-request[hidden] { display: none; }
+.workspace-panel { scroll-margin-top: 140px; }
+.owner-gate h1 { font-size: 1.6rem; margin: 16px 0 8px; }
+.owner-gate .search-input { width: 100%; margin: 6px 0 14px; }
+.owner-gate summary { cursor: pointer; color: var(--text-soft); margin-top: 18px; font-size: .84rem; }
+.owner-gate small { color: var(--text-soft); }
+#owner-status { margin: 16px 0; font-size: .88rem; }
+#owner-status code { color: var(--mint); font: 700 1.2rem var(--font-mono); letter-spacing: .08em; }
+.owner-gate .muted, .chat-route-note { color: var(--text-soft); font-size: .8rem; }
+.chat-route-note { margin: 0; flex-basis: 100%; }
+.agent-chat-panel { min-width: 0; overflow-wrap: anywhere; }
+.agent-chat-panel .agent-select { min-width: 0; }
+.agent-chat-panel .agent-selector-wrap { max-width: 100%; }
+.agent-chat-panel button:disabled { opacity: .55; cursor: default; }
+.studio-guest .kpi-strip, .studio-guest .rail-panel, .studio-guest .dashboard-grid,
+.studio-guest #plan-pulse-btn, .studio-guest #blind-mode-toggle, .studio-guest .topbar .toggle-chip,
+.studio-guest .view-tab:not([data-view="agents"],[data-view="factory"],[data-view="history"]) { display: none; }
+
 .topbar {
   position: sticky;
   top: 0;

@@ -37,6 +37,7 @@ html, body {
 }
 .viewport canvas {
   display: block;
+  touch-action: none;
   width: 100%;
   height: 100%;
   cursor: crosshair;
@@ -397,6 +398,44 @@ html, body {
   pointer-events: none;
 }
 .hud-dock > * { pointer-events: auto; }
+
+#party-chat {
+  position: fixed;
+  bottom: calc(var(--dock-height, 78px) + max(22px, env(safe-area-inset-bottom)));
+  left: 14px;
+  z-index: 36;
+  width: min(338px, calc(100vw - 28px));
+  background: var(--glass-strong);
+  border: 1px solid rgba(34, 227, 184, .42);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 10px 36px #04091266;
+  backdrop-filter: blur(12px);
+}
+#party-toggle {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 11px; border: 0; color: var(--mint); background: #22e3b811;
+  font: .74rem var(--font-mono); cursor: pointer;
+}
+#party-toggle strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#party-network { margin-left: auto; color: var(--text-soft); white-space: nowrap; }
+#party-action { color: var(--text); white-space: nowrap; }
+#party-log {
+  list-style: none; margin: 0; padding: 8px 12px;
+  max-height: min(148px, 23dvh); overflow-y: auto;
+  font-size: .84rem; line-height: 1.5; overflow-wrap: anywhere;
+  user-select: text;
+}
+#party-log li + li { margin-top: 5px; }
+#party-log strong { color: var(--blue); }
+#party-log .mine { color: var(--mint); }
+#party-log time { float: right; margin-left: 6px; color: var(--text-soft); font: .66rem/1.9 var(--font-mono); }
+#party-form { padding: 0 9px 9px; }
+#party-form input { font-size: .9rem; }
+@media (max-height: 520px) {
+  #party-chat { bottom: 8px; }
+  #party-log { max-height: 18dvh; }
+}
 
 .dock-left { justify-self: start; }
 .dock-right {
@@ -919,6 +958,39 @@ kbd {
   letter-spacing: 0.05em;
   font-weight: 900;
 }
+.start-card { max-height: 94dvh; overflow-y: auto; }
+.benchmark-hint { background: none; border: none; cursor: pointer; color: var(--text-soft); font-size: .75rem; margin: 10px 0 0; }
+.start-actions a, .gpu-panel a { text-decoration: none; }
+.remote-play > :not(#stream-panel) { display: none; }
+#stream-panel:not([hidden]) {
+  display: grid; width: 100%; height: 100dvh; grid-template-rows: auto minmax(0, 1fr);
+  background: radial-gradient(ellipse at 35% 30%, #153948, var(--bg) 65%);
+}
+#stream-controls {
+  grid-row: 1; display: flex; align-items: center; gap: 16px; padding: 10px 16px;
+  font-size: .84rem; background: var(--glass-strong); border-bottom: 1px solid var(--border);
+}
+#stream-status { flex: 1; }
+#stream-setup { place-self: center; width: min(520px, 95%); max-height: 98%; overflow: auto; }
+#stream-form { display: grid; gap: 10px; margin-bottom: 16px; font-size: .84rem; }
+#stream-form input { font-size: 1rem; padding: 12px; }
+#stream-surface, #stream-surface iframe { height: 100%; width: 100%; border: 0; }
+body.benchmarking > :not(.viewport, #benchmark) { display: none; }
+body.benchmarking .viewport { pointer-events: none; }
+#benchmark {
+  position: fixed;
+  z-index: 70;
+  left: 16px;
+  bottom: 16px;
+  max-width: min(450px, calc(100vw - 32px));
+  padding: 16px;
+  background: var(--glass-strong);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  user-select: text;
+}
+#benchmark-result { display: block; margin: 7px 0; font: bold .94rem var(--font-mono); }
+#benchmark-gpu { color: var(--text-soft); font-size: .8rem; margin-bottom: 12px; }
 .lead {
   margin: 0 0 18px;
   color: var(--text-soft);
@@ -1183,7 +1255,11 @@ kbd {
   border-color: var(--mint);
   color: var(--mint);
 }
-.mp-card { max-width: 540px; }
+.mp-card {
+  max-width: 540px;
+  max-height: 100%;
+  overflow-y: auto;
+}
 .mp-form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1236,6 +1312,38 @@ kbd {
   padding: 6px 8px;
   word-break: break-all;
   user-select: all;
+}
+
+.gpu-panel {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 12px;
+  background: rgba(34, 227, 184, 0.05);
+  border: 1px solid rgba(34, 227, 184, 0.35);
+  border-radius: 12px;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+.gpu-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.gpu-panel h3 { margin: 0; color: var(--mint); font-size: 1rem; }
+.gpu-panel p { margin: 0; color: var(--text-soft); }
+.gpu-panel label { font-weight: 600; }
+.gpu-panel button { flex: none; font-size: 0.8rem; padding: 10px 12px; }
+#gpu-stream-url { padding: 9px; font-size: 1rem; }
+#gpu-status { color: var(--mint); user-select: text; -webkit-user-select: text; }
+#gpu-status:empty { display: none; }
+
+@media (max-width: 500px) {
+  .mp-card { padding: 16px; }
+  .gpu-row { flex-direction: column; align-items: stretch; }
+  .gpu-panel button, #gpu-stream-url { min-height: 44px; }
 }
 
 /* Super-Admin Sentinel Monitoring Observatory */

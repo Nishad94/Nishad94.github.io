@@ -1,0 +1,79 @@
+#btn-subway { color: var(--gold); border-color: #ffcf4766; }
+#btn-subway[aria-expanded="true"] { background: var(--gold); color: #081221; }
+#subway[hidden], #subway [hidden], #btn-subway[hidden] { display: none; }
+#subway {
+  position: fixed;
+  z-index: 44;
+  top: min(70px, 8vh);
+  right: 3vw;
+  width: min(390px, 94vw);
+  max-height: 84dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+  background: #091323f7;
+  border: 1px solid #ffcf4777;
+  border-top: 4px solid var(--gold);
+  border-radius: 16px;
+  box-shadow: 0 15px 54px #0009;
+  color: var(--text);
+  font-size: .84rem;
+  line-height: 1.45;
+}
+#subway header { display: flex; gap: 9px; align-items: center; font-size: 1.05rem; }
+#subway header span {
+  display: grid;
+  place-items: center;
+  background: var(--gold);
+  color: #091323;
+  font: 900 1.45rem var(--font-sans);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+#subway .q-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#subway select, #subway button {
+  margin-top: 3px;
+  min-height: 42px;
+  font: inherit;
+  background: #13223a;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 6px;
+  color: inherit;
+  cursor: pointer;
+}
+#subway select { width: 100%; }
+#subway button { color: var(--mint); font-weight: 700; }
+#subway :focus-visible { outline: 3px solid white; outline-offset: 1px; }
+#subway button:hover:enabled { border-color: var(--mint); }
+#subway button:disabled { opacity: .55; cursor: default; }
+#subway [data-ride="human"] { background: var(--gold); color: #091323; }
+#subway #q-close { margin: 0 0 0 auto; min-width: 42px; font-size: 1.25rem; }
+#subway p { margin: 8px 0; }
+#subway footer { font: .72rem/1.5 var(--font-mono); color: var(--text-soft); }
+#subway #q-error { color: #ffb0a7; }
+#q-car {
+  border: 1px solid #365976;
+  border-radius: 10px;
+  margin: 12px 0;
+  padding: 12px;
+  background: linear-gradient(125deg, #15344c, #1c1d36);
+}
+#q-stop {
+  padding: 8px;
+  background: #060e17;
+  border: 2px solid #465d71;
+  border-radius: 6px;
+  font: 700 .82rem var(--font-mono);
+  color: var(--gold);
+  text-transform: uppercase;
+}
+#q-car progress { display: block; width: 100%; height: 8px; margin: 6px 0 10px; accent-color: var(--gold); }
+#q-feedback { display: block; color: var(--mint); }
+#subway-passengers { border-top: 1px solid var(--border); margin-top: 10px; padding-top: 10px; }
+.car-market, .car-memory { white-space: pre-line; overflow-wrap: anywhere; }
+.car-market { color: var(--gold); margin-bottom: 9px; }
+.car-memory { max-height: 92px; overflow-y: auto; }
+.car-profile, #subway-passengers small { display: block; margin: 6px 0; color: var(--text-soft); }
+#subway-passengers input { min-height: 42px; font-size: .94rem; }

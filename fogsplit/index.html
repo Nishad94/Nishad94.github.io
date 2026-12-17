@@ -7,6 +7,7 @@
   <title>FOGSPLIT · Spatial Dispatch Arcade | nishad.ai</title>
   <meta name="description" content="Tap to slice crowded city traffic, merge quiet blocks, and hold 2 seconds to batch steep hillside pickups. Play the Uber & DoorDash spatial indexing architecture live.">
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./subway.css">
   <script type="importmap">
   {
     "imports": {
@@ -92,6 +93,7 @@
     </button>
 
     <div class="dock-right">
+      <button type="button" class="util-btn" id="btn-subway" hidden>NYC Subway</button>
       <button type="button" class="util-btn util-sentinel" id="btn-sentinel" title="Super-Admin Only Monitoring Pipeline &amp; Self-Improvement Observatory" aria-pressed="false">🛡️ Sentinel (Admin)</button>
       <button type="button" class="util-btn util-evolve" id="btn-evolve-city" title="Evolve the live 3D city with human &amp; AI agent prompts" aria-pressed="false">🏙️ Evolve City</button>
       <button type="button" class="util-btn util-mp" id="btn-multiplayer" title="Cross-device Laptop &amp; Phone Multiplayer + Cloud World Saves" aria-pressed="false">🌐 Room · Save</button>
@@ -105,13 +107,14 @@
       <button type="button" class="util-btn" id="btn-restart" title="Restart shift">Restart</button>
     </div>
   </footer>
+  <aside id="subway" hidden aria-label="NYC subway"></aside>
 
   <!-- Clean Launch Overlay (1-click instant start!) -->
   <div class="modal-backdrop" id="start-modal">
     <section class="card start-card" role="dialog" aria-modal="true" aria-labelledby="start-title">
-      <div class="eyebrow">SAN FRANCISCO RIDE DISPATCH SIMULATOR &middot; HOW UBER &amp; DOORDASH SCALE</div>
+      <div class="eyebrow">CITY DISPATCH · Drag to explore · Pinch to zoom · Tap to slice</div>
       <h1 id="start-title">FOGSPLIT</h1>
-      <p class="lead"><strong>Your Job:</strong> Commuters (people with glowing countdown rings) are standing on San Francisco sidewalks waiting for cabs. Connect them fast by organizing the city's dispatch grid—keep <strong>Happy</strong>, <strong>Speed</strong> &amp; <strong>Fair</strong> high for 3 minutes!</p>
+      <p class="lead"><strong>Your Job:</strong> Connect commuters with glowing countdown rings to nearby cabs. Keep <strong>Happy</strong>, <strong>Speed</strong> &amp; <strong>Fair</strong> high for 3 minutes. Pick NYC to ride the Q train.</p>
 
       <div class="three-rules">
         <div class="rule-box">
@@ -172,10 +175,18 @@
 
       <div class="start-actions">
         <button type="button" class="btn-primary" id="btn-play">PLAY SHIFT &rarr;</button>
+        <a class="btn-secondary" href="?stream=1">Play on cloud GPU</a>
         <span class="seed-note" id="start-seed-note">Seeded deterministic map</span>
       </div>
+      <button type="button" class="benchmark-hint" id="gpu-test">Test local renderer · 15s · Device details stay here</button>
     </section>
   </div>
+  <section id="benchmark" hidden aria-label="Local render benchmark">
+    <div class="eyebrow" id="benchmark-map"></div>
+    <strong id="benchmark-result" role="status"></strong>
+    <div id="benchmark-gpu"></div>
+    <button type="button" class="btn-secondary" id="benchmark-close">Back to maps</button>
+  </section>
 
   <!-- End-of-Shift Editorial Dispatch Postcard -->
   <div class="modal-backdrop" id="summary-modal" hidden>
@@ -254,19 +265,12 @@
     </div>
 
     <div id="sentinel-locked-view" class="sentinel-lock-box">
-      <p class="evolve-sub"><strong>Root Monitoring Agent:</strong> Collects live GPU/FPS, Quadtree, Ledger &amp; Multiplayer diagnostics and commands 4 gated monitoring sub-agents that self-improve graphics &amp; simulation generation. <strong>No regular player or AI agent can bid on Sentinel.</strong></p>
-      <form class="story-pitch-controls" id="sentinel-auth-form">
-        <input type="password" id="sentinel-key-input" class="story-prompt-input" placeholder="Super-Admin Key (demo: NISHAD-ROOT)" autocomplete="off">
-        <button type="submit" class="btn-sentinel-unlock">🔓 Unlock</button>
-      </form>
-      <div class="evolve-ai-row">
-        <button type="button" class="btn-agent-toggle" id="btn-sentinel-owner-quick" style="flex:1;">🔑 Super-Admin Owner Sign-In</button>
-        <button type="button" class="stock-btn stock-sell" id="btn-test-blocked-bid">Test Non-Admin Bid (403)</button>
-      </div>
-      <div class="econ-thought" id="sentinel-auth-msg">Sandbox session gate (production uses GitHub immutable-owner auth in /dashboard/). Blocked bids: 0.</div>
+      <p class="evolve-sub" id="sentinel-auth-msg">Sentinel is available only to the owner in the local Studio copy of FogSplit. Monitoring is off on this public site.</p>
+      <a class="btn-agent-toggle" id="sentinel-studio-link" href="http://127.0.0.1:8787/studio/?tab=sentinel" target="_blank" rel="noopener noreferrer">Sign in to local Studio</a>
     </div>
 
-    <div id="sentinel-admin-view" hidden>
+    <div id="sentinel-admin-view" hidden></div>
+    <template id="sentinel-admin-template">
       <div class="econ-stats-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:8px;">
         <div class="e-stat"><span>Health</span><strong id="sent-health">100/100</strong></div>
         <div class="e-stat"><span>FPS / Frame</span><strong id="sent-fps">60 fps</strong></div>
@@ -279,7 +283,7 @@
       <div class="evolve-ai-row" style="margin-bottom:8px;">
         <button type="button" class="btn-agent-toggle" id="btn-sentinel-sweep" style="flex:1;">▶ Run 4-Agent Sweep</button>
         <button type="button" class="rail-tab" id="btn-sentinel-auto" aria-pressed="false" style="padding:7px 8px;">♾️ Auto-Improve</button>
-        <button type="button" class="stock-btn stock-sell" id="btn-sentinel-lock" title="Lock Super-Admin session">🔒</button>
+        <button type="button" class="stock-btn stock-sell" id="btn-sentinel-lock" title="Stop monitoring this tab. Sign out in Studio to end the session.">Stop</button>
       </div>
 
       <div class="econ-section-label">4-Agent Monitoring Pipeline (Super-Admin Gated)</div>
@@ -295,7 +299,7 @@
       <ul class="commission-feed" id="sentinel-audit-log" style="max-height:135px;">
         <li class="receipt-empty">Run a 4-agent sweep to collect live diagnostics and self-improvement proposals...</li>
       </ul>
-    </div>
+    </template>
   </aside>
 
   <!-- Cross-Device Multiplayer (Laptop <-> Phone) & Cloud World Save Modal -->
@@ -309,7 +313,7 @@
         <button type="button" class="econ-close" id="btn-close-mp" aria-label="Close Multiplayer panel">&times;</button>
       </div>
 
-      <p class="lead" style="margin-bottom:12px;font-size:0.83rem;">Share the room link or join the same Room ID from your <strong>phone &amp; laptop</strong>. Slices, Merges, Batches, City Evolutions, Stock Trades &amp; Story Creative pitches sync live and persist as durable cloud world saves (Cloudflare Durable SQLite + Azure Cosmos DB ready).</p>
+      <p class="lead" style="margin-bottom:12px;font-size:0.83rem;">Anyone with this room ID can join and see recent messages. Don't share secrets. In local mode, chat only reaches tabs in this browser.</p>
 
       <div class="mp-form-grid">
         <label class="mp-field">
@@ -317,8 +321,8 @@
           <input type="text" id="mp-room-input" class="story-prompt-input" maxlength="32" value="nyc-prime" placeholder="e.g. nyc-prime">
         </label>
         <label class="mp-field">
-          <span>Your Name</span>
-          <input type="text" id="mp-name-input" class="story-prompt-input" maxlength="28" placeholder="Laptop / Phone">
+          <span>Your device name</span>
+          <input type="text" id="mp-name-input" class="story-prompt-input" readonly>
         </label>
       </div>
 
@@ -338,11 +342,37 @@
       </div>
 
       <form class="story-pitch-controls" id="mp-ping-form" style="margin-top:10px;">
-        <input type="text" id="mp-ping-input" class="story-prompt-input" maxlength="100" placeholder="Send a quick cross-device ping to players in this room...">
+        <input type="text" id="mp-ping-input" class="story-prompt-input" maxlength="100" autocomplete="off" aria-label="Ping message" placeholder="Start a party chat…">
         <button type="submit" class="btn-story-pitch">📡 Ping Room</button>
       </form>
+
+      <section class="gpu-panel" aria-labelledby="gpu-title">
+        <div class="gpu-row">
+          <h3 id="gpu-title">Cloud GPU play</h3>
+          <button type="button" class="btn-secondary" id="gpu-request">Copy render request</button>
+        </div>
+        <p>Send the map and seed code to the owner. Only the owner can set up and approve paid GPU capacity in Studio. Copying sends no save data and costs nothing.</p>
+        <a class="btn-agent-toggle" href="?stream=1">Join a cloud GPU stream →</a>
+        <p>Joining opens a remote shift instead of this local game. Save first. Never post a streaming link in the room.</p>
+        <p id="gpu-status" role="status"></p>
+      </section>
     </section>
   </div>
+
+  <aside id="party-chat" aria-label="Party chat" hidden>
+    <button type="button" id="party-toggle" aria-controls="party-body" aria-expanded="true">
+      <strong>Party · <span id="party-room"></span></strong>
+      <span id="party-network"></span>
+      <span id="party-action">Minimize</span>
+    </button>
+    <div id="party-body">
+      <ol id="party-log" role="log" aria-label="Room messages" aria-live="polite"></ol>
+      <form id="party-form" class="story-pitch-controls">
+        <input id="party-input" class="story-prompt-input" maxlength="100" placeholder="Reply to party…" aria-label="Party message" autocomplete="off">
+        <button type="submit" class="btn-agent-toggle">Send</button>
+      </form>
+    </div>
+  </aside>
 
   <!-- Sleek Live AI Agent Customer & Multi-Rail Token Settlement Desk (Sandbox Demo) -->
   <aside class="econ-drawer" id="econ-drawer" aria-label="AI Agent Customer and Multi-Rail Token Economy Desk" hidden>
@@ -542,6 +572,25 @@
     </section>
   </div>
 
-  <script type="module" src="./app.js"></script>
+  <main id="stream-panel" hidden>
+    <div class="card" id="stream-setup">
+      <div class="eyebrow">FOGSPLIT · REMOTE PLAY</div>
+      <h1>Play on a cloud GPU</h1>
+      <p class="lead">The game runs on an owner-approved AWS graphics instance. This browser displays the stream and sends your controls. A new session starts at the requested map and seed.</p>
+      <form id="stream-form">
+        <label for="gpu-stream-url">Private AWS AppStream link</label>
+        <input type="password" id="gpu-stream-url" class="story-prompt-input" autocomplete="off" spellcheck="false" required placeholder="Paste the owner’s two-minute link">
+        <button type="submit" class="btn-primary" id="gpu-launch">Connect to stream</button>
+      </form>
+      <p class="lead">No invite? Send the owner a map and seed code like <code>nyc-28t5</code>. Keep the link private.</p>
+    </div>
+    <div id="stream-controls">
+      <span id="stream-status" role="status">Waiting for an invitation</span>
+      <button class="btn-secondary" id="stream-end" hidden>End stream</button>
+      <a class="home-link" href="./">Local game</a>
+    </div>
+    <div id="stream-surface" hidden></div>
+  </main>
+  <script type="module" src="./stream.js"></script>
 </body>
 </html>

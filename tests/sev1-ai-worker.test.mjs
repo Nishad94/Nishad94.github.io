@@ -1046,5 +1046,16 @@ test('GET/POST /fogsplit/room syncs cross-device laptop/phone events and persist
   assert.equal(phoneJson.worldSave.generation, 3);
   assert.equal(phoneJson.events.length, 1);
   assert.equal(phoneJson.events[0].kind, 'CITY_EVOLVE');
+
+  const ping = text => worker.fetch(makeRequest('/fogsplit/room', {
+    body: JSON.stringify({ playerId: 'p_phone', playerName: 'iPhone', device: 'phone',
+      roomId: 'nyc-prime', kind: 'PING_CHAT', since: 1, payload: { text, eventId: 7, extra: 'discard' },
+      worldSave: { generation: 999 } })
+  }), env);
+  for (const bad of ['', '   ', 'a'.repeat(101), {}]) assert.equal((await ping(bad)).status, 400);
+  const pong = await (await ping('  next stop? ')).json();
+  assert.equal(pong.worldSave.generation, 3);
+  assert.equal(pong.events.length, 1);
+  assert.deepEqual(pong.events[0].payload, { text: 'next stop?', eventId: 7 });
 });
 

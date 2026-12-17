@@ -35,16 +35,9 @@ export function setSavedByokKey(key) {
   }
 }
 
-export function buildAgentSystemPrompt(agent, { includeContext = true, snapshot = null, planStream = null, factoryActiveNames = [] } = {}) {
-  const parts = [
-    `You are "${agent.name}" (role_id: ${agent.id}, category: ${agent.category}).`,
-    agent.tagline ? `Role: ${agent.tagline}` : '',
-    agent.lens ? `Lens & Specialty: ${agent.lens}` : '',
-    agent.systemPrompt || agent.mission || 'Respond thoughtfully, creatively, and concretely in your specialist voice.'
-  ].filter(Boolean);
-
+function studioContext({ includeContext = true, snapshot = null, planStream = null, factoryActiveNames = [] }) {
+  const ctxLines = [];
   if (includeContext) {
-    const ctxLines = [];
     if (snapshot) {
       ctxLines.push(`Active Studio Run: ${snapshot.run_id || 'unknown'} (mode: ${snapshot.mode || 'lean'}, ${snapshot.stats?.ideas_count || 0} seeds).`);
       const ranked = (snapshot.ranking?.ranked || []).slice(0, 3);
@@ -64,13 +57,51 @@ export function buildAgentSystemPrompt(agent, { includeContext = true, snapshot 
     if (factoryActiveNames.length) {
       ctxLines.push(`Active Node Factory DAG: ${factoryActiveNames.join(' -> ')}.`);
     }
-    if (ctxLines.length) {
-      parts.push('\n[Current Game AI Studio Workspace Context]\n' + ctxLines.join('\n'));
-    }
   }
+  return ctxLines.length ? '\n[Current Game AI Studio Workspace Context]\n' + ctxLines.join('\n') : '';
+}
+
+export function buildAgentSystemPrompt(agent, options = {}) {
+  const parts = [
+    `You are "${agent.name}" (role_id: ${agent.id}, category: ${agent.category}).`,
+    agent.tagline ? `Role: ${agent.tagline}` : '',
+    agent.lens ? `Lens & Specialty: ${agent.lens}` : '',
+    agent.systemPrompt || agent.mission || 'Respond thoughtfully, creatively, and concretely in your specialist voice.'
+  ].filter(Boolean);
+
+  const context = studioContext(options);
+  if (context) parts.push(context);
 
   parts.push('\nRespond directly to the Creative Director in character. Be concrete, sharp, and concise (use clear bullet points or structured ideas when helpful). Never fabricate real-money transactions or claim hidden access outside what is provided.');
   return parts.join('\n\n');
+}
+
+export async function sendCopilotPrompt({ agent, prompt, signal, onDelta, ...options }) {
+  const response = await fetch('/api/copilot', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+    body: JSON.stringify({ agentId: agent.id, prompt, context: studioContext(options) })
+  });
+  if (!response.ok) throw new Error(`Copilot (${response.status}): ${await response.text()}`);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  let full = '';
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const lines = (buffer + value).split(/\r?\n/);
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (!line.startsWith('data:')) continue;
+      const event = JSON.parse(line.slice(5));
+      if (event.error) throw new Error(event.error);
+      if (event.done && event.reply) return { text: event.reply, provider: 'GitHub Copilot' };
+      if (typeof event.delta === 'string') {
+        full += event.delta;
+        onDelta?.(full);
+      }
+    }
+  }
+  throw new Error('Copilot disconnected before confirming a saved reply.');
 }
 
 async function readSseOrJson(resp, onDelta) {

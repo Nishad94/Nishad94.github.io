@@ -1057,7 +1057,8 @@ const coreWorker = {
     const method = request.method.toUpperCase();
     const origin = request.headers.get('Origin') || '';
     const allowedOrigins = getAllowedOrigins(env);
-    const allowed = Boolean(origin) && allowedOrigins.includes(origin);
+    const allowed = allowedOrigins.includes(origin) ||
+      (pathname === '/fogsplit/room' && ['http://127.0.0.1:8787', 'http://127.0.0.1:8788'].includes(origin));
     const headers = buildHeaders(origin, allowed);
 
     if (pathname === '/healthz') {
@@ -1132,8 +1133,19 @@ const coreWorker = {
       const playerName = String(body.playerName || 'Player').replace(/[\u0000-\u001f]/g, '').trim().slice(0, 28) || 'Player';
       const device = ['phone', 'tablet', 'laptop'].includes(body.device) ? body.device : 'laptop';
       const allowedKinds = new Set(['HEARTBEAT', 'SLICE', 'MERGE', 'BATCH', 'CITY_EVOLVE', 'STORY_PITCH', 'STOCK_TRADE', 'SAVE_WORLD', 'PING_CHAT']);
-      const kind = allowedKinds.has(body.kind) ? body.kind : 'HEARTBEAT';
+      if (!allowedKinds.has(body.kind)) return jsonResponse({ error: 'invalid_event' }, 400, headers);
+      const kind = body.kind;
       const since = Math.max(0, Number(body.since || 0) || 0);
+      let payload = body.payload && typeof body.payload === 'object' ? body.payload : {};
+      if (kind === 'PING_CHAT') {
+        const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+        if (!text || text.length > 100) return jsonResponse({ error: 'invalid_ping' }, 400, headers);
+        payload = { text, eventId: Number.isSafeInteger(payload.eventId) ? payload.eventId : undefined };
+      }
+      const worldSave = kind !== 'PING_CHAT' && body.worldSave && typeof body.worldSave === 'object' ? body.worldSave : null;
+      if (JSON.stringify(payload).length > 4096 || JSON.stringify(worldSave).length > 18000) {
+        return jsonResponse({ error: 'payload_too_large' }, 413, headers);
+      }
 
       if (!env?.PRESENCE) {
         return jsonResponse({ ok: true, roomId, seq: 0, players: [], events: [], worldSave: body.worldSave || null, storageBackend: 'ephemeral-fallback', cosmosEnabled }, 200, headers);
@@ -1150,8 +1162,8 @@ const coreWorker = {
           device,
           kind,
           since,
-          payload: body.payload && typeof body.payload === 'object' ? body.payload : {},
-          worldSave: body.worldSave && typeof body.worldSave === 'object' ? body.worldSave : null
+          payload,
+          worldSave
         })
       });
       const data = await resp.json();
@@ -1466,6 +1478,7 @@ export class PresenceCounter {
   getRoomSnapshot(nowMs, sinceSeq = 0) {
     const playerCutoff = nowMs - 35000;
     this.sql.exec('DELETE FROM fog_room_players WHERE last_seen_ms < ?', playerCutoff);
+    this.sql.exec("DELETE FROM fog_room_events WHERE kind = 'PING_CHAT' AND ts_ms < ?", nowMs - 300000);
     const players = this.sql.exec(
       'SELECT player_id AS id, player_name AS name, device, last_seen_ms AS lastSeenMs FROM fog_room_players ORDER BY last_seen_ms DESC'
     ).toArray();
@@ -1540,14 +1553,14 @@ export class PresenceCounter {
           playerName,
           device,
           kind,
-          JSON.stringify(payload).slice(0, 4096)
+          JSON.stringify(payload)
         );
         // Keep event table compact (latest 120 events per room)
         this.sql.exec('DELETE FROM fog_room_events WHERE seq NOT IN (SELECT seq FROM fog_room_events ORDER BY seq DESC LIMIT 120)');
       }
 
       if (worldSave && typeof worldSave === 'object') {
-        const compactSave = JSON.stringify(worldSave).slice(0, 18000);
+        const compactSave = JSON.stringify(worldSave);
         this.sql.exec(
           'INSERT INTO fog_world_state (id, state_json, updated_at_ms) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json, updated_at_ms = excluded.updated_at_ms',
           compactSave,

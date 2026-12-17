@@ -15,6 +15,9 @@ import {
 } from './sim.js';
 import { createAudioEngine } from './audio.js';
 import { createFogsplitWorld } from './world.js';
+import { renderRequestCode } from './render-pool.js';
+import { createSubway, currentSubwayStop, SUBWAY_STATIONS } from './subway.js';
+import { mountCarriage } from './carriage.js';
 import {
   AGENT_ARCHETYPES,
   STORY_CREATIVE_FEE_TOKENS,
@@ -42,11 +45,8 @@ import {
   parseRoomFromHash
 } from './multiplayer.js';
 import {
-  SUPER_ADMIN_DEMO_KEY,
-  createSentinelState,
-  unlockSuperAdmin,
-  lockSuperAdmin,
-  attemptBidOnSentinel,
+  createSentinelSession,
+  isStudioOrigin,
   collectLiveDiagnostics,
   runMonitoringPipeline
 } from './sentinel-monitor.js';
@@ -77,10 +77,8 @@ let activeSeed = 104729;
 let simState = null;
 let ledger = createEconomyLedger({ initialRail: 'FOG', agentStartingTokens: 250 });
 let cityEvo = createCityEvolutionState('sf');
-let sentinelState = createSentinelState();
-let smoothedFps = 60;
-let smoothedFrameMs = 16.6;
-let latestMpStatus = { roomId: 'local', players: [], storageBackend: 'local' };
+const sentinel = createSentinelSession({ onChange: renderSentinelDrawer, onDirective: applyStudioSentinelDirective });
+const sentinelState = sentinel.state;
 let appliedSavedPrompts = new Set();
 let running = false;
 let guideEnabled = true;
@@ -190,6 +188,17 @@ function getMaxDepthForViewport() {
   return window.innerWidth < 768 ? 3 : 4;
 }
 
+const subwayPanel = document.getElementById('subway');
+const subwayButton = document.getElementById('btn-subway');
+subwayButton.addEventListener('click', () => {
+  if (guidePaused) document.getElementById('btn-skip-guide').click();
+});
+const subway = createSubway({
+  panel: subwayPanel, button: subwayButton, getLedger: () => ledger,
+  getState: () => simState, onFare: () => renderEconomyDesk()
+});
+const carriage = mountCarriage(document.getElementById('subway-passengers'), () => ledger.market.stocks);
+
 function initShift(mapId, seed, endless = false) {
   selectedMapId = MAPS[mapId] ? mapId : 'sf';
   activeSeed = (seed >>> 0) || 104729;
@@ -203,6 +212,8 @@ function initShift(mapId, seed, endless = false) {
   const keepAuto = ledger.agentAutoPilot;
   ledger = createEconomyLedger({ initialRail: keepRail, archetypeId: keepArch, agentStartingTokens: 250 });
   ledger.agentAutoPilot = keepAuto;
+  subway.reset();
+  carriage.reset();
   if (cityEvo.mapId !== selectedMapId) {
     const keepEvoAuto = cityEvo.autoEvolve;
     cityEvo = createCityEvolutionState(selectedMapId);
@@ -235,7 +246,7 @@ function startShift() {
       'step-coral',
       'STEP 1 OF 3 · SLICE CROWDED ZONE',
       'Why are commuters stuck waiting?',
-      'Look at the red lines near Pier 3 Ferry: all 20 cabs are inside 1 giant search square, so dispatch radar is jammed! LEFT-CLICK anywhere inside the red square on the map to slice San Francisco into 4 fast zones and watch green laser pickups fire!',
+      'Tap inside the red square to split it into four faster zones. Slide one finger to move around the city and pinch to zoom in or out.',
       true
     );
   }
@@ -514,7 +525,15 @@ window.addEventListener('pointerup', () => {
 
 // Wire Full Keyboard Parity (FIX-009-KB: Arrows/WASD leaf focus, Enter Slice, Backspace/M Merge, Space Batch)
 window.addEventListener('keydown', e => {
-  if (!running || !simState) return;
+  if (e.target.closest?.('#subway, #btn-subway')) return;
+  if (e.target.closest?.('#party-chat')) {
+    if (e.key === 'Escape') {
+      expandParty(false);
+      e.target.blur();
+    }
+    return;
+  }
+  if (!running || !simState || !mpModal.hidden) return;
   if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) && e.key !== 'Escape') {
     return;
   }
@@ -823,6 +842,46 @@ function hydrateWorldSave(save, sourceLabel) {
   renderEconomyDesk();
 }
 
+const party = document.getElementById('party-chat');
+const partyBody = document.getElementById('party-body');
+const partyLog = document.getElementById('party-log');
+const partyRoom = document.getElementById('party-room');
+const partyInput = document.getElementById('party-input');
+const partyToggle = document.getElementById('party-toggle');
+const partyAction = document.getElementById('party-action');
+const dock = document.querySelector('.hud-dock');
+let unread = 0;
+
+new ResizeObserver(() => {
+  party.style.setProperty('--dock-height', `${dock.offsetHeight}px`);
+}).observe(dock);
+
+function expandParty(open) {
+  partyBody.hidden = !open;
+  partyToggle.setAttribute('aria-expanded', String(open));
+  partyAction.textContent = open ? 'Minimize' : 'Open';
+  unread = 0;
+  if (open) partyLog.scrollTop = partyLog.scrollHeight;
+}
+partyToggle.addEventListener('click', () => expandParty(partyBody.hidden));
+
+function showPartyMessage(name, text, ts, mine = false) {
+  if (typeof text !== 'string' || !text.trim()) return;
+  const row = document.createElement('li');
+  const time = document.createElement('time');
+  time.textContent = new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const author = document.createElement('strong');
+  author.textContent = `${name}${mine ? ' (you)' : ''}: `;
+  if (mine) author.className = 'mine';
+  row.append(time, author, text.trim().slice(0, 100));
+  partyLog.append(row);
+  if (partyLog.children.length > 40) partyLog.firstElementChild.remove();
+  if (party.hidden || mine) expandParty(true);
+  party.hidden = false;
+  if (partyBody.hidden) partyAction.textContent = `${++unread} new`;
+  else partyLog.scrollTop = partyLog.scrollHeight;
+}
+
 const mp = createMultiplayerClient({
   onRemoteEvent(ev) {
     if (!simState || !ev) return;
@@ -847,14 +906,23 @@ const mp = createMultiplayerClient({
       renderEconomyDesk();
       showCaption(`${tag} pitched Story Creative: "${String(ev.payload.prompt).slice(0, 40)}"`);
     } else if (ev.kind === 'PING_CHAT' && ev.payload?.text) {
-      showCoach(`${tag}: ${ev.payload.text}`, 4500);
+      showPartyMessage(ev.playerName, ev.payload.text, ev.ts);
     }
   },
   onWorldLoaded(save, source) {
     hydrateWorldSave(save, source);
   },
   onStatusChange(status) {
-    latestMpStatus = status;
+    if (!status.connected || status.roomId !== partyRoom.textContent) {
+      party.hidden = true;
+      partyRoom.textContent = status.roomId;
+      partyLog.replaceChildren();
+      partyInput.value = '';
+      expandParty(true);
+    }
+    document.getElementById('party-network').textContent = status.storageBackend.startsWith('cloudflare')
+      ? 'Live' : status.storageBackend === 'connecting' ? 'Connecting' : 'Local only';
+    if (sentinel.active) sentinelState.mpStatus = status;
     const mpBtn = document.getElementById('btn-multiplayer');
     if (mpBtn) {
       mpBtn.classList.toggle('connected', status.connected);
@@ -951,17 +1019,22 @@ document.getElementById('btn-multiplayer').addEventListener('click', () => {
   const urlEl = document.getElementById('mp-invite-url');
   if (urlEl) urlEl.textContent = mp.getInviteUrl(selectedMapId);
 });
-document.getElementById('btn-close-mp').addEventListener('click', () => { mpModal.hidden = true; });
-document.getElementById('btn-mp-join').addEventListener('click', async () => {
-  const room = mpRoomInput?.value || 'nyc-prime';
-  const name = mpNameInput?.value || '';
-  const joined = await mp.join(room, { playerName: name });
-  window.history.replaceState(null, '', `#room=${joined}&map=${selectedMapId}`);
-  showCaption(`🌐 Joined live room #${joined} (synced & cloud-saved)`);
+document.getElementById('btn-close-mp').addEventListener('click', () => {
+  mpModal.hidden = true;
+  clearGpuPanel();
 });
+async function joinRoom() {
+  const room = mpRoomInput?.value || 'nyc-prime';
+  const joined = await mp.join(room);
+  if (!joined) return;
+  mpRoomInput.value = joined;
+  window.history.replaceState(null, '', `#room=${joined}&map=${selectedMapId}`);
+  showCaption(`Joined #${joined}`);
+}
+document.getElementById('btn-mp-join').addEventListener('click', joinRoom);
 document.getElementById('btn-mp-save-now').addEventListener('click', async () => {
-  await mp.send('SAVE_WORLD', { generation: cityEvo.generation }, buildWorldSaveSnapshot());
-  showCaption(`💾 Saved ${selectedMapId.toUpperCase()} Gen #${cityEvo.generation} to cloud & local storage!`);
+  const result = await mp.send('SAVE_WORLD', { generation: cityEvo.generation }, buildWorldSaveSnapshot());
+  showCaption(`World save · ${result.cloud ? 'Cloud + local' : 'Local only'}`);
 });
 document.getElementById('btn-mp-copy-link').addEventListener('click', async () => {
   const url = mp.getInviteUrl(selectedMapId);
@@ -972,33 +1045,65 @@ document.getElementById('btn-mp-copy-link').addEventListener('click', async () =
     showCaption(`Invite URL: ${url}`);
   }
 });
-document.getElementById('mp-ping-form').addEventListener('submit', async e => {
+function sendPartyMessage(e) {
   e.preventDefault();
-  const input = document.getElementById('mp-ping-input');
-  const text = input?.value.trim();
+  const fromModal = e.currentTarget.id === 'mp-ping-form';
+  const input = fromModal ? document.getElementById('mp-ping-input') : partyInput;
+  const text = input.value.trim().slice(0, 100);
   if (!text) return;
-  if (!mp.isConnected()) await mp.join(mpRoomInput?.value || mp.getRoomId(), { playerName: mpNameInput?.value });
-  await mp.send('PING_CHAT', { text });
-  showCoach(`You: ${text}`, 3000);
+  if (fromModal) {
+    if (!mp.isConnected() || mpRoomInput.value !== mp.getRoomId()) void joinRoom();
+    document.getElementById('btn-close-mp').click();
+  }
+  if (!mp.isConnected()) return;
+  showPartyMessage(mp.getIdentity().name, text, Date.now(), true);
+  void mp.send('PING_CHAT', { text });
   input.value = '';
+  partyInput.focus({ preventScroll: true });
+}
+document.getElementById('mp-ping-form').addEventListener('submit', sendPartyMessage);
+document.getElementById('party-form').addEventListener('submit', sendPartyMessage);
+
+const gpuStatus = document.getElementById('gpu-status');
+function clearGpuPanel() {
+  gpuStatus.textContent = '';
+}
+window.addEventListener('pagehide', clearGpuPanel);
+
+document.getElementById('gpu-request').addEventListener('click', async () => {
+  const code = renderRequestCode(selectedMapId, activeSeed);
+  try {
+    await navigator.clipboard.writeText(code);
+    gpuStatus.textContent = `Copied ${code}. Send this code to the owner for a private link.`;
+  } catch {
+    gpuStatus.textContent = `Copy this code for the owner: ${code}`;
+  }
 });
 
 // --- SUPER-ADMIN SENTINEL MONITORING PIPELINE + STUDIO TELEMETRY/DIRECTIVE BRIDGE ---
-const SENTINEL_TELEMETRY_KEY = 'nishad_fogsplit_sentinel_telemetry_v1';
-let sentinelBridge = null;
-try {
-  if (typeof BroadcastChannel !== 'undefined') {
-    sentinelBridge = new BroadcastChannel('fogsplit-sentinel-telemetry');
-    sentinelBridge.onmessage = msg => {
-      if (msg?.data?.type === 'directive' && msg.data.payload) {
-        applyStudioSentinelDirective(msg.data.payload);
-      }
-    };
-  }
-} catch {}
+if (isStudioOrigin()) {
+  document.getElementById('sentinel-studio-link').href = '/studio/?tab=sentinel';
+  document.getElementById('sentinel-auth-msg').textContent =
+    'Sign in as the Studio owner, then return to FogSplit and reopen Sentinel. Sign out in Studio to end the session.';
+  window.addEventListener('focus', () => {
+    if (sentinel.active || !sentinelDrawer.hidden) sentinel.verify();
+  });
+  window.addEventListener('pagehide', sentinel.lock);
+  window.addEventListener('pageshow', e => { if (e.persisted) sentinel.verify(); });
+}
+
+function applySentinelCityPrompt(prompt) {
+  if (!sentinel.active || !simState || typeof prompt !== 'string' || !prompt.trim()) return;
+  // The normal evolution chronicle is included in every later multiplayer save.
+  const local = { ...cityEvo, chronicle: [] };
+  const mutation = applyPromptToEvolution(local, prompt.trim(), { actor: 'Sentinel' });
+  cityEvo = { ...local, chronicle: cityEvo.chronicle };
+  world.applyCityMutation?.(mutation);
+  renderEvolutionDrawer();
+}
 
 function applySimSelfImprovement(simAction, storyPrompt) {
-  if (!simState) return;
+  if (!sentinel.active || !simState) return;
   if (simAction === 'AUTO_BALANCE_QUADTREE') {
     const overloaded = getLeafList(simState.nodes).filter(l => l.status === 'overloaded' && l.depth < simState.maxDepth);
     if (overloaded.length) {
@@ -1011,37 +1116,33 @@ function applySimSelfImprovement(simAction, storyPrompt) {
       showCaption('🛡️ Sentinel balanced spatial quadtree!');
     }
   } else if (simAction === 'FAIRNESS_PARK_BOOST') {
-    evolveCityWithPrompt('Add lush waterfront park groves and cozy sidewalk cafes to restore driver fairness', { actor: 'Sentinel Sim Architect', broadcast: true });
-  } else {
-    const res = commissionStoryCreative(ledger, simState, storyPrompt || 'Sentinel Self-Improvement Market Calibration');
+    applySentinelCityPrompt('Add lush waterfront park groves and cozy sidewalk cafes to restore driver fairness');
+  } else if (simAction === 'STORY_SYNDICATE_WAVE' || simAction === 'SURGE_STABILIZE') {
+    const res = commissionStoryCreative(ledger, simState, storyPrompt || 'Market Calibration');
     if (res?.ok) showCaption(`🛡️ Sentinel dispatched Story Syndicate wave (${res.signalTickers.join(' & ')})!`);
     renderEconomyDesk();
   }
 }
 
 function applyStudioSentinelDirective(dir) {
-  if (!dir || !simState) return;
-  if (dir.prompt) {
-    evolveCityWithPrompt(dir.prompt, { actor: `🛡️ Studio ${dir.kind || 'Sentinel'}`, broadcast: false, settleFee: false });
-  }
-  if (dir.simAction) {
-    applySimSelfImprovement(dir.simAction, dir.prompt);
-  }
+  if (!sentinel.active || !dir || !simState) return;
+  if (dir.prompt) applySentinelCityPrompt(dir.prompt);
+  if (dir.simAction) applySimSelfImprovement(dir.simAction);
   publishSentinelTelemetry();
 }
 
 function publishSentinelTelemetry() {
-  if (!simState) return null;
-  const diag = collectLiveDiagnostics({
+  if (!sentinel.active || !simState) return null;
+  const frameMs = sentinelState.frameMs;
+  const diag = collectLiveDiagnostics(sentinelState, {
     simState,
     ledger,
     cityEvo,
-    perf: { fps: smoothedFps, frameMs: smoothedFrameMs, drawCalls: world.getDrawCalls() },
-    mpStatus: latestMpStatus
+    perf: { fps: Math.min(120, Math.max(10, Math.round(1000 / frameMs))), frameMs, drawCalls: world.getDrawCalls() },
+    mpStatus: sentinelState.mpStatus
   });
   sentinelState.latestDiagnostics = diag;
-  try { localStorage.setItem(SENTINEL_TELEMETRY_KEY, JSON.stringify(diag)); } catch {}
-  try { sentinelBridge?.postMessage({ type: 'telemetry', payload: diag }); } catch {}
+  sentinel.publish(diag);
   return diag;
 }
 
@@ -1050,20 +1151,23 @@ function renderSentinelDrawer() {
   const adminView = document.getElementById('sentinel-admin-view');
   const badge = document.getElementById('sentinel-lock-badge');
   const sentBtn = document.getElementById('btn-sentinel');
-  if (sentinelDrawer) sentinelDrawer.classList.toggle('is-unlocked', sentinelState.unlocked);
-  if (sentBtn) sentBtn.classList.toggle('unlocked', sentinelState.unlocked);
-  if (lockedView) lockedView.hidden = sentinelState.unlocked;
-  if (adminView) adminView.hidden = !sentinelState.unlocked;
-  if (badge) {
-    badge.textContent = sentinelState.unlocked
-      ? `🔓 SUPER-ADMIN · ${sentinelState.adminActor}`
-      : '🔒 SUPER-ADMIN ONLY · NON-BIDDABLE';
+  const active = sentinel.active;
+  sentinelDrawer.classList.toggle('is-unlocked', active);
+  sentBtn.classList.toggle('unlocked', active);
+  lockedView.hidden = active;
+  adminView.hidden = !active;
+  badge.textContent = active ? '🔓 SUPER-ADMIN · Studio owner' : '🔒 SUPER-ADMIN ONLY · NON-BIDDABLE';
+  if (!active) {
+    adminView.replaceChildren();
+    if (captionPill.textContent.includes('Sentinel')) {
+      captionPill.hidden = true;
+      captionPill.textContent = '';
+    }
+    return;
   }
-  const authMsg = document.getElementById('sentinel-auth-msg');
-  if (authMsg && !sentinelState.unlocked) {
-    authMsg.textContent = `Non-biddable root monitor. Blocked non-admin bids: ${sentinelState.blockedBidCount}.`;
+  if (!adminView.childElementCount) {
+    adminView.append(document.getElementById('sentinel-admin-template').content.cloneNode(true));
   }
-  if (!sentinelState.unlocked) return;
 
   const diag = sentinelState.latestDiagnostics || publishSentinelTelemetry();
   if (diag) {
@@ -1079,7 +1183,7 @@ function renderSentinelDrawer() {
   if (pipeEl && sentinelState.pipelineRun?.stages) {
     pipeEl.innerHTML = sentinelState.pipelineRun.stages.map(st => `
       <div class="sentinel-stage-card">
-        <div class="sentinel-stage-head"><span>${escHtml(st.name)}</span><span>${escHtml(st.status)}</span></div>
+        <div class="sentinel-stage-head"><span>${escHtml(st.agent)}</span><span>${escHtml(st.status)}</span></div>
         <div class="sentinel-stage-body">${escHtml(st.summary || st.finding || '')}</div>
       </div>
     `).join('');
@@ -1090,7 +1194,7 @@ function renderSentinelDrawer() {
     auditEl.innerHTML = sentinelState.auditLog.length
       ? sentinelState.auditLog.slice(0, 12).map(a => `
           <li class="commission-item">
-            <div class="comm-top"><span class="comm-pair">${escHtml(a.code)}</span><span>${new Date(a.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span></div>
+            <div class="comm-top"><span class="comm-pair">${escHtml(a.type)}</span><span>${new Date(a.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span></div>
             <div class="comm-outcome">${escHtml(a.detail)}</div>
           </li>
         `).join('')
@@ -1104,73 +1208,40 @@ document.getElementById('btn-sentinel').addEventListener('click', e => {
   if (open && evolveDrawer) evolveDrawer.hidden = true;
   e.currentTarget.setAttribute('aria-pressed', String(open));
   if (open) {
-    publishSentinelTelemetry();
     renderSentinelDrawer();
+    sentinel.verify();
   }
 });
 document.getElementById('btn-close-sentinel').addEventListener('click', () => {
   sentinelDrawer.hidden = true;
   document.getElementById('btn-sentinel').setAttribute('aria-pressed', 'false');
 });
-document.getElementById('sentinel-auth-form').addEventListener('submit', e => {
-  e.preventDefault();
-  const keyInput = document.getElementById('sentinel-key-input');
-  const res = unlockSuperAdmin(sentinelState, keyInput?.value || '');
-  if (keyInput) keyInput.value = '';
-  if (res.ok) {
-    const diag = publishSentinelTelemetry();
+document.getElementById('sentinel-admin-view').addEventListener('click', e => {
+  if (!sentinel.active) return;
+  const button = e.target.closest('button');
+  if (!button) return;
+  if (button.id === 'btn-sentinel-lock') {
+    sentinel.lock();
+    document.getElementById('btn-close-sentinel').click();
+    return;
+  }
+  if (button.id === 'btn-sentinel-auto') {
+    sentinelState.autoSelfImprove = !sentinelState.autoSelfImprove;
+    button.classList.toggle('active', sentinelState.autoSelfImprove);
+    button.setAttribute('aria-pressed', String(sentinelState.autoSelfImprove));
+    return;
+  }
+  const diag = publishSentinelTelemetry();
+  if (!diag) return;
+  if (button.id === 'btn-sentinel-sweep' || !sentinelState.pipelineRun || !diag.economy.ledgerBalanced) {
     runMonitoringPipeline(sentinelState, diag);
-    showCaption('🔓 Super-Admin Sentinel Monitoring Pipeline unlocked!');
-  } else {
-    showCaption('403 Invalid Super-Admin key');
   }
-  renderSentinelDrawer();
-});
-document.getElementById('btn-sentinel-owner-quick').addEventListener('click', () => {
-  unlockSuperAdmin(sentinelState, SUPER_ADMIN_DEMO_KEY, 'Super Admin (Nishad)');
-  const diag = publishSentinelTelemetry();
-  runMonitoringPipeline(sentinelState, diag);
-  showCaption('🔓 Super-Admin Owner Sign-In verified!');
-  renderSentinelDrawer();
-});
-document.getElementById('btn-test-blocked-bid').addEventListener('click', () => {
-  const res = attemptBidOnSentinel(sentinelState, { bidder: 'Vulture AI Agent', amountTokens: 100, isSuperAdmin: false });
-  showCoach(`🛡️ ${res.status} ${res.code}: ${res.message}`, 4200);
-  renderSentinelDrawer();
-});
-document.getElementById('btn-sentinel-sweep').addEventListener('click', () => {
-  const diag = publishSentinelTelemetry();
-  runMonitoringPipeline(sentinelState, diag);
-  showCaption(`🛡️ Sentinel 4-Agent Sweep #${sentinelState.sweepCount} complete (Health ${diag.healthScore}/100)`);
-  renderSentinelDrawer();
-});
-document.getElementById('btn-sentinel-auto').addEventListener('click', e => {
-  sentinelState.autoSelfImprove = !sentinelState.autoSelfImprove;
-  e.currentTarget.classList.toggle('active', sentinelState.autoSelfImprove);
-  e.currentTarget.setAttribute('aria-pressed', String(sentinelState.autoSelfImprove));
-  showCaption(sentinelState.autoSelfImprove ? '♾️ Sentinel Auto-Self-Improvement (Graphics + Sim) ON!' : 'Auto-Self-Improvement paused');
-});
-document.getElementById('btn-sentinel-lock').addEventListener('click', () => {
-  lockSuperAdmin(sentinelState);
-  showCaption('🔒 Super-Admin Sentinel locked');
-  renderSentinelDrawer();
-});
-document.getElementById('btn-apply-gfx-improve').addEventListener('click', () => {
-  if (!sentinelState.unlocked) return;
-  const diag = publishSentinelTelemetry();
-  const run = sentinelState.pipelineRun || runMonitoringPipeline(sentinelState, diag);
-  const gfx = run?.proposals?.find(p => p.track === 'graphics');
-  if (gfx?.cityPrompt) {
-    evolveCityWithPrompt(gfx.cityPrompt, { actor: '🛡️ Sentinel Graphics Auditor', broadcast: true, settleFee: false });
+  if (button.id === 'btn-apply-gfx-improve') {
+    applySentinelCityPrompt(sentinelState.pendingProposals.find(p => p.track === 'graphics')?.cityPrompt);
+  } else if (button.id === 'btn-apply-sim-improve') {
+    const sim = sentinelState.pendingProposals.find(p => p.track === 'simulation');
+    if (sim) applySimSelfImprovement(sim.simAction, sim.storyPrompt);
   }
-  renderSentinelDrawer();
-});
-document.getElementById('btn-apply-sim-improve').addEventListener('click', () => {
-  if (!sentinelState.unlocked) return;
-  const diag = publishSentinelTelemetry();
-  const run = sentinelState.pipelineRun || runMonitoringPipeline(sentinelState, diag);
-  const simProp = run?.proposals?.find(p => p.track === 'simulation');
-  if (simProp) applySimSelfImprovement(simProp.simAction, simProp.storyPrompt);
   renderSentinelDrawer();
 });
 
@@ -1263,6 +1334,8 @@ window.__FOGSPLIT__ = {
   getWorldSave: () => buildWorldSaveSnapshot(),
   getMultiplayer: () => mp,
   getDrawCalls: () => world.getDrawCalls(),
+  getView: () => world.getView(),
+  getTrain: () => subway.getTrip(),
   start: startShift,
   command: cmd => simState && applyCommand(simState, cmd)
 };
@@ -1270,26 +1343,84 @@ window.__FOGSPLIT__ = {
 // Initialize live animated diorama immediately behind the sleek start card
 initShift(selectedMapId, activeSeed, false);
 renderEvolutionDrawer();
+sentinel.verify();
 if (initialHashRoom) {
   mp.join(initialHashRoom);
 }
 
 let lastFrameAt = performance.now();
 let accumulatorMs = 0;
+let benchmark;
+const benchmarkBox = document.getElementById('benchmark');
+const benchmarkResult = document.getElementById('benchmark-result');
+
+document.getElementById('gpu-test').addEventListener('click', () => {
+  const target = world.getRenderTarget();
+  benchmark = { start: performance.now(), preset: world.getCameraPreset(), frames: [], target };
+  world.setCameraPreset(reducedMotion ? 'skyline' : 'flyover');
+  document.body.classList.add('benchmarking');
+  benchmarkBox.hidden = false;
+  document.getElementById('benchmark-map').textContent =
+    `WebGL2 · ${renderRequestCode(selectedMapId, activeSeed)} · ${reducedMotion ? 'Still' : 'Flyover'} · ${target.resolution}`;
+  document.getElementById('benchmark-gpu').textContent = target.device;
+  benchmarkResult.textContent = 'Warming up…';
+  document.getElementById('benchmark-close').focus();
+});
+
+function endBenchmark() {
+  if (!benchmark) return;
+  world.setCameraPreset(benchmark.preset);
+  benchmark = null;
+  document.body.classList.remove('benchmarking');
+  benchmarkBox.hidden = true;
+  document.getElementById('gpu-test').focus();
+}
+document.getElementById('benchmark-close').addEventListener('click', endBenchmark);
+document.addEventListener('keydown', event => { if (event.key === 'Escape') endBenchmark(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) endBenchmark(); });
+window.addEventListener('resize', endBenchmark);
+
+function measureFrame(now) {
+  const b = benchmark;
+  if (b.finished || now - b.start < 2000) return;
+  if (!b.previous) {
+    b.first = b.previous = now;
+    return;
+  }
+  b.frames.push(now - b.previous);
+  b.previous = now;
+  const elapsed = now - b.first;
+  const left = Math.max(0, Math.ceil((15000 - elapsed) / 1000));
+  if (left === b.left) return;
+  b.left = left;
+  const fps = (b.frames.length * 1000 / elapsed).toFixed(1);
+  benchmarkResult.textContent = `${fps} FPS · ${left}s left`;
+  if (!left) {
+    b.finished = true;
+    const p95 = b.frames.sort((a, b) => a - b)[Math.ceil(b.frames.length * 0.95) - 1];
+    benchmarkResult.textContent = `${fps} FPS · p95 ${p95.toFixed(1)} ms · ${world.getDrawCalls()} draws in final frame`;
+  }
+}
 
 function animate(now) {
   requestAnimationFrame(animate);
   const dt = Math.min(100, now - lastFrameAt);
   lastFrameAt = now;
-  if (dt > 0) {
-    smoothedFrameMs = smoothedFrameMs * 0.92 + dt * 0.08;
-    smoothedFps = Math.min(120, Math.max(10, Math.round(1000 / Math.max(1, smoothedFrameMs))));
+  if (dt > 0 && sentinel.active) {
+    sentinelState.frameMs = sentinelState.frameMs * 0.92 + dt * 0.08;
   }
 
   if (running && simState && !guidePaused) {
     accumulatorMs += dt;
     while (accumulatorMs >= TICK_MS) {
       step(simState, TICK_MS);
+      if (simState.mapId === 'nyc') {
+        const before = subway.getTrip();
+        subway.step();
+        const trip = subway.getTrip();
+        if (trip) carriage.visit(SUBWAY_STATIONS[currentSubwayStop(trip)].name);
+        else if (before) carriage.visit(SUBWAY_STATIONS[before.to].name);
+      }
       if (simState.events.length) handleSimEvents(simState.events);
       syncServedEconomicReturns(ledger, simState);
 
@@ -1314,18 +1445,17 @@ function animate(now) {
       }
 
       // Live Sentinel Telemetry Stream -> Studio every 40 ticks (2s) + Super-Admin Auto-Self-Improve every 360 ticks
-      if (simState.tick > 0 && simState.tick % 40 === 0) {
+      if (sentinel.active && simState.tick > 0 && simState.tick % 40 === 0) {
         const diag = publishSentinelTelemetry();
-        if (!sentinelDrawer.hidden && sentinelState.unlocked) renderSentinelDrawer();
-        if (sentinelState.unlocked && sentinelState.autoSelfImprove && simState.tick - sentinelState.lastAutoTick >= 360) {
+        if (diag && sentinelState.autoSelfImprove && simState.tick - sentinelState.lastAutoTick >= 360) {
           sentinelState.lastAutoTick = simState.tick;
-          const run = runMonitoringPipeline(sentinelState, diag);
-          const gfx = run?.proposals?.find(p => p.track === 'graphics');
-          const simP = run?.proposals?.find(p => p.track === 'simulation');
-          if (gfx?.cityPrompt) evolveCityWithPrompt(gfx.cityPrompt, { actor: '🛡️ Sentinel Auto-Improve', broadcast: true });
+          runMonitoringPipeline(sentinelState, diag);
+          const gfx = sentinelState.pendingProposals.find(p => p.track === 'graphics');
+          const simP = sentinelState.pendingProposals.find(p => p.track === 'simulation');
+          if (gfx) applySentinelCityPrompt(gfx.cityPrompt);
           if (simP) applySimSelfImprovement(simP.simAction, simP.storyPrompt);
-          if (!sentinelDrawer.hidden) renderSentinelDrawer();
         }
+        if (!sentinelDrawer.hidden) renderSentinelDrawer();
       }
 
       // Autonomous AI Agent Crucible Loop (uses ONLY public buildAgentObservation -> settle -> applyCommand!)
@@ -1387,7 +1517,8 @@ function animate(now) {
   if (!captionPill.hidden && now >= captionHideAt) captionPill.hidden = true;
 
   if (simState) {
-    world.render(simState, now / 1000);
+    world.render(simState, (benchmark ? now - benchmark.start : now) / 1000, subway.getTrip(), !subwayPanel.hidden);
+    if (benchmark) measureFrame(now);
   }
 }
 

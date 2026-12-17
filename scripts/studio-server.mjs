@@ -5,6 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { homedir } from 'node:os';
+import { createOwnerGate } from './studio-owner.mjs';
+import { createCopilotBridge } from './studio-copilot.mjs';
+import { createRenderPool } from './studio-render.mjs';
+import { createHistory } from './studio-history.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -21,6 +26,8 @@ const MIME_TYPES = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.jpg': 'image/jpeg',
+  '.glb': 'model/gltf-binary',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
   '.md': 'text/markdown; charset=utf-8'
@@ -369,7 +376,7 @@ async function getGitTelemetry() {
   try {
     const [{ stdout: branchOut }, { stdout: headOut }, { stdout: statusOut }] = await Promise.all([
       execFileAsync('git', ['-C', REPO_ROOT, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }),
-      execFileAsync('git', ['-C', REPO_ROOT, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }),
+      execFileAsync('git', ['-C', REPO_ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8' }),
       execFileAsync('git', ['-C', REPO_ROOT, 'status', '--short'], { encoding: 'utf8' })
     ]);
     const changedFiles = statusOut
@@ -389,7 +396,7 @@ async function getGitTelemetry() {
 }
 
 export async function collectPlanStream({ planFile, statusFile, intervalSec = 20, snapshotHistory = [], reason = 'interval' }) {
-  const existing = await safeReadJson(PLAN_STREAM_OUT);
+  const existing = planFile ? null : await safeReadJson(PLAN_STREAM_OUT);
   const baseHistory = snapshotHistory.length
     ? snapshotHistory
     : (Array.isArray(existing?.snapshots) ? existing.snapshots.slice(-59) : []);
@@ -600,15 +607,17 @@ export function formatCustomAgentMarkdown(spec) {
   return `${meta.join('\n')}\n\n## Mission\n${systemPrompt}\n`;
 }
 
-export async function collectAgentCatalog(agentsRoot = AGENTS_ROOT) {
+export async function collectAgentCatalog(agentsRoot = AGENTS_ROOT, customDir = null) {
   const agents = [];
   for (const cat of AGENT_CATEGORIES) {
-    const dir = path.join(agentsRoot, cat);
+    if (cat === 'custom' && !customDir) continue;
+    const dir = cat === 'custom' ? customDir : path.join(agentsRoot, cat);
     let entries = [];
     try {
       entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-      continue;
+    } catch (err) {
+      if (err.code === 'ENOENT') continue;
+      throw err;
     }
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
@@ -657,11 +666,6 @@ async function main() {
   const statusFile = statusFileArg ? path.resolve(statusFileArg) : null;
   const intervalSec = Math.max(5, Number(getArg('--snapshot-interval') || process.env.STUDIO_SNAPSHOT_INTERVAL || 20));
 
-  if (!runDir && !planFile && !args.includes('--export-agents')) {
-    console.error('Usage: node scripts/studio-server.mjs --run-dir <path> [--plan-file <plan.md>] [--plan-status <status.json>] [--snapshot-interval 20] [--port 8787] [--export <out.json>] [--export-plan <out.json>] [--export-agents]');
-    process.exit(1);
-  }
-
   if (args.includes('--export-agents')) {
     const catalog = await collectAgentCatalog();
     await mkdir(path.dirname(AGENTS_CATALOG_OUT), { recursive: true });
@@ -695,6 +699,19 @@ async function main() {
   }
 
   const port = Number(getArg('--port') || process.env.PORT || 8787);
+  const ownerId = process.env.STUDIO_OWNER_ID;
+  if (!/^[1-9]\d+$/.test(ownerId)) throw new Error('Set STUDIO_OWNER_ID to the trusted numeric GitHub owner ID.');
+  const directory = path.join(process.env.LOCALAPPDATA || homedir(), '.nishad-studio', ownerId);
+  const customDir = path.join(directory, 'agents');
+  const copilot = args.includes('--copilot');
+  const authorize = createOwnerGate({ port, ownerId, copilot });
+  const copilotChat = copilot && createCopilotBridge(directory);
+  const history = createHistory(directory, { copilot });
+  const renderPool = createRenderPool({
+    enabled: args.includes('--gpu'), fleet: process.env.STUDIO_GPU_FLEET,
+    stack: process.env.STUDIO_GPU_STACK, region: process.env.STUDIO_GPU_REGION,
+    hourly: process.env.STUDIO_GPU_HOURLY_USD, idle: process.env.STUDIO_GPU_IDLE_USD, fees: process.env.STUDIO_GPU_FEES_USD
+  });
 
   const clients = new Set();
   let lastHash = '';
@@ -704,7 +721,7 @@ async function main() {
 
   async function refreshAndBroadcastAgents() {
     try {
-      const catalog = await collectAgentCatalog();
+      const catalog = await collectAgentCatalog(AGENTS_ROOT, customDir);
       latestAgentsCatalog = catalog;
       const body = JSON.stringify(catalog);
       const sse = `event: agents\ndata: ${body}\n\n`;
@@ -715,8 +732,6 @@ async function main() {
           clients.delete(res);
         }
       }
-      await mkdir(path.dirname(AGENTS_CATALOG_OUT), { recursive: true });
-      await writeFile(AGENTS_CATALOG_OUT, JSON.stringify(catalog, null, 2) + '\n', 'utf8');
       return catalog;
     } catch (err) {
       console.error('Agent catalog refresh error:', err.message);
@@ -740,9 +755,6 @@ async function main() {
           clients.delete(res);
         }
       }
-      const staticOut = path.join(STUDIO_DIR, 'data', 'run-snapshot.json');
-      await mkdir(path.dirname(staticOut), { recursive: true });
-      await writeFile(staticOut, body + '\n', 'utf8');
     } catch (err) {
       console.error('Snapshot broadcast error:', err.message);
     }
@@ -759,6 +771,7 @@ async function main() {
       });
       planHistory = planPayload.snapshots;
       latestPlanPayload = planPayload;
+      await history.record(planPayload);
       const body = JSON.stringify(planPayload);
       const sse = `event: plan\ndata: ${body}\n\n`;
       for (const res of clients) {
@@ -768,8 +781,6 @@ async function main() {
           clients.delete(res);
         }
       }
-      await mkdir(path.dirname(PLAN_STREAM_OUT), { recursive: true });
-      await writeFile(PLAN_STREAM_OUT, JSON.stringify(planPayload, null, 2) + '\n', 'utf8');
     } catch (err) {
       console.error('Plan snapshot broadcast error:', err.message);
     }
@@ -812,36 +823,48 @@ async function main() {
   await broadcastPlanSnapshot('startup');
   await refreshAndBroadcastAgents();
 
-  const ALLOWED_ORIGINS = new Set(['https://nishad.ai', 'http://127.0.0.1:8000', `http://127.0.0.1:${port}`, `http://localhost:${port}`]);
-  function corsHeaders(req) {
-    const origin = req.headers.origin;
-    if (origin && (ALLOWED_ORIGINS.has(origin) || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin))) {
-      return {
-        'Access-Control-Allow-Origin': origin,
-        'Vary': 'Origin',
-        'Access-Control-Allow-Private-Network': 'true'
-      };
-    }
-    return {};
-  }
-
   const server = http.createServer(async (req, res) => {
-    const reqUrl = new URL(req.url || '/', `http://127.0.0.1:${port}`);
-    const pathname = decodeURIComponent(reqUrl.pathname);
-    const cors = corsHeaders(req);
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        ...cors,
-        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type'
-      });
-      res.end();
-      return;
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    const pathname = (req.url || '/').split('?')[0];
+    let ownerSignal;
+    if (pathname.startsWith('/api/')) {
+      ownerSignal = await authorize(req, res, pathname, readJsonBody);
+      if (!ownerSignal) return;
+      const historyRoute = {
+        'GET /api/history': 'feed', 'GET /api/history/commit': 'commit', 'POST /api/history/summary': 'summary'
+      }[`${req.method} ${pathname}`];
+      if (historyRoute) {
+        try {
+          const params = req.method === 'POST' ? await readJsonBody(req, 512) :
+            Object.fromEntries(new URL(req.url, 'http://127.0.0.1').searchParams);
+          const result = await history.request(historyRoute, params, ownerSignal);
+          if (ownerSignal.aborted) return res.writeHead(401).end();
+          res.writeHead(result.status, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify(result.body));
+        } catch {
+          return res.writeHead(400, { 'Content-Type': 'application/json' }).end('{"error":"Invalid history request."}');
+        }
+      }
+      if (pathname === '/api/render-pool' && req.method === 'POST') {
+        try {
+          const result = await renderPool(await readJsonBody(req, 1024), ownerSignal);
+          res.writeHead(result.status, { 'Content-Type': 'application/json' });
+          return res.end(JSON.stringify(result.body));
+        } catch {
+          return res.writeHead(400).end('Invalid render request.');
+        }
+      }
+      if (pathname === '/api/copilot') {
+        if (!copilotChat) return res.writeHead(503).end('Copilot disabled');
+        return copilotChat(req, res, { readJson: readJsonBody, agents: latestAgentsCatalog.agents, ownerSignal });
+      }
     }
 
     if (pathname === '/api/health') {
-      res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({
         ok: true,
         clients: clients.size,
@@ -856,7 +879,7 @@ async function main() {
 
     if (pathname === '/api/agents' && req.method === 'GET') {
       const catalog = await refreshAndBroadcastAgents();
-      res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(catalog));
       return;
     }
@@ -869,20 +892,19 @@ async function main() {
         const existing = latestAgentsCatalog || await collectAgentCatalog();
         const conflict = existing.agents.find(a => a.id === slug && a.builtIn);
         if (conflict) {
-          res.writeHead(409, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+          res.writeHead(409, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ error: `Cannot overwrite built-in studio agent "${slug}". Choose a distinct ID.` }));
           return;
         }
         const md = formatCustomAgentMarkdown({ ...body, id: slug });
-        const customDir = path.join(AGENTS_ROOT, 'custom');
-        await mkdir(customDir, { recursive: true });
-        await writeFile(path.join(customDir, `${slug}.md`), md, 'utf8');
+        await mkdir(customDir, { recursive: true, mode: 0o700 });
+        await writeFile(path.join(customDir, `${slug}.md`), md, { mode: 0o600 });
         const catalog = await refreshAndBroadcastAgents();
         const created = catalog.agents.find(a => a.id === slug);
-        res.writeHead(201, { ...cors, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.writeHead(201, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: true, agent: created, catalog }));
       } catch (err) {
-        res.writeHead(400, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: err.message }));
       }
       return;
@@ -892,14 +914,14 @@ async function main() {
       try {
         const slug = sanitizeAgentSlug(pathname.slice('/api/agents/'.length));
         if (!slug) throw new Error('Missing agent ID');
-        const target = path.join(AGENTS_ROOT, 'custom', `${slug}.md`);
+        const target = path.join(customDir, `${slug}.md`);
         await unlink(target);
         const catalog = await refreshAndBroadcastAgents();
-        res.writeHead(200, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ ok: true, deleted: slug, catalog }));
       } catch (err) {
-        res.writeHead(404, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: `Custom agent not found or protected (${err.message})` }));
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Custom agent not found or protected.' }));
       }
       return;
     }
@@ -933,12 +955,11 @@ async function main() {
           }
         }
         if (!upstream) {
-          res.writeHead(503, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+          res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ error: 'Local loopback LLM (8082/8095) is not running.' }));
           return;
         }
         res.writeHead(200, {
-          ...cors,
           'Content-Type': upstream.headers.get('content-type') || 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform'
         });
@@ -947,7 +968,8 @@ async function main() {
         }
         res.end();
       } catch (err) {
-        res.writeHead(400, { ...cors, 'Content-Type': 'application/json; charset=utf-8' });
+        if (res.headersSent) return res.destroy();
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: err.message }));
       }
       return;
@@ -956,7 +978,6 @@ async function main() {
     if (pathname === '/api/plan') {
       if (!latestPlanPayload) await broadcastPlanSnapshot('on-demand');
       res.writeHead(200, {
-        ...cors,
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store'
       });
@@ -965,9 +986,9 @@ async function main() {
     }
 
     if (pathname === '/api/live') {
-      const snapshot = runDir ? await collectRunSnapshot(runDir) : await safeReadJson(path.join(STUDIO_DIR, 'data', 'run-snapshot.json'));
+      const snapshot = runDir ? await collectRunSnapshot(runDir)
+        : await safeReadJson(path.join(STUDIO_DIR, 'data', 'run-snapshot.json')) || await collectRunSnapshot(directory);
       res.writeHead(200, {
-        ...cors,
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store'
       });
@@ -977,13 +998,21 @@ async function main() {
 
     if (pathname === '/api/events') {
       res.writeHead(200, {
-        ...cors,
         'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
+        'Cache-Control': 'no-store, no-transform',
         'Connection': 'keep-alive',
         'X-Accel-Buffering': 'no'
       });
       clients.add(res);
+      const close = () => {
+        clients.delete(res);
+        res.end('event: locked\ndata: {}\n\n');
+      };
+      ownerSignal.addEventListener('abort', close, { once: true });
+      res.on('close', () => {
+        clients.delete(res);
+        ownerSignal.removeEventListener('abort', close);
+      });
       if (runDir) {
         const snapshot = await collectRunSnapshot(runDir);
         res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
@@ -994,45 +1023,21 @@ async function main() {
       if (latestAgentsCatalog) {
         res.write(`event: agents\ndata: ${JSON.stringify(latestAgentsCatalog)}\n\n`);
       }
-      req.on('close', () => clients.delete(res));
       return;
     }
 
-    // Allowlist public deployment.js so /studio/ modules resolve ../deployment.js on loopback too
-    if (pathname === '/deployment.js') {
-      try {
-        const content = await readFile(path.join(REPO_ROOT, 'deployment.js'));
-        res.writeHead(200, { ...cors, 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(content);
-        return;
-      } catch {
-        res.writeHead(404);
-        res.end('Not Found');
-        return;
-      }
+    // Never serve the working tree, live snapshots, or any private checkpoint as a static file.
+    if (pathname === '/' || pathname === '/studio' || pathname === '/fogsplit') {
+      return res.writeHead(302, { Location: pathname === '/fogsplit' ? '/fogsplit/' : '/studio/' }).end();
     }
-
-    // Serve /studio/* or /* from STUDIO_DIR
-    let relPath = pathname;
-    if (relPath === '/' || relPath === '/studio' || relPath === '/studio/') {
-      relPath = '/index.html';
-    } else if (relPath.startsWith('/studio/')) {
-      relPath = relPath.slice('/studio'.length);
+    const asset = pathname.endsWith('/') ? `${pathname}index.html` : pathname;
+    if (asset !== '/deployment.js' && !/^\/(studio|fogsplit)\/[\w-]+\.(html|js|css)$/.test(asset) &&
+        !/^\/sev1\/assets\/(models|hdri|textures)\/[\w-]+\.(glb|hdr|jpg|png)$/.test(asset)) {
+      return res.writeHead(404).end('Not found');
     }
-
-    const safePath = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
-    const fullPath = path.join(STUDIO_DIR, safePath);
-    if (!fullPath.startsWith(STUDIO_DIR)) {
-      res.writeHead(403);
-      res.end('Forbidden');
-      return;
-    }
-
     try {
-      const info = await stat(fullPath);
-      const filePath = info.isDirectory() ? path.join(fullPath, 'index.html') : fullPath;
-      const ext = path.extname(filePath).toLowerCase();
-      const content = await readFile(filePath);
+      const ext = path.extname(asset).toLowerCase();
+      const content = await readFile(path.join(REPO_ROOT, asset));
       res.writeHead(200, {
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
         'Cache-Control': 'no-store'
@@ -1047,7 +1052,8 @@ async function main() {
   server.listen(port, '127.0.0.1', () => {
     console.log(`Game AI Studio live server listening at http://127.0.0.1:${port}/studio/`);
     if (runDir) console.log(`Streaming run directory: ${runDir}`);
-    if (planFile) console.log(`Streaming live plan: ${planFile} (snapshots every ${intervalSec}s -> studio/data/plan-stream.json)`);
+    if (planFile) console.log(`Streaming private plan snapshots every ${intervalSec}s.`);
+    console.log(`Owner approval required in this terminal. Copilot: ${copilot ? 'text only' : 'off'}.`);
   });
 
   process.on('SIGINT', () => {
@@ -1058,6 +1064,6 @@ async function main() {
   });
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && path.toNamespacedPath(path.resolve(process.argv[1])) === path.toNamespacedPath(fileURLToPath(import.meta.url))) {
   await main();
 }

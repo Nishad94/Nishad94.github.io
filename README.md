@@ -505,6 +505,104 @@ npm run preview             # → http://127.0.0.1:8000
 Serve over `http://` (not `file://`) so the `ontology.js` ES-module import resolves.
 WebGPU features need a Chromium-based browser with WebGPU enabled.
 
+### Staging, production and parallel work
+
+**Push to staging** means make and verify local changes on loopback only.
+**Push to prod** means publish the requested code to `origin/master`, which
+deploys to **https://nishad.ai**. Verify the matching Pages run and served
+revision. Neither is permission to spend money or create infrastructure.
+
+The project extension `.github/extensions/studio-parallel/` suggests disjoint
+work areas on prompt submission. In Copilot CLI, use `studio_parallel_plan`
+to inspect a split or explicitly request the `studio-parallel` workflow with
+`{ "prompt": "Improve subway gameplay and camera controls" }` to run agents.
+Explicit dependencies, overlapping work and release decisions stay with the
+coordinator. The hook never runs shell text, creates busywork or deploys.
+`npm run check:staging` runs syntax and focused tests concurrently using
+available logical CPUs; use `npm test` for full coverage.
+
+### Game AI Studio
+
+The public [catalog](https://nishad.ai/studio/) and [release history](https://nishad.ai/studio/?tab=history)
+contain no private runtime feed. A production check samples the served build
+every 20 seconds while the page is open; **Checked** is not a new deployment.
+The production filter shows successful Pages pushes from the build's GitHub
+history plus the current published push. Historical timestamps use workflow
+completion; the current artifact uses its build time. Static builds do not
+record samples while nobody is looking.
+
+For owner access, use an interactive PowerShell terminal with `gh` authenticated
+to github.com. Pin the expected numeric owner ID outside the repository, not the
+identity of whoever happens to run the server. For this site:
+
+```powershell
+$env:STUDIO_OWNER_ID = gh api --hostname github.com repos/Nishad94/Nishad94.github.io --jq '.owner.id'
+node .\scripts\studio-server.mjs --copilot --port 8787
+```
+
+Open [local Studio](http://127.0.0.1:8787/studio/), click **Continue with
+GitHub CLI**, match the browser code and approve with **Y** in that terminal.
+No password, personality model or typing biometrics. An optional note just
+selects a view. Access relies on control of this machine's terminal and its
+GitHub CLI account. Use a trusted OS profile. Sessions expire after 30 minutes,
+on lock, or on server restart. Do not expose this server over a tunnel.
+Open `/fogsplit/` on the same origin for live Sentinel telemetry.
+
+Optional `--run-dir`, `--plan-file` and `--plan-status` point at private
+artifacts. Studio records 20-second local observations to daily JSONL files
+and shows six days in 15-minute groups. Older daily files expire on rollover.
+The timeline supports 30 min, 1/2/4/12 hours and 6 days, automatically loading
+older groups as you scroll. Expand a commit for its files and change counts.
+The owner can request Copilot summaries per group or window. These send
+commit subjects, notes and paths to GitHub; usage applies.
+
+`--copilot` requires a signed-in CLI with `--sandbox` and JSON streaming.
+In Agent Hub select **GitHub Copilot**. Each turn runs in a disposable OS temp
+directory with no model tools, not in this checkout. Copilot receives the
+selected role, question, recent thread and any explicitly included context;
+no automatic provider fallback. Up to ten completed exchanges per agent,
+custom roles and history are stored outside Pages under `%LOCALAPPDATA%\.nishad-studio`
+(home directory fallback). These are plaintext files under your OS account.
+Use Clear Thread to remove a conversation. Restart the server after a reboot;
+an interrupted request is not automatically rerun.
+
+### FOGSPLIT: party, Q train and remote play
+
+Slide one finger to explore and pinch to zoom. Tap to slice. **Room · Save**
+opens party chat when a ping is sent or received. Rooms are shared by ID, not
+private; use no sensitive information. Messages are limited to 100 characters
+and removed from the room feed on access after five minutes or as the latest
+120 events roll over. Device labels are approximate platform nicknames, not
+proof of identity. Local-only mode reaches the same browser profile.
+
+NYC models selected stops on the [weekday Q](https://www.mta.info/maps/subway-line-maps/q-line).
+People and agents queue in order at a fixed **3 FOG** sandbox fare. Play the
+conductor and rhythm challenges aboard. Chat with fictional riders to influence
+their event sponsorship and stock decisions. The queue and train are never sold.
+
+**Remote Play** streams a separate browser running FOGSPLIT on a GPU host.
+It does not install Unreal or require a local GPU capable of WebGL. The JSON
+MCP preview is illustrative only. To enable real AWS WorkSpaces Applications
+(AppStream) sessions, the operator must first prepare a dedicated Windows
+image with Edge and publish `scripts\launch-fogsplit.ps1` as application
+`FOGSPLIT`. Restrict the image to the game, enable graphics acceleration,
+allow HTTPS game assets, and configure the stack to [embed on nishad.ai](https://docs.aws.amazon.com/appstream2/latest/developerguide/embed-streaming-sessions.html).
+Pages CI verifies the official AWS Embed Kit and includes its notices.
+Third-party cookie restrictions may require an AWS custom domain setup.
+
+Use a dedicated application-only, one-seat `ON_DEMAND` graphics fleet with
+session/idle/disconnect limits of at most 60/15/5 minutes. Configure AWS CLI v2
+locally for `DescribeFleets` and `CreateStreamingURL` only. Set private
+`STUDIO_GPU_REGION`, `STUDIO_GPU_STACK`, `STUDIO_GPU_FLEET`,
+`STUDIO_GPU_HOURLY_USD`, `STUDIO_GPU_IDLE_USD`, and `STUDIO_GPU_FEES_USD`
+using verified operator rates, then add `--gpu` to the owner command.
+In Sentinel → GPU, review the map/seed request and estimate, approve, and
+activate the fleet **in AWS**. Estimates are not hard billing limits; idle
+capacity can incur charges. Check readiness, issue a one-use approval's
+two-minute link, and share it privately. Paste it into
+[Remote Play](https://nishad.ai/fogsplit/?stream=1). Stop the fleet in AWS.
+No agent, player, token bid or generated manifest can start a VM or pay Stripe.
+
 ## Deploy
 
 After the one-time **GitHub Actions** Pages setup above, push to `master`; the Pages
