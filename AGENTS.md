@@ -221,11 +221,12 @@ triaging issues, or reporting progress in the `nishad.ai` software factory:
 - **Read acknowledgment & status parity:** When any agent reads or claims an
   issue, assign `Nishad94` (`gh issue edit <n> --add-assignee Nishad94`) so the
   owner can see it was read. Assignment is an acknowledgment of visibility, not
-  proof that work has started. Keep structured status labels (`status:ready`,
-  `status:in-progress`, `status:blocked`, `status:needs-review`, plus
-  `priority:p0`–`priority:p3` and area/type labels) and issue/PR titles aligned
-  with actual work at all times (remove stale `Blocked:` prefixes as soon as
-  work resumes).
+  proof that work has started. Keep exactly one mutually exclusive `status:*`
+  label active (`status:ready`, `status:in-progress`, `status:blocked`, or
+  `status:needs-review`—removing all competing `status:*` labels on every
+  transition), alongside `priority:p0`–`priority:p3`, area/type labels, and
+  issue/PR titles aligned with actual work at all times (remove stale `Blocked:`
+  prefixes as soon as work resumes).
 - **Proactive, evidence-grounded status updates:** Post concise status comments
   at **start**, **meaningful milestones**, **blockers**, and **completion**
   (plus live delta updates during active feature work), and promptly answer any

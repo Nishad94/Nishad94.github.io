@@ -73,3 +73,38 @@ test('MEMORY.md preserves inference hosting memory and cross-references the issu
   assert.match(memory, /\.github\/skills\/issue-tracking\/SKILL\.md/);
   assert.match(memory, /Nishad94/);
 });
+
+test('issue-tracking skill status transitions remove all competing status:* labels', () => {
+  const raw = readFileSync('.github/skills/issue-tracking/SKILL.md', 'utf8');
+  const statusLabels = ['status:ready', 'status:in-progress', 'status:blocked', 'status:needs-review'];
+  const editLines = raw
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => line.startsWith('gh issue edit ') && line.includes('--add-label'));
+
+  assert.ok(editLines.length >= statusLabels.length, 'expected gh issue edit transition commands for each status label');
+
+  const covered = new Set();
+  for (const line of editLines) {
+    const addMatch = line.match(/--add-label\s+"([^"]+)"/);
+    assert.ok(addMatch, `expected quoted --add-label in: ${line}`);
+    const addedStatuses = addMatch[1].split(',').map(s => s.trim()).filter(s => statusLabels.includes(s));
+    if (addedStatuses.length === 0) continue;
+    assert.equal(addedStatuses.length, 1, `transition must add exactly one status:* label: ${line}`);
+
+    const target = addedStatuses[0];
+    covered.add(target);
+
+    const removeMatch = line.match(/--remove-label\s+"([^"]+)"/);
+    assert.ok(removeMatch, `transition to ${target} must remove competing status:* labels: ${line}`);
+    const removed = new Set(removeMatch[1].split(',').map(s => s.trim()));
+    for (const competing of statusLabels.filter(label => label !== target)) {
+      assert.ok(removed.has(competing), `transition to ${target} must remove ${competing}: ${line}`);
+    }
+    assert.ok(!removed.has(target), `transition to ${target} must not remove itself: ${line}`);
+  }
+
+  for (const status of statusLabels) {
+    assert.ok(covered.has(status), `SKILL.md missing gh issue edit transition command for ${status}`);
+  }
+});

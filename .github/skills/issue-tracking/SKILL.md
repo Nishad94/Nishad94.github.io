@@ -54,12 +54,12 @@ Issues, managing epics/sub-issues, posting progress updates, or answering
 
 ### 2. On Starting Work on a Feature or Issue
 - [ ] Ensure work happens on a dedicated feature branch or worktree—never directly on `master`.
-- [ ] Transition the issue label to `status:in-progress` (removing `status:ready` or `status:blocked`), and update any stale `Blocked:` issue/PR title immediately when work resumes.
+- [ ] Transition the issue label to `status:in-progress` (removing any competing `status:ready`, `status:blocked`, or `status:needs-review` label), and update any stale `Blocked:` issue/PR title immediately when work resumes.
 - [ ] Post a concise **Started** status comment naming the branch, planned scope, and initial verification plan.
 
 ### 3. During Active Work (Milestones, Live Deltas, Blockers)
 - [ ] Post a **Milestone** or **Delta** comment when a meaningful slice lands (e.g., key subsystem implemented, draft/ready PR opened, test suite verified). Skip empty heartbeat pings if nothing changed.
-- [ ] If blocked by an upstream dependency, missing approval, or defect, switch the label from `status:in-progress` to `status:blocked`, state the exact blocker and decision/action needed, and stop guessing.
+- [ ] If blocked by an upstream dependency, missing approval, or defect, transition the status label to `status:blocked` (removing any competing `status:*` label), state the exact blocker and decision/action needed, and stop guessing.
 
 ### 4. On Owner or Stakeholder Status Questions (`Status?`)
 - [ ] Reply promptly on the issue with current state: active `status:*` label, branch/PR link, what is verified complete, what remains, any blockers, and an evidence-backed ETA (or explicitly state no ETA if uncertain).
@@ -67,7 +67,7 @@ Issues, managing epics/sub-issues, posting progress updates, or answering
 ### 5. On Ready for Review / Completion
 - [ ] Verify syntax, build, and tests (`npm run test:syntax`, `npm run build`, `npm test`, or the relevant targeted suite).
 - [ ] Open a ready-for-review PR against `master` referencing `Fixes #<n>` (or `Relates to #<n>` for partial progress). Never push to `master`, merge, or deploy without explicit owner authorization.
-- [ ] Swap `status:in-progress` → `status:needs-review` and post a **Ready for review** comment with PR URL, branch, files changed, and exact verification command results.
+- [ ] Transition the status label to `status:needs-review` (removing any competing `status:*` label) and post a **Ready for review** comment with PR URL, branch, files changed, and exact verification command results.
 
 ## Label Taxonomy (`Nishad94/Nishad94.github.io`)
 
@@ -100,17 +100,17 @@ gh issue view <n> --comments
 # 1) Read acknowledgment (visibility signal only; not proof work started)
 gh issue edit <n> --add-assignee Nishad94
 
-# 2) Triage labels (example)
-gh issue edit <n> --add-label "status:ready,priority:p1,enhancement,studio"
+# 2) Triage labels (example; clears any competing status:* labels)
+gh issue edit <n> --remove-label "status:in-progress,status:blocked,status:needs-review" --add-label "status:ready,priority:p1,enhancement,studio"
 
-# 3) Transition to active implementation
-gh issue edit <n> --remove-label "status:ready" --add-label "status:in-progress"
+# 3) Transition to active implementation (from ready, blocked, or review changes)
+gh issue edit <n> --remove-label "status:ready,status:blocked,status:needs-review" --add-label "status:in-progress"
 
-# 4) Mark blocked
-gh issue edit <n> --remove-label "status:in-progress" --add-label "status:blocked"
+# 4) Mark blocked (clears all competing status:* labels)
+gh issue edit <n> --remove-label "status:ready,status:in-progress,status:needs-review" --add-label "status:blocked"
 
-# 5) Mark ready for review
-gh issue edit <n> --remove-label "status:in-progress" --add-label "status:needs-review"
+# 5) Mark ready for review (clears all competing status:* labels)
+gh issue edit <n> --remove-label "status:ready,status:in-progress,status:blocked" --add-label "status:needs-review"
 
 # 6) Post an evidence-grounded status comment
 gh issue comment <n> --body "..."
