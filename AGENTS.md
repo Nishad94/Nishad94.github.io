@@ -14,6 +14,9 @@ built so that AI agents and human contributors can work on it safely and quickly
 - **Prod = `https://nishad.ai`.** "Push to prod" means deploy the requested
   changes live: commit, push to `origin/master` and verify Pages and the live site.
   Do not deploy without user authorization. This does not authorize paid resources.
+- **Backlog & issue tracking:** Follow the [GitHub Issues & Backlog Tracking Protocol](#github-issues--backlog-tracking-protocol)
+  and trigger `.github/skills/issue-tracking/SKILL.md` whenever starting new features,
+  triaging issues, or reporting status.
 
 ## Layout
 
@@ -35,6 +38,8 @@ Use `window.history` (a local `history` variable shadows the global). Tests must
 | `ontology.js` | **Single source of truth** about Nishad: profile, career, education, skills, projects, awards, fictional branches, lore, persona, and full/compact prompt builders. |
 | `README.md` | Human-facing overview and feature docs. |
 | `AGENTS.md` | This file. |
+| `MEMORY.md` | Inference hosting operational memory and software-factory backlog tracking pointer. |
+| `.github/skills/issue-tracking/SKILL.md` | Reusable repo skill codifying the GitHub Issues tracking checklist, label taxonomy, `gh` CLI commands, and status update template. |
 | `CNAME` | Pins the custom domain `nishad.ai` for GitHub Pages. |
 | `posts/*.md` | Technical articles: JSON frontmatter (`title`, `date`, `description`, `tags`, `draft`) between `---` lines. Filename is the stable slug. |
 | `scripts/build-site.mjs` | Validates posts, safely renders Markdown/highlighting/TOC, generates listing, permalinks, 404 and sitemap, copies public files. |
@@ -200,6 +205,41 @@ GitHub Pages Actions auto-rebuilds on push after manual source setup. Verify liv
   `node --check ontology.js` and extract+check the inline script.
 - Match the existing neon/terminal aesthetic (CSS custom props: `--mint`,
   `--yellow`, `--pink`, `--purple`).
+
+## GitHub Issues & Backlog Tracking Protocol
+
+Every agent working on this repository must follow this protocol and trigger
+`.github/skills/issue-tracking/SKILL.md` when starting new feature work,
+triaging issues, or reporting progress in the `nishad.ai` software factory:
+
+- **Source of truth & ticket hygiene:** Trial GitHub Issues as the backlog
+  source of truth rather than building a custom board (evaluate GitHub Projects
+  and its API first only if a board/API need is proven). Start with one `epic`
+  issue and a concise checklist; create separate sub-issues only for
+  independently actionable work with a clear owner and outcome—never bulk-spawn
+  backlog bursts.
+- **Read acknowledgment & status parity:** When any agent reads or claims an
+  issue, assign `Nishad94` (`gh issue edit <n> --add-assignee Nishad94`) so the
+  owner can see it was read. Assignment is an acknowledgment of visibility, not
+  proof that work has started. Keep structured status labels (`status:ready`,
+  `status:in-progress`, `status:blocked`, `status:needs-review`, plus
+  `priority:p0`–`priority:p3` and area/type labels) and issue/PR titles aligned
+  with actual work at all times (remove stale `Blocked:` prefixes as soon as
+  work resumes).
+- **Proactive, evidence-grounded status updates:** Post concise status comments
+  at **start**, **meaningful milestones**, **blockers**, and **completion**
+  (plus live delta updates during active feature work), and promptly answer any
+  owner or stakeholder status question (`Status?`, etc.). Ground updates in real
+  branch/PR/commit links and verified command/test outputs; report an ETA only
+  when backed by evidence. Avoid empty or duplicate heartbeat spam when nothing
+  meaningful changed.
+- **Privacy & safety boundaries:** Never copy private data, credentials,
+  tokens, internal logs, prompts, or machine details into public GitHub Issues.
+  Confidential issues belong in a **private repository** (a private GitHub
+  Project over public-repository issues does not make those issues private). Use
+  least-privilege access before enabling automation. Never push directly to
+  `master`, merge PRs, provision private infrastructure, or deploy to
+  `https://nishad.ai` without explicit owner authorization.
 
 ## Fast Multi-Agent Development Loop
 
