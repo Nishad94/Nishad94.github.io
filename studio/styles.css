@@ -1449,4 +1449,88 @@ table.studio-table {
   .syndicate-tickers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* Super-Admin Sentinel Observatory & Subpages in Game AI Studio */
+.sentinel-top-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #ff9eab;
+  background: rgba(255, 92, 119, 0.12);
+  border: 1px solid rgba(255, 92, 119, 0.42);
+  border-radius: 999px;
+  padding: 5px 11px;
+  cursor: pointer;
+}
+.sentinel-top-chip:hover { background: rgba(255, 92, 119, 0.22); border-color: var(--danger); }
+.sentinel-top-chip.unlocked {
+  color: var(--mint);
+  background: rgba(83, 243, 196, 0.12);
+  border-color: rgba(83, 243, 196, 0.48);
+}
+
+.sentinel-banner {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  background: linear-gradient(135deg, rgba(255, 92, 119, 0.11), rgba(181, 140, 255, 0.08));
+  border: 1px solid rgba(255, 92, 119, 0.4);
+  border-radius: var(--radius);
+  padding: 14px 18px;
+  margin-bottom: 14px;
+}
+.sentinel-banner.unlocked {
+  background: linear-gradient(135deg, rgba(83, 243, 196, 0.09), rgba(96, 165, 250, 0.09));
+  border-color: rgba(83, 243, 196, 0.42);
+}
+.sentinel-subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.subpage-btn {
+  background: var(--bg-card);
+  color: var(--text-soft);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 13px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.subpage-btn.active {
+  background: rgba(83, 243, 196, 0.14);
+  border-color: var(--mint);
+  color: var(--mint);
+}
+.diag-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.neural-grid {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 14px;
+}
+.pipeline-4-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+@media (max-width: 1050px) {
+  .diag-kpi-grid, .pipeline-4-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .neural-grid { grid-template-columns: 1fr; }
+}
+
+
 

@@ -92,6 +92,7 @@
     </button>
 
     <div class="dock-right">
+      <button type="button" class="util-btn util-sentinel" id="btn-sentinel" title="Super-Admin Only Monitoring Pipeline &amp; Self-Improvement Observatory" aria-pressed="false">🛡️ Sentinel (Admin)</button>
       <button type="button" class="util-btn util-evolve" id="btn-evolve-city" title="Evolve the live 3D city with human &amp; AI agent prompts" aria-pressed="false">🏙️ Evolve City</button>
       <button type="button" class="util-btn util-mp" id="btn-multiplayer" title="Cross-device Laptop &amp; Phone Multiplayer + Cloud World Saves" aria-pressed="false">🌐 Room · Save</button>
       <button type="button" class="util-btn util-accent" id="btn-economy" title="Open AI Agent Customer & Multi-Rail Token Payment Desk" aria-pressed="false">⚡ Agent Economy</button>
@@ -240,6 +241,61 @@
     <ul class="commission-feed" id="evolve-chronicle" style="max-height:190px;">
       <li class="receipt-empty">Send any prompt above or click AI Agent Upgrade to evolve this city live...</li>
     </ul>
+  </aside>
+
+  <!-- Super-Admin Only Sentinel Monitoring & Self-Improvement Pipeline Drawer -->
+  <aside class="sentinel-drawer" id="sentinel-drawer" aria-label="Super-Admin Sentinel Monitoring Pipeline" hidden>
+    <div class="econ-head">
+      <div>
+        <span class="sentinel-badge" id="sentinel-lock-badge">🔒 SUPER-ADMIN ONLY · NON-BIDDABLE</span>
+        <h3>Sentinel Monitoring Pipeline</h3>
+      </div>
+      <button type="button" class="econ-close" id="btn-close-sentinel" aria-label="Close Sentinel Observatory">&times;</button>
+    </div>
+
+    <div id="sentinel-locked-view" class="sentinel-lock-box">
+      <p class="evolve-sub"><strong>Root Monitoring Agent:</strong> Collects live GPU/FPS, Quadtree, Ledger &amp; Multiplayer diagnostics and commands 4 gated monitoring sub-agents that self-improve graphics &amp; simulation generation. <strong>No regular player or AI agent can bid on Sentinel.</strong></p>
+      <form class="story-pitch-controls" id="sentinel-auth-form">
+        <input type="password" id="sentinel-key-input" class="story-prompt-input" placeholder="Super-Admin Key (demo: NISHAD-ROOT)" autocomplete="off">
+        <button type="submit" class="btn-sentinel-unlock">🔓 Unlock</button>
+      </form>
+      <div class="evolve-ai-row">
+        <button type="button" class="btn-agent-toggle" id="btn-sentinel-owner-quick" style="flex:1;">🔑 Super-Admin Owner Sign-In</button>
+        <button type="button" class="stock-btn stock-sell" id="btn-test-blocked-bid">Test Non-Admin Bid (403)</button>
+      </div>
+      <div class="econ-thought" id="sentinel-auth-msg">Sandbox session gate (production uses GitHub immutable-owner auth in /dashboard/). Blocked bids: 0.</div>
+    </div>
+
+    <div id="sentinel-admin-view" hidden>
+      <div class="econ-stats-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:8px;">
+        <div class="e-stat"><span>Health</span><strong id="sent-health">100/100</strong></div>
+        <div class="e-stat"><span>FPS / Frame</span><strong id="sent-fps">60 fps</strong></div>
+        <div class="e-stat"><span>Draw Calls</span><strong id="sent-draws">1</strong></div>
+        <div class="e-stat"><span>Quadtree</span><strong id="sent-leaves">1 leaf</strong></div>
+        <div class="e-stat"><span>Ledger</span><strong id="sent-ledger">✓ EXACT</strong></div>
+        <div class="e-stat"><span>Blocked Bids</span><strong id="sent-blocked">0</strong></div>
+      </div>
+
+      <div class="evolve-ai-row" style="margin-bottom:8px;">
+        <button type="button" class="btn-agent-toggle" id="btn-sentinel-sweep" style="flex:1;">▶ Run 4-Agent Sweep</button>
+        <button type="button" class="rail-tab" id="btn-sentinel-auto" aria-pressed="false" style="padding:7px 8px;">♾️ Auto-Improve</button>
+        <button type="button" class="stock-btn stock-sell" id="btn-sentinel-lock" title="Lock Super-Admin session">🔒</button>
+      </div>
+
+      <div class="econ-section-label">4-Agent Monitoring Pipeline (Super-Admin Gated)</div>
+      <div class="sentinel-pipeline-list" id="sentinel-pipeline-list"></div>
+
+      <div class="econ-section-label" style="margin-top:6px;">Self-Improvement Actions (Graphics + Simulation)</div>
+      <div class="evolve-ai-row">
+        <button type="button" class="btn-story-pitch" id="btn-apply-gfx-improve" style="flex:1;">🎨 Apply Graphics Upgrade</button>
+        <button type="button" class="btn-commission-run" id="btn-apply-sim-improve" style="flex:1;padding:6px 8px;">⚙️ Apply Sim Upgrade</button>
+      </div>
+
+      <div class="econ-section-label" style="margin-top:6px;">Super-Admin Audit &amp; Diagnostics Feed</div>
+      <ul class="commission-feed" id="sentinel-audit-log" style="max-height:135px;">
+        <li class="receipt-empty">Run a 4-agent sweep to collect live diagnostics and self-improvement proposals...</li>
+      </ul>
+    </div>
   </aside>
 
   <!-- Cross-Device Multiplayer (Laptop <-> Phone) & Cloud World Save Modal -->

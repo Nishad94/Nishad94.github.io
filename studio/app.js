@@ -141,9 +141,10 @@ const FACTORY_LAYERS = [
   },
   {
     layer: 4,
-    title: 'L4 · Critics & G7 Final Gate',
-    badge: 'Quality & Rails',
+    title: 'L4 · Critics, G7 & Admin Monitor',
+    badge: 'Quality & Root',
     nodes: [
+      { id: 'cr-sentinel', name: 'Sentinel · Super-Admin Monitor', cost: 0, tag: 'SUPER-ADMIN ONLY', adminOnly: true, desc: 'Non-biddable root diagnostics & 4-agent self-improvement pipeline (GPU/FPS, Quadtree, Ledger, Auto-Evolution). Only Super Admins can unlock.' },
       { id: 'cr-fantasy', name: 'Player Fantasy Soul Critic (GU1)', cost: 12, tag: 'World Magnetism', desc: 'Rejects dry tutorials; ensures the first 3 minutes feel irresistible and unmissable.' },
       { id: 'cr-difficulty', name: 'Difficulty & Engageability Gauge (GU3)', cost: 12, tag: 'Retention Gate', desc: 'Tests 60-second graspability & 5-minute replay pull for ages 18-40.' },
       { id: 'cr-g7', name: 'Multi-Rail Agent Economy Gate (G7)', cost: 15, tag: 'Final Gate', desc: 'Audits USD/INR-UPI/USDC-x402/Token double-entry parity, anti-exploit rules & compliance guardrails.' }
@@ -156,6 +157,58 @@ function formatFactoryPrice(railId, studioUnits) {
   const val = (studioUnits * r.rate).toFixed(r.decimals);
   return `${r.sym}${val}${r.suffix}`;
 }
+
+const SENTINEL_TELEMETRY_KEY = 'nishad_fogsplit_sentinel_telemetry_v1';
+const SENTINEL_DIRECTIVE_KEY = 'nishad_fogsplit_sentinel_directive_v1';
+const SENTINEL_AUDIT_KEY = 'nishad_studio_sentinel_audit_v1';
+
+const NEURAL_TRANSFER_SOURCES = [
+  { id: 'sf-waterfront-craft', label: 'SF Waterfront Visual Craft (Trees, Cafés, Sunset PBR)' },
+  { id: 'succession-nyc-noir', label: 'Succession Manhattan Dusk & Glass Curtain-Wall Priors' },
+  { id: 'steward-fairness-weights', label: 'Steward Fairness-Collateral Policy Weights' },
+  { id: 'kestrel-quadtree-heuristics', label: 'Kestrel Balanced-Tree Split/Merge Heuristics' },
+  { id: 'story-creative-hooks', label: 'Story Creative Narrative & Stock-Signal Hooks' },
+  { id: 'ue5-cesium-lighting', label: 'Tier-2 UE5.5 Lumen & Volumetric Sky Priors' }
+];
+
+const NEURAL_TRANSFER_TARGETS = [
+  { id: 'nyc-3d-world', label: 'NYC 3D World (Live Visuals & Atmosphere)' },
+  { id: 'sf-3d-world', label: 'SF 3D World (Live Visuals & Atmosphere)' },
+  { id: 'dispatch-sim-kernel', label: 'FOGSPLIT Dispatch Simulation & Fairness Tuning' },
+  { id: 'agent-stock-syndicate', label: 'Agent Stock Market & Storyline Commissions' },
+  { id: 'node-factory-dag', label: 'Studio 4-Layer Node Factory Orchestration' }
+];
+
+const CLOUD_HARDWARE_TIERS = [
+  { id: 'webgl-browser', provider: 'Browser', sku: 'WebGL2 Zero-Install (nishad.ai)', usdPerHr: 0.00, vram: 'Shared GPU', mcpTool: 'local-browser-renderer' },
+  { id: 'local-rtx', provider: 'Local PC', sku: 'RTX 4090 / Gaming Laptop (UE5.5 + Cesium)', usdPerHr: 0.00, vram: '24 GB VRAM', mcpTool: 'local-ue5-websocket-bridge' },
+  { id: 'aws-g6e', provider: 'AWS', sku: 'EC2 g6e.4xlarge (NVIDIA L40S Pixel Stream)', usdPerHr: 2.24, vram: '48 GB VRAM', mcpTool: 'aws-ec2-gpu:provision_subworld' },
+  { id: 'azure-a100', provider: 'Azure', sku: 'NC24ads A100 v4 + Cosmos DB World State', usdPerHr: 3.67, vram: '80 GB HBM2e', mcpTool: 'azure-compute:deploy_gpu_subworld' },
+  { id: 'azure-h100', provider: 'Azure', sku: 'ND96isr H100 v5 Photorealism Cluster', usdPerHr: 27.20, vram: '640 GB HBM3', mcpTool: 'azure-compute:scale_h100_cluster' }
+];
+
+const SUBWORLD_OFFLOAD_DEFAULTS = [
+  { id: 'nyc-manhattan', name: 'NYC Manhattan & East River', hardwareId: 'webgl-browser', bidPoolUsd: 4.50, targetBidUsd: 10.00, fidelityTier: 'Tier-1 Jewel-Box HDR' },
+  { id: 'sf-bay', name: 'San Francisco Bay & Hills', hardwareId: 'webgl-browser', bidPoolUsd: 6.00, targetBidUsd: 10.00, fidelityTier: 'Tier-1 Photoreal Bay' },
+  { id: 'monsoon-nilaward', name: 'Monsoon Accord · Nilaward', hardwareId: 'local-rtx', bidPoolUsd: 8.20, targetBidUsd: 15.00, fidelityTier: 'Tier-2 UE5 Planned' },
+  { id: 'parallax-l5', name: 'Parallax Harbor · L5 Ring', hardwareId: 'aws-g6e', bidPoolUsd: 12.00, targetBidUsd: 20.00, fidelityTier: 'Cloud GPU Offload Target' }
+];
+
+function loadLiveWorldTelemetry() {
+  try {
+    const raw = localStorage.getItem(SENTINEL_TELEMETRY_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+let sentinelChannel = null;
+try {
+  if (typeof BroadcastChannel !== 'undefined') {
+    sentinelChannel = new BroadcastChannel('fogsplit-sentinel-telemetry');
+  }
+} catch {}
 
 const state = {
   snapshot: null,
@@ -204,6 +257,25 @@ const state = {
       STWD: { ticker: 'STWD', name: 'Steward Fairness', price: 12.8, prev: 12.8, signaled: false }
     },
     syndicateTape: []
+  },
+  sentinel: {
+    unlocked: false,
+    adminActor: null,
+    subpage: new URLSearchParams(window.location.search).get('sub') || 'diagnostics',
+    blockedBids: 0,
+    sweepCount: 0,
+    autoImprove: false,
+    liveWorldTelemetry: loadLiveWorldTelemetry(),
+    pipelineStages: [],
+    transferSource: 'sf-waterfront-craft',
+    transferTarget: 'nyc-3d-world',
+    transferWeight: 75,
+    promptDraft: '',
+    lastTransferOutput: null,
+    transfers: [],
+    auditLog: [],
+    subworlds: SUBWORLD_OFFLOAD_DEFAULTS.map(w => ({ ...w })),
+    lastMcpPlan: null
   }
 };
 
@@ -1064,6 +1136,24 @@ function purchaseOrToggleFactoryNode(nodeId) {
   const f = state.factory;
   const { node } = found;
 
+  // Non-biddable Super-Admin Gate for Sentinel Monitor!
+  if (node.adminOnly && !state.sentinel.unlocked) {
+    state.sentinel.blockedBids++;
+    logSentinelAudit('BID_REJECTED_403', `Blocked non-admin bid on ${node.name} in Node Factory (Super-Admin privilege required).`);
+    f.receipts.unshift({
+      txId: `deny_403_${String(f.receipts.length + 1).padStart(4, '0')}`,
+      at: new Date().toISOString(),
+      nodeId,
+      nodeName: `${node.name} [NON-BIDDABLE ADMIN AGENT]`,
+      rail: f.rail,
+      displayCost: 'BLOCKED',
+      protocol: 'Super-Admin RBAC Guard',
+      status: '403 FORBIDDEN_SUPER_ADMIN_ONLY'
+    });
+    renderWorkspace();
+    return;
+  }
+
   if (f.ownedIds.has(nodeId)) {
     if (f.activeIds.has(nodeId)) f.activeIds.delete(nodeId);
     else f.activeIds.add(nodeId);
@@ -1200,11 +1290,13 @@ function renderNodeFactoryView() {
           ${col.nodes.map(node => {
             const owned = f.ownedIds.has(node.id);
             const active = f.activeIds.has(node.id);
-            const statusPill = active
-              ? '<span class="tag tag-mint">WIRED ON</span>'
-              : owned
-                ? '<span class="tag tag-purple">OWNED · OFF</span>'
-                : `<span class="tag tag-yellow">BUY ${esc(formatFactoryPrice(f.rail, node.cost))}</span>`;
+            const statusPill = node.adminOnly && !state.sentinel.unlocked
+              ? '<span class="tag tag-danger">🔒 SUPER-ADMIN ONLY</span>'
+              : active
+                ? '<span class="tag tag-mint">WIRED ON</span>'
+                : owned
+                  ? '<span class="tag tag-purple">OWNED · OFF</span>'
+                  : `<span class="tag tag-yellow">BUY ${esc(formatFactoryPrice(f.rail, node.cost))}</span>`;
             return `
               <button type="button" class="node-card ${owned ? 'owned' : ''} ${active ? 'active' : ''}" data-factory-node="${esc(node.id)}">
                 <div class="node-card-top">
@@ -1717,12 +1809,399 @@ async function deleteSelectedCustomAgent() {
   renderWorkspace();
 }
 
+function logSentinelAudit(code, detail) {
+  const s = state.sentinel;
+  s.auditLog.unshift({ ts: Date.now(), code, detail, actor: s.adminActor || 'Unauthenticated' });
+  if (s.auditLog.length > 40) s.auditLog.pop();
+  try { localStorage.setItem(SENTINEL_AUDIT_KEY, JSON.stringify(s.auditLog.slice(0, 20))); } catch {}
+}
+
+function dispatchDirectiveToWorld(directive) {
+  const payload = { ...directive, id: `dir_${Date.now()}`, ts: Date.now(), issuer: state.sentinel.adminActor || 'Super Admin' };
+  try { localStorage.setItem(SENTINEL_DIRECTIVE_KEY, JSON.stringify(payload)); } catch {}
+  try { sentinelChannel?.postMessage({ type: 'directive', payload }); } catch {}
+  return payload;
+}
+
+function runStudioSentinelSweep() {
+  const s = state.sentinel;
+  if (!s.unlocked) return;
+  s.sweepCount++;
+  const wt = s.liveWorldTelemetry || loadLiveWorldTelemetry();
+  s.liveWorldTelemetry = wt;
+
+  const fps = wt?.graphics?.fps ?? 60;
+  const draws = wt?.graphics?.drawCalls ?? 1;
+  const gen = wt?.graphics?.generation ?? 1;
+  const mapId = wt?.simulation?.mapId ?? 'nyc';
+  const ledgerOk = wt?.economy?.ledgerBalanced ?? true;
+  const agentsLoaded = state.agentsHub.catalog.length;
+  const planSnaps = state.planStream?.snapshot_count ?? 0;
+
+  const gfxPrompt = fps < 38
+    ? 'Shift to crisp dawn sky with clear air and minimal rain to preserve 60 FPS frame budget'
+    : (gen % 2 === 1
+      ? 'Enhance waterfront luxury with reflective glass supertall, lush park groves, cozy jazz cafes, and golden hour glow'
+      : 'Cyberpunk twilight reflections with glowing holographic arches, orbiting sky blimp, and harbor Ferris wheel');
+
+  const simAction = (wt?.simulation?.overloadedCells || 0) > 0
+    ? 'AUTO_BALANCE_QUADTREE'
+    : 'STORY_SYNDICATE_WAVE';
+
+  s.pipelineStages = [
+    {
+      id: 'telemetry-probe',
+      name: '1. Telemetry Probe',
+      status: 'OK',
+      finding: `Studio: ${agentsLoaded} agents, ${planSnaps} plan snaps · World (${mapId.toUpperCase()}): ${fps} FPS, ${draws} draw calls, Gen #${gen}.`
+    },
+    {
+      id: 'graphics-auditor',
+      name: '2. Graphics Auditor',
+      status: fps >= 45 ? 'UPGRADE_READY' : 'OPTIMIZE_FPS',
+      finding: `Proposed Graphics Prompt: "${gfxPrompt}"`,
+      cityPrompt: gfxPrompt
+    },
+    {
+      id: 'sim-evolution-architect',
+      name: '3. Sim Evolution Architect',
+      status: 'UPGRADE_READY',
+      finding: `Proposed Sim Mutation: ${simAction} (fairness ${wt?.simulation?.fairness ?? 96}, panic ${Math.round((wt?.economy?.riderPanicIndex ?? 0.08) * 100)}%).`,
+      simAction
+    },
+    {
+      id: 'sentinel-gatekeeper',
+      name: '4. Sentinel Gatekeeper',
+      status: ledgerOk ? 'APPROVED' : 'HOLD',
+      finding: ledgerOk
+        ? `Ledger conservation ✓ EXACT · Non-biddable root guard active (${s.blockedBids} non-admin bids blocked).`
+        : 'HOLD: Double-entry ledger anomaly detected!'
+    }
+  ];
+  logSentinelAudit('PIPELINE_SWEEP', `Sweep #${s.sweepCount}: 4 gated monitoring agents completed (${fps} FPS, Gen #${gen}, Ledger ${ledgerOk ? 'EXACT' : 'DRIFT'}).`);
+  renderWorkspace();
+}
+
+function executeNeuralTransferAndPrompt({ sourceId, targetId, weight, instructions }) {
+  const s = state.sentinel;
+  if (!s.unlocked) return;
+  const src = NEURAL_TRANSFER_SOURCES.find(x => x.id === sourceId) || NEURAL_TRANSFER_SOURCES[0];
+  const tgt = NEURAL_TRANSFER_TARGETS.find(x => x.id === targetId) || NEURAL_TRANSFER_TARGETS[0];
+  const cleanPrompt = String(instructions || '').trim() || `Transfer ${src.label} into ${tgt.label} at ${weight}% blend strength`;
+
+  // Compile a concrete live 3D / simulation improvement directive from the neural transfer + free-form prompt
+  const combinedCityPrompt = `${cleanPrompt} — blending ${src.label} (${weight}% neural weight) into ${tgt.label}`;
+  const directive = dispatchDirectiveToWorld({
+    kind: 'NEURAL_TRANSFER',
+    source: src.label,
+    target: tgt.label,
+    weight,
+    prompt: combinedCityPrompt,
+    simAction: targetId === 'dispatch-sim-kernel' ? 'AUTO_BALANCE_QUADTREE' : (targetId === 'agent-stock-syndicate' ? 'STORY_SYNDICATE_WAVE' : null)
+  });
+
+  const record = {
+    id: directive.id,
+    ts: directive.ts,
+    source: src.label,
+    target: tgt.label,
+    weight,
+    instructions: cleanPrompt,
+    status: 'DISPATCHED LIVE -> /fogsplit/ & STUDIO DAG',
+    latentDelta: `Visual/Policy Blend ${weight}% · ${src.id} => ${tgt.id}`
+  };
+  s.transfers.unshift(record);
+  if (s.transfers.length > 20) s.transfers.pop();
+  s.lastTransferOutput = record;
+  logSentinelAudit('NEURAL_TRANSFER', `Transferred [${src.id}] -> [${tgt.id}] (${weight}%): "${cleanPrompt.slice(0, 90)}"`);
+  renderWorkspace();
+}
+
+function renderSentinelAdminView() {
+  const s = state.sentinel;
+  const wt = s.liveWorldTelemetry || loadLiveWorldTelemetry();
+  s.liveWorldTelemetry = wt;
+  const topChip = document.getElementById('sentinel-top-btn');
+  if (topChip) {
+    topChip.classList.toggle('unlocked', s.unlocked);
+    topChip.innerHTML = s.unlocked ? '<span>🛡️ Sentinel · ROOT</span>' : '<span>🛡️ Sentinel Admin</span>';
+  }
+
+  if (!s.unlocked) {
+    return `
+      <div class="sentinel-banner">
+        <div>
+          <div class="plan-meta-pills" style="margin-bottom:6px;">
+            <span class="tag tag-danger">🔒 SUPER-ADMIN ONLY · NON-BIDDABLE AGENT</span>
+            <span class="tag tag-yellow">Blocked Non-Admin Bids: ${s.blockedBids}</span>
+          </div>
+          <h3 style="margin:0 0 4px;">Sentinel Monitoring Observatory &amp; Neural Transfer Lab</h3>
+          <div class="muted" style="font-size:0.82rem;">Nobody except verified Super Admins can bid on, unlock, or command Sentinel and its 4-agent self-improvement pipeline.</div>
+        </div>
+        <div class="factory-actions">
+          <button type="button" class="btn-ghost" id="btn-studio-test-403" style="border-color:rgba(255,92,119,0.5);color:var(--danger);">Test Non-Admin Bid (403)</button>
+          <button type="button" class="btn-primary-studio" id="btn-studio-root-quick">🔑 Super-Admin Unlock (Owner)</button>
+        </div>
+      </div>
+
+      <div class="detail-card" style="max-width:560px;">
+        <h3>Super-Admin Authentication Gate</h3>
+        <p>Enter your Super-Admin passphrase (sandbox demo key: <code>NISHAD-ROOT</code>) to access all 4 Sentinel subpages: <strong>Live Diagnostics</strong>, <strong>4-Agent Monitoring Pipeline</strong>, <strong>Neural Transfer &amp; Prompt Lab</strong>, and <strong>Security Audit Ledger</strong>.</p>
+        <form id="studio-sentinel-auth-form" style="display:flex;gap:8px;margin-top:10px;">
+          <input type="password" id="studio-sentinel-key" class="search-input" style="flex:1;" placeholder="Enter Super-Admin key (NISHAD-ROOT)">
+          <button type="submit" class="btn-primary-studio">🔓 Unlock Root</button>
+        </form>
+        <p class="muted" style="font-size:0.75rem;margin-top:10px;">Security boundary: this browser unlock is a sandbox session gate; production enforcement requires server-side GitHub immutable-owner auth (<code>dashboard/</code>).</p>
+      </div>
+    `;
+  }
+
+  const subpages = [
+    { id: 'diagnostics', label: '📊 1. Live Diagnostics' },
+    { id: 'pipeline', label: '🔭 2. 4-Agent Monitoring Pipeline' },
+    { id: 'neural', label: '🧠 3. Neural Transfer & Prompt Lab' },
+    { id: 'cloud', label: '☁️ 4. GPU Offload & Stripe MCP' },
+    { id: 'audit', label: `📜 5. Audit Ledger (${s.auditLog.length})` }
+  ];
+
+  let bodyHtml = '';
+  if (s.subpage === 'diagnostics') {
+    const fps = wt?.graphics?.fps ?? 'Open /fogsplit/';
+    const draws = wt?.graphics?.drawCalls ?? '—';
+    const health = wt?.healthScore ?? 98;
+    const gen = wt?.graphics?.generation ?? 1;
+    const mapLabel = wt?.simulation?.mapId ? wt.simulation.mapId.toUpperCase() : 'NYC (Standby)';
+    const ledgerStatus = wt ? (wt.economy?.ledgerBalanced ? '✓ EXACT' : '⚠ DRIFT') : '✓ EXACT';
+    const anomalies = wt?.anomalies || [];
+
+    bodyHtml = `
+      <div class="diag-kpi-grid">
+        <div class="kpi-card"><span class="kpi-label">World Health</span><strong class="kpi-value accent-mint">${esc(health)}/100</strong><span class="kpi-sub">${esc(mapLabel)} · Gen #${esc(gen)}</span></div>
+        <div class="kpi-card"><span class="kpi-label">Renderer FPS / Draws</span><strong class="kpi-value accent-yellow">${esc(fps)}</strong><span class="kpi-sub">Draw calls: ${esc(draws)} · Spawns: ${esc(wt?.graphics?.evolutionSpawns ?? 0)}</span></div>
+        <div class="kpi-card"><span class="kpi-label">Economy Ledger</span><strong class="kpi-value accent-mint">${esc(ledgerStatus)}</strong><span class="kpi-sub">Rail: ${esc(wt?.economy?.activeRail || state.factory.rail)} · Surge ${esc(wt?.economy?.congestionMultiplier ?? 1)}×</span></div>
+        <div class="kpi-card"><span class="kpi-label">Studio &amp; Multiplayer</span><strong class="kpi-value accent-purple">${state.agentsHub.catalog.length} Agents</strong><span class="kpi-sub">Room: ${esc(wt?.multiplayer?.roomId || 'local')} (${esc(wt?.multiplayer?.players || 1)} dev) · ${state.planStream?.snapshot_count || 0} plan snaps</span></div>
+      </div>
+
+      <div class="factory-output-grid">
+        <section class="detail-card">
+          <h3>Live World &amp; Simulation Telemetry Bridge</h3>
+          ${wt ? `
+            <p><strong>Last World Heartbeat:</strong> ${esc(shortTime(wt.ts))} (${esc(wt.simulation?.mapId?.toUpperCase())} · Tick ${esc(wt.simulation?.tick)})</p>
+            <p><strong>Spatial Quadtree:</strong> ${esc(wt.simulation?.leafCount)} leaves · ${esc(wt.simulation?.overloadedCells)} overloaded · ${esc(wt.simulation?.waitingPings)} waiting · ${esc(wt.simulation?.served)} served</p>
+            <p><strong>Player Dials:</strong> Happy ${esc(wt.simulation?.happiness)} · Speed ${esc(wt.simulation?.speed)} · Fair ${esc(wt.simulation?.fairness)}</p>
+            <p><strong>Atmosphere &amp; Graphics:</strong> ${esc(wt.graphics?.atmosphere)} · Rain ${Math.round((wt.graphics?.rain || 0) * 100)}% · Frame ${esc(wt.graphics?.frameMs)}ms</p>
+            <p><strong>Detected Anomalies (${anomalies.length}):</strong> ${anomalies.length ? anomalies.map(a => `<span class="tag tag-pink">${esc(a)}</span>`).join(' ') : '<span class="tag tag-mint">None — Nominal</span>'}</p>
+          ` : `
+            <p>Open <a href="/fogsplit/" target="_blank" style="color:var(--mint);">/fogsplit/</a> in another tab to stream real-time 3D GPU/FPS, Quadtree, Economy &amp; Multiplayer diagnostics live into this console via <code>BroadcastChannel</code> + <code>localStorage</code>!</p>
+            <p><strong>Studio Telemetry Active:</strong> ${state.agentsHub.catalog.length} agents indexed · ${state.planStream?.snapshot_count || 0} rolling 20s plan snapshots · ${state.factory.activeIds.size} Node Factory DAG nodes wired.</p>
+          `}
+        </section>
+
+        <section class="detail-card">
+          <h3>Quick Super-Admin Diagnostics Actions</h3>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:6px;">
+            <button type="button" class="btn-primary-studio" id="btn-sent-run-sweep-diag">▶ Run 4-Agent Diagnostic Sweep</button>
+            <button type="button" class="btn-ghost" id="btn-sent-push-gfx">🎨 Push Live Graphics Upgrade -> /fogsplit/</button>
+            <button type="button" class="btn-ghost" id="btn-sent-push-sim">⚙️ Push Live Sim Optimization -> /fogsplit/</button>
+            <button type="button" class="btn-ghost" id="btn-sent-test-403-unlocked" style="color:var(--danger);">🛡️ Simulate Non-Admin Bid Attempt (Verify 403)</button>
+          </div>
+        </section>
+      </div>
+    `;
+  } else if (s.subpage === 'pipeline') {
+    const stages = s.pipelineStages.length ? s.pipelineStages : [
+      { id: 'telemetry-probe', name: '1. Telemetry Probe', status: 'READY', finding: 'Click Run 4-Agent Diagnostic Sweep to collect live GPU, Quadtree, Ledger & Multiplayer telemetry.' },
+      { id: 'graphics-auditor', name: '2. Graphics Auditor', status: 'READY', finding: 'Evaluates FPS headroom, lighting contrast, landmark density & generates 3D graphics upgrades.' },
+      { id: 'sim-evolution-architect', name: '3. Sim Evolution Architect', status: 'READY', finding: 'Diagnoses traffic overload, rider panic, fairness & proposes simulation/storyline mutations.' },
+      { id: 'sentinel-gatekeeper', name: '4. Sentinel Gatekeeper', status: 'READY', finding: 'Enforces non-biddable Super-Admin RBAC, 60 FPS ceiling & double-entry ledger conservation.' }
+    ];
+    bodyHtml = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <div><strong>4-Agent Super-Admin Monitoring Pipeline</strong> · Sweep Count: #${s.sweepCount}</div>
+        <div class="factory-actions">
+          <button type="button" class="btn-primary-studio" id="btn-sent-run-sweep">▶ Run 4-Agent Sweep</button>
+          <button type="button" class="btn-ghost" id="btn-sent-apply-both">✨ Execute Both Graphics + Sim Self-Improvements</button>
+        </div>
+      </div>
+      <div class="pipeline-4-grid">
+        ${stages.map(st => `
+          <article class="detail-card" style="border-left:3px solid var(--mint);">
+            <div class="idea-card-head" style="margin-bottom:6px;">
+              <span class="tag tag-mint">${esc(st.status)}</span>
+              <span class="tag tag-danger">ROOT</span>
+            </div>
+            <h3>${esc(st.name)}</h3>
+            <p>${esc(st.finding)}</p>
+          </article>
+        `).join('')}
+      </div>
+    `;
+  } else if (s.subpage === 'neural') {
+    const lastT = s.lastTransferOutput;
+    bodyHtml = `
+      <div class="neural-grid">
+        <section class="detail-card">
+          <h3>Neural Transfer &amp; Free-Form Self-Improvement Prompt</h3>
+          <p>Transfer visual craft, economic priors, or agent policies from a source domain into a live target world/simulation — plus free-form Super-Admin instructions dispatched straight to <code>/fogsplit/</code> and the Studio DAG.</p>
+          <form id="sentinel-neural-form" style="display:flex;flex-direction:column;gap:10px;margin-top:8px;">
+            <label class="form-field">
+              <span>Source Neural Priors / Agent Weights</span>
+              <select id="neural-source-select">
+                ${NEURAL_TRANSFER_SOURCES.map(x => `<option value="${esc(x.id)}" ${s.transferSource === x.id ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}
+              </select>
+            </label>
+            <label class="form-field">
+              <span>Target World / Simulation Layer</span>
+              <select id="neural-target-select">
+                ${NEURAL_TRANSFER_TARGETS.map(x => `<option value="${esc(x.id)}" ${s.transferTarget === x.id ? 'selected' : ''}>${esc(x.label)}</option>`).join('')}
+              </select>
+            </label>
+            <label class="form-field">
+              <span>Neural Transfer Blend Strength: <strong id="neural-weight-val">${s.transferWeight}%</strong></span>
+              <input type="range" id="neural-weight-range" min="10" max="100" step="5" value="${s.transferWeight}">
+            </label>
+            <label class="form-field">
+              <span>Free-Form Super-Admin Improvement Instructions</span>
+              <textarea id="neural-prompt-input" rows="3" placeholder="e.g. Make NYC waterfront lush like SF with golden hour reflections, jazz cafes, Ferris wheel & rebalance high-surge quadtree zones...">${esc(s.promptDraft)}</textarea>
+            </label>
+            <div class="factory-actions">
+              <button type="submit" class="btn-primary-studio">🧠 Execute Neural Transfer &amp; Dispatch Live →</button>
+              <button type="button" class="btn-ghost" id="btn-neural-ask-sentinel">💬 Open Full Chat with Sentinel Agent</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="detail-card">
+          <h3>Neural Transfer Dispatch History (${s.transfers.length})</h3>
+          ${lastT ? `
+            <div class="beat-row" style="border-color:var(--mint);margin-bottom:10px;">
+              <span class="tag tag-mint">LATEST TRANSFER DISPATCHED</span>
+              <div style="margin-top:5px;"><strong>${esc(lastT.latentDelta)}</strong></div>
+              <div style="color:var(--text-soft);margin-top:3px;">"${esc(lastT.instructions)}"</div>
+              <div style="font-family:var(--font-mono);font-size:0.7rem;color:var(--yellow);margin-top:4px;">${esc(lastT.status)}</div>
+            </div>
+          ` : ''}
+          <ul class="snap-timeline" style="max-height:240px;">
+            ${s.transfers.length ? s.transfers.map((tr, i) => `
+              <li class="snap-row ${i === 0 ? 'latest' : ''}">
+                <div class="snap-row-top">
+                  <span>${esc(tr.weight)}% · ${esc(tr.id)}</span>
+                  <span>${esc(shortTime(tr.ts))}</span>
+                </div>
+                <div><strong>${esc(tr.source)}</strong> &rarr; <strong>${esc(tr.target)}</strong></div>
+                <div style="color:var(--text-soft);">"${esc(tr.instructions)}"</div>
+              </li>
+            `).join('') : '<li class="muted" style="font-size:0.8rem;">Execute a neural transfer on the left to dispatch live graphical &amp; simulation upgrades to /fogsplit/ and Studio.</li>'}
+          </ul>
+        </section>
+      </div>
+    `;
+  } else if (s.subpage === 'cloud') {
+    const plan = s.lastMcpPlan;
+    bodyHtml = `
+      <div class="detail-card" style="margin-bottom:14px;">
+        <div class="idea-card-head" style="margin-bottom:8px;">
+          <h3>Sub-World Hardware Offloading, Player Graphics Bids &amp; Real-World USD Stripe/AWS/Azure MCP</h3>
+          <span class="tag tag-yellow">SANDBOX DRY-RUN · NO REAL USD CHARGED</span>
+        </div>
+        <p>Players &amp; agents place bids via <code>graphics-bid-broker</code> to fund higher graphic fidelity and offload specific sub-worlds onto dedicated GPU hardware (Local RTX, AWS EC2 G6e, Azure A100/H100 + Cosmos DB) orchestrated by <code>cloud-finance-broker</code> over native MCP tool calls &amp; Stripe USD metering.</p>
+        <div class="data-table-wrap" style="margin-top:10px;">
+          <table class="studio-table">
+            <thead>
+              <tr>
+                <th>Sub-World</th>
+                <th>Assigned Target Hardware</th>
+                <th>Rate (USD/hr)</th>
+                <th>Graphics Bid Pool</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${s.subworlds.map(sw => {
+                const hw = CLOUD_HARDWARE_TIERS.find(h => h.id === sw.hardwareId) || CLOUD_HARDWARE_TIERS[0];
+                return `
+                  <tr>
+                    <td><strong>${esc(sw.name)}</strong><br><span style="font-size:0.74rem;color:var(--text-dim);">${esc(sw.fidelityTier)}</span></td>
+                    <td>
+                      <select class="agent-select" style="max-width:260px;font-size:0.75rem;padding:4px 7px;" data-offload-hw="${esc(sw.id)}">
+                        ${CLOUD_HARDWARE_TIERS.map(t => `<option value="${esc(t.id)}" ${t.id === sw.hardwareId ? 'selected' : ''}>[${esc(t.provider)}] ${esc(t.sku)}</option>`).join('')}
+                      </select>
+                    </td>
+                    <td style="font-family:var(--font-mono);color:var(--yellow);">$${hw.usdPerHr.toFixed(2)}/hr</td>
+                    <td><strong style="color:var(--mint);">$${sw.bidPoolUsd.toFixed(2)}</strong> / $${sw.targetBidUsd.toFixed(2)}</td>
+                    <td>
+                      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                        <button type="button" class="btn-ghost" style="padding:4px 8px;font-size:0.72rem;" data-graphics-bid="${esc(sw.id)}">💎 +$2.50 Graphics Bid</button>
+                        <button type="button" class="btn-primary-studio" style="padding:4px 9px;font-size:0.72rem;" data-mcp-offload="${esc(sw.id)}">☁️ MCP Provision Plan</button>
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      ${plan ? `
+        <section class="detail-card" style="border-color:var(--mint);">
+          <h3>Generated MCP + Stripe USD Offload Manifest (${esc(plan.subworld)})</h3>
+          <pre class="chat-prompt-preview" style="max-height:240px;">${esc(JSON.stringify(plan, null, 2))}</pre>
+        </section>
+      ` : ''}
+    `;
+  } else {
+    bodyHtml = `
+      <section class="detail-card">
+        <h3>Super-Admin Security, Non-Biddable 403 &amp; Diagnostics Audit Ledger (${s.auditLog.length})</h3>
+        <ul class="snap-timeline" style="max-height:380px;">
+          ${s.auditLog.length ? s.auditLog.map((e, i) => `
+            <li class="snap-row ${i === 0 ? 'latest' : ''}">
+              <div class="snap-row-top">
+                <span>${esc(e.code)} · ${esc(e.actor)}</span>
+                <span>${esc(shortTime(e.ts))}</span>
+              </div>
+              <div style="color:var(--text-soft);">${esc(e.detail)}</div>
+            </li>
+          `).join('') : '<li class="muted" style="font-size:0.8rem;">No audit events recorded yet.</li>'}
+        </ul>
+      </section>
+    `;
+  }
+
+  return `
+    <div class="sentinel-banner unlocked">
+      <div>
+        <div class="plan-meta-pills" style="margin-bottom:5px;">
+          <span class="tag tag-mint">🔓 SUPER-ADMIN ACTIVE · ${esc(s.adminActor)}</span>
+          <span class="tag tag-danger">NON-BIDDABLE ROOT AGENT</span>
+          <span class="tag tag-yellow">403 Blocked Bids: ${s.blockedBids}</span>
+        </div>
+        <h3 style="margin:0;">Sentinel Monitoring Observatory &amp; Self-Improvement Console</h3>
+      </div>
+      <div class="factory-actions">
+        <a href="/fogsplit/" target="_blank" class="btn-ghost" style="text-decoration:none;">Open Live 3D World ↗</a>
+        <button type="button" class="btn-ghost" id="btn-studio-lock-sentinel" style="border-color:rgba(255,92,119,0.45);color:var(--danger);">🔒 Lock Root</button>
+      </div>
+    </div>
+
+    <nav class="sentinel-subnav" aria-label="Sentinel Super-Admin Subpages">
+      ${subpages.map(sp => `
+        <button type="button" class="subpage-btn ${s.subpage === sp.id ? 'active' : ''}" data-sentinel-sub="${esc(sp.id)}">${esc(sp.label)}</button>
+      `).join('')}
+    </nav>
+
+    ${bodyHtml}
+  `;
+}
+
 function renderWorkspace() {
   const container = document.getElementById('workspace-content');
   const filters = document.getElementById('idea-filters');
   filters.style.display = state.activeView === 'ideas' ? 'flex' : 'none';
 
   if (state.activeView === 'agents') container.innerHTML = renderAgentHubView();
+  else if (state.activeView === 'sentinel') container.innerHTML = renderSentinelAdminView();
   else if (state.activeView === 'liveplan') container.innerHTML = renderLivePlanView();
   else if (state.activeView === 'factory') container.innerHTML = renderNodeFactoryView();
   else if (state.activeView === 'ideas') container.innerHTML = renderIdeaGallery();
@@ -1817,6 +2296,141 @@ function renderWorkspace() {
       state.agentsHub.abortController?.abort();
     });
     scrollChatToBottom();
+  }
+
+  // Wire Sentinel Admin subpages & controls
+  if (state.activeView === 'sentinel') {
+    const unlockNow = key => {
+      const k = String(key || '').trim().toUpperCase();
+      if (k === 'NISHAD-ROOT' || k === 'MULTIVERSE-ADMIN') {
+        state.sentinel.unlocked = true;
+        state.sentinel.adminActor = 'Super Admin (Nishad)';
+        logSentinelAudit('SUPER_ADMIN_UNLOCKED', 'Super-Admin privilege verified; 4-agent monitoring pipeline & neural transfer lab enabled.');
+        runStudioSentinelSweep();
+      } else {
+        logSentinelAudit('AUTH_DENIED', 'Invalid Super-Admin key submitted.');
+        renderWorkspace();
+      }
+    };
+    container.querySelector('#btn-studio-root-quick')?.addEventListener('click', () => unlockNow('NISHAD-ROOT'));
+    container.querySelector('#studio-sentinel-auth-form')?.addEventListener('submit', e => {
+      e.preventDefault();
+      unlockNow(container.querySelector('#studio-sentinel-key')?.value || '');
+    });
+    const simBid403 = () => {
+      state.sentinel.blockedBids++;
+      logSentinelAudit('BID_REJECTED_403', '403 FORBIDDEN_SUPER_ADMIN_ONLY: Rejected external bid (100 STUDIO) on non-biddable Sentinel Monitor.');
+      renderWorkspace();
+    };
+    container.querySelector('#btn-studio-test-403')?.addEventListener('click', simBid403);
+    container.querySelector('#btn-sent-test-403-unlocked')?.addEventListener('click', simBid403);
+    container.querySelector('#btn-studio-lock-sentinel')?.addEventListener('click', () => {
+      state.sentinel.unlocked = false;
+      state.sentinel.adminActor = null;
+      logSentinelAudit('SUPER_ADMIN_LOCKED', 'Super-Admin session locked.');
+      renderWorkspace();
+    });
+    container.querySelectorAll('[data-sentinel-sub]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.sentinel.subpage = btn.dataset.sentinelSub;
+        renderWorkspace();
+      });
+    });
+    container.querySelector('#btn-sent-run-sweep')?.addEventListener('click', () => runStudioSentinelSweep());
+    container.querySelector('#btn-sent-run-sweep-diag')?.addEventListener('click', () => {
+      state.sentinel.subpage = 'pipeline';
+      runStudioSentinelSweep();
+    });
+    container.querySelector('#btn-sent-push-gfx')?.addEventListener('click', () => {
+      const prompt = state.sentinel.pipelineStages[1]?.cityPrompt || 'Enhance NYC with Succession golden hour reflections, lush parks & waterfront Ferris wheel';
+      dispatchDirectiveToWorld({ kind: 'GRAPHICS_UPGRADE', prompt });
+      logSentinelAudit('GRAPHICS_DISPATCH', `Pushed live graphics self-improvement to /fogsplit/: "${prompt}"`);
+      renderWorkspace();
+    });
+    container.querySelector('#btn-sent-push-sim')?.addEventListener('click', () => {
+      dispatchDirectiveToWorld({ kind: 'SIM_UPGRADE', simAction: 'AUTO_BALANCE_QUADTREE' });
+      logSentinelAudit('SIM_DISPATCH', 'Pushed live simulation optimization (AUTO_BALANCE_QUADTREE + Story Syndicate wave) to /fogsplit/.');
+      renderWorkspace();
+    });
+    container.querySelector('#btn-sent-apply-both')?.addEventListener('click', () => {
+      const prompt = state.sentinel.pipelineStages[1]?.cityPrompt || 'Cyberpunk twilight reflections with glowing holographic arches and Ferris wheel';
+      dispatchDirectiveToWorld({ kind: 'FULL_SELF_IMPROVE', prompt, simAction: 'AUTO_BALANCE_QUADTREE' });
+      logSentinelAudit('SELF_IMPROVE_BOTH', `Dispatched dual Graphics + Simulation self-improvement to /fogsplit/: "${prompt}"`);
+      renderWorkspace();
+    });
+    container.querySelector('#neural-source-select')?.addEventListener('change', e => { state.sentinel.transferSource = e.target.value; });
+    container.querySelector('#neural-target-select')?.addEventListener('change', e => { state.sentinel.transferTarget = e.target.value; });
+    container.querySelector('#neural-weight-range')?.addEventListener('input', e => {
+      state.sentinel.transferWeight = Number(e.target.value);
+      const valEl = container.querySelector('#neural-weight-val');
+      if (valEl) valEl.textContent = `${state.sentinel.transferWeight}%`;
+    });
+    container.querySelector('#neural-prompt-input')?.addEventListener('input', e => { state.sentinel.promptDraft = e.target.value; });
+    container.querySelector('#sentinel-neural-form')?.addEventListener('submit', e => {
+      e.preventDefault();
+      executeNeuralTransferAndPrompt({
+        sourceId: state.sentinel.transferSource,
+        targetId: state.sentinel.transferTarget,
+        weight: state.sentinel.transferWeight,
+        instructions: state.sentinel.promptDraft
+      });
+      state.sentinel.promptDraft = '';
+    });
+    container.querySelector('#btn-neural-ask-sentinel')?.addEventListener('click', () => {
+      state.agentsHub.selectedId = 'sentinel-monitor';
+      state.activeView = 'agents';
+      syncViewTabs();
+      renderWorkspace();
+    });
+    container.querySelectorAll('[data-offload-hw]').forEach(sel => {
+      sel.addEventListener('change', e => {
+        const sw = state.sentinel.subworlds.find(w => w.id === sel.dataset.offloadHw);
+        if (!sw) return;
+        sw.hardwareId = e.target.value;
+        const hw = CLOUD_HARDWARE_TIERS.find(h => h.id === sw.hardwareId);
+        sw.fidelityTier = hw ? `${hw.provider} · ${hw.vram}` : sw.fidelityTier;
+        logSentinelAudit('HARDWARE_TARGET_SET', `Assigned sub-world "${sw.name}" to ${hw?.sku || sw.hardwareId}.`);
+        renderWorkspace();
+      });
+    });
+    container.querySelectorAll('[data-graphics-bid]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const sw = state.sentinel.subworlds.find(w => w.id === btn.dataset.graphicsBid);
+        if (!sw) return;
+        sw.bidPoolUsd = Number((sw.bidPoolUsd + 2.5).toFixed(2));
+        dispatchDirectiveToWorld({
+          kind: 'GRAPHICS_BID_UPGRADE',
+          prompt: `Player graphics bid funded (+$2.50 -> $${sw.bidPoolUsd.toFixed(2)}): upgrade ${sw.name} with glowing glass supertall, lush parks & golden lighting`
+        });
+        logSentinelAudit('GRAPHICS_BID_FUNDED', `Player Graphics Bid +$2.50 USD (sandbox) for "${sw.name}" (pool $${sw.bidPoolUsd.toFixed(2)}) -> pushed live visual upgrade to /fogsplit/.`);
+        renderWorkspace();
+      });
+    });
+    container.querySelectorAll('[data-mcp-offload]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const sw = state.sentinel.subworlds.find(w => w.id === btn.dataset.mcpOffload);
+        if (!sw) return;
+        const hw = CLOUD_HARDWARE_TIERS.find(h => h.id === sw.hardwareId) || CLOUD_HARDWARE_TIERS[0];
+        state.sentinel.lastMcpPlan = {
+          schema: 'sev1.cloud-offload-mcp-plan.v1',
+          mode: 'SANDBOX_DRY_RUN_NO_LIVE_CHARGE',
+          authorized_by: state.sentinel.adminActor,
+          broker_agent: 'cloud-finance-broker',
+          subworld: sw.name,
+          target_provider: hw.provider,
+          target_sku: hw.sku,
+          estimated_usd_per_hour: hw.usdPerHr,
+          funded_bid_pool_usd: sw.bidPoolUsd,
+          hard_spend_cap_usd: Math.max(10, Number((sw.bidPoolUsd * 1.5).toFixed(2))),
+          mcp_tool_calls: [
+            { server: 'stripe-billing-mcp', tool: 'create_metered_usage_cap', args: { currency: 'usd', max_usd: Math.max(10, sw.bidPoolUsd), idempotency_key: `cap_${sw.id}_${Date.now()}` } },
+            { server: `${hw.provider.toLowerCase()}-cloud-mcp`, tool: hw.mcpTool, args: { subworld_id: sw.id, sku: hw.sku, auto_shutdown_idle_min: 15, world_state_store: 'cosmosdb-or-durable-sqlite' } }
+          ]
+        };
+        logSentinelAudit('MCP_OFFLOAD_PLAN', `cloud-finance-broker compiled MCP + Stripe USD offload dry-run for "${sw.name}" on ${hw.sku}.`);
+        renderWorkspace();
+      });
+    });
   }
 
   // Wire Live Plan manual refresh button
@@ -2097,8 +2711,8 @@ function applySnapshot(snapshot, isLive) {
   renderStageRail();
   renderSummaries();
   renderAnalytics();
-  // Never wipe active chat typing/streaming or custom DAG wiring on background snapshot ticks
-  if (state.activeView !== 'agents' && state.activeView !== 'factory') {
+  // Never wipe active chat typing/streaming, custom DAG wiring, or Sentinel admin lab on background snapshot ticks
+  if (state.activeView !== 'agents' && state.activeView !== 'factory' && state.activeView !== 'sentinel') {
     renderWorkspace();
   }
   if (state.selectedCandidateId) renderDrawer();
@@ -2295,6 +2909,22 @@ setInterval(() => {
 }, 20000);
 
 // Wire topbar & modal controls
+document.getElementById('sentinel-top-btn')?.addEventListener('click', () => {
+  state.activeView = 'sentinel';
+  syncViewTabs();
+  renderWorkspace();
+  document.querySelector('.workspace-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
+if (sentinelChannel) {
+  sentinelChannel.onmessage = msg => {
+    if (msg?.data?.type === 'telemetry' && msg.data.payload) {
+      state.sentinel.liveWorldTelemetry = msg.data.payload;
+      if (state.activeView === 'sentinel' && state.sentinel.subpage === 'diagnostics') renderWorkspace();
+    }
+  };
+}
+
 document.getElementById('agent-hub-btn')?.addEventListener('click', () => {
   state.activeView = 'agents';
   syncViewTabs();

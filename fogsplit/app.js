@@ -41,6 +41,15 @@ import {
   createMultiplayerClient,
   parseRoomFromHash
 } from './multiplayer.js';
+import {
+  SUPER_ADMIN_DEMO_KEY,
+  createSentinelState,
+  unlockSuperAdmin,
+  lockSuperAdmin,
+  attemptBidOnSentinel,
+  collectLiveDiagnostics,
+  runMonitoringPipeline
+} from './sentinel-monitor.js';
 
 const viewportEl = document.getElementById('viewport');
 const overlayLayer = document.getElementById('overlay-layer');
@@ -49,6 +58,7 @@ const summaryModal = document.getElementById('summary-modal');
 const helpModal = document.getElementById('help-modal');
 const econDrawer = document.getElementById('econ-drawer');
 const evolveDrawer = document.getElementById('evolve-drawer');
+const sentinelDrawer = document.getElementById('sentinel-drawer');
 const mpModal = document.getElementById('mp-modal');
 const liveObjective = document.getElementById('live-objective');
 const guideCard = document.getElementById('guide-card');
@@ -67,6 +77,10 @@ let activeSeed = 104729;
 let simState = null;
 let ledger = createEconomyLedger({ initialRail: 'FOG', agentStartingTokens: 250 });
 let cityEvo = createCityEvolutionState('sf');
+let sentinelState = createSentinelState();
+let smoothedFps = 60;
+let smoothedFrameMs = 16.6;
+let latestMpStatus = { roomId: 'local', players: [], storageBackend: 'local' };
 let appliedSavedPrompts = new Set();
 let running = false;
 let guideEnabled = true;
@@ -840,6 +854,7 @@ const mp = createMultiplayerClient({
     hydrateWorldSave(save, source);
   },
   onStatusChange(status) {
+    latestMpStatus = status;
     const mpBtn = document.getElementById('btn-multiplayer');
     if (mpBtn) {
       mpBtn.classList.toggle('connected', status.connected);
@@ -968,6 +983,197 @@ document.getElementById('mp-ping-form').addEventListener('submit', async e => {
   input.value = '';
 });
 
+// --- SUPER-ADMIN SENTINEL MONITORING PIPELINE + STUDIO TELEMETRY/DIRECTIVE BRIDGE ---
+const SENTINEL_TELEMETRY_KEY = 'nishad_fogsplit_sentinel_telemetry_v1';
+let sentinelBridge = null;
+try {
+  if (typeof BroadcastChannel !== 'undefined') {
+    sentinelBridge = new BroadcastChannel('fogsplit-sentinel-telemetry');
+    sentinelBridge.onmessage = msg => {
+      if (msg?.data?.type === 'directive' && msg.data.payload) {
+        applyStudioSentinelDirective(msg.data.payload);
+      }
+    };
+  }
+} catch {}
+
+function applySimSelfImprovement(simAction, storyPrompt) {
+  if (!simState) return;
+  if (simAction === 'AUTO_BALANCE_QUADTREE') {
+    const overloaded = getLeafList(simState.nodes).filter(l => l.status === 'overloaded' && l.depth < simState.maxDepth);
+    if (overloaded.length) {
+      applyCommand(simState, { type: 'SPLIT_CELL', cellId: overloaded[0].id });
+      audio.playSlice();
+      showCaption(`🛡️ Sentinel auto-sliced overloaded zone ${overloaded[0].id}!`);
+    } else {
+      const m = getEligibleMergeJunctions(simState)[0];
+      if (m) applyCommand(simState, { type: 'MERGE_PARENT', parentId: m.parentId });
+      showCaption('🛡️ Sentinel balanced spatial quadtree!');
+    }
+  } else if (simAction === 'FAIRNESS_PARK_BOOST') {
+    evolveCityWithPrompt('Add lush waterfront park groves and cozy sidewalk cafes to restore driver fairness', { actor: 'Sentinel Sim Architect', broadcast: true });
+  } else {
+    const res = commissionStoryCreative(ledger, simState, storyPrompt || 'Sentinel Self-Improvement Market Calibration');
+    if (res?.ok) showCaption(`🛡️ Sentinel dispatched Story Syndicate wave (${res.signalTickers.join(' & ')})!`);
+    renderEconomyDesk();
+  }
+}
+
+function applyStudioSentinelDirective(dir) {
+  if (!dir || !simState) return;
+  if (dir.prompt) {
+    evolveCityWithPrompt(dir.prompt, { actor: `🛡️ Studio ${dir.kind || 'Sentinel'}`, broadcast: false, settleFee: false });
+  }
+  if (dir.simAction) {
+    applySimSelfImprovement(dir.simAction, dir.prompt);
+  }
+  publishSentinelTelemetry();
+}
+
+function publishSentinelTelemetry() {
+  if (!simState) return null;
+  const diag = collectLiveDiagnostics({
+    simState,
+    ledger,
+    cityEvo,
+    perf: { fps: smoothedFps, frameMs: smoothedFrameMs, drawCalls: world.getDrawCalls() },
+    mpStatus: latestMpStatus
+  });
+  sentinelState.latestDiagnostics = diag;
+  try { localStorage.setItem(SENTINEL_TELEMETRY_KEY, JSON.stringify(diag)); } catch {}
+  try { sentinelBridge?.postMessage({ type: 'telemetry', payload: diag }); } catch {}
+  return diag;
+}
+
+function renderSentinelDrawer() {
+  const lockedView = document.getElementById('sentinel-locked-view');
+  const adminView = document.getElementById('sentinel-admin-view');
+  const badge = document.getElementById('sentinel-lock-badge');
+  const sentBtn = document.getElementById('btn-sentinel');
+  if (sentinelDrawer) sentinelDrawer.classList.toggle('is-unlocked', sentinelState.unlocked);
+  if (sentBtn) sentBtn.classList.toggle('unlocked', sentinelState.unlocked);
+  if (lockedView) lockedView.hidden = sentinelState.unlocked;
+  if (adminView) adminView.hidden = !sentinelState.unlocked;
+  if (badge) {
+    badge.textContent = sentinelState.unlocked
+      ? `🔓 SUPER-ADMIN · ${sentinelState.adminActor}`
+      : '🔒 SUPER-ADMIN ONLY · NON-BIDDABLE';
+  }
+  const authMsg = document.getElementById('sentinel-auth-msg');
+  if (authMsg && !sentinelState.unlocked) {
+    authMsg.textContent = `Non-biddable root monitor. Blocked non-admin bids: ${sentinelState.blockedBidCount}.`;
+  }
+  if (!sentinelState.unlocked) return;
+
+  const diag = sentinelState.latestDiagnostics || publishSentinelTelemetry();
+  if (diag) {
+    document.getElementById('sent-health').textContent = `${diag.healthScore}/100`;
+    document.getElementById('sent-fps').textContent = `${diag.graphics.fps} fps`;
+    document.getElementById('sent-draws').textContent = String(diag.graphics.drawCalls);
+    document.getElementById('sent-leaves').textContent = `${diag.simulation.leafCount} leaves`;
+    document.getElementById('sent-ledger').textContent = diag.economy.ledgerBalanced ? '✓ EXACT' : '⚠ DRIFT';
+    document.getElementById('sent-blocked').textContent = String(sentinelState.blockedBidCount);
+  }
+
+  const pipeEl = document.getElementById('sentinel-pipeline-list');
+  if (pipeEl && sentinelState.pipelineRun?.stages) {
+    pipeEl.innerHTML = sentinelState.pipelineRun.stages.map(st => `
+      <div class="sentinel-stage-card">
+        <div class="sentinel-stage-head"><span>${escHtml(st.name)}</span><span>${escHtml(st.status)}</span></div>
+        <div class="sentinel-stage-body">${escHtml(st.summary || st.finding || '')}</div>
+      </div>
+    `).join('');
+  }
+
+  const auditEl = document.getElementById('sentinel-audit-log');
+  if (auditEl) {
+    auditEl.innerHTML = sentinelState.auditLog.length
+      ? sentinelState.auditLog.slice(0, 12).map(a => `
+          <li class="commission-item">
+            <div class="comm-top"><span class="comm-pair">${escHtml(a.code)}</span><span>${new Date(a.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span></div>
+            <div class="comm-outcome">${escHtml(a.detail)}</div>
+          </li>
+        `).join('')
+      : '<li class="receipt-empty">Run a 4-agent sweep to populate diagnostics &amp; audit events...</li>';
+  }
+}
+
+document.getElementById('btn-sentinel').addEventListener('click', e => {
+  const open = sentinelDrawer.hidden;
+  sentinelDrawer.hidden = !open;
+  if (open && evolveDrawer) evolveDrawer.hidden = true;
+  e.currentTarget.setAttribute('aria-pressed', String(open));
+  if (open) {
+    publishSentinelTelemetry();
+    renderSentinelDrawer();
+  }
+});
+document.getElementById('btn-close-sentinel').addEventListener('click', () => {
+  sentinelDrawer.hidden = true;
+  document.getElementById('btn-sentinel').setAttribute('aria-pressed', 'false');
+});
+document.getElementById('sentinel-auth-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const keyInput = document.getElementById('sentinel-key-input');
+  const res = unlockSuperAdmin(sentinelState, keyInput?.value || '');
+  if (keyInput) keyInput.value = '';
+  if (res.ok) {
+    const diag = publishSentinelTelemetry();
+    runMonitoringPipeline(sentinelState, diag);
+    showCaption('🔓 Super-Admin Sentinel Monitoring Pipeline unlocked!');
+  } else {
+    showCaption('403 Invalid Super-Admin key');
+  }
+  renderSentinelDrawer();
+});
+document.getElementById('btn-sentinel-owner-quick').addEventListener('click', () => {
+  unlockSuperAdmin(sentinelState, SUPER_ADMIN_DEMO_KEY, 'Super Admin (Nishad)');
+  const diag = publishSentinelTelemetry();
+  runMonitoringPipeline(sentinelState, diag);
+  showCaption('🔓 Super-Admin Owner Sign-In verified!');
+  renderSentinelDrawer();
+});
+document.getElementById('btn-test-blocked-bid').addEventListener('click', () => {
+  const res = attemptBidOnSentinel(sentinelState, { bidder: 'Vulture AI Agent', amountTokens: 100, isSuperAdmin: false });
+  showCoach(`🛡️ ${res.status} ${res.code}: ${res.message}`, 4200);
+  renderSentinelDrawer();
+});
+document.getElementById('btn-sentinel-sweep').addEventListener('click', () => {
+  const diag = publishSentinelTelemetry();
+  runMonitoringPipeline(sentinelState, diag);
+  showCaption(`🛡️ Sentinel 4-Agent Sweep #${sentinelState.sweepCount} complete (Health ${diag.healthScore}/100)`);
+  renderSentinelDrawer();
+});
+document.getElementById('btn-sentinel-auto').addEventListener('click', e => {
+  sentinelState.autoSelfImprove = !sentinelState.autoSelfImprove;
+  e.currentTarget.classList.toggle('active', sentinelState.autoSelfImprove);
+  e.currentTarget.setAttribute('aria-pressed', String(sentinelState.autoSelfImprove));
+  showCaption(sentinelState.autoSelfImprove ? '♾️ Sentinel Auto-Self-Improvement (Graphics + Sim) ON!' : 'Auto-Self-Improvement paused');
+});
+document.getElementById('btn-sentinel-lock').addEventListener('click', () => {
+  lockSuperAdmin(sentinelState);
+  showCaption('🔒 Super-Admin Sentinel locked');
+  renderSentinelDrawer();
+});
+document.getElementById('btn-apply-gfx-improve').addEventListener('click', () => {
+  if (!sentinelState.unlocked) return;
+  const diag = publishSentinelTelemetry();
+  const run = sentinelState.pipelineRun || runMonitoringPipeline(sentinelState, diag);
+  const gfx = run?.proposals?.find(p => p.track === 'graphics');
+  if (gfx?.cityPrompt) {
+    evolveCityWithPrompt(gfx.cityPrompt, { actor: '🛡️ Sentinel Graphics Auditor', broadcast: true, settleFee: false });
+  }
+  renderSentinelDrawer();
+});
+document.getElementById('btn-apply-sim-improve').addEventListener('click', () => {
+  if (!sentinelState.unlocked) return;
+  const diag = publishSentinelTelemetry();
+  const run = sentinelState.pipelineRun || runMonitoringPipeline(sentinelState, diag);
+  const simProp = run?.proposals?.find(p => p.track === 'simulation');
+  if (simProp) applySimSelfImprovement(simProp.simAction, simProp.storyPrompt);
+  renderSentinelDrawer();
+});
+
 document.getElementById('btn-camera').addEventListener('click', e => {
   const mode = world.toggleCameraView();
   const labels = { aerial: 'Skyline (V)', skyline: 'Flyover (V)', flyover: 'Aerial (V)' };
@@ -1075,6 +1281,10 @@ function animate(now) {
   requestAnimationFrame(animate);
   const dt = Math.min(100, now - lastFrameAt);
   lastFrameAt = now;
+  if (dt > 0) {
+    smoothedFrameMs = smoothedFrameMs * 0.92 + dt * 0.08;
+    smoothedFps = Math.min(120, Math.max(10, Math.round(1000 / Math.max(1, smoothedFrameMs))));
+  }
 
   if (running && simState && !guidePaused) {
     accumulatorMs += dt;
@@ -1101,6 +1311,21 @@ function animate(now) {
         cityEvo.lastAutoTick = simState.tick;
         const proposal = pickAutonomousAgentUpgradePrompt(cityEvo, simState);
         evolveCityWithPrompt(proposal.prompt, { actor: proposal.actor, broadcast: true, settleFee: true });
+      }
+
+      // Live Sentinel Telemetry Stream -> Studio every 40 ticks (2s) + Super-Admin Auto-Self-Improve every 360 ticks
+      if (simState.tick > 0 && simState.tick % 40 === 0) {
+        const diag = publishSentinelTelemetry();
+        if (!sentinelDrawer.hidden && sentinelState.unlocked) renderSentinelDrawer();
+        if (sentinelState.unlocked && sentinelState.autoSelfImprove && simState.tick - sentinelState.lastAutoTick >= 360) {
+          sentinelState.lastAutoTick = simState.tick;
+          const run = runMonitoringPipeline(sentinelState, diag);
+          const gfx = run?.proposals?.find(p => p.track === 'graphics');
+          const simP = run?.proposals?.find(p => p.track === 'simulation');
+          if (gfx?.cityPrompt) evolveCityWithPrompt(gfx.cityPrompt, { actor: '🛡️ Sentinel Auto-Improve', broadcast: true });
+          if (simP) applySimSelfImprovement(simP.simAction, simP.storyPrompt);
+          if (!sentinelDrawer.hidden) renderSentinelDrawer();
+        }
       }
 
       // Autonomous AI Agent Crucible Loop (uses ONLY public buildAgentObservation -> settle -> applyCommand!)
