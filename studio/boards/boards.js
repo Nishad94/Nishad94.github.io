@@ -1,0 +1,586 @@
+export const DEFAULT_REPO = 'Nishad94/Nishad94.github.io';
+export const DEFAULT_ISSUES_URL = `https://github.com/${DEFAULT_REPO}/issues`;
+
+export const COLUMN_META = [
+  { id: 'in-progress', label: 'In Progress', tagClass: 'tag-blue' },
+  { id: 'ready', label: 'Ready', tagClass: 'tag-mint' },
+  { id: 'needs-review', label: 'Needs Review', tagClass: 'tag-yellow' },
+  { id: 'blocked', label: 'Blocked', tagClass: 'tag-pink' },
+  { id: 'untriaged', label: 'Untriaged', tagClass: 'tag-purple' }
+];
+
+const COLUMN_BY_ID = new Map(COLUMN_META.map(col => [col.id, col]));
+const HEX_COLOR_RE = /^[0-9a-f]{6}$/i;
+
+export function isSafeGitHubUrl(rawUrl, repo = DEFAULT_REPO) {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\u0000-\u0020\u007f\\]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'github.com') return false;
+    if (parsed.username || parsed.password) return false;
+    const prefix = `/${String(repo || DEFAULT_REPO).toLowerCase()}`;
+    const pathLower = parsed.pathname.toLowerCase();
+    return pathLower === prefix || pathLower.startsWith(`${prefix}/`);
+  } catch {
+    return false;
+  }
+}
+
+export function safeUrlOrFallback(rawUrl, fallback, repo = DEFAULT_REPO) {
+  if (isSafeGitHubUrl(rawUrl, repo)) return rawUrl.trim();
+  return isSafeGitHubUrl(fallback, repo) ? fallback : DEFAULT_ISSUES_URL;
+}
+
+export function formatRelativeTime(isoString, nowMs = Date.now()) {
+  if (!isoString) return 'unknown time';
+  const ts = Date.parse(isoString);
+  if (!Number.isFinite(ts)) return 'unknown time';
+  const diffSec = Math.round((nowMs - ts) / 1000);
+  if (diffSec < -60) return new Date(ts).toISOString().slice(0, 10);
+  if (diffSec < 60) return 'just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 14) return `${diffDay}d ago`;
+  return new Date(ts).toISOString().slice(0, 10);
+}
+
+export function filterIssues(issues, { status = 'all', area = 'all', query = '' } = {}) {
+  const needle = String(query || '').trim().toLowerCase();
+  const normalizedArea = String(area || 'all').toLowerCase();
+  const normalizedStatus = String(status || 'all').toLowerCase();
+
+  return (Array.isArray(issues) ? issues : []).filter(issue => {
+    if (normalizedStatus !== 'all' && issue.status !== normalizedStatus) return false;
+    if (normalizedArea !== 'all') {
+      const hasArea = Array.isArray(issue.area_labels) &&
+        issue.area_labels.some(label => String(label).toLowerCase() === normalizedArea);
+      if (!hasArea) return false;
+    }
+    if (!needle) return true;
+    const haystack = [
+      `#${issue.number}`,
+      issue.title,
+      issue.eta || '',
+      issue.latest_update?.summary || '',
+      ...(Array.isArray(issue.labels) ? issue.labels.map(l => l.name) : []),
+      ...(Array.isArray(issue.assignees) ? issue.assignees : [])
+    ].join(' ').toLowerCase();
+    return haystack.includes(needle);
+  });
+}
+
+export function groupIssuesByStatus(issues) {
+  const groups = Object.fromEntries(COLUMN_META.map(col => [col.id, []]));
+  for (const issue of Array.isArray(issues) ? issues : []) {
+    const bucket = Object.hasOwn(groups, issue.status) ? issue.status : 'untriaged';
+    groups[bucket].push(issue);
+  }
+  return groups;
+}
+
+function el(tag, props = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key === 'className') node.className = value;
+    else if (key === 'textContent') node.textContent = value;
+    else if (key.startsWith('data-')) node.setAttribute(key, String(value));
+    else if (key.startsWith('aria-') || key === 'role' || key === 'title' || key === 'datetime' || key === 'target' || key === 'rel' || key === 'type') {
+      node.setAttribute(key, String(value));
+    } else if (key === 'href') {
+      node.setAttribute('href', String(value));
+    } else {
+      node[key] = value;
+    }
+  }
+  for (const child of Array.isArray(children) ? children : [children]) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(typeof child === 'string' ? document.createTextNode(child) : child);
+  }
+  return node;
+}
+
+function createSafeLink(url, text, { className = '', title = '', repo = DEFAULT_REPO, fallback = DEFAULT_ISSUES_URL } = {}) {
+  return el('a', {
+    className,
+    href: safeUrlOrFallback(url, fallback, repo),
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    title: title || undefined,
+    textContent: text
+  });
+}
+
+function createPriorityTag(priority) {
+  if (!priority) return null;
+  const p = String(priority).toLowerCase();
+  const cls = p === 'p0' ? 'tag tag-danger' : p === 'p1' ? 'tag tag-yellow' : 'tag';
+  return el('span', { className: cls, textContent: p.toUpperCase() });
+}
+
+function createStatusTag(status) {
+  const meta = COLUMN_BY_ID.get(status) || COLUMN_BY_ID.get('untriaged');
+  return el('span', { className: `tag ${meta.tagClass}`, textContent: meta.label });
+}
+
+function createUpvoteBadge(upvotes) {
+  const count = Number.isFinite(Number(upvotes)) && Number(upvotes) > 0 ? Math.trunc(Number(upvotes)) : 0;
+  return el('span', {
+    className: count > 0 ? 'upvote-badge has-votes' : 'upvote-badge',
+    title: `${count} 👍 GitHub reaction${count === 1 ? '' : 's'}`,
+    textContent: `👍 ${count}`
+  });
+}
+
+function createLabelChip(label) {
+  const chip = el('span', { className: 'tag', textContent: label.name });
+  if (label.color && HEX_COLOR_RE.test(label.color)) {
+    const r = parseInt(label.color.slice(0, 2), 16);
+    const g = parseInt(label.color.slice(2, 4), 16);
+    const b = parseInt(label.color.slice(4, 6), 16);
+    chip.style.borderColor = `rgba(${r}, ${g}, ${b}, 0.55)`;
+    chip.style.backgroundColor = `rgba(${r}, ${g}, ${b}, 0.14)`;
+  }
+  return chip;
+}
+
+function createProgressBar(progress, breakdown, label = 'Sub-issue progress') {
+  if (!progress || !(progress.total > 0)) return null;
+  const percent = Math.min(100, Math.max(0, Math.round(progress.percent || 0)));
+  const activeCount = breakdown?.['in-progress'] || 0;
+  const activePercent = progress.total > 0
+    ? Math.min(100, Math.round(((progress.completed + activeCount) / progress.total) * 100))
+    : 0;
+
+  const track = el('div', {
+    className: 'progress-track',
+    role: 'progressbar',
+    'aria-label': `${label}: ${progress.completed} of ${progress.total} completed (${percent}%)`,
+    'aria-valuemin': '0',
+    'aria-valuemax': '100',
+    'aria-valuenow': String(percent)
+  });
+
+  if (activePercent > percent) {
+    const activeBar = el('div', { className: 'progress-fill-active' });
+    activeBar.style.width = `${activePercent}%`;
+    track.append(activeBar);
+  }
+  const doneBar = el('div', { className: 'progress-fill' });
+  doneBar.style.width = `${percent}%`;
+  track.append(doneBar);
+
+  return el('div', { className: 'progress-block' }, [
+    el('div', { className: 'progress-meta' }, [
+      el('span', { className: 'progress-label', textContent: label }),
+      el('span', { className: 'progress-stat', textContent: `${progress.completed} / ${progress.total} done (${percent}%)` })
+    ]),
+    track
+  ]);
+}
+
+function createUpdateBox(update, repo, issueUrl) {
+  if (!update || !update.summary) return null;
+  const tsLabel = formatRelativeTime(update.updated_at);
+  const timeEl = el('time', {
+    datetime: update.updated_at || '',
+    title: update.updated_at || '',
+    textContent: update.updated_at ? `${tsLabel} · ${update.updated_at.slice(0, 10)}` : tsLabel
+  });
+  const sourceLabel = update.kind === 'comment'
+    ? (update.author ? `Latest comment by @${update.author}` : 'Latest comment')
+    : 'Issue summary';
+
+  return el('div', { className: 'update-box' }, [
+    el('p', { className: 'update-text', textContent: update.summary }),
+    el('div', { className: 'update-meta' }, [
+      el('span', { textContent: sourceLabel }),
+      el('span', {}, [
+        timeEl,
+        ' · ',
+        createSafeLink(update.url, 'Open ↗', { repo, fallback: issueUrl })
+      ])
+    ])
+  ]);
+}
+
+function renderEpicCard(epic, repo) {
+  const issueUrl = safeUrlOrFallback(epic.url, `https://github.com/${repo}/issues/${epic.number}`, repo);
+  const card = el('article', { className: 'epic-card', 'data-issue-number': epic.number });
+
+  const badges = el('div', { className: 'epic-badges' }, [
+    el('span', { className: 'issue-number', textContent: `#${epic.number}` }),
+    el('span', { className: 'tag tag-purple', textContent: 'EPIC' }),
+    createStatusTag(epic.status),
+    createPriorityTag(epic.priority)
+  ]);
+
+  card.append(
+    el('div', { className: 'epic-head' }, [badges, createUpvoteBadge(epic.upvotes)]),
+    el('h3', { className: 'epic-title' }, [createSafeLink(issueUrl, epic.title, { repo })])
+  );
+
+  const progressEl = createProgressBar(epic.progress, epic.breakdown, 'Sub-issue progress');
+  if (progressEl) card.append(progressEl);
+
+  if (epic.breakdown && epic.progress?.total > 0) {
+    const breakdownChips = [];
+    if (epic.breakdown.done > 0) breakdownChips.push(el('span', { className: 'tag tag-mint', textContent: `${epic.breakdown.done} done` }));
+    if (epic.breakdown['in-progress'] > 0) breakdownChips.push(el('span', { className: 'tag tag-blue', textContent: `${epic.breakdown['in-progress']} in progress` }));
+    if (epic.breakdown.ready > 0) breakdownChips.push(el('span', { className: 'tag tag-mint', textContent: `${epic.breakdown.ready} ready` }));
+    if (epic.breakdown['needs-review'] > 0) breakdownChips.push(el('span', { className: 'tag tag-yellow', textContent: `${epic.breakdown['needs-review']} needs review` }));
+    if (epic.breakdown.blocked > 0) breakdownChips.push(el('span', { className: 'tag tag-pink', textContent: `${epic.breakdown.blocked} blocked` }));
+    if (epic.breakdown.untriaged > 0) breakdownChips.push(el('span', { className: 'tag tag-purple', textContent: `${epic.breakdown.untriaged} untriaged` }));
+    if (breakdownChips.length) card.append(el('div', { className: 'breakdown-row' }, breakdownChips));
+  }
+
+  const etaText = epic.eta || 'Not yet posted on issue';
+  card.append(el('div', { className: 'eta-box' }, [
+    el('strong', { textContent: 'ETA' }),
+    document.createTextNode(etaText)
+  ]));
+
+  const updateEl = createUpdateBox(epic.latest_update, repo, issueUrl);
+  if (updateEl) card.append(updateEl);
+
+  if (Array.isArray(epic.sub_issues) && epic.sub_issues.length > 0) {
+    const details = el('details', { className: 'epic-subissues' });
+    details.append(el('summary', {
+      textContent: `View ${epic.sub_issues.length} linked sub-issue${epic.sub_issues.length === 1 ? '' : 's'}`
+    }));
+    const list = el('ul', { className: 'subissue-list' });
+    for (const sub of epic.sub_issues) {
+      const done = sub.state === 'closed' || sub.status === 'done';
+      const icon = el('span', {
+        className: done ? 'accent-mint' : 'muted',
+        'aria-hidden': 'true',
+        textContent: done ? '☑' : '☐'
+      });
+      const labelNode = sub.url
+        ? createSafeLink(sub.url, sub.number ? `#${sub.number} ${sub.title}` : sub.title, {
+            className: 'subissue-link', repo, fallback: issueUrl
+          })
+        : el('span', { className: 'subissue-link', textContent: sub.title });
+      const statusBadge = done
+        ? el('span', { className: 'tag tag-mint', textContent: 'Done' })
+        : (COLUMN_BY_ID.has(sub.status) ? createStatusTag(sub.status) : null);
+
+      list.append(el('li', { className: 'subissue-row' }, [
+        el('span', { className: 'subissue-main' }, [icon, labelNode]),
+        statusBadge
+      ]));
+    }
+    details.append(list);
+    card.append(details);
+  }
+
+  return card;
+}
+
+function renderIssueCard(issue, repo) {
+  const issueUrl = safeUrlOrFallback(issue.url, `https://github.com/${repo}/issues/${issue.number}`, repo);
+  const card = el('article', {
+    className: issue.is_epic ? 'issue-card is-epic' : 'issue-card',
+    'data-issue-number': issue.number
+  });
+
+  const idGroup = el('div', { className: 'issue-id-group' }, [
+    el('span', { className: 'issue-number', textContent: `#${issue.number}` }),
+    issue.is_epic ? el('span', { className: 'tag tag-purple', textContent: 'EPIC' }) : null,
+    createPriorityTag(issue.priority),
+    issue.parent_issue ? el('span', { className: 'tag', textContent: `Epic #${issue.parent_issue}` }) : null
+  ]);
+
+  card.append(
+    el('div', { className: 'issue-card-top' }, [idGroup, createUpvoteBadge(issue.upvotes)]),
+    el('h3', { className: 'issue-title' }, [createSafeLink(issueUrl, issue.title, { repo })])
+  );
+
+  if (issue.progress && issue.progress.total > 0) {
+    card.append(createProgressBar(issue.progress, null, 'Sub-issues'));
+  }
+
+  if (issue.eta) {
+    card.append(el('div', { className: 'card-eta', textContent: `ETA: ${issue.eta}` }));
+  }
+
+  const visibleLabels = (Array.isArray(issue.labels) ? issue.labels : [])
+    .map(l => (typeof l === 'string' ? { name: l, color: null } : l))
+    .filter(l => l && l.name && !/^status:/i.test(l.name) && !/^priority:/i.test(l.name));
+  if (visibleLabels.length) {
+    card.append(el('div', { className: 'tag-row' }, visibleLabels.map(createLabelChip)));
+  }
+
+  const updateEl = createUpdateBox(issue.latest_update, repo, issueUrl);
+  if (updateEl) card.append(updateEl);
+
+  const assigneesText = Array.isArray(issue.assignees) && issue.assignees.length
+    ? issue.assignees.map(a => `@${a}`).join(', ')
+    : 'Unassigned';
+  const updatedTime = el('time', {
+    datetime: issue.updated_at || '',
+    title: issue.updated_at || '',
+    textContent: `Updated ${formatRelativeTime(issue.updated_at)}`
+  });
+
+  card.append(el('div', { className: 'issue-card-footer' }, [
+    el('span', { textContent: `${assigneesText} · 💬 ${issue.comments_count || 0}` }),
+    updatedTime
+  ]));
+
+  return card;
+}
+
+export function renderBoardsApp(snapshot, root = document) {
+  const repo = snapshot?.repo || DEFAULT_REPO;
+  const issuesUrl = safeUrlOrFallback(snapshot?.issues_url, `https://github.com/${repo}/issues`, repo);
+  const issues = Array.isArray(snapshot?.issues) ? snapshot.issues : [];
+  const epics = Array.isArray(snapshot?.epics) ? snapshot.epics : [];
+  const areas = Array.isArray(snapshot?.areas) ? snapshot.areas : [];
+  const summary = snapshot?.summary || {};
+  const byStatus = summary.by_status || {};
+  const isUnavailable = snapshot?.source === 'unavailable';
+
+  for (const id of ['github-issues-link', 'footer-github-link']) {
+    const link = root.getElementById(id);
+    if (link) link.setAttribute('href', issuesUrl);
+  }
+
+  const freshnessPill = root.getElementById('snapshot-freshness');
+  const freshnessText = root.getElementById('snapshot-freshness-text');
+  if (freshnessPill && freshnessText) {
+    freshnessPill.classList.toggle('is-degraded', isUnavailable);
+    if (isUnavailable) {
+      freshnessText.textContent = 'Snapshot unavailable';
+    } else if (snapshot?.generated_at) {
+      freshnessText.textContent = `Snapshot · ${formatRelativeTime(snapshot.generated_at)}`;
+      freshnessPill.setAttribute('title', `Generated at ${snapshot.generated_at} (${snapshot.source})`);
+    } else {
+      freshnessText.textContent = 'Static snapshot';
+    }
+  }
+
+  const noticeEl = root.getElementById('board-notice');
+  if (noticeEl) {
+    if (snapshot?.notice || isUnavailable) {
+      noticeEl.hidden = false;
+      noticeEl.replaceChildren(
+        el('span', { textContent: snapshot?.notice || 'Live GitHub issue snapshot was unavailable during this build.' }),
+        createSafeLink(issuesUrl, 'Open live GitHub Issues ↗', { repo })
+      );
+    } else {
+      noticeEl.hidden = true;
+      noticeEl.replaceChildren();
+    }
+  }
+
+  const setText = (id, text) => {
+    const node = root.getElementById(id);
+    if (node) node.textContent = String(text);
+  };
+
+  setText('kpi-open', summary.open_total ?? issues.length);
+  const untriagedCount = byStatus.untriaged || 0;
+  setText(
+    'kpi-open-sub',
+    isUnavailable
+      ? 'Snapshot degraded (read-only)'
+      : `${summary.epics ?? epics.length} epic${(summary.epics ?? epics.length) === 1 ? '' : 's'}${untriagedCount ? ` · ${untriagedCount} untriaged` : ''}`
+  );
+  setText('kpi-in-progress', byStatus['in-progress'] ?? 0);
+  setText('kpi-ready', byStatus.ready ?? 0);
+  setText('kpi-needs-review', byStatus['needs-review'] ?? 0);
+  setText('kpi-blocked', byStatus.blocked ?? 0);
+  setText('kpi-upvotes', summary.total_upvotes ?? 0);
+
+  const epicsSection = root.getElementById('epics-section');
+  const epicsGrid = root.getElementById('epics-grid');
+  if (epicsSection && epicsGrid) {
+    if (epics.length > 0) {
+      epicsSection.hidden = false;
+      setText('epics-count-stamp', `${epics.length} active epic${epics.length === 1 ? '' : 's'}`);
+      epicsGrid.replaceChildren(...epics.map(epic => renderEpicCard(epic, repo)));
+    } else {
+      epicsSection.hidden = true;
+      epicsGrid.replaceChildren();
+    }
+  }
+
+  const state = { status: 'all', area: 'all', query: '' };
+  const searchInput = root.getElementById('board-search');
+  const statusContainer = root.getElementById('status-filters');
+  const areaContainer = root.getElementById('area-filters');
+  const clearBtn = root.getElementById('clear-filters-btn');
+  const columnsContainer = root.getElementById('board-columns');
+  const emptyContainer = root.getElementById('board-empty');
+  const resultsSummary = root.getElementById('results-summary');
+
+  function renderFilterControls() {
+    if (statusContainer) {
+      const options = [
+        { id: 'all', label: `All (${issues.length})` },
+        ...COLUMN_META.map(col => ({ id: col.id, label: `${col.label} (${byStatus[col.id] || 0})` }))
+      ];
+      statusContainer.replaceChildren(...options.map(opt => {
+        const btn = el('button', {
+          type: 'button',
+          className: 'filter-pill',
+          'aria-pressed': String(state.status === opt.id),
+          'data-status-filter': opt.id,
+          textContent: opt.label
+        });
+        btn.addEventListener('click', () => {
+          state.status = opt.id;
+          renderFilterControls();
+          renderColumns();
+        });
+        return btn;
+      }));
+    }
+
+    if (areaContainer) {
+      const areaOptions = ['all', ...areas];
+      areaContainer.replaceChildren(...areaOptions.map(area => {
+        const btn = el('button', {
+          type: 'button',
+          className: 'filter-pill is-area',
+          'aria-pressed': String(state.area === area),
+          'data-area-filter': area,
+          textContent: area === 'all' ? 'All labels' : area
+        });
+        btn.addEventListener('click', () => {
+          state.area = area;
+          renderFilterControls();
+          renderColumns();
+        });
+        return btn;
+      }));
+    }
+
+    if (clearBtn) {
+      clearBtn.hidden = state.status === 'all' && state.area === 'all' && !state.query.trim();
+    }
+  }
+
+  function renderColumns() {
+    const filtered = filterIssues(issues, state);
+    if (resultsSummary) {
+      resultsSummary.textContent = isUnavailable
+        ? 'Snapshot unavailable'
+        : `Showing ${filtered.length} of ${issues.length} open issue${issues.length === 1 ? '' : 's'}`;
+    }
+
+    if (!columnsContainer || !emptyContainer) return;
+
+    if (isUnavailable && issues.length === 0) {
+      columnsContainer.replaceChildren();
+      emptyContainer.hidden = false;
+      emptyContainer.replaceChildren(
+        el('h3', { textContent: 'No cached issue snapshot available' }),
+        el('p', {}, [
+          'The static build could not reach GitHub Issues. ',
+          createSafeLink(issuesUrl, 'Browse open issues directly on GitHub ↗', { repo })
+        ])
+      );
+      return;
+    }
+
+    if (filtered.length === 0) {
+      columnsContainer.replaceChildren();
+      emptyContainer.hidden = false;
+      emptyContainer.replaceChildren(
+        el('h3', { textContent: issues.length === 0 ? 'No open issues' : 'No matching issues' }),
+        el('p', {
+          textContent: issues.length === 0
+            ? 'All public backlog issues are currently closed.'
+            : 'Try clearing the search box or choosing another status or area filter.'
+        })
+      );
+      return;
+    }
+
+    emptyContainer.hidden = true;
+    emptyContainer.replaceChildren();
+
+    const grouped = groupIssuesByStatus(filtered);
+    const visibleColumns = state.status === 'all'
+      ? COLUMN_META.filter(col => col.id !== 'untriaged' || (byStatus.untriaged || 0) > 0)
+      : COLUMN_META.filter(col => col.id === state.status);
+
+    columnsContainer.classList.toggle('single-column', visibleColumns.length === 1);
+    columnsContainer.replaceChildren(...visibleColumns.map(col => {
+      const colIssues = grouped[col.id] || [];
+      const cardsWrap = el('div', { className: 'column-cards' });
+      if (colIssues.length > 0) {
+        cardsWrap.append(...colIssues.map(issue => renderIssueCard(issue, repo)));
+      } else {
+        cardsWrap.append(el('p', { className: 'column-empty', textContent: 'No matching issues in this column' }));
+      }
+      return el('section', {
+        className: 'board-column',
+        'data-status': col.id,
+        'aria-label': `${col.label} column`
+      }, [
+        el('header', { className: 'column-head' }, [
+          el('h3', { className: 'column-title', textContent: col.label }),
+          el('span', { className: 'column-count', textContent: String(colIssues.length) })
+        ]),
+        cardsWrap
+      ]);
+    }));
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener('input', event => {
+      state.query = event.target.value || '';
+      if (clearBtn) {
+        clearBtn.hidden = state.status === 'all' && state.area === 'all' && !state.query.trim();
+      }
+      renderColumns();
+    });
+  }
+
+  if (clearBtn) {
+    clearBtn.addEventListener('click', () => {
+      state.status = 'all';
+      state.area = 'all';
+      state.query = '';
+      if (searchInput) searchInput.value = '';
+      renderFilterControls();
+      renderColumns();
+    });
+  }
+
+  renderFilterControls();
+  renderColumns();
+}
+
+export async function initBoards(dataUrl = '../data/boards.json') {
+  try {
+    const response = await fetch(dataUrl, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const snapshot = await response.json();
+    renderBoardsApp(snapshot);
+  } catch {
+    renderBoardsApp({
+      repo: DEFAULT_REPO,
+      issues_url: DEFAULT_ISSUES_URL,
+      source: 'unavailable',
+      notice: 'Could not load the static boards snapshot. View live issues directly on GitHub.',
+      generated_at: null,
+      summary: { open_total: 0, epics: 0, total_upvotes: 0, by_status: {} },
+      epics: [],
+      issues: [],
+      areas: []
+    });
+  }
+}
+
+if (typeof document !== 'undefined' && document.getElementById('board-columns')) {
+  initBoards();
+}
