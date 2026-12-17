@@ -66,6 +66,33 @@
   </header>
 
   <main id="main-content" class="studio-shell">
+    <section class="telemetry-strip" id="telemetry-strip" aria-label="Production telemetry" aria-busy="true">
+      <div class="telemetry-cell">
+        <span class="kpi-label">Live release</span>
+        <strong class="telemetry-value accent-mint" id="tele-release">—</strong>
+        <time class="kpi-sub" id="tele-release-sub">Checking…</time>
+      </div>
+      <div class="telemetry-cell">
+        <span class="kpi-label">Production agents</span>
+        <strong class="telemetry-value accent-yellow" id="tele-agents">—</strong>
+        <span class="kpi-sub" id="tele-agents-sub">Checking…</span>
+      </div>
+      <div class="telemetry-cell">
+        <span class="kpi-label">Inference availability</span>
+        <strong class="telemetry-value accent-purple" id="tele-availability">—</strong>
+        <span class="kpi-sub" id="tele-services">Checking…</span>
+      </div>
+      <div class="telemetry-cell">
+        <span class="kpi-label">Latency &amp; queue</span>
+        <strong class="telemetry-value accent-pink" id="tele-latency">—</strong>
+        <span class="kpi-sub" id="tele-queue">Checking…</span>
+      </div>
+      <div class="telemetry-actions">
+        <button type="button" class="btn-ghost" id="telemetry-refresh" title="Refresh production telemetry">↻ Refresh</button>
+        <span class="meta-stamp" id="tele-checked" role="status" aria-live="polite">Syncing…</span>
+      </div>
+    </section>
+
     <section class="kpi-strip" aria-label="Pipeline telemetry">
       <article class="kpi-card">
         <span class="kpi-label">Pipeline Stages</span>

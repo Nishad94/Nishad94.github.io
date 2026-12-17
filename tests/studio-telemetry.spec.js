@@ -1,0 +1,59 @@
+import { test, expect } from '@playwright/test';
+import { INFERENCE_METRICS_ENDPOINT } from '../deployment.js';
+import { metricsFixture } from './inference-metrics-fixture.mjs';
+
+const head = 'b'.repeat(40);
+const agents = [
+  ...Array.from({ length: 3 }, (_, i) => ({ id: `review-${i}`, name: `Critic ${i}`, category: 'review', builtIn: true, starterPrompts: ['Hi'] })),
+  { id: 'craft-0', name: 'Crafter', category: 'craft', builtIn: true, starterPrompts: ['Hi'] }
+];
+
+async function setup(page, { metrics, release = true } = {}) {
+  await page.route('**/api/session', route => route.fulfill({ status: 404, body: '' }));
+  await page.route('**/studio/data/releases.json*', route => release
+    ? route.fulfill({ json: { head, subject: '<img src=x onerror=alert(1)>', releases: [{ ts: Date.now() - 2 * 3600000 }] } })
+    : route.fulfill({ status: 503, body: '' }));
+  await page.route('**/studio/data/agents-catalog.json', route =>
+    route.fulfill({ json: { schema: 'sev1.studio-agents.v1', count: agents.length, agents } }));
+  await page.route(INFERENCE_METRICS_ENDPOINT, metrics);
+}
+
+test('Studio telemetry strip shows release, agents and inference health', async ({ page }) => {
+  let metricsCalls = 0;
+  await setup(page, { metrics: route => { metricsCalls++; return route.fulfill({ json: metricsFixture() }); } });
+  await page.goto('/studio/');
+  await expect(page.locator('#studio-workspace')).toBeVisible({ timeout: 20000 });
+  const strip = page.locator('#telemetry-strip');
+  await expect(strip).toBeVisible();
+  await expect(page.locator('#tele-release')).toHaveText('bbbbbbb');
+  await expect(page.locator('#tele-release')).toHaveAttribute('title', '<img src=x onerror=alert(1)>');
+  await expect(page.locator('#tele-release-sub')).toContainText('2h ago');
+  await expect(page.locator('#tele-agents')).toHaveText('4');
+  await expect(page.locator('#tele-agents-sub')).toHaveText('Critics & Final Gates 3 · Craft & Engineering 1');
+  await expect(page.locator('#tele-availability')).toHaveText('100%');
+  await expect(page.locator('#tele-services')).toHaveText('Gateway up · Model up');
+  await expect(page.locator('#tele-latency')).toHaveText('100 ms p50');
+  await expect(page.locator('#tele-queue')).toHaveText('Queue 0 active · 0 waiting');
+  await expect(strip.locator('img')).toHaveCount(0);
+  await expect(strip).toHaveAttribute('aria-busy', 'false');
+
+  const before = metricsCalls;
+  await page.locator('#telemetry-refresh').click();
+  await expect.poll(() => metricsCalls).toBeGreaterThan(before);
+  await page.locator('#refresh-btn').click();
+  await expect.poll(() => metricsCalls).toBeGreaterThan(before + 1);
+  await page.screenshot({ path: test.info().outputPath('studio-telemetry.png'), fullPage: false });
+});
+
+test('Studio telemetry strip reports unavailable sources honestly without breaking Studio', async ({ page }) => {
+  await setup(page, { release: false, metrics: route => route.abort('failed') });
+  await page.goto('/studio/');
+  await expect(page.locator('#studio-workspace')).toBeVisible({ timeout: 20000 });
+  await expect(page.locator('#tele-release')).toHaveText('Unavailable');
+  await expect(page.locator('#tele-release-sub')).toHaveText('Release record unreachable');
+  await expect(page.locator('#tele-agents')).toHaveText('4');
+  await expect(page.locator('#tele-availability')).toHaveText('Unavailable');
+  await expect(page.locator('#tele-latency')).toHaveText('Unavailable');
+  await expect(page.locator('#tele-queue')).toHaveText('Queue unavailable');
+  await expect(page.locator('#telemetry-strip')).not.toContainText(/\b0%|0 ms/);
+});
