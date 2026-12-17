@@ -3171,6 +3171,9 @@ document.querySelectorAll('.mini-tab').forEach(btn => {
 document.querySelectorAll('.view-tab').forEach(btn => {
   btn.addEventListener('click', () => {
     state.activeView = btn.dataset.view;
+    const url = new URL(location.href);
+    url.searchParams.set('tab', state.activeView);
+    window.history.replaceState(null, '', url);
     syncViewTabs();
     renderWorkspace();
   });

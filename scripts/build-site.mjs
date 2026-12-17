@@ -323,6 +323,17 @@ export async function buildSite() {
   pages.set('studio/data/agents-catalog.json', JSON.stringify({ ...catalog, agents, count: agents.length }));
   const { stdout } = await execFileAsync('git', ['log', '-1', '--format=%H%n%s']);
   const [head, subject] = stdout.trim().split(/\r?\n/);
+  // A new entrypoint must not import a cached module from an older Pages release.
+  for (const directory of ['studio', 'fogsplit']) {
+    for (const name of await readdir(join(output, directory))) {
+      if (!/\.(html|js)$/.test(name)) continue;
+      const file = join(output, directory, name);
+      const source = await readFile(file, 'utf8');
+      const versioned = source.replace(/((?:src=|href=|from\s+|import\()['"]\.\/[\w-]+\.(?:js|css))(?=['"])/g,
+        `$1?v=${head.slice(0, 12)}`);
+      if (versioned !== source) await writeFile(file, versioned);
+    }
+  }
   const releases = process.env.STUDIO_PAGES_HISTORY === '1' ? await publishedRuns() : [];
   if (process.env.GITHUB_EVENT_NAME === 'push' && !releases.some(event => event.head === head)) {
     // This artifact is discoverable only once Pages actually serves it.

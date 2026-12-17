@@ -3,8 +3,9 @@ import { publicHistory } from './timeline.js';
 const repository = 'https://github.com/Nishad94/Nishad94.github.io';
 let publicFeed = false;
 const windows = [[30, '30 min'], [60, '1 hour'], [120, '2 hours'], [240, '4 hours'], [720, '12 hours'], [8640, '6 days']];
-const date = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-const clock = ts => new Date(ts).toISOString().slice(11, 19);
+const date = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' });
+const localTime = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+const clock = ts => localTime.format(ts);
 const stamp = ts => `${date.format(ts)} · ${clock(ts)}`;
 const count = (n, noun) => `${n.toLocaleString()} ${noun}${n === 1 ? '' : 's'}`;
 
@@ -167,11 +168,13 @@ export function mountHistory(container, { copilot = false, owner = false } = {})
   const minutes = el('select');
   minutes.setAttribute('aria-label', 'History window');
   for (const [value, text] of windows) minutes.add(new Option(text, value));
-  minutes.value = '60';
+  const params = new URLSearchParams(location.search);
+  minutes.value = windows.some(([value]) => String(value) === params.get('minutes')) ? params.get('minutes') : '60';
   const scope = el('select');
   scope.setAttribute('aria-label', 'Event scope');
   scope.add(new Option('All events', 'all'));
   scope.add(new Option('Production only', 'prod'));
+  if (params.get('scope') === 'prod') scope.value = 'prod';
   const refresh = button('Refresh', reset);
   refresh.setAttribute('aria-live', 'polite');
   const totals = status();
@@ -185,6 +188,14 @@ export function mountHistory(container, { copilot = false, owner = false } = {})
   container.replaceChildren(root);
 
   let controller, selection, before, busy, cache;
+  function saveFilter() {
+    const url = new URL(location.href);
+    url.searchParams.set('tab', 'history');
+    url.searchParams.set('minutes', minutes.value);
+    url.searchParams.set('scope', scope.value);
+    window.history.replaceState(null, '', url);
+    reset();
+  }
   const observer = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
     if (entries.some(entry => entry.isIntersecting) && before != null) load();
   }, { rootMargin: '320px 0px' }) : null;
@@ -225,7 +236,7 @@ export function mountHistory(container, { copilot = false, owner = false } = {})
       if (signal.aborted) return;
       if (first) {
         selection.end = data.end;
-        totals.textContent = `Recorded facts · ${count(data.eventCount, 'event')} · ${data.prodCount.toLocaleString()} production · 15 min groups · through ${stamp(data.end)} UTC`;
+        totals.textContent = `${count(data.eventCount, 'event')} · ${data.prodCount.toLocaleString()} production · 15 min groups · through ${stamp(data.end)} local time`;
         if (data.eventCount) brief.append(copilotPanel(copilot, selection, signal));
         feed.replaceChildren();
         feed.inert = false;
@@ -251,14 +262,14 @@ export function mountHistory(container, { copilot = false, owner = false } = {})
     }
   }
 
-  minutes.addEventListener('change', reset);
-  scope.addEventListener('change', reset);
+  minutes.addEventListener('change', saveFilter);
+  scope.addEventListener('change', saveFilter);
   reset();
   return {
     notify() {
       if (controller.signal.aborted) return;
       if (!busy && !feed.querySelector('details[open]') && feed.childElementCount <= 10 &&
-          !brief.querySelector('.hist-status:not(:empty)') && !root.contains(document.activeElement)) {
+          !brief.querySelector('.hist-status:not(:empty)') && !feed.contains(document.activeElement)) {
         reset();
         return;
       }
