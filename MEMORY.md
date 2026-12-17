@@ -222,3 +222,24 @@ counters/history reset on restart and are not durable analytics storage.
 Read `inference\README.md` for detailed routing, report policy, publication,
 rollback and runtime constraints. Publishing the static site is a separate
 GitHub Pages release; installing the model is not a deployment.
+
+## Software factory backlog & issue tracking
+
+All repository actions—especially starting new features, triaging issues, and
+reporting status in the `nishad.ai` software factory—follow the
+**GitHub Issues & Backlog Tracking Protocol** in `AGENTS.md` and the reusable
+repo skill at `.github/skills/issue-tracking/SKILL.md`:
+
+- Use GitHub Issues as the source of truth: start with one `epic` + checklist
+  and create separate tickets only for independently actionable work.
+- Assign `Nishad94` on issue read/claim as read acknowledgment (not proof work
+  started) and keep `status:ready` / `status:in-progress` / `status:blocked` /
+  `status:needs-review` labels aligned with actual execution.
+- Post concise, evidence-grounded status comments at start, meaningful
+  milestones, blockers, completion, and active feature deltas—and answer
+  `Status?` pings promptly with real branch/PR/commit links (evidence-backed
+  ETAs only; no empty heartbeat spam).
+- Never put private data, credentials, or internal logs in public issues
+  (confidential items belong in a private repo, not a private project over
+  public issues), and never push to `master`, merge PRs, or deploy without
+  explicit owner authorization.
