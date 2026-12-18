@@ -28,13 +28,14 @@ function makeIssue(number, { upvotes = 1, status = 'ready' } = {}) {
   };
 }
 
-function makeComment(id, issueNumber, body, updatedAt = '2026-12-18T02:00:00Z') {
+function makeComment(id, issueNumber, body, updatedAt = '2026-12-18T02:00:00Z', createdAt = updatedAt) {
   return {
     id,
     issue_url: `https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/${issueNumber}`,
     html_url: `https://github.com/Nishad94/Nishad94.github.io/issues/${issueNumber}#issuecomment-${id}`,
     user: { login: 'Nishad94' },
     body,
+    created_at: createdAt,
     updated_at: updatedAt
   };
 }
@@ -47,17 +48,26 @@ function ghHttpResponse(payload, { status = '200 OK', link = '' } = {}) {
 }
 
 test('REST preserves already-collected comment pages and marks enrichment partial when a later comments page fails', async () => {
+  const commentUrls = [];
   const fetchImpl = async url => {
-    const pageNum = new URL(url).searchParams.get('page') || '1';
+    const parsedUrl = new URL(url);
+    const pageNum = parsedUrl.searchParams.get('page') || '1';
     if (url.includes('/issues/comments')) {
+      commentUrls.push(url);
       if (pageNum === '1') {
+        assert.equal(parsedUrl.searchParams.get('sort'), 'updated', 'REST comments scan must sort by updated');
+        assert.equal(parsedUrl.searchParams.get('direction'), 'desc', 'REST comments scan must request descending order');
         return {
           ok: true,
           status: 200,
           headers: new Headers({
-            Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=created&direction=desc&per_page=1&page=2>; rel="next"'
+            Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=updated&direction=desc&per_page=2&page=2>; rel="next"'
           }),
-          json: async () => [makeComment(501, 11, '### Update\n**ETA:** Dec 28 from page 1')]
+          // Older comment (id 401) edited more recently than newer comment (id 501) must win for ETA & latest_update even when page 2 fails
+          json: async () => [
+            makeComment(401, 11, '### Edited Update\n**ETA:** Dec 29 (edited older comment)', '2026-12-18T02:45:00Z', '2026-12-15T09:00:00Z'),
+            makeComment(501, 11, '### Newer Created\n**ETA:** Dec 28 (stale)', '2026-12-18T02:00:00Z', '2026-12-18T02:00:00Z')
+          ]
         };
       }
       return { ok: false, status: 500, headers: new Headers() };
@@ -91,6 +101,7 @@ test('REST preserves already-collected comment pages and marks enrichment partia
     now: () => '2026-12-18T03:00:00Z'
   });
 
+  assert.equal(commentUrls.length, 2);
   assert.equal(snap.source, 'github-api');
   assert.equal(snap.summary.open_total, 2);
   assert.equal(snap.summary.total_upvotes, 5);
@@ -100,9 +111,9 @@ test('REST preserves already-collected comment pages and marks enrichment partia
   assert.ok(!snap.notice.includes('secret-synthetic-token'), 'notice must never leak tokens');
 
   const issue11 = snap.issues.find(i => i.number === 11);
-  assert.equal(issue11?.eta, 'Dec 28 from page 1');
+  assert.equal(issue11?.eta, 'Dec 29 (edited older comment)');
   assert.equal(issue11?.latest_update?.kind, 'comment');
-  assert.match(issue11?.latest_update?.summary || '', /Dec 28 from page 1/);
+  assert.match(issue11?.latest_update?.summary || '', /Dec 29 \(edited older comment\)/);
 });
 
 test('REST keeps issue pagination strict and never accepts incomplete issues when a later issue page fails', async () => {
@@ -225,7 +236,7 @@ test('REST rejects unfinished issue pagination on full final page without Link h
         ok: true,
         status: 200,
         headers: new Headers({
-          Link: `<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=created&direction=desc&per_page=1&page=${pageNum + 1}>; rel="next"`
+          Link: `<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=updated&direction=desc&per_page=1&page=${pageNum + 1}>; rel="next"`
         }),
         json: async () => [makeComment(600 + pageNum, 40 + pageNum, `**ETA:** Window ${pageNum}`)]
       };
@@ -288,13 +299,19 @@ test('gh CLI uses bounded per-page requests, follows cursor Link routes, preserv
   const partialExec = async (cmd, args, opts) => {
     calls.push({ cmd, args, opts });
     const route = args.at(-1);
-    const pageNum = new URL(route, 'https://api.github.com/').searchParams.get('page') || '1';
+    const parsedRoute = new URL(route, 'https://api.github.com/');
+    const pageNum = parsedRoute.searchParams.get('page') || '1';
     if (route.includes('/issues/comments')) {
       if (pageNum === '1') {
+        assert.equal(parsedRoute.searchParams.get('sort'), 'updated', 'gh CLI comments scan must sort by updated');
+        assert.equal(parsedRoute.searchParams.get('direction'), 'desc', 'gh CLI comments scan must request descending order');
         return {
           stdout: ghHttpResponse(
-            [makeComment(701, 51, 'Latest CLI comment\n**ETA:** Jan 5')],
-            { link: '<https://api.github.com/repositories/68372027/issues/comments?sort=created&direction=desc&per_page=1&page=2&after=cur2>; rel="next"' }
+            [
+              makeComment(650, 51, 'Edited older CLI comment\n**ETA:** Jan 6 (edited)', '2026-12-18T02:30:00Z', '2026-12-14T10:00:00Z'),
+              makeComment(701, 51, 'Older-updated newer CLI comment\n**ETA:** Jan 5', '2026-12-18T02:00:00Z', '2026-12-18T02:00:00Z')
+            ],
+            { link: '<https://api.github.com/repositories/68372027/issues/comments?sort=updated&direction=desc&per_page=1&page=2&after=cur2>; rel="next"' }
           )
         };
       }
@@ -336,7 +353,7 @@ test('gh CLI uses bounded per-page requests, follows cursor Link routes, preserv
   assert.equal(partialSnap.summary.open_total, 2);
   assert.equal(partialSnap.summary.total_upvotes, 10);
   assert.equal(partialSnap.comments_partial, true);
-  assert.equal(partialSnap.issues.find(i => i.number === 51)?.eta, 'Jan 5');
+  assert.equal(partialSnap.issues.find(i => i.number === 51)?.eta, 'Jan 6 (edited)');
   assert.match(partialSnap.notice, /partial/i);
   assert.match(partialSnap.notice, /timed out/i);
   assert.equal(calls.length, 4);

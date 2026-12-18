@@ -430,7 +430,7 @@ test('gh CLI fallback uses bounded per-page requests and aggregates multi-page i
         return {
           stdout: [
             'HTTP/2.0 200 OK',
-            'Link: <https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=created&direction=desc&per_page=1&page=2>; rel="next"',
+            'Link: <https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=updated&direction=desc&per_page=1&page=2>; rel="next"',
             '',
             JSON.stringify([{ id: 10, issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/101', body: 'First page comment', updated_at: '2026-12-18T01:00:00Z' }])
           ].join('\r\n')
@@ -439,7 +439,7 @@ test('gh CLI fallback uses bounded per-page requests and aggregates multi-page i
       return {
         stdout: [
           'HTTP/2.0 200 OK',
-          'Link: <https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=created&direction=desc&per_page=1&page=1>; rel="prev"',
+          'Link: <https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=updated&direction=desc&per_page=1&page=1>; rel="prev"',
           '',
           JSON.stringify([{ id: 11, issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/102', body: '**ETA:** Jan 2 from CLI page 2', updated_at: '2026-12-18T02:00:00Z' }])
         ].join('\r\n')

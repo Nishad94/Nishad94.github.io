@@ -801,7 +801,7 @@ async function fetchViaRestApi({ repo, fetchImpl, token = '', timeoutMs = 8000, 
   const safePerPage = normalizePerPage(perPage);
   const base = `https://api.github.com/repos/${repo}`;
   const issuesUrl = `${base}/issues?state=open&per_page=${safePerPage}&sort=updated&direction=desc`;
-  const commentsUrl = `${base}/issues/comments?sort=created&direction=desc&per_page=${safePerPage}`;
+  const commentsUrl = `${base}/issues/comments?sort=updated&direction=desc&per_page=${safePerPage}`;
 
   const { items: issues } = await fetchAllPagesFromGitHubApi(issuesUrl, {
     fetchImpl, token, timeoutMs, perPage: safePerPage, maxPages, allowPartial: false
@@ -914,7 +914,7 @@ async function fetchAllPagesFromGhCli(initialRoute, {
 async function fetchViaGhCli({ repo, execImpl, timeoutMs = 8000, perPage = DEFAULT_PER_PAGE, maxPages = DEFAULT_MAX_PAGES }) {
   const safePerPage = normalizePerPage(perPage);
   const issuesRoute = `repos/${repo}/issues?state=open&per_page=${safePerPage}&sort=updated&direction=desc&page=1`;
-  const commentsRoute = `repos/${repo}/issues/comments?sort=created&direction=desc&per_page=${safePerPage}&page=1`;
+  const commentsRoute = `repos/${repo}/issues/comments?sort=updated&direction=desc&per_page=${safePerPage}&page=1`;
 
   const { items: issues } = await fetchAllPagesFromGhCli(issuesRoute, {
     execImpl, timeoutMs, perPage: safePerPage, maxPages, allowPartial: false
