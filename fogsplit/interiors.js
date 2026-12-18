@@ -2085,6 +2085,20 @@ export function createInteriorExplorer({
     // Cleanly tear down any previous interior before entering a new one
     if (activeInterior) exit();
 
+    activeInterior = interior;
+    activeMode = opts?.mode && isValidMode(interior.id, opts.mode) ? opts.mode : interior.defaultMode;
+    selectedPlaque = interior.plaques[0] || null;
+    readPlaqueIds = new Set();
+
+    activeScene =
+      interior.id === 'shaniwar-wada'
+        ? buildShaniwarWadaScene(interior)
+        : buildGoldenGateScene(interior);
+
+    // Notify host BEFORE modifying camera limits or applying an instant interior pose,
+    // so the host saves the true outer city camera view for Return to City.
+    onEnter?.(interior);
+
     if (camera && controls) {
       savedCameraState = {
         near: camera.near,
@@ -2097,16 +2111,6 @@ export function createInteriorExplorer({
       controls.maxDistance = 15;
     }
 
-    activeInterior = interior;
-    activeMode = opts?.mode && isValidMode(interior.id, opts.mode) ? opts.mode : interior.defaultMode;
-    selectedPlaque = interior.plaques[0] || null;
-    readPlaqueIds = new Set();
-
-    activeScene =
-      interior.id === 'shaniwar-wada'
-        ? buildShaniwarWadaScene(interior)
-        : buildGoldenGateScene(interior);
-
     if (scene) scene.add(activeScene.root);
     setMode(activeMode);
     applyCameraGoal(interior.cameraDefault.pos, interior.cameraDefault.target, Boolean(opts?.instant));
@@ -2114,7 +2118,6 @@ export function createInteriorExplorer({
 
     mountHud(interior);
     attachListeners();
-    onEnter?.(interior);
     return true;
   }
 

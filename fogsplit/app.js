@@ -368,6 +368,9 @@ async function enterInteriorSafe(interiorId, opts) {
     const ok = await loadThenInit(spec.mapId, activeSeed);
     if (!ok) return false;
   }
+  // Ensure the destination map geometry is installed before entering the interior,
+  // otherwise the next world.render() frame rebuilds the map and immediately exits the interior.
+  world.ensureMapBuilt(spec.mapId);
   return world.enterInterior(interiorId, opts);
 }
 

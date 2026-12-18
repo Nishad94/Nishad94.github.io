@@ -66,6 +66,20 @@ async function run(name, contextOptions, query) {
   if (!(sfTick1 > sfUi.tick0)) fail('passive city traffic did not advance automatically on instant free-roam load');
   if (sfUi.oddities < 5) fail(`expected SF oddities >= 5, got ${sfUi.oddities}`);
 
+  // Regression #2: inline city switcher must stay completely inside the viewport (no clipping on 390px phone).
+  result.switcherLayout = await page.evaluate(() => {
+    const vw = window.innerWidth;
+    const brand = document.querySelector('.hud-brand')?.getBoundingClientRect();
+    const pills = [...document.querySelectorAll('.city-switcher .city-pill')].map(el => {
+      const r = el.getBoundingClientRect();
+      return { map: el.dataset.map, left: +r.left.toFixed(1), right: +r.right.toFixed(1), width: +r.width.toFixed(1) };
+    });
+    return { vw, brandRight: brand ? +brand.right.toFixed(1) : null, pills, allFit: pills.every(p => p.left >= 0 && p.right <= vw + 0.5 && p.width >= 36) };
+  });
+  if (!result.switcherLayout.allFit || result.switcherLayout.brandRight > result.switcherLayout.vw + 0.5) {
+    fail(`city switcher overflows ${result.switcherLayout.vw}px viewport (brandRight=${result.switcherLayout.brandRight}, pills=${JSON.stringify(result.switcherLayout.pills)})`);
+  }
+
   // SF live oddity (police chase + cat rubbing feet) & Golden Gate Bridge 3D interior swoop-in.
   await page.evaluate(() => window.__FOGSPLIT__.triggerOddity('sf-chase-bike'));
   await page.waitForTimeout(900);
@@ -74,8 +88,30 @@ async function run(name, contextOptions, query) {
   await shot('01b-sf-oddity');
   await page.evaluate(() => document.querySelector('.oddity-close')?.click());
 
+  // Regressions #3 & #4: instant interior entry must save the outer city pose AND mark outer chrome inert/hidden/non-clickable.
+  const viewBeforeGgb = await page.evaluate(() => window.__FOGSPLIT__.getView());
   await page.evaluate(() => window.__FOGSPLIT__.enterInterior('golden-gate-bridge', { instant: true }));
   await page.waitForTimeout(1200);
+  result.interiorChrome = await page.evaluate(() => {
+    const hudTop = document.querySelector('.hud-top');
+    const hudDock = document.querySelector('.hud-dock');
+    const overlay = document.getElementById('overlay-layer');
+    const pill = document.querySelector('.city-pill');
+    const portal = document.querySelector('.map-landmark.is-portal');
+    return {
+      topInert: Boolean(hudTop?.inert),
+      dockInert: Boolean(hudDock?.inert),
+      overlayInert: Boolean(overlay?.inert),
+      topVis: hudTop ? getComputedStyle(hudTop).visibility : null,
+      pillPe: pill ? getComputedStyle(pill).pointerEvents : null,
+      portalPe: portal ? getComputedStyle(portal).pointerEvents : null
+    };
+  });
+  if (!result.interiorChrome.topInert || !result.interiorChrome.dockInert || !result.interiorChrome.overlayInert ||
+      result.interiorChrome.topVis !== 'hidden' || result.interiorChrome.pillPe !== 'none' ||
+      (result.interiorChrome.portalPe && result.interiorChrome.portalPe !== 'none')) {
+    fail(`outer city chrome remained interactive inside interior: ${JSON.stringify(result.interiorChrome)}`);
+  }
   await page.evaluate(() => window.__FOGSPLIT__.selectInteriorPlaque('cable-spinning', { instant: true }));
   await page.waitForTimeout(900);
   result.ggbInterior = await page.evaluate(() => window.__FOGSPLIT__.getInteriorInfo());
@@ -83,6 +119,10 @@ async function run(name, contextOptions, query) {
   await shot('01c-ggb-interior');
   await page.evaluate(() => window.__FOGSPLIT__.exitInterior());
   await page.waitForTimeout(800);
+  const viewAfterGgb = await page.evaluate(() => window.__FOGSPLIT__.getView());
+  const poseDrift = Math.hypot(...viewAfterGgb.center.map((v, i) => v - viewBeforeGgb.center[i]));
+  result.instantPoseRestore = { before: viewBeforeGgb.center.map(n => +n.toFixed(3)), after: viewAfterGgb.center.map(n => +n.toFixed(3)), drift: +poseDrift.toFixed(3) };
+  if (poseDrift > 0.15) fail(`instant interior exit failed to restore outer city view (drift=${poseDrift.toFixed(3)})`);
   flush();
 
   // Switch to Pune via inline City Switcher and sample the honest loading overlay.
@@ -151,9 +191,20 @@ async function run(name, contextOptions, query) {
     result.landmarks.push({ id, ok });
   }
 
-  // Shaniwar Wada 3D Interior: Peshwai & Maratha Empire history + 1732 Splendour <-> Present-Day Ruins toggle + 7 plaques.
+  // Shaniwar Wada 3D Interior + Regression #7: People mode must suspend cleanly inside interior and restore on exit.
+  await page.click('#btn-people');
+  await page.waitForTimeout(400);
   await page.evaluate(() => window.__FOGSPLIT__.enterInterior('shaniwar-wada', { instant: true }));
   await page.waitForTimeout(1200);
+  await page.keyboard.press('p');
+  await page.waitForTimeout(200);
+  const peopleInInterior = await page.evaluate(() => {
+    const layer = document.querySelector('.pune-people-layer');
+    return { layerHidden: Boolean(layer?.hidden), layerInert: Boolean(layer?.inert), bodyPeopleMode: document.body.classList.contains('people-mode') };
+  });
+  if (!peopleInInterior.layerHidden || !peopleInInterior.layerInert || peopleInInterior.bodyPeopleMode) {
+    fail(`People mode stayed active inside Shaniwar Wada interior: ${JSON.stringify(peopleInInterior)}`);
+  }
   await shot('07b-wada-interior-1732');
   await page.evaluate(() => window.__FOGSPLIT__.selectInteriorPlaque('hazari-karanje', { instant: true }));
   await page.waitForTimeout(900);
@@ -162,18 +213,53 @@ async function run(name, contextOptions, query) {
   await page.waitForTimeout(900);
   await shot('07c-wada-interior-present');
   const wadaPresent = await page.evaluate(() => window.__FOGSPLIT__.getInteriorInfo());
-  result.wadaInterior = { mode1732: wada1732?.mode, modePresent: wadaPresent?.mode, plaquesRead: wadaPresent?.readCount, totalPlaques: wadaPresent?.totalPlaques };
+  result.wadaInterior = { mode1732: wada1732?.mode, modePresent: wadaPresent?.mode, peopleInInterior };
   if (!wada1732?.active || wada1732.mode !== '1732' || wadaPresent?.mode !== 'present') fail('Shaniwar Wada 3D interior or 1732/present toggle failed');
   await page.evaluate(() => window.__FOGSPLIT__.exitInterior());
-  await page.waitForTimeout(900);
+  await page.waitForTimeout(700);
+  const peopleAfterInterior = await page.evaluate(() => {
+    const layer = document.querySelector('.pune-people-layer');
+    return { layerHidden: Boolean(layer?.hidden), bodyPeopleMode: document.body.classList.contains('people-mode') };
+  });
+  result.wadaInterior.peopleAfterInterior = peopleAfterInterior;
+  if (peopleAfterInterior.layerHidden || !peopleAfterInterior.bodyPeopleMode) {
+    fail(`People mode did not restore after exiting Shaniwar Wada: ${JSON.stringify(peopleAfterInterior)}`);
+  }
+  await page.click('#btn-people');
+  await page.waitForTimeout(600);
 
-  // Pune Live Oddities (police chase + Toffee rubbing player's feet).
+  // Pune Live Oddities + Regression #5: clicking Talk to Toffee must close the Field Note first so Talk is unobstructed on mobile.
   await page.evaluate(() => window.__FOGSPLIT__.triggerOddity('pune-cat-toffee'));
   await page.waitForTimeout(1000);
   result.puneOddity = await page.evaluate(() => ({ cardOpen: Boolean(document.querySelector('.oddity-card:not([hidden])')), title: document.querySelector('.oddity-title')?.textContent, hasTalkBtn: Boolean(document.querySelector('.oddity-talk-btn:not([hidden])')) }));
   if (!result.puneOddity.cardOpen || !result.puneOddity.hasTalkBtn) fail('Pune Toffee cat-rub oddity did not open Field Note with Talk button');
   await shot('07d-pune-oddity-toffee');
+  await page.click('.oddity-talk-btn');
+  await page.waitForTimeout(700);
+  result.toffeeHandoff = await page.evaluate(() => ({
+    oddityClosed: Boolean(document.querySelector('.oddity-card')?.hidden),
+    talkOpen: Boolean(document.querySelector('.pune-talk:not([hidden])'))
+  }));
+  if (!result.toffeeHandoff.oddityClosed || !result.toffeeHandoff.talkOpen) {
+    fail(`Talk to Toffee handoff left Field Note open or failed to open Talk: ${JSON.stringify(result.toffeeHandoff)}`);
+  }
+  await page.evaluate(() => document.querySelector('.talk-close')?.click());
+  await page.click('#btn-people');
+  await page.waitForTimeout(600);
+
+  // Regression #6: triggering an oddity while in Flyover mode must pause Flyover and approach the oddity.
+  await page.keyboard.press('v'); // skyline -> flyover
+  await page.waitForTimeout(700);
+  await page.evaluate(() => window.__FOGSPLIT__.triggerOddity('pune-chase-foot'));
+  await page.waitForTimeout(2200);
+  const oddityFlyView = await page.evaluate(() => window.__FOGSPLIT__.getView());
+  result.oddityFlyoverApproach = { distance: +oddityFlyView.distance.toFixed(2) };
+  if (!(oddityFlyView.distance < 5)) fail(`Flyover overrode oddity approach (camera ${oddityFlyView.distance.toFixed(2)} units away)`);
   await page.evaluate(() => document.querySelector('.oddity-close')?.click());
+  await page.keyboard.press('v'); // flyover -> aerial
+  await page.waitForTimeout(600);
+  await page.keyboard.press('v'); // aerial -> skyline (matches rest of test flow)
+  await page.waitForTimeout(500);
   flush();
 
   // Calm HUD: the More menu exposes secondary tools; Ctrl+K opens the command palette.
@@ -247,6 +333,19 @@ async function run(name, contextOptions, query) {
 
   await page.evaluate(() => window.__FOGSPLIT__.flyToLandmark('shaniwar-wada', 2.4));
   await page.waitForTimeout(2500);
+
+  // Regression #1: cross-city interior entry (from SF directly into Pune's Shaniwar Wada) must stay open across render frames.
+  await page.evaluate(() => window.__FOGSPLIT__.loadMap('sf'));
+  await page.waitForFunction(() => window.__FOGSPLIT__.getState().mapId === 'sf', null, { timeout: 60000 });
+  await page.waitForTimeout(600);
+  await page.evaluate(() => window.__FOGSPLIT__.enterInterior('shaniwar-wada', { instant: true }));
+  await page.waitForTimeout(1200);
+  result.crossCityInterior = await page.evaluate(() => ({ map: window.__FOGSPLIT__.getState().mapId, interior: window.__FOGSPLIT__.getInteriorInfo() }));
+  if (result.crossCityInterior.map !== 'pune' || !result.crossCityInterior.interior?.active || result.crossCityInterior.interior.id !== 'shaniwar-wada') {
+    fail(`cross-city interior entry exited unexpectedly: ${JSON.stringify(result.crossCityInterior)}`);
+  }
+  await page.evaluate(() => window.__FOGSPLIT__.exitInterior());
+  await page.waitForTimeout(600);
 
   // Switching: Pune -> SF -> NYC -> Pune (cached) -> SF -> Pune -> SF. GPU texture counts must not climb on each revisit (map disposal leak).
   result.switches = [];

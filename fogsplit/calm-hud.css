@@ -113,11 +113,23 @@
 }
 .map-landmark.is-portal:hover { background: var(--gold); color: #1b1303; }
 
-/* Swoop-In Landmark Interior Explorer: hide outer city chrome while inside an interior */
+/* Swoop-In Landmark Interior Explorer: fully hide & disable outer city chrome (including pointer-events: auto descendants) */
 body.interior-active .hud-top,
 body.interior-active .hud-dock,
 body.interior-active .whisper-bar,
-body.interior-active .overlay-layer { opacity: 0; pointer-events: none; transition: opacity 0.25s ease; }
+body.interior-active .overlay-layer {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.2s ease, visibility 0.2s ease;
+}
+body.interior-active .hud-top *,
+body.interior-active .hud-dock *,
+body.interior-active .whisper-bar *,
+body.interior-active .overlay-layer * {
+  visibility: hidden;
+  pointer-events: none;
+}
 
 .cmd-palette {
   position: fixed; inset: 0; z-index: 80; display: grid; justify-items: center; align-items: start;
@@ -140,6 +152,17 @@ body.interior-active .overlay-layer { opacity: 0; pointer-events: none; transiti
 /* Quieter chrome: secondary HUD text fades until the pointer is near. */
 .verb-legend { opacity: 0.78; }
 @media (max-width: 640px) {
+  .hud-top { left: 10px; right: 10px; gap: 6px; }
+  .hud-brand {
+    flex-wrap: wrap; border-radius: 16px; padding: 7px 10px; gap: 6px 8px;
+    max-width: 100%; flex: 1 1 auto; min-width: 0;
+  }
+  .hud-brand .city-switcher {
+    order: 10; flex: 1 0 100%; justify-content: space-between;
+  }
+  .hud-brand .city-pill {
+    flex: 1 1 0; text-align: center; padding: 6px 8px; font-size: 0.75rem; white-space: nowrap;
+  }
   .hud-dock .dock-right { flex-wrap: wrap; justify-content: center; }
   .dock-more { right: auto; left: 50%; transform: translateX(-50%); grid-template-columns: 1fr 1fr; }
   .journal-sub { display: none; }

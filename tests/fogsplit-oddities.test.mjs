@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   ODDITIES_BY_MAP,
   ODDITY_KINDS,
@@ -143,4 +144,14 @@ test('pickNextNudge prioritizes undiscovered oddities and cycles gently once all
   assert.equal(pickNextNudge(journal, 'sf', sfList.length + 2).id, sfList[2].id);
   assert.equal(pickNextNudge(journal, 'sf', -1).id, sfList[sfList.length - 1].id);
   assert.equal(pickNextNudge(journal, 'missing', 0), null);
+});
+
+test('oddities UI closes the Field Note before handing off to Talk so mobile Talk is never covered', () => {
+  const src = readFileSync(new URL('../fogsplit/oddities.js', import.meta.url), 'utf8');
+  const handlerStart = src.indexOf("'.oddity-talk-btn'");
+  assert.ok(handlerStart > 0);
+  const handler = src.slice(handlerStart, handlerStart + 360);
+  const clearIdx = handler.indexOf('clearSelection()');
+  const talkIdx = handler.indexOf('onTalkPerson?.(');
+  assert.ok(clearIdx > 0 && talkIdx > clearIdx, 'clearSelection() must run before onTalkPerson()');
 });

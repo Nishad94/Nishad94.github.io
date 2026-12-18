@@ -150,4 +150,8 @@ test('interiors-data stays pure (no THREE/DOM) and interiors.js implements full 
   assert.match(sceneSrc, /#ff6a00/i, 'Bhagwa Zenda saffron banner present');
   assert.match(sceneSrc, /#c03922/i, 'Golden Gate International Orange steel present');
   assert.match(sceneSrc, /disposeAll/);
+  const enterFn = sceneSrc.slice(sceneSrc.indexOf('function enter('), sceneSrc.indexOf('function exit('));
+  const onEnterPos = enterFn.indexOf('onEnter?.(');
+  const applyCamPos = enterFn.indexOf('applyCameraGoal(');
+  assert.ok(onEnterPos > 0 && applyCamPos > onEnterPos, 'onEnter must run before applyCameraGoal so instant entry saves the outer city camera');
 });

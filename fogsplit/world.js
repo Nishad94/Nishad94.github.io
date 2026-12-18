@@ -1569,7 +1569,8 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     const gy = Number.isFinite(y) ? y : getTerrainHeight(currentMapId || 'sf', x, z);
     camTargetGoal.set(x, gy + 0.08, z);
     camPosGoal.set(x + dir.x * d, gy + d * 0.56, z + dir.z * d);
-    manualView = false;
+    // Pause automatic Flyover orbit so it does not overwrite this approach on the next frame (matching focusPerson).
+    manualView = true;
     if (instant) {
       camera.position.copy(camPosGoal);
       controls.target.copy(camTargetGoal);
@@ -1602,6 +1603,24 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   });
 
   let savedOuterView = null;
+  const OUTER_CHROME_SELECTORS = '.hud-top, .hud-dock, #whisper-bar, #overlay-layer, #evolve-drawer, #econ-drawer, #sentinel-drawer, #subway, #party-chat';
+  function setOuterChromeInert(flag) {
+    if (typeof document === 'undefined') return;
+    for (const el of document.querySelectorAll(OUTER_CHROME_SELECTORS)) {
+      if (flag) {
+        if (!el.dataset.prevAriaHidden) el.dataset.prevAriaHidden = el.getAttribute('aria-hidden') ?? '__none__';
+        el.inert = true;
+        el.setAttribute('aria-hidden', 'true');
+        if (el.contains(document.activeElement)) document.activeElement?.blur?.();
+      } else {
+        el.inert = false;
+        const prev = el.dataset.prevAriaHidden;
+        if (prev === '__none__') el.removeAttribute('aria-hidden');
+        else if (prev != null) el.setAttribute('aria-hidden', prev);
+        delete el.dataset.prevAriaHidden;
+      }
+    }
+  }
   function setOuterCityVisible(visible) {
     mapGroup.visible = visible;
     evolutionGroup.visible = visible;
@@ -1623,17 +1642,23 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     dom: renderer.domElement,
     audio,
     onEnter(interior) {
+      const people = puneScene?.people;
+      const hadPeopleMode = Boolean(people?.peopleMode);
       savedOuterView = {
         pos: camera.position.clone(),
         target: controls.target.clone(),
         preset: cameraPreset,
         manualView,
-        fogDensity: scene.fog.density
+        fogDensity: scene.fog.density,
+        hadPeopleMode
       };
       oddities.clearSelection();
-      if (puneScene?.people?.selected) puneScene.people.select(null);
+      if (people) people.setSuspended(true);
+      if (hadPeopleMode) document.body.classList.remove('people-mode');
       setOuterCityVisible(false);
+      setOuterChromeInert(true);
       scene.fog.density = 0.004;
+      restoreOrbitLimits = false;
       camTransitioning = false;
       document.body.classList.add('interior-active');
       audio?.playInteriorEnter?.();
@@ -1641,8 +1666,12 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     },
     onExit(prev) {
       setOuterCityVisible(true);
+      setOuterChromeInert(false);
       document.body.classList.remove('interior-active');
+      const people = puneScene?.people;
+      if (people) people.setSuspended(false);
       if (savedOuterView) {
+        if (savedOuterView.hadPeopleMode && people?.peopleMode) document.body.classList.add('people-mode');
         scene.fog.density = savedOuterView.fogDensity;
         cameraPreset = savedOuterView.preset;
         manualView = savedOuterView.manualView;
@@ -4286,6 +4315,13 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       punePrepared = await preparePune({ quality: quality || choosePuneQuality(), signal, onTracker });
     },
     isMapReady(mapId) { return mapId !== 'pune' || Boolean(punePrepared); },
+    ensureMapBuilt(mapId) {
+      if (mapId && mapId !== currentMapId && (mapId !== 'pune' || punePrepared)) {
+        buildMapGeometry(mapId);
+        lastGridSignature = '';
+      }
+      return currentMapId === mapId;
+    },
     getPuneInfo() { return puneScene ? { quality: punePrepared?.quality, ...puneScene.stats } : null; },
     flyToLandmark(id, dist = 2.6, instant = false) {
       const l = puneScene?.labels.find(x => x.id === id);

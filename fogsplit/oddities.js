@@ -739,8 +739,11 @@ export function createOdditiesManager({
     card.querySelector('.oddity-close').addEventListener('click', () => clearSelection());
     card.querySelector('.oddity-next-btn').addEventListener('click', () => focusNextUndiscovered());
     card.querySelector('.oddity-talk-btn').addEventListener('click', () => {
-      const sel = getSelected();
-      if (sel?.talkPersonId) onTalkPerson?.(sel.talkPersonId);
+      const personId = getSelected()?.talkPersonId;
+      if (!personId) return;
+      // Close the Field Note first so it never covers the Talk panel on mobile viewports.
+      clearSelection();
+      onTalkPerson?.(personId);
     });
 
     onKeyDown = e => {
