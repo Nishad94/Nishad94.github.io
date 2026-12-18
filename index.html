@@ -398,7 +398,10 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 
 
 <script type="module">
-import { ARCHITECTURE_RECEIPTS, buildChatSystemPrompt, PROFILE, PROJECTS, TECHNICAL_BRIEF } from './ontology.js';
+import {
+  ARCHITECTURE_RECEIPTS, buildChatSystemPrompt, filterWebSearchResults,
+  isOwnerIdentityQuery, PROFILE, PROJECTS, TECHNICAL_BRIEF
+} from './ontology.js';
 import { createSpotifyTerminal } from './spotify-ui.js';
 import { readChatStream } from './assets/chat-stream.js';
 import { INFERENCE_CHAT_ENDPOINT, PUBLIC_ACTIVITY_ENDPOINT, WEB_SEARCH_ENABLED } from './deployment.js';
@@ -852,7 +855,10 @@ Reality check: this is deliberately playful lore built from Nishad's own career 
     };
   }
 
-  async function searchPublicWeb(query, signal) {
+  async function searchPublicWeb(query, signal, { userQuery = '', intent = 'answer' } = {}) {
+    if (isOwnerIdentityQuery(userQuery, { intent, webQuery: query })) {
+      return { query: '', retrieved_at: new Date().toISOString(), results: [] };
+    }
     const endpoint = searchEndpoint();
     if (!endpoint) throw new Error('Web enrichment is unavailable.');
     const response = await fetch(endpoint, {
@@ -877,7 +883,11 @@ Reality check: this is deliberately playful lore built from Nishad's own career 
       };
       throw new Error(messages[code] || 'Public web search is unavailable.');
     }
-    return validateWebSearch(await response.json());
+    const validated = validateWebSearch(await response.json());
+    return {
+      ...validated,
+      results: filterWebSearchResults(validated.results, { intent })
+    };
   }
 
   function formatWebEvidence(search, maxCharacters) {
@@ -896,10 +906,11 @@ Reality check: this is deliberately playful lore built from Nishad's own career 
     return rows.join('\n\n');
   }
 
-  function showWebSources(search) {
-    if (!search.results.length) return;
+  function showWebSources(search, intent = 'answer') {
+    const safeResults = filterWebSearchResults(search?.results, { intent });
+    if (!safeResults.length) return;
     const line = addLine('Web sources: ', 'dim');
-    search.results.forEach((source, index) => {
+    safeResults.forEach((source, index) => {
       if (index) line.append(document.createTextNode(' · '));
       const link = document.createElement('a');
       link.href = source.url;
@@ -998,7 +1009,11 @@ ${evidence || 'No useful public web evidence was returned.'}`
       return;
     }
     const search = outcome.search;
-    if (!search.results.length) {
+    const filteredSearch = {
+      ...search,
+      results: filterWebSearchResults(search?.results, { intent: grounding.intent })
+    };
+    if (!filteredSearch.results.length) {
       status.textContent = 'nishad.ai🌐> No useful public web evidence was found.';
       rememberExchange(query, localAnswer, grounding.intent);
       return;
@@ -1007,9 +1022,9 @@ ${evidence || 'No useful public web evidence was returned.'}`
     let webAnswer = '';
     try {
       webAnswer = browserEngine
-        ? await browserWebEnrichment(browserEngine, query, localAnswer, grounding, search)
-        : await proxyWebEnrichment(query, localAnswer, grounding, search);
-      showWebSources(search);
+        ? await browserWebEnrichment(browserEngine, query, localAnswer, grounding, filteredSearch)
+        : await proxyWebEnrichment(query, localAnswer, grounding, filteredSearch);
+      showWebSources(filteredSearch, grounding.intent);
       status.remove();
     } catch (error) {
       status.textContent = 'nishad.ai🌐> Web evidence loaded, but synthesis failed: ' + (error?.message || String(error));
@@ -1093,13 +1108,14 @@ ${evidence || 'No useful public web evidence was returned.'}`
     try {
       const routeQuery = routingQuery(query);
       grounding = await siteKnowledge.prepare(query, hostedRoutingDecision, stage => { answerLine.textContent = 'nishad.ai✨> ' + stage; }, { routingQuery: routeQuery });
-      if (WEB_SEARCH_ENABLED) {
+      if (WEB_SEARCH_ENABLED && !isOwnerIdentityQuery(query, { intent: grounding.intent })) {
         try {
           grounding = applyWebIntent(
             grounding,
             parseWebIntent(await hostedRoutingDecision(
               webIntentMessages(routingQuery(query, grounding.intent), grounding.search_context, grounding.intent), webIntentSchema()
-            ))
+            )),
+            query
           );
         } catch (_) {}
       }
@@ -1190,11 +1206,12 @@ ${evidence || 'No useful public web evidence was returned.'}`
     try {
       const routeQuery = routingQuery(query);
       grounding = await siteKnowledge.prepare(query, proxyRoutingDecision, stage => { answerLine.textContent = 'nishad.ai◆> ' + stage; }, { routingQuery: routeQuery });
-      if (WEB_SEARCH_ENABLED) {
+      if (WEB_SEARCH_ENABLED && !isOwnerIdentityQuery(query, { intent: grounding.intent })) {
         try {
           grounding = applyWebIntent(
             grounding,
-            await proxyWebIntentDecision(webIntentMessages(routingQuery(query, grounding.intent), grounding.search_context, grounding.intent))
+            await proxyWebIntentDecision(webIntentMessages(routingQuery(query, grounding.intent), grounding.search_context, grounding.intent)),
+            query
           );
         } catch (_) {}
       }
@@ -1206,8 +1223,9 @@ ${evidence || 'No useful public web evidence was returned.'}`
     const systemPrompt = grounding.systemPrompt;
     const messages = chatMessages(systemPrompt, query, extra, undefined, grounding.intent);
     const searchController = new AbortController();
-    const searchTask = grounding.web_search && WEB_SEARCH_ENABLED
-      ? searchPublicWeb(grounding.web_query, searchController.signal)
+    const searchTask = grounding.web_search && WEB_SEARCH_ENABLED &&
+        !isOwnerIdentityQuery(query, { intent: grounding.intent, webQuery: grounding.web_query })
+      ? searchPublicWeb(grounding.web_query, searchController.signal, { userQuery: query, intent: grounding.intent })
           .then(search => ({ search }), error => ({ error }))
       : null;
     let response;
@@ -1329,7 +1347,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
         }
         return result.choices[0].message.content;
       }, stage => { answerLine.textContent = 'nishad.ai> ' + stage; }, { routingQuery: routeQuery });
-      if (WEB_SEARCH_ENABLED) {
+      if (WEB_SEARCH_ENABLED && !isOwnerIdentityQuery(query, { intent: grounding.intent })) {
         try {
           const decision = await e.chat.completions.create({
             messages: webIntentMessages(routingQuery(query, grounding.intent), grounding.search_context, grounding.intent),
@@ -1340,13 +1358,15 @@ ${evidence || 'No useful public web evidence was returned.'}`
           });
           grounding = applyWebIntent(
             grounding,
-            parseWebIntent(decision.choices?.[0]?.message?.content || '')
+            parseWebIntent(decision.choices?.[0]?.message?.content || ''),
+            query
           );
         } catch (_) {}
       }
       browserSearchController = new AbortController();
-      const searchTask = grounding.web_search && WEB_SEARCH_ENABLED
-        ? searchPublicWeb(grounding.web_query, browserSearchController.signal)
+      const searchTask = grounding.web_search && WEB_SEARCH_ENABLED &&
+          !isOwnerIdentityQuery(query, { intent: grounding.intent, webQuery: grounding.web_query })
+        ? searchPublicWeb(grounding.web_query, browserSearchController.signal, { userQuery: query, intent: grounding.intent })
             .then(search => ({ search }), error => ({ error }))
         : null;
       const systemPrompt = grounding.systemPrompt;
@@ -1734,6 +1754,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
   function reveal(target, options = {}) {
     const el = typeof target === 'string' ? document.querySelector(target) : target;
     if (!el) return;
+    if (el.tagName === 'DETAILS') el.open = true;
     const view = el.closest('[data-view]')?.dataset.view;
     if (view) showView(view);
     if (el.matches('.view') || el.id === 'home') window.scrollTo({ top: 0, behavior: 'instant' });
@@ -1741,9 +1762,11 @@ ${evidence || 'No useful public web evidence was returned.'}`
     if (view === 'shell' && options.focus !== false) input.focus({ preventScroll: true });
   }
   function routeFromHash() {
-    const hash = decodeURIComponent(location.hash.slice(1));
+    let hash = '';
+    try { hash = decodeURIComponent(location.hash.slice(1)); } catch (_) { hash = location.hash.slice(1); }
     const el = hash && document.getElementById(hash);
     if (el) reveal(el, { focus: false });
+    else if (/^branch-/i.test(hash)) reveal('#branches', { focus: false });
     else if (/^(music|shell)-/.test(hash)) showView(hash.startsWith('music') ? 'music' : 'shell');
     else reveal('#home', { focus: false });
   }

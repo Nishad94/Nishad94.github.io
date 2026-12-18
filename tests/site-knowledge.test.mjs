@@ -104,6 +104,41 @@ test('web intent uses ontology-selected evidence and then augments the local pro
   assert.match(enriched.systemPrompt, /do not produce any numeric estimate in this local phase/);
 });
 
+test('webIntentMessages preserves Nishad94 and nishad.ai while normalizing standalone first-name mentions', () => {
+  const messages = webIntentMessages('Compare Nishad work with Nishad94 repos on nishad.ai and nishad://multiverse.', '', 'answer');
+  assert.match(messages[1].content, /Compare the subject work with Nishad94 repos on nishad\.ai and nishad:\/\/multiverse\./);
+  assert.doesNotMatch(messages[1].content, /the subject94|the subject\.ai|the subject:\/\//);
+  assert.match(messages[0].content, /Never set web_search=true to search for the site owner's private identity/);
+});
+
+test('applyWebIntent blocks owner-identity searches before dispatch while allowing public project queries', async () => {
+  const grounding = await createSiteKnowledge({ fetchImpl }).prepare('Question', async () => plan());
+  const blockedByUser = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"public profile lookup"}'),
+    "What is Nishad's last name?"
+  );
+  assert.equal(blockedByUser.web_search, false);
+  assert.equal(blockedByUser.web_query, '');
+  assert.doesNotMatch(blockedByUser.systemPrompt, /LOCAL KNOWLEDGE ONLY/);
+
+  const blockedByQuery = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"Nishad Twitter software engineer"}'),
+    'Tell me about his background'
+  );
+  assert.equal(blockedByQuery.web_search, false);
+  assert.equal(blockedByQuery.web_query, '');
+
+  const allowedPublic = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"github.com/Nishad94 public repositories"}'),
+    'What public repos has Nishad94 published?'
+  );
+  assert.equal(allowedPublic.web_search, true);
+  assert.equal(allowedPublic.web_query, 'github.com/Nishad94 public repositories');
+});
+
 test('buildless pages explicitly disclose an unavailable article index; malformed sources fail', async () => {
   const bare = await createSiteKnowledge({ fetchImpl: async () => new Response('', { status: 404 }) })
     .prepare('Question', async () => plan());

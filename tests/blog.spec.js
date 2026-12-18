@@ -91,6 +91,12 @@ test('hash tabs and legacy anchors remain separate from keyboard Blog navigation
     }
     await page.goto('/#timeline');
     await expect(page.locator('body')).toHaveAttribute('data-view', 'story');
+    await page.goto('/#branch-removed-legacy-id');
+    await expect(page.locator('body')).toHaveAttribute('data-view', 'lore');
+    await expect(page.locator('#branches')).toBeVisible();
+    await page.goto('/#branch-comms-offer');
+    await expect(page.locator('body')).toHaveAttribute('data-view', 'lore');
+    await expect(page.locator('#branch-comms-offer')).toHaveAttribute('open', '');
     await page.goto('/#writing');
     await expect(page.locator('body')).toHaveAttribute('data-view', 'home');
     await expect(page.getByRole('heading', { name: 'Blog / 10 build notes' })).toBeInViewport();

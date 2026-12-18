@@ -1,6 +1,7 @@
 import {
   PROFILE, CAREER, EDUCATION, LOCATION_HISTORY, SKILLS, PROJECTS, BRANCHES, LORE,
-  ARCHITECTURE_RECEIPTS, buildChatSystemPrompt, buildGeneralChatSystemPrompt
+  ARCHITECTURE_RECEIPTS, buildChatSystemPrompt, buildGeneralChatSystemPrompt,
+  isOwnerIdentityQuery, normalizeProfileSubject
 } from '../ontology.js';
 
 export class KnowledgeRoutingError extends Error {}
@@ -18,19 +19,17 @@ export function webIntentSchema() {
 }
 
 export function webIntentMessages(query, context = '', localIntent = 'answer') {
-  const firstName = PROFILE.name.split(/\s+/)[0];
-  const normalizedQuery = query
-    .replace(new RegExp(PROFILE.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), 'the subject')
-    .replace(new RegExp(`\\b${firstName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'), 'the subject');
+  const normalizedQuery = normalizeProfileSubject(query);
   return [
     {
       role: 'system',
       content: `Classify whether the current user question requires fresh or external public web evidence.
 Use web_search=true for explicit requests to search public sources or obtain current, latest, recent, up-to-date, live, market, benchmark, news, external-source, or public-web information. Also use it when a requested estimate or hypothesis materially benefits from current public evidence unavailable in a static personal-site ontology.
 Use web_search=false for documented profile facts, questions about supplied local sources, timeless general knowledge, casual conversation, and fictional or creative requests that do not ask for current evidence.
+Never set web_search=true to search for the site owner's private identity, surname, full name, LinkedIn or social profiles, email, phone, undisclosed current employer, schools, exact dates, or city. Only public projects on nishad.ai or github.com/Nishad94, or general external benchmarks, markets, and technologies, may be searched.
 When web_search=true, web_query must be one self-contained natural-language search query of 3-300 characters that preserves the user's actual research intent. When false, web_query must be empty.
 The user message may include distilled authoritative context selected from a local ontology. Use that context only when it is relevant to resolve references, entities, roles, locations, dates, technologies, projects, or other constraints in the current question. Rewrite the search query around the actual external information needed, incorporating relevant factual qualifiers from the context. Do not search for private personal data, unrelated namesakes, or a person's name when the user is really asking for a category, benchmark, comparison, market, role, technology, or general estimate.
-Unless the user explicitly asks to find public information about a specific person's identity, profile, publications, or public activity, do not include a personal name in web_query. For estimates, comparisons, markets, compensation, rankings, recommendations, and category research, replace names and pronouns with relevant factual attributes from the distilled context.
+For markets, estimates, comparisons, compensation, rankings, recommendations, or categories, do not include a personal name in web_query; replace names and pronouns with relevant factual attributes from the distilled context. Keep public project handles such as Nishad94 or domains such as nishad.ai intact when explicitly researching public repositories or site pages.
 For future-fit, recommendation, "what next", or likely-opportunity questions, search for companies, roles, teams, or opportunities matching the distilled skills, systems, seniority, geography, projects, and technical themes. Never phrase such a query as "companies this named person is likely to work at"; the web does not know that private future. Search the relevant opportunity market instead.
 For alternate-domain or counterfactual questions, search the intersection between documented transferable capabilities and the target domain. Include relevant role archetypes, industries, and company categories in the query instead of discarding the real technical background.
 Return only the JSON object. Do not answer the question.`
@@ -310,8 +309,11 @@ export function createSiteKnowledge({ fetchImpl = fetch, maxContextCharacters = 
   };
 }
 
-export function applyWebIntent(grounding, webIntent) {
-  if (!webIntent?.web_search) return { ...grounding, web_search: false, web_query: '' };
+export function applyWebIntent(grounding, webIntent, userQuery = '') {
+  if (!webIntent?.web_search ||
+      isOwnerIdentityQuery(userQuery, { intent: grounding?.intent || 'answer', webQuery: webIntent.web_query })) {
+    return { ...grounding, web_search: false, web_query: '' };
+  }
   return {
     ...grounding,
     web_search: true,

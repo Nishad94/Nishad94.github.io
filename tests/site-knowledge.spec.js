@@ -14,7 +14,7 @@ const index = {
 };
 
 async function setup(page, { webEnabled = false, chatEndpoint = '' } = {}) {
-  await page.route('**/deployment.js', route => route.fulfill({
+  await page.route('**/deployment.js*', route => route.fulfill({
     contentType: 'application/javascript',
     body: `export const PRIVATE_DASHBOARD_ORIGIN = '';
 export const ANALYTICS_ENDPOINT = '';
@@ -270,4 +270,92 @@ test('invalid model-selected IDs fail explicitly before an answer request', asyn
   await expect(page.locator('#term-output')).toContainText('invalid routing plan');
   await expect(page.locator('#term-input')).toBeEnabled();
   expect(calls).toBe(1);
+});
+
+test('owner-identity web searches are blocked before dispatch and identifying web sources are filtered', async ({ page }) => {
+  await setup(page, { webEnabled: true });
+  const li = ['linked', 'in.com'].join('');
+  const disallowedEmail = ['founder', 'acmecorp.io'].join('@');
+  let searches = 0;
+  let webIntentCalls = 0;
+  let enrichmentPrompts = [];
+
+  await page.route('http://127.0.0.1:9/semantic', route => {
+    const body = route.request().postDataJSON();
+    if (body.task === 'knowledge_route') {
+      return route.fulfill({ json: {
+        content: JSON.stringify({ needs_site_data: false, source_ids: [], intent: 'answer' }),
+        finish_reason: 'stop'
+      } });
+    }
+    if (body.task === 'web_intent') {
+      webIntentCalls++;
+      return route.fulfill({ json: {
+        content: JSON.stringify({ web_search: true, web_query: 'site:nishad.ai fogsplit projects' }),
+        finish_reason: 'stop'
+      } });
+    }
+    if (body.messages[0].content.includes('PUBLIC WEB ENRICHMENT')) {
+      enrichmentPrompts.push(body.messages[0].content);
+      return route.fulfill({
+        contentType: 'text/event-stream',
+        body: 'data: {"delta":"FILTERED_WEB_ADDENDUM"}\n\ndata: {"done":true,"finish_reason":"stop"}\n\n'
+      });
+    }
+    return route.fulfill({ json: { content: 'LOCAL_PRIVACY_SAFE_ANSWER', finish_reason: 'stop' } });
+  });
+
+  await page.route('http://127.0.0.1:9/search', route => {
+    searches++;
+    return route.fulfill({ json: {
+      schema: 'nishad.web-search.v1',
+      query: 'site:nishad.ai fogsplit projects',
+      retrieved_at: '2026-10-21T00:00:00Z',
+      results: [
+        {
+          title: 'Nishad Example — Software Engineer',
+          url: `https://www.${li}/in/nishad-example`,
+          snippet: 'IDENTIFYING_LINKEDIN_SNIPPET',
+          published_at: null
+        },
+        {
+          title: 'Private Contact Directory',
+          url: 'https://directory.example/contact',
+          snippet: `IDENTIFYING_EMAIL_SNIPPET ${disallowedEmail}`,
+          published_at: null
+        },
+        {
+          title: 'Nishad94 public repositories',
+          url: 'https://github.com/Nishad94',
+          snippet: 'SAFE_PUBLIC_GITHUB_SNIPPET',
+          published_at: null
+        }
+      ]
+    } });
+  });
+
+  await page.goto('/#shell');
+  await expect(page.locator('#term-output')).toContainText('Type help for commands');
+
+  // 1) Owner-identity query must not invoke web_intent or /search.
+  await page.locator('#term-input').fill("What is Nishad's last name and LinkedIn?");
+  await page.locator('#term-input').press('Enter');
+  await expect(page.locator('#term-output')).toContainText('LOCAL_PRIVACY_SAFE_ANSWER');
+  await expect(page.locator('#term-input')).toBeEnabled();
+  expect(webIntentCalls).toBe(0);
+  expect(searches).toBe(0);
+
+  // 2) Public-surface query dispatches /search, but identifying results are stripped before LLM synthesis and showWebSources().
+  await page.locator('#term-input').fill('What public projects are on nishad.ai?');
+  await page.locator('#term-input').press('Enter');
+  await expect(page.locator('#term-output')).toContainText('FILTERED_WEB_ADDENDUM');
+  await expect(page.locator('#term-output a', { hasText: 'Nishad94 public repositories' }))
+    .toHaveAttribute('href', 'https://github.com/Nishad94');
+  await expect(page.locator('#term-output a', { hasText: 'Nishad Example' })).toHaveCount(0);
+  await expect(page.locator('#term-output a', { hasText: 'Private Contact Directory' })).toHaveCount(0);
+  expect(searches).toBe(1);
+  expect(enrichmentPrompts).toHaveLength(1);
+  expect(enrichmentPrompts[0]).toContain('SAFE_PUBLIC_GITHUB_SNIPPET');
+  expect(enrichmentPrompts[0]).not.toContain('IDENTIFYING_LINKEDIN_SNIPPET');
+  expect(enrichmentPrompts[0]).not.toContain('IDENTIFYING_EMAIL_SNIPPET');
 });

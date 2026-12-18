@@ -15,7 +15,7 @@ import { PRIVATE_DASHBOARD_ORIGIN, ANALYTICS_ENDPOINT, PUBLIC_ACTIVITY_ENDPOINT 
 import { collectAgentCatalog, collectSkillCatalog } from './studio-server.mjs';
 import { publishedRuns } from './studio-history.mjs';
 import { fetchBoardsSnapshot } from './studio-boards.mjs';
-import { assertDirectoryIsPrivate } from './privacy-guard.mjs';
+import { assertDirectoryIsPrivate, redactText } from './privacy-guard.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const origin = 'https://nishad.ai';
@@ -273,6 +273,55 @@ export async function writePages(files, output) {
   }
 }
 
+export function redactBoardsSnapshot(snapshot, options = {}) {
+  if (!snapshot || typeof snapshot !== 'object') return snapshot;
+  const clean = value => (typeof value === 'string' ? redactText(value, options) : value);
+  const cleanIssue = item => {
+    if (!item || typeof item !== 'object') return item;
+    return {
+      ...item,
+      title: clean(item.title),
+      eta: clean(item.eta),
+      labels: Array.isArray(item.labels)
+        ? item.labels.map(label => (label && typeof label === 'object' ? { ...label, name: clean(label.name) } : clean(label)))
+        : item.labels,
+      area_labels: Array.isArray(item.area_labels) ? item.area_labels.map(clean) : item.area_labels,
+      assignees: Array.isArray(item.assignees) ? item.assignees.map(clean) : item.assignees,
+      linked_prs: Array.isArray(item.linked_prs)
+        ? item.linked_prs.map(pr => (pr && typeof pr === 'object' ? { ...pr, title: clean(pr.title) } : pr))
+        : item.linked_prs,
+      latest_update: item.latest_update && typeof item.latest_update === 'object'
+        ? {
+            ...item.latest_update,
+            summary: clean(item.latest_update.summary),
+            author: clean(item.latest_update.author)
+          }
+        : item.latest_update,
+      ...(Array.isArray(item.sub_issues)
+        ? {
+            sub_issues: item.sub_issues.map(sub => (
+              sub && typeof sub === 'object' ? { ...sub, title: clean(sub.title) } : sub
+            ))
+          }
+        : {})
+    };
+  };
+  return {
+    ...snapshot,
+    notice: clean(snapshot.notice),
+    areas: Array.isArray(snapshot.areas) ? snapshot.areas.map(clean) : snapshot.areas,
+    epics: Array.isArray(snapshot.epics) ? snapshot.epics.map(cleanIssue) : snapshot.epics,
+    issues: Array.isArray(snapshot.issues) ? snapshot.issues.map(cleanIssue) : snapshot.issues
+  };
+}
+
+export function versionModuleReferences(source, version) {
+  return source.replace(
+    /((?:src=|href=|from\s+|import\s+|import\()['"](?:(?:\.{1,2}\/)+|\/)(?:[\w-]+\/)*[\w-]+\.(?:js|css))(?:\?v=[A-Za-z0-9_-]+)?(?=['"])/g,
+    `$1?v=${version}`
+  );
+}
+
 export async function buildSite() {
   if (ANALYTICS_ENDPOINT) {
     const endpoint = new URL(ANALYTICS_ENDPOINT);
@@ -329,18 +378,18 @@ export async function buildSite() {
   pages.set('studio/data/agents-catalog.json', JSON.stringify({ ...catalog, agents, count: agents.length }));
   const skillsCatalog = await collectSkillCatalog();
   pages.set('studio/data/skills-catalog.json', JSON.stringify(skillsCatalog) + '\n');
-  const boardsSnapshot = await fetchBoardsSnapshot();
+  const boardsSnapshot = redactBoardsSnapshot(await fetchBoardsSnapshot());
   pages.set('studio/data/boards.json', JSON.stringify(boardsSnapshot) + '\n');
   const { stdout } = await execFileAsync('git', ['log', '-1', '--format=%H%n%s']);
   const [head, subject] = stdout.trim().split(/\r?\n/);
+  const version = head.slice(0, 12);
   // A new entrypoint must not import a cached module from an older Pages release.
-  for (const directory of ['studio', 'studio/boards', 'fogsplit', 'fogsplit/pune']) {
-    for (const name of await readdir(join(output, directory))) {
-      if (!/\.(html|js)$/.test(name)) continue;
-      const file = join(output, directory, name);
+  for (const directory of ['.', 'assets', 'studio', 'studio/boards', 'fogsplit', 'fogsplit/pune']) {
+    for (const entry of await readdir(join(output, directory), { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.(html|js)$/.test(entry.name)) continue;
+      const file = join(output, directory, entry.name);
       const source = await readFile(file, 'utf8');
-      const versioned = source.replace(/((?:src=|href=|from\s+|import\()['"]\.{1,2}\/(?:[\w-]+\/)*[\w-]+\.(?:js|css))(?=['"])/g,
-        `$1?v=${head.slice(0, 12)}`);
+      const versioned = versionModuleReferences(source, version);
       if (versioned !== source) await writeFile(file, versioned);
     }
   }

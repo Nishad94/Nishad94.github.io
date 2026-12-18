@@ -394,13 +394,16 @@ When hosted mode is active, a neon badge appears in the terminal's title bar:
 
 ## Privacy / anonymity
 
-This site is built in public under a **first name only**. The repository and the
-published site deliberately omit a surname, social-profile links, email addresses,
-school and most employer names, exact dates and city-level locations; career facts
-are kept coarse (durations and country). `npm run build` runs
-`scripts/privacy-guard.mjs`, a hashed-token scan of `_site/` that fails the build if
-the surname, LinkedIn profile links, or consumer/corporate email addresses reach
-the published output. Contact is via the
+The current site profile is built in public under a **first name only**. The
+current tracked files and published site deliberately omit a surname,
+social-profile links, email addresses, school and most employer names, exact
+dates and city-level locations; career facts are kept coarse (durations and
+country). This applies to the current site profile and ongoing commits — prior
+git history and historical PR diffs were not rewritten. `npm run build` runs
+`scripts/privacy-guard.mjs`, a hashed-token and decoded-text scan of `_site/`
+that fails the build if the surname, LinkedIn profile links, or non-exempt email
+addresses reach the published output (externally sourced `studio/data/boards.json`
+issue snapshots are redacted before writing). Contact is via the
 [public GitHub issue tracker](https://github.com/Nishad94/Nishad94.github.io/issues).
 
 ## Spotify POC: setup and policy prerequisite
