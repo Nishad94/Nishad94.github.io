@@ -38,7 +38,8 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node scripts/check-commit-identity.mjs      - name: Check Threads publishing health
+        run: node scripts/check-commit-identity.mjs
+      - name: Check Threads publishing health
         id: threads_health
         if: github.event_name != 'pull_request'
         continue-on-error: true
