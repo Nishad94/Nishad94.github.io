@@ -969,7 +969,18 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   treeProxyMesh.receiveShadow = true;
   treeProxyMesh.visible = false;
   glbPropsGroup.add(treeProxyMesh);
-  const managedLamps = [];
+
+  const propDummy = new THREE.Object3D();
+  const managedTrees = [];
+  const treeProxyEntries = [];
+  const mapLamps = [];
+  const evolutionLamps = [];
+  const managedCafes = [];
+  const managedEvolutionNodes = [];
+  let lastTreeScale = -1;
+  let lastLampScale = -1;
+  let lastCafeScale = -1;
+  let currentEvoZoomMult = scaleLod.getEvolutionZoomMultiplier();
 
   // 48 Animated Strolling Sidewalk Pedestrians (living city street life on maps without a native crowd)
   const PED_COUNT = 48;
@@ -984,6 +995,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     PED_COUNT
   );
   pedBodyMesh.castShadow = deviceProfile.castPropShadows;
+  pedBodyMesh.frustumCulled = false;
+  pedHeadMesh.frustumCulled = false;
   scene.add(pedBodyMesh, pedHeadMesh);
 
   const pedestrians = [];
@@ -1076,7 +1089,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     if (entry.pool) entry.pool.visible = lod === 'high';
   }
 
-  function addGlowingStreetLamp(parent, wx, wy, wz, trackLod = false) {
+  function addGlowingStreetLamp(parent, wx, wy, wz, trackLod = false, { isEvolution = false } = {}) {
     const g = new THREE.Group();
     let glb = null;
     if (lampTemplate) {
@@ -1107,15 +1120,31 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     g.position.set(wx, wy, wz);
     parent.add(g);
 
-    const entry = { group: g, glb, pole, bulb, halo, pool };
-    applyLampEntryLod(entry, scaleLod.getLod('lamp'));
-    if (trackLod) managedLamps.push(entry);
+    const entry = { group: g, glb, pole, bulb, halo, pool, baseScale: 1 };
+    if (trackLod) {
+      applyLampEntryLod(entry, scaleLod.getLod('lamp'));
+      if (isEvolution) {
+        evolutionLamps.push(entry);
+      } else {
+        g.scale.setScalar(scaleLod.getScale('lamp'));
+        mapLamps.push(entry);
+      }
+    } else {
+      // Untracked lamps keep a stable device-appropriate visible detail level instead of freezing at aerial 'low'.
+      applyLampEntryLod(entry, deviceProfile.maxLod === 'high' ? 'high' : 'medium');
+    }
     return g;
   }
 
   function keepPropByDensity(idx) {
     if (deviceProfile.propDensity >= 1) return true;
     return (((idx * 7 + 3) % 10) / 10) < deviceProfile.propDensity;
+  }
+
+  function refreshTreeProxyBounds() {
+    treeProxyMesh.boundingSphere = null;
+    treeProxyMesh.boundingBox = null;
+    if (treeProxyMesh.count > 0) treeProxyMesh.computeBoundingSphere();
   }
 
   function applyTreeGroupLod(lod) {
@@ -1125,20 +1154,86 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     treeProxyMesh.visible = useProxy;
   }
 
-  // Register shared world-prop LOD adapters once; transitions only fire on hysteresis-guarded tier swaps.
+  function applyTreeZoomScale(scale, force = false) {
+    if (!force && Math.abs(scale - lastTreeScale) <= 1e-4) return;
+    lastTreeScale = scale;
+    for (let i = 0; i < managedTrees.length; i++) {
+      const t = managedTrees[i];
+      t.obj.scale.set(t.bx * scale, t.by * scale, t.bz * scale);
+    }
+    const n = treeProxyEntries.length;
+    treeProxyMesh.count = n;
+    if (n > 0) {
+      for (let i = 0; i < n; i++) {
+        const e = treeProxyEntries[i];
+        propDummy.position.set(e.wx, e.wy, e.wz);
+        propDummy.rotation.set(0, e.rotY, 0);
+        propDummy.scale.setScalar(e.baseScale * scale);
+        propDummy.updateMatrix();
+        treeProxyMesh.setMatrixAt(i, propDummy.matrix);
+      }
+      treeProxyMesh.instanceMatrix.needsUpdate = true;
+    }
+    refreshTreeProxyBounds();
+  }
+
+  function applyLampZoomScale(scale, force = false) {
+    if (!force && Math.abs(scale - lastLampScale) <= 1e-4) return;
+    lastLampScale = scale;
+    for (let i = 0; i < mapLamps.length; i++) {
+      const l = mapLamps[i];
+      l.group.scale.setScalar(l.baseScale * scale);
+    }
+  }
+
+  function applyCafeZoomScale(scale, force = false) {
+    if (!force && Math.abs(scale - lastCafeScale) <= 1e-4) return;
+    lastCafeScale = scale;
+    for (let i = 0; i < managedCafes.length; i++) {
+      const c = managedCafes[i];
+      c.obj.scale.set(c.bx * scale, c.by * scale, c.bz * scale);
+    }
+  }
+
+  function applyEvolutionZoomScale(scale, force = false) {
+    const mult = scaleLod.getEvolutionZoomMultiplier(scale);
+    if (!force && Math.abs(mult - currentEvoZoomMult) <= 1e-4) return;
+    currentEvoZoomMult = mult;
+    for (let i = 0; i < managedEvolutionNodes.length; i++) {
+      const e = managedEvolutionNodes[i];
+      e.obj.scale.setScalar(Math.max(0.01, e.baseScale * e.popFactor * currentEvoZoomMult));
+    }
+  }
+
+  // Register shared world-prop LOD & zoom-scale adapters once; zero per-frame allocations.
   scaleLod.register('props-trees', 'tree', {
     onLodChange(lod) {
       applyTreeGroupLod(lod);
+    },
+    onScaleChange(scale) {
+      applyTreeZoomScale(scale);
     }
   });
   scaleLod.register('props-lamps', 'lamp', {
     onLodChange(lod) {
-      for (let i = 0; i < managedLamps.length; i++) applyLampEntryLod(managedLamps[i], lod);
+      for (let i = 0; i < mapLamps.length; i++) applyLampEntryLod(mapLamps[i], lod);
+      for (let i = 0; i < evolutionLamps.length; i++) applyLampEntryLod(evolutionLamps[i], lod);
+    },
+    onScaleChange(scale) {
+      applyLampZoomScale(scale);
     }
   });
   scaleLod.register('props-cafes', 'cafe', {
     onLodChange(lod) {
       glbCafeGroup.visible = lod !== 'low';
+    },
+    onScaleChange(scale) {
+      applyCafeZoomScale(scale);
+    }
+  });
+  scaleLod.register('props-evolution', 'evolution', {
+    onScaleChange(scale) {
+      applyEvolutionZoomScale(scale);
     }
   });
 
@@ -1146,10 +1241,11 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     glbTreeGroup.clear();
     glbLampGroup.clear();
     glbCafeGroup.clear();
-    managedLamps.length = 0;
+    managedTrees.length = 0;
+    treeProxyEntries.length = 0;
+    mapLamps.length = 0;
+    managedCafes.length = 0;
     treeProxyMesh.count = 0;
-    const proxyDummy = new THREE.Object3D();
-    let proxyCount = 0;
 
     if (mapId === 'sf') {
       const treeSpots = [
@@ -1167,19 +1263,17 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         const [wx, wz] = treeSpots[i];
         const y = wz < -9 ? 0.65 : getTerrainHeight('sf', wx, wz);
         const sVar = 0.72 + (i % 4) * 0.16;
-        if (proxyCount < MAX_SHARED_TREES) {
-          proxyDummy.position.set(wx, y - 0.03, wz);
-          proxyDummy.rotation.set(0, i * 1.3, 0);
-          proxyDummy.scale.setScalar(sVar);
-          proxyDummy.updateMatrix();
-          treeProxyMesh.setMatrixAt(proxyCount++, proxyDummy.matrix);
+        const rotY = i * 1.3;
+        if (treeProxyEntries.length < MAX_SHARED_TREES) {
+          treeProxyEntries.push({ wx, wy: y - 0.03, wz, rotY, baseScale: sVar });
         }
         const tpl = (i % 2 === 0 ? cypressTemplate : pineTemplate) || cypressTemplate || pineTemplate;
         if (!tpl) continue;
         const t = tpl.clone(true);
         t.position.set(wx, y - 0.03, wz);
-        t.rotation.y = i * 1.3;
+        t.rotation.y = rotY;
         t.scale.multiplyScalar(sVar);
+        managedTrees.push({ obj: t, bx: t.scale.x, by: t.scale.y, bz: t.scale.z });
         glbTreeGroup.add(t);
       }
       const lampSpots = [
@@ -1207,6 +1301,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
           const y = getTerrainHeight('sf', wx, wz);
           c.position.set(wx, y, wz);
           c.rotation.y = i * 0.8;
+          managedCafes.push({ obj: c, bx: c.scale.x, by: c.scale.y, bz: c.scale.z });
           glbCafeGroup.add(c);
         }
       }
@@ -1234,19 +1329,17 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         const [wx, wz, wy] = nycTreeSpots[i];
         const inPark = wx < -3.0 && wz < -2.6;
         const sVar = (inPark ? 0.82 : 0.62) + (i % 4) * 0.12;
-        if (proxyCount < MAX_SHARED_TREES) {
-          proxyDummy.position.set(wx, wy, wz);
-          proxyDummy.rotation.set(0, i * 1.15, 0);
-          proxyDummy.scale.setScalar(sVar);
-          proxyDummy.updateMatrix();
-          treeProxyMesh.setMatrixAt(proxyCount++, proxyDummy.matrix);
+        const rotY = i * 1.15;
+        if (treeProxyEntries.length < MAX_SHARED_TREES) {
+          treeProxyEntries.push({ wx, wy, wz, rotY, baseScale: sVar });
         }
         const tpl = (i % 2 === 0 ? cypressTemplate : pineTemplate) || cypressTemplate || pineTemplate;
         if (!tpl) continue;
         const t = tpl.clone(true);
         t.position.set(wx, wy, wz);
-        t.rotation.y = i * 1.15;
+        t.rotation.y = rotY;
         t.scale.multiplyScalar(sVar);
+        managedTrees.push({ obj: t, bx: t.scale.x, by: t.scale.y, bz: t.scale.z });
         glbTreeGroup.add(t);
       }
 
@@ -1288,13 +1381,15 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
           const c = cafeSetTemplate.clone(true);
           c.position.set(wx, 0.238, wz);
           c.rotation.y = rot;
+          managedCafes.push({ obj: c, bx: c.scale.x, by: c.scale.y, bz: c.scale.z });
           glbCafeGroup.add(c);
         }
       }
     }
 
-    treeProxyMesh.count = proxyCount;
-    treeProxyMesh.instanceMatrix.needsUpdate = true;
+    applyTreeZoomScale(scaleLod.getScale('tree'), true);
+    applyLampZoomScale(scaleLod.getScale('lamp'), true);
+    applyCafeZoomScale(scaleLod.getScale('cafe'), true);
     applyTreeGroupLod(scaleLod.getLod('tree'));
     glbCafeGroup.visible = scaleLod.getLod('cafe') !== 'low';
   }
@@ -1583,6 +1678,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   );
   fbCarMesh.count = 0;
   fbCarMesh.visible = false;
+  fbCarMesh.frustumCulled = false;
   scene.add(fbCarMesh);
 
   // Tier 1 ('medium', mid-zoom & iOS/mobile close-up): 4-draw-call sculpted sedan (painted body + tinted cabin + dark wheel chassis + headlights)
@@ -1617,6 +1713,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   for (const m of [medCarBodyMesh, medCarCabinMesh, medCarUnderMesh, medCarLightMesh]) {
     m.count = 0;
     m.visible = false;
+    m.frustumCulled = false;
     m.castShadow = deviceProfile.castVehicleShadows;
     m.receiveShadow = true;
     scene.add(m);
@@ -1633,6 +1730,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   );
   carRingMesh.count = 0;
   carRingMesh.visible = false;
+  carRingMesh.frustumCulled = false;
   scene.add(carRingMesh);
 
   // Commuter Rider Figures + Glowing Vertical Pickup Beacon + Ground Patience Halo
@@ -1642,6 +1740,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     MAX_PINGS
   );
   riderBodyMesh.castShadow = deviceProfile.castPropShadows;
+  riderBodyMesh.frustumCulled = false;
   riderBodyMesh.count = 0;
   scene.add(riderBodyMesh);
 
@@ -1651,6 +1750,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     MAX_PINGS
   );
   riderHeadMesh.castShadow = deviceProfile.castPropShadows;
+  riderHeadMesh.frustumCulled = false;
   riderHeadMesh.count = 0;
   scene.add(riderHeadMesh);
 
@@ -1659,6 +1759,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.94, side: THREE.DoubleSide, depthWrite: false }),
     MAX_PINGS
   );
+  pRingMesh.frustumCulled = false;
   pRingMesh.count = 0;
   scene.add(pRingMesh);
 
@@ -1667,6 +1768,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.95 }),
     64
   );
+  beamMesh.frustumCulled = false;
   beamMesh.count = 0;
   scene.add(beamMesh);
 
@@ -3194,6 +3296,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     for (let i = faaBeacons.length - 1; i >= 0; i--) {
       if (faaBeacons[i].isEvolution) faaBeacons.splice(i, 1);
     }
+    evolutionLamps.length = 0;
+    managedEvolutionNodes.length = 0;
     dynamicVehicles.length = 0;
     popInAnims.length = 0;
     evolutionCount = 0;
@@ -3220,9 +3324,11 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     return { wx, wy, wz };
   }
 
-  function registerPopIn(obj, targetScale = 1) {
-    obj.scale.setScalar(0.01);
-    popInAnims.push({ obj, targetScale, elapsed: 0, duration: 0.68 });
+  function registerPopIn(obj, baseScale = 1) {
+    const entry = { obj, baseScale, popFactor: 0.01 };
+    managedEvolutionNodes.push(entry);
+    obj.scale.setScalar(Math.max(0.01, baseScale * 0.01 * currentEvoZoomMult));
+    popInAnims.push({ entry, elapsed: 0, duration: 0.68 });
   }
 
   function applyCityMutation(mutation) {
@@ -3252,7 +3358,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       if (!sp || typeof sp !== 'object' || !sp.kind) continue;
       const { wx, wy, wz } = resolveSpawnCoords(sp, idx);
       const requestedScale = typeof sp.scale === 'number' && sp.scale > 0 ? Math.min(2.5, Math.max(0.4, sp.scale)) : 1;
-      const scale = scaleLod.getEvolutionScale(sp.kind, requestedScale);
+      const scale = scaleLod.getEvolutionBaseScale(sp.kind, requestedScale);
       const airAltScale = Math.max(0.42, scaleLod.getCityProfile().evolutionBaseScale);
       const accent = sp.color || (activeAtmosphereName === 'cyberpunk-neon' ? '#38f2d8' : '#ffd166');
       let node = null;
@@ -3325,7 +3431,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
             node.add(cone);
           }
         }
-        addGlowingStreetLamp(node, 0.44, 0.065, 0.0);
+        addGlowingStreetLamp(node, 0.44, 0.065, 0.0, true, { isEvolution: true });
         node.position.set(wx, wy, wz);
         evolutionGroup.add(node);
         registerPopIn(node, scale);
@@ -3352,8 +3458,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
             node.add(tbl);
           }
         }
-        addGlowingStreetLamp(node, 0.28, 0, -0.42);
-        addGlowingStreetLamp(node, 0.28, 0, 0.44);
+        addGlowingStreetLamp(node, 0.28, 0, -0.42, true, { isEvolution: true });
+        addGlowingStreetLamp(node, 0.28, 0, 0.44, true, { isEvolution: true });
         node.position.set(wx, wy, wz);
         evolutionGroup.add(node);
         registerPopIn(node, scale);
@@ -4114,7 +4220,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       twilightClouds.rotation.y = timeSec * 0.008;
     }
 
-    // Animate elastic pop-in transitions for newly spawned City Evolution objects
+    // Animate elastic pop-in transitions for newly spawned City Evolution objects (composable with live zoom updates)
     for (let i = popInAnims.length - 1; i >= 0; i--) {
       const anim = popInAnims[i];
       anim.elapsed += reducedMotion ? anim.duration : 0.016;
@@ -4123,10 +4229,14 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       const c1 = 1.55;
       const c3 = c1 + 1;
       const ease = 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
-      anim.obj.scale.setScalar(Math.max(0.01, ease * anim.targetScale));
+      const entry = anim.entry;
       if (t >= 1) {
-        anim.obj.scale.setScalar(anim.targetScale);
+        entry.popFactor = 1;
+        entry.obj.scale.setScalar(Math.max(0.01, entry.baseScale * currentEvoZoomMult));
         popInAnims.splice(i, 1);
+      } else {
+        entry.popFactor = Math.max(0.01, ease);
+        entry.obj.scale.setScalar(Math.max(0.01, entry.baseScale * entry.popFactor * currentEvoZoomMult));
       }
     }
 
@@ -4423,7 +4533,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       if (p.status !== 'waiting' && p.status !== 'batched') continue;
       if (pCount >= MAX_PINGS) break;
       const hop = reducedMotion ? 0 : Math.abs(Math.sin(timeSec * 4.5 + p.id)) * 0.06 * riderScale;
-      gridToWorldInto(p.x, p.y, state.mapId, 0.13 * riderScale + hop, tmpPos);
+      gridToWorldInto(p.x, p.y, state.mapId, cityProfile.riderGroundClearance + 0.13 * riderScale + hop, tmpPos);
       const scale = (p.status === 'batched' ? 1.28 : 1.08) * riderScale;
 
       dummy.position.copy(tmpPos);
@@ -4445,7 +4555,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       else colorTmp.set('#22e3b8');
       riderBodyMesh.setColorAt(pCount, colorTmp);
 
-      gridToWorldInto(p.x, p.y, state.mapId, 0.004 + 0.025 * riderRingScale, tmpPosB);
+      const ringYOffset = Math.max(cityProfile.ringGroundClearance, 0.004 + 0.025 * riderRingScale);
+      gridToWorldInto(p.x, p.y, state.mapId, ringYOffset, tmpPosB);
       dummy.position.copy(tmpPosB);
       dummy.scale.setScalar(Math.max(0.45, 1.45 - urgency * 0.85) * riderRingScale);
       dummy.updateMatrix();
@@ -4660,6 +4771,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       scaleLod.unregister('props-trees');
       scaleLod.unregister('props-lamps');
       scaleLod.unregister('props-cafes');
+      scaleLod.unregister('props-evolution');
       disposeGroup(mapGroup);
       disposeGroup(gridGroup);
       disposeGroup(evolutionGroup);

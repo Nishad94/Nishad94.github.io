@@ -40,7 +40,7 @@ test('detectDeviceProfile: classifies desktop, Windows touch laptop, Pixel Andro
   assert.equal(desktop.lodUpdateIntervalMs, 0);
   assert.equal(desktop.effectiveDpr, 2);
 
-  // Touch-screen Windows laptop must remain desktop-max (fine pointer, wide viewport)
+  // Touch-screen Windows laptop must remain desktop-max even at short 1536x720 browser viewports
   const touchLaptop = detectDeviceProfile({
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
     maxTouchPoints: 10,
@@ -49,11 +49,30 @@ test('detectDeviceProfile: classifies desktop, Windows touch laptop, Pixel Andro
     hardwareConcurrency: 10,
     devicePixelRatio: 1.5,
     viewportWidth: 1536,
-    viewportHeight: 864,
+    viewportHeight: 720,
     search: '',
     hash: ''
   });
   assert.equal(touchLaptop.tier, 'desktop-max');
+  assert.equal(touchLaptop.maxHighDetailCars, 48);
+  assert.equal(touchLaptop.castVehicleShadows, true);
+
+  // Linux / ChromeOS touch laptops with fine pointers also remain desktop-max at short heights
+  for (const ua of [
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
+  ]) {
+    const p = detectDeviceProfile({
+      userAgent: ua,
+      maxTouchPoints: 5,
+      coarsePointer: false,
+      viewportWidth: 1366,
+      viewportHeight: 720,
+      search: '',
+      hash: ''
+    });
+    assert.equal(p.tier, 'desktop-max', `desktop touch laptop should stay desktop-max for ${ua}`);
+  }
 
   // Google Pixel 9 Pro (high-DPI capable Android)
   const pixel = detectDeviceProfile({
@@ -73,6 +92,7 @@ test('detectDeviceProfile: classifies desktop, Windows touch laptop, Pixel Andro
   assert.equal(pixel.isMobile, true);
   assert.equal(pixel.isIos, false);
   assert.equal(pixel.maxLod, 'high');
+  assert.equal(pixel.maxAnisotropy, 8, 'mobile-mid preserves 8x texture sharpness');
   assert.ok(pixel.maxHighDetailCars > 0 && pixel.maxHighDetailCars <= 12, 'Pixel caps close-up hero GLB cars');
   assert.equal(pixel.castVehicleShadows, false);
   assert.equal(pixel.effectiveDpr, 1.75, 'Pixel caps DPR cleanly below 2.625x native to avoid GPU fill-rate stalls');
@@ -88,12 +108,14 @@ test('detectDeviceProfile: classifies desktop, Windows touch laptop, Pixel Andro
     devicePixelRatio: 3,
     viewportWidth: 390,
     viewportHeight: 844,
+    webgl: { maxTextureSize: 8192, maxAnisotropy: 16 },
     search: '',
     hash: ''
   });
   assert.equal(iphone.tier, 'mobile-ios');
   assert.equal(iphone.isIos, true);
   assert.equal(iphone.maxLod, 'medium');
+  assert.equal(iphone.maxAnisotropy, 8, 'iOS preserves hardware-clamped 8x texture anisotropy');
   assert.equal(iphone.maxHighDetailCars, 0, 'iOS Safari skips 18-mesh GLB car pool to stay smooth');
   assert.equal(iphone.effectiveDpr, 1.5);
   assert.ok(iphone.lodUpdateIntervalMs >= 120);
@@ -114,7 +136,7 @@ test('detectDeviceProfile: classifies desktop, Windows touch laptop, Pixel Andro
   assert.equal(ipad.tier, 'mobile-ios');
   assert.equal(ipad.isIos, true);
 
-  // Low-memory / low-core mobile Android
+  // Low-memory / low-core mobile Android (still keeps 8x anisotropy, hardware-clamped when GPU max is lower)
   const lowAndroid = detectDeviceProfile({
     userAgent: 'Mozilla/5.0 (Linux; Android 12; Moto G) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
     maxTouchPoints: 5,
@@ -124,6 +146,7 @@ test('detectDeviceProfile: classifies desktop, Windows touch laptop, Pixel Andro
     devicePixelRatio: 2,
     viewportWidth: 360,
     viewportHeight: 780,
+    webgl: { maxTextureSize: 4096, maxAnisotropy: 8 },
     search: '',
     hash: ''
   });
@@ -131,7 +154,18 @@ test('detectDeviceProfile: classifies desktop, Windows touch laptop, Pixel Andro
   assert.equal(lowAndroid.bloomEnabled, false);
   assert.equal(lowAndroid.shadowMapSize, 512);
   assert.equal(lowAndroid.maxLod, 'medium');
+  assert.equal(lowAndroid.maxAnisotropy, 8, 'mobile-low preserves texture sharpness instead of dropping anisotropy');
   assert.equal(lowAndroid.maxHighDetailCars, 0);
+
+  const hwClamped = detectDeviceProfile({
+    userAgent: 'Mozilla/5.0 (Linux; Android 12; Moto G) Mobile Safari/537.36',
+    deviceMemory: 2,
+    hardwareConcurrency: 4,
+    webgl: { maxAnisotropy: 4 },
+    search: '',
+    hash: ''
+  });
+  assert.equal(hwClamped.maxAnisotropy, 4, 'anisotropy still respects lower WebGL hardware cap');
 });
 
 test('detectDeviceProfile: supports deterministic ?tier= and #tier= overrides with consistent profile shape', () => {
@@ -292,10 +326,32 @@ test('createScaleLodManager: throttles mobile LOD swaps, notifies adapters only 
   }
   assert.equal(carEvents.length, eventsAfterUpgrade, 'zero redundant adapter callbacks during steady frames');
 
-  // Evolution scales are city-calibrated without hardcoded world.js branches
-  assert.ok(mgr.getEvolutionScale('park', 1) < 0.35, 'Pune park evolution prop scales down proportionally');
-  mgr.setMap('sf', 18, 5000);
-  assert.equal(mgr.getEvolutionScale('park', 1), 1.0, 'SF park evolution prop keeps 1.0 base scale');
+  // Evolution scales are city-calibrated AND follow the live zoom curve
+  const puneEvoClose = mgr.getEvolutionScale('park', 1);
+  assert.ok(puneEvoClose < 0.25, `Pune close park evolution scale should stay compact (got ${puneEvoClose})`);
+  assert.equal(mgr.getEvolutionBaseScale('park', 1), 0.22);
+  assert.equal(mgr.getEvolutionZoomMultiplier(), 1.0);
+
+  mgr.update(20, 6000, true);
+  const puneEvoFar = mgr.getEvolutionScale('park', 1);
+  assert.ok(puneEvoFar > puneEvoClose * 1.4, `Pune aerial evolution scale should grow smoothly (${puneEvoClose} -> ${puneEvoFar})`);
+
+  mgr.setMap('sf', 20, 7000);
+  assert.equal(mgr.getEvolutionScale('park', 1), 1.0, 'SF aerial park evolution prop reaches 1.0 scale');
+  mgr.update(2.5, 7200, true);
+  assert.ok(mgr.getEvolutionScale('park', 1) < 1.0, 'SF close park evolution prop tightens smoothly');
+});
+
+test('ground clearance: NYC patience rings and riders clear raised granite sidewalk slabs (y=0.2375 over y=0.18 terrain)', () => {
+  const nyc = getCityScaleProfile('nyc');
+  const pune = getCityScaleProfile('pune');
+  const nycTerrainY = 0.18;
+  const nycSidewalkTopY = 0.21 + 0.055 / 2; // 0.2375
+
+  assert.ok(nyc.ringGroundClearance >= 0.06, `NYC ringGroundClearance too low: ${nyc.ringGroundClearance}`);
+  assert.ok(nycTerrainY + nyc.ringGroundClearance > nycSidewalkTopY, 'NYC patience rings must sit above sidewalk slabs');
+  assert.ok(nycTerrainY + nyc.riderGroundClearance >= nycSidewalkTopY, 'NYC riders must stand on top of sidewalk slabs');
+  assert.ok(pune.ringGroundClearance < 0.02, 'Pune rings hug flat/carved OSM road terrain closely');
 });
 
 test('selectHighDetailCars: picks nearest N cars to camera target in-place using pre-allocated buffers', () => {

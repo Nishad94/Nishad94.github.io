@@ -60,7 +60,7 @@ export const DEVICE_TIERS = Object.freeze({
     isMobile: true,
     isIos: false,
     dprCap: 1.75,
-    maxAnisotropy: 4,
+    maxAnisotropy: 8,
     shadowMapSize: 1024,
     maxLod: 'high',
     maxHighDetailCars: 10,
@@ -78,7 +78,7 @@ export const DEVICE_TIERS = Object.freeze({
     isMobile: true,
     isIos: true,
     dprCap: 1.5,
-    maxAnisotropy: 4,
+    maxAnisotropy: 8,
     shadowMapSize: 1024,
     maxLod: 'medium',
     maxHighDetailCars: 0,
@@ -96,7 +96,7 @@ export const DEVICE_TIERS = Object.freeze({
     isMobile: true,
     isIos: false,
     dprCap: 1.5,
-    maxAnisotropy: 2,
+    maxAnisotropy: 8,
     shadowMapSize: 512,
     maxLod: 'medium',
     maxHighDetailCars: 0,
@@ -141,6 +141,8 @@ const BUILTIN_CITY_PROFILES = {
     typicalRoadWidth: 0.032,       // primary ~0.0355, secondary ~0.0273, metro viaduct ~0.028
     typicalBuildingWidth: 0.035,   // subdivided OSM massing blocks ~0.025–0.05
     hasNativeCrowd: true,          // Pune provides its own GPU-instanced street crowd (pune/people.js)
+    ringGroundClearance: 0.004,
+    riderGroundClearance: 0.0,
     beamElevation: 0.16,
     rayElevation: 0.11,
     batchArcHeight: 0.28,
@@ -176,6 +178,8 @@ const BUILTIN_CITY_PROFILES = {
     typicalRoadWidth: 0.155,       // SF street grid ~0.137, Market St ~0.30, Embarcadero ~0.27
     typicalBuildingWidth: 0.28,
     hasNativeCrowd: false,
+    ringGroundClearance: 0.04,
+    riderGroundClearance: 0.0,
     beamElevation: 0.48,
     rayElevation: 0.30,
     batchArcHeight: 0.75,
@@ -192,7 +196,7 @@ const BUILTIN_CITY_PROFILES = {
       cafe:       freezeScaleEntry(0.92, 1.02, 2.8, 16.0),
       pedestrian: freezeScaleEntry(0.85, 1.10, 2.8, 18.0),
       train:      freezeScaleEntry(1.00, 1.15, 3.0, 20.0),
-      evolution:  freezeScaleEntry(1.00, 1.00, 3.0, 20.0)
+      evolution:  freezeScaleEntry(0.90, 1.00, 3.0, 20.0)
     })
   }),
   nyc: Object.freeze({
@@ -202,6 +206,8 @@ const BUILTIN_CITY_PROFILES = {
     typicalRoadWidth: 0.30,        // Manhattan avenue gap ~0.34
     typicalBuildingWidth: 0.55,
     hasNativeCrowd: false,
+    ringGroundClearance: 0.062,    // NYC terrain is y=0.18 while raised granite sidewalk slabs reach y=0.2375
+    riderGroundClearance: 0.058,
     beamElevation: 0.48,
     rayElevation: 0.30,
     batchArcHeight: 0.75,
@@ -218,7 +224,7 @@ const BUILTIN_CITY_PROFILES = {
       cafe:       freezeScaleEntry(0.94, 1.04, 2.8, 16.0),
       pedestrian: freezeScaleEntry(0.90, 1.10, 2.8, 18.0),
       train:      freezeScaleEntry(1.00, 1.15, 3.0, 20.0),
-      evolution:  freezeScaleEntry(1.00, 1.00, 3.0, 20.0)
+      evolution:  freezeScaleEntry(0.92, 1.00, 3.0, 20.0)
     })
   }),
   stadium: Object.freeze({
@@ -228,6 +234,8 @@ const BUILTIN_CITY_PROFILES = {
     typicalRoadWidth: 0.19,
     typicalBuildingWidth: 0.32,
     hasNativeCrowd: false,
+    ringGroundClearance: 0.04,
+    riderGroundClearance: 0.0,
     beamElevation: 0.48,
     rayElevation: 0.30,
     batchArcHeight: 0.75,
@@ -244,7 +252,7 @@ const BUILTIN_CITY_PROFILES = {
       cafe:       freezeScaleEntry(0.92, 1.02, 2.8, 16.0),
       pedestrian: freezeScaleEntry(0.88, 1.10, 2.8, 18.0),
       train:      freezeScaleEntry(1.00, 1.15, 3.0, 20.0),
-      evolution:  freezeScaleEntry(1.00, 1.00, 3.0, 20.0)
+      evolution:  freezeScaleEntry(0.90, 1.00, 3.0, 20.0)
     })
   })
 };
@@ -289,6 +297,7 @@ export function registerCityScaleProfile(mapId, profile) {
 const SOFTWARE_GL_RE = /SwiftShader|llvmpipe|Software Rasterizer|Microsoft Basic Render/i;
 const IOS_UA_RE = /\b(iPhone|iPad|iPod)\b/i;
 const MOBILE_UA_RE = /\b(Android|Mobile|Pixel|Silk|webOS|BlackBerry|IEMobile|Opera Mini)\b/i;
+const DESKTOP_UA_RE = /\b(Windows NT|Macintosh|X11|CrOS|Linux x86_64|Linux aarch64)\b/i;
 const TIER_OVERRIDE_RE = /[?&#]tier=(desktop-max|mobile-mid|mobile-ios|mobile-low)\b/i;
 
 /**
@@ -303,6 +312,11 @@ export function detectDeviceProfile(env = {}) {
   const mm = env.matchMedia !== undefined ? env.matchMedia : globalThis.matchMedia;
 
   const devicePixelRatio = Number(env.devicePixelRatio !== undefined ? env.devicePixelRatio : (win?.devicePixelRatio || 1)) || 1;
+  const webgl = env.webgl || null;
+  const maxTextureSize = Number(webgl?.maxTextureSize || 0);
+  const maxAnisotropyCap = Number(webgl?.maxAnisotropy || 0);
+  const glRenderer = String(webgl?.renderer || '');
+
   const search = env.search !== undefined ? env.search : (loc?.search || '');
   const hash = env.hash !== undefined ? env.hash : (loc?.hash || '');
   const override = TIER_OVERRIDE_RE.exec(`${search}${hash}`);
@@ -314,6 +328,7 @@ export function detectDeviceProfile(env = {}) {
         platform: String(env.platform !== undefined ? env.platform : (nav?.platform || '')),
         devicePixelRatio,
         effectiveDpr: Math.min(Math.max(1, devicePixelRatio), preset.dprCap),
+        maxAnisotropy: maxAnisotropyCap > 0 ? Math.min(preset.maxAnisotropy, maxAnisotropyCap) : preset.maxAnisotropy,
         reasons: Object.freeze(['override'])
       });
     }
@@ -333,19 +348,16 @@ export function detectDeviceProfile(env = {}) {
   const hardwareConcurrency = typeof rawCores === 'number' && Number.isFinite(rawCores) && rawCores > 0 ? rawCores : 4;
   const viewportWidth = Number(env.viewportWidth !== undefined ? env.viewportWidth : (win?.innerWidth || 1280)) || 1280;
   const viewportHeight = Number(env.viewportHeight !== undefined ? env.viewportHeight : (win?.innerHeight || 720)) || 720;
-  const webgl = env.webgl || null;
-  const maxTextureSize = Number(webgl?.maxTextureSize || 0);
-  const maxAnisotropyCap = Number(webgl?.maxAnisotropy || 0);
-  const glRenderer = String(webgl?.renderer || '');
 
   const isExplicitIos = IOS_UA_RE.test(userAgent);
   const isIpadOs = !isExplicitIos && /Macintosh/i.test(userAgent) && maxTouchPoints > 1;
   const isIos = isExplicitIos || isIpadOs;
 
-  // Touch-enabled Windows/macOS laptops with fine pointers and wide screens remain desktop-max.
+  // Touch-enabled Windows/macOS/Linux/ChromeOS laptops with fine pointers remain desktop-max even in short viewports (e.g. 1536x720).
   const isMobileUa = MOBILE_UA_RE.test(userAgent);
-  const isCompactViewport = Math.min(viewportWidth, viewportHeight) < 760 && (coarsePointer || maxTouchPoints > 0 || isMobileUa);
-  const isNarrowWithoutPointer = viewportWidth < 760 && !/Windows NT|Macintosh|X11|CrOS/i.test(userAgent);
+  const isDesktopUa = !isIos && !isMobileUa && DESKTOP_UA_RE.test(userAgent);
+  const isCompactViewport = Math.min(viewportWidth, viewportHeight) < 760 && (coarsePointer || isMobileUa || (!isDesktopUa && maxTouchPoints > 0));
+  const isNarrowWithoutPointer = viewportWidth < 760 && !isDesktopUa;
   const isMobile = isIos || isMobileUa || isCompactViewport || (coarsePointer && viewportWidth < 1024) || isNarrowWithoutPointer;
 
   const reasons = [];
@@ -660,10 +672,18 @@ export function createScaleLodManager({ deviceProfile = detectDeviceProfile(), m
     return slots[kind] ? slots[kind].lod : 'medium';
   }
 
-  function getEvolutionScale(spawnKind, requestedScale = 1) {
+  function getEvolutionBaseScale(spawnKind, requestedScale = 1) {
     const mult = cityProfile.evolutionKindMultipliers?.[spawnKind];
     const base = typeof mult === 'number' ? mult : cityProfile.evolutionBaseScale;
     return requestedScale * base;
+  }
+
+  function getEvolutionZoomMultiplier(zoomScale = slots.evolution.scale) {
+    return zoomScale / Math.max(1e-4, cityProfile.evolutionBaseScale);
+  }
+
+  function getEvolutionScale(spawnKind, requestedScale = 1) {
+    return getEvolutionBaseScale(spawnKind, requestedScale) * getEvolutionZoomMultiplier(slots.evolution.scale);
   }
 
   function computeHighDetailCars(drivers, count, focusX, focusZ, gridSize, worldSpan) {
@@ -702,12 +722,15 @@ export function createScaleLodManager({ deviceProfile = detectDeviceProfile(), m
         isIos: deviceProfile.isIos,
         effectiveDpr: deviceProfile.effectiveDpr,
         dprCap: deviceProfile.dprCap,
+        maxAnisotropy: deviceProfile.maxAnisotropy,
         shadowMapSize: deviceProfile.shadowMapSize,
         maxLod: deviceProfile.maxLod,
         maxHighDetailCars: deviceProfile.maxHighDetailCars,
         lodUpdateIntervalMs: deviceProfile.lodUpdateIntervalMs,
         bloomEnabled: deviceProfile.bloomEnabled
       },
+      ringGroundClearance: cityProfile.ringGroundClearance,
+      evolutionZoomMultiplier: +getEvolutionZoomMultiplier().toFixed(4),
       carRatio: computeCarToRoadRatio(activeMapId, lastCamDist),
       lodTransitions,
       registeredAdapters: adapters.length,
@@ -725,6 +748,8 @@ export function createScaleLodManager({ deviceProfile = detectDeviceProfile(), m
     getScale,
     getLod,
     getCityProfile: () => cityProfile,
+    getEvolutionBaseScale,
+    getEvolutionZoomMultiplier,
     getEvolutionScale,
     computeHighDetailCars,
     getLodTransitions: () => lodTransitions,
