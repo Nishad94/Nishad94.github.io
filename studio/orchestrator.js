@@ -7,6 +7,17 @@
 // 5. Phase 2 Prompt-to-Graph compiler for the 4-layer Node Factory DAG
 
 export const AUTO_AGENT_ID = '__auto__';
+export const DEFAULT_KEYLESS_MAX_REQUESTS = 4;
+export const DEFAULT_SERIAL_MAX_REQUESTS = 5;
+
+const RATE_LIMIT_ERROR_CODES = new Set([
+  'queue_full',
+  'visitor_limit',
+  'rate_limited',
+  'rate_limit_exceeded',
+  'too_many_requests',
+  'quota_exceeded'
+]);
 
 export class OrchestratorPlanError extends Error {
   constructor(message) {
@@ -153,7 +164,9 @@ function pickCriticAgent(steps, agentMap) {
 function pickSynthesizerAgent(steps, agentMap) {
   const used = new Set(steps.map(s => s.agent));
   const candidates = ['synthesizer', 'producer'];
-  return candidates.find(id => agentMap.has(id) && !used.has(id)) || null;
+  return candidates.find(id => agentMap.has(id) && !used.has(id))
+    || candidates.find(id => agentMap.has(id))
+    || null;
 }
 
 /**
@@ -215,11 +228,10 @@ function decorateWithCriticAndSynthesis(specialistSteps, agentMap, { criticGate 
     return { steps: allSteps, criticAgent: null, synthesizerAgent: null };
   }
 
-  const leafIds = specialistSteps
-    .filter(s => !specialistSteps.some(other => (other.depends_on || []).includes(s.id)))
-    .map(s => s.id);
+  // Feed every specialist deliverable into critic and synthesis while keeping original specialist dependencies intact.
+  const allSpecialistIds = specialistSteps.map(s => s.id);
 
-  let upstreamForSynthesis = leafIds;
+  let upstreamForSynthesis = [...allSpecialistIds];
   let criticAgent = null;
 
   if (criticGate) {
@@ -230,9 +242,9 @@ function decorateWithCriticAndSynthesis(specialistSteps, agentMap, { criticGate 
         agent: criticAgent,
         role: 'critic',
         task: `Run a 1-pass blind critique on the specialist proposals for "${cleanText(prompt, 120)}". Flag the sharpest objection, blind spot, or inconsistency and give one concrete repair.`,
-        depends_on: [...leafIds]
+        depends_on: [...allSpecialistIds]
       });
-      upstreamForSynthesis = [...leafIds, 'critic'];
+      upstreamForSynthesis = [...allSpecialistIds, 'critic'];
     }
   }
 
@@ -269,7 +281,6 @@ export function validateRoutingPlan(raw, agents = [], skills = [], {
 
   const seenAgents = new Set();
   const specialistSteps = [];
-  const rawIdMap = new Map();
 
   for (const item of parsed.steps) {
     if (specialistSteps.length >= maxSpecialists) break;
@@ -283,12 +294,14 @@ export function validateRoutingPlan(raw, agents = [], skills = [], {
     const stepId = typeof item.id === 'string' && /^[a-z0-9_-]{1,24}$/i.test(item.id.trim())
       ? item.id.trim()
       : `s${specialistSteps.length + 1}`;
-    rawIdMap.set(stepId, stepId);
+    if (item.depends_on !== undefined && item.depends_on !== null && !Array.isArray(item.depends_on)) {
+      throw new OrchestratorPlanError(`Invalid depends_on on step "${stepId}".`);
+    }
     specialistSteps.push({
       id: stepId,
       agent: agentId,
       task: cleanText(item.task || prompt || `Apply ${agentId} specialty to the request.`, 280),
-      depends_on: Array.isArray(item.depends_on) ? item.depends_on.map(d => String(d).trim()).filter(Boolean) : []
+      depends_on: Array.isArray(item.depends_on) ? item.depends_on.map(d => String(d ?? '').trim()).filter(Boolean) : []
     });
   }
 
@@ -296,9 +309,9 @@ export function validateRoutingPlan(raw, agents = [], skills = [], {
     throw new OrchestratorPlanError('Routing plan had no valid specialist steps.');
   }
 
-  // Ensure every depends_on points to a kept specialist step (and verify acyclicity before decorating)
+  // Deduplicate edges without stripping unknown/self IDs so scheduleWaves rejects malformed DAGs.
   for (const step of specialistSteps) {
-    step.depends_on = [...new Set(step.depends_on.filter(dep => rawIdMap.has(dep) && dep !== step.id))];
+    step.depends_on = [...new Set(step.depends_on)];
   }
   scheduleWaves(specialistSteps);
 
@@ -485,13 +498,43 @@ export function compactStepOutput(text, maxChars = 1100) {
   return (lastBreak > maxChars * 0.55 ? slice.slice(0, lastBreak + 1) : slice).trim() + '\n…[compacted]';
 }
 
+export function boundConversationHistory(history = [], {
+  maxMessages = 8,
+  maxPerMessage = 1200,
+  maxTotalChars = 5000
+} = {}) {
+  const valid = (Array.isArray(history) ? history : [])
+    .filter(m => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+    .slice(-maxMessages)
+    .map(m => ({ role: m.role, content: compactStepOutput(m.content, maxPerMessage) }));
+
+  if (!valid.length) return [];
+
+  // Keep the most recent turns within the total character budget so full gateway payloads stay under 32 KB.
+  const keptReversed = [];
+  let totalChars = 0;
+  for (let i = valid.length - 1; i >= 0; i--) {
+    const entry = valid[i];
+    const len = entry.content.length;
+    if (keptReversed.length > 0 && totalChars + len > maxTotalChars) break;
+    if (keptReversed.length === 0 && len > maxTotalChars) {
+      keptReversed.push({ role: entry.role, content: compactStepOutput(entry.content, maxTotalChars) });
+      break;
+    }
+    keptReversed.push(entry);
+    totalChars += len;
+  }
+  return keptReversed.reverse();
+}
+
 export function buildOrchestratedStepMessages({
   step,
   agent,
   matchedSkills = [],
   upstreamOutputs = [],
   userPrompt = '',
-  studioContextText = ''
+  studioContextText = '',
+  history = []
 }) {
   const sysParts = [
     `You are "${agent.name}" (role_id: ${agent.id}, category: ${agent.category}).`,
@@ -501,7 +544,7 @@ export function buildOrchestratedStepMessages({
 
   if (matchedSkills.length) {
     const skillBlocks = matchedSkills.map(sk =>
-      `[Loaded Repo Skill: ${sk.name} (${sk.path})]\n${String(sk.body || sk.description).slice(0, 1800)}`
+      `[Loaded Repo Skill: ${sk.name} (${sk.path})]\n${String(sk.body || sk.description || '').trim()}`
     );
     sysParts.push(skillBlocks.join('\n\n'));
   }
@@ -516,10 +559,19 @@ export function buildOrchestratedStepMessages({
     sysParts.push('ORCHESTRATION ROLE: Specialist Contributor. Stay strictly in your lane, be concrete and concise (4-8 sharp bullets or a tight shot-list/spec), and never fabricate live data or claim actions you did not execute.');
   }
 
-  const userParts = [
+  const boundedHistory = boundConversationHistory(history);
+  const userParts = [];
+  if (boundedHistory.length) {
+    userParts.push(
+      'Recent Conversation History:\n' + boundedHistory.map(m =>
+        `${m.role === 'user' ? 'Creative Director' : 'Orchestrator'}:\n${m.content}`
+      ).join('\n\n')
+    );
+  }
+  userParts.push(
     `Original Creative Director Prompt:\n${String(userPrompt || '').trim()}`,
     `Your Assigned Sub-Task:\n${step.task}`
-  ];
+  );
   if (upstreamOutputs.length) {
     userParts.push(
       'Upstream Outputs (compacted):\n' + upstreamOutputs.map(up =>
@@ -532,6 +584,133 @@ export function buildOrchestratedStepMessages({
     { role: 'system', content: sysParts.join('\n\n') },
     { role: 'user', content: userParts.join('\n\n') }
   ];
+}
+
+function extractRateLimitInfo(err) {
+  if (!err) return null;
+  const status = Number(err.status ?? err.statusCode ?? 0);
+  const rawCode = typeof err.code === 'string' ? err.code.trim() : '';
+  const msg = String(err.message || '');
+  const inferredCode = rawCode
+    || (msg.match(/\b(queue_full|visitor_limit|rate_limit_exceeded|rate_limited|too_many_requests|quota_exceeded)\b/i)?.[1]?.toLowerCase())
+    || (status === 429 || /\bHTTP\s*429\b/i.test(msg) ? 'rate_limited' : '');
+
+  const isRateLimited = status === 429
+    || RATE_LIMIT_ERROR_CODES.has(inferredCode.toLowerCase())
+    || /\bHTTP\s*429\b/i.test(msg);
+
+  if (!isRateLimited) return null;
+
+  let retryAfter = (err.retryAfter !== undefined && err.retryAfter !== null && Number.isFinite(Number(err.retryAfter)) && Number(err.retryAfter) >= 0)
+    ? Math.ceil(Number(err.retryAfter))
+    : null;
+  if (retryAfter === null) {
+    const match = msg.match(/retry\s+after\s+(?:~?\d+\s+(?:hours?|minutes?)\s*\()?(\d+)\s*s/i);
+    if (match) retryAfter = Number(match[1]);
+  }
+
+  const code = inferredCode || 'rate_limited';
+  let guidance;
+  if (retryAfter !== null && retryAfter > 0) {
+    if (retryAfter >= 3600) {
+      const hours = Math.ceil(retryAfter / 3600);
+      guidance = `Wait ~${hours} hour${hours === 1 ? '' : 's'} (${retryAfter}s) before retrying, or set an optional BYOK OpenAI key in the Agent Hub header.`;
+    } else if (retryAfter >= 60) {
+      const mins = Math.ceil(retryAfter / 60);
+      guidance = `Wait ~${mins} minute${mins === 1 ? '' : 's'} (${retryAfter}s) before retrying.`;
+    } else {
+      guidance = `Wait ${retryAfter}s before retrying.`;
+    }
+  } else {
+    guidance = 'Wait a moment before retrying, or set an optional BYOK OpenAI key in the Agent Hub header.';
+  }
+
+  return {
+    status: 429,
+    code,
+    retryAfter,
+    message: msg || `HTTP 429 (${code})`,
+    guidance
+  };
+}
+
+function resolveRequestBudget({ maxRequests, keylessBudget, maxConcurrency }) {
+  if (maxRequests !== undefined && maxRequests !== null) {
+    if (maxRequests === Infinity) return null;
+    const n = Number(maxRequests);
+    if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+  }
+  if (keylessBudget === false) return null;
+  if (keylessBudget === true) return DEFAULT_KEYLESS_MAX_REQUESTS;
+  if (typeof keylessBudget === 'number' && Number.isFinite(keylessBudget) && keylessBudget >= 0) {
+    return Math.floor(keylessBudget);
+  }
+  if (keylessBudget && typeof keylessBudget === 'object' && keylessBudget.maxRequests !== undefined) {
+    const n = Number(keylessBudget.maxRequests);
+    if (n === Infinity) return null;
+    if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+  }
+  // Serial mode (maxConcurrency <= 1) targets the shared keyless gateway (40 req/IP/UTC day).
+  return maxConcurrency <= 1 ? DEFAULT_SERIAL_MAX_REQUESTS : null;
+}
+
+function fitPlanToRequestBudget(plan, remainingBudget, agentMap, { prompt = '', totalBudget = remainingBudget } = {}) {
+  if (remainingBudget === null || plan.steps.length <= remainingBudget || remainingBudget <= 0) {
+    return plan;
+  }
+
+  const specialistSteps = plan.steps
+    .filter(s => s.role === 'specialist')
+    .map(s => ({ id: s.id, agent: s.agent, task: s.task, depends_on: [...(s.depends_on || [])] }));
+
+  // 1. First try dropping the optional Critic Gate while preserving all specialists + synthesis.
+  if (plan.criticAgent) {
+    const withoutCritic = decorateWithCriticAndSynthesis(specialistSteps, agentMap, {
+      criticGate: false,
+      prompt
+    });
+    if (withoutCritic.steps.length <= remainingBudget) {
+      const note = `Skipped Critic Gate to stay within ${totalBudget}-request budget.`;
+      return {
+        ...plan,
+        criticAgent: null,
+        synthesizerAgent: withoutCritic.synthesizerAgent,
+        steps: withoutCritic.steps,
+        waves: scheduleWaves(withoutCritic.steps),
+        budgetAdjusted: true,
+        budgetNote: plan.budgetNote ? `${plan.budgetNote} ${note}` : note,
+        rationale: cleanText(`${plan.rationale} (${note})`, 240)
+      };
+    }
+  }
+
+  // 2. Otherwise keep the topologically earliest specialist prefix that fits within budget (+ synthesizer when >=2).
+  const hasSynth = Boolean(pickSynthesizerAgent(specialistSteps, agentMap));
+  const maxKept = hasSynth
+    ? (remainingBudget <= 2 ? 1 : Math.min(specialistSteps.length, remainingBudget - 1))
+    : Math.min(specialistSteps.length, remainingBudget);
+  const orderedSpecialists = scheduleWaves(specialistSteps).flat().slice(0, maxKept);
+  const decorated = decorateWithCriticAndSynthesis(orderedSpecialists, agentMap, {
+    criticGate: false,
+    prompt
+  });
+  const mode = orderedSpecialists.length === 1
+    ? 'single'
+    : (orderedSpecialists.some(s => s.depends_on.length > 0) ? 'sequential' : 'parallel');
+  const note = `Capped plan to ${decorated.steps.length} step${decorated.steps.length === 1 ? '' : 's'} to stay within ${totalBudget}-request budget.`;
+
+  return {
+    ...plan,
+    mode,
+    specialistIds: orderedSpecialists.map(s => s.agent),
+    criticAgent: null,
+    synthesizerAgent: decorated.synthesizerAgent,
+    steps: decorated.steps,
+    waves: scheduleWaves(decorated.steps),
+    budgetAdjusted: true,
+    budgetNote: plan.budgetNote ? `${plan.budgetNote} ${note}` : note,
+    rationale: cleanText(`${plan.rationale} (${note})`, 240)
+  };
 }
 
 function buildOfflineStepDraft(step, agent, matchedSkills, userPrompt, upstreamOutputs) {
@@ -565,6 +744,24 @@ function buildOfflineStepDraft(step, agent, matchedSkills, userPrompt, upstreamO
   ].join('\n');
 }
 
+function buildRateLimitSummaryText(rateLimit, orderedOutputs) {
+  const completed = orderedOutputs.filter(o => !o.offline && !o.rateLimited && !o.deferred);
+  const deferred = orderedOutputs.filter(o => o.deferred);
+  const lines = [
+    `### Rate Limit Reached — HTTP ${rateLimit.status} (\`${rateLimit.code}\`)`,
+    '',
+    `- **Retry Guidance:** ${rateLimit.guidance}`,
+    `- **Progress:** ${completed.length}/${orderedOutputs.length} step(s) completed before stopping${deferred.length ? `; deferred ${deferred.map(d => `\`${d.stepId}\``).join(', ')} to avoid hammering the rate-limited gateway` : ''}.`
+  ];
+  if (completed.length) {
+    lines.push('', '#### Completed Partial Outputs');
+    for (const rec of completed) {
+      lines.push(`**${rec.agentName}** (\`${rec.agentId}\`):\n${compactStepOutput(rec.text, 700)}`);
+    }
+  }
+  return lines.join('\n');
+}
+
 async function runPool(items, concurrency, worker) {
   const limit = Math.max(1, Math.min(concurrency, items.length));
   const results = new Array(items.length);
@@ -592,6 +789,8 @@ export async function runOrchestration({
   criticGate = true,
   maxSpecialists = 3,
   maxConcurrency = 1,
+  maxRequests,
+  keylessBudget,
   forcedAgentIds = null,
   forcedSkillIds = null,
   studioContextText = '',
@@ -605,6 +804,9 @@ export async function runOrchestration({
 
   const agentMap = new Map(agents.map(a => [a.id, a]));
   const skillMap = new Map(skills.map(s => [s.id, s]));
+  const requestBudget = resolveRequestBudget({ maxRequests, keylessBudget, maxConcurrency });
+  let requestsUsed = 0;
+  let rateLimitState = null;
 
   // Stage 1: Route prompt -> validated DAG plan
   let plan;
@@ -615,9 +817,10 @@ export async function runOrchestration({
       forcedAgentIds,
       forcedSkillIds
     });
-  } else if (typeof invokeLlm === 'function') {
+  } else if (typeof invokeLlm === 'function' && (requestBudget === null || requestBudget > 4)) {
     try {
       const routerMessages = buildRouterMessages(cleanPrompt, agents, skills, { history, criticGate });
+      requestsUsed++;
       const routed = await invokeLlm({
         kind: 'route',
         messages: routerMessages,
@@ -631,17 +834,36 @@ export async function runOrchestration({
       });
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
+      const rl = extractRateLimitInfo(err);
+      if (rl) rateLimitState = rl;
       plan = fallbackRoutePrompt(cleanPrompt, agents, skills, {
         maxSpecialists,
         criticGate
       });
-      plan.routerFallbackReason = cleanText(err?.message || 'Router unavailable', 120);
+      plan.routerFallbackReason = cleanText(rl ? `HTTP 429 (${rl.code}): ${rl.guidance}` : (err?.message || 'Router unavailable'), 140);
     }
   } else {
     plan = fallbackRoutePrompt(cleanPrompt, agents, skills, {
       maxSpecialists,
       criticGate
     });
+    if (typeof invokeLlm === 'function' && requestBudget !== null && requestBudget <= 4) {
+      const note = `Used local BM25 router to preserve ${requestBudget}-request budget.`;
+      plan.budgetAdjusted = true;
+      plan.budgetNote = note;
+      plan.rationale = cleanText(`${plan.rationale} (${note})`, 240);
+    }
+  }
+
+  if (requestBudget !== null) {
+    plan.requestBudget = requestBudget;
+    if (!rateLimitState) {
+      const remaining = Math.max(0, requestBudget - requestsUsed);
+      plan = fitPlanToRequestBudget(plan, remaining, agentMap, {
+        prompt: cleanPrompt,
+        totalBudget: requestBudget
+      });
+    }
   }
 
   const matchedSkills = plan.skills.map(id => skillMap.get(id)).filter(Boolean);
@@ -669,21 +891,45 @@ export async function runOrchestration({
 
       onEvent?.({ type: 'step_start', step, agent, waveIndex });
 
-      const messages = buildOrchestratedStepMessages({
-        step,
-        agent,
-        matchedSkills,
-        upstreamOutputs,
-        userPrompt: cleanPrompt,
-        studioContextText
-      });
-
       let text = '';
       let provider = '';
       let offline = false;
+      let rateLimited = false;
+      let deferred = false;
+      let budgetDeferred = false;
+      let errorStatus = null;
+      let errorCode = null;
+      let retryAfter = null;
 
-      if (typeof invokeLlm === 'function') {
+      if (rateLimitState) {
+        offline = true;
+        rateLimited = true;
+        deferred = true;
+        offlineCount++;
+        errorStatus = rateLimitState.status;
+        errorCode = rateLimitState.code;
+        retryAfter = rateLimitState.retryAfter;
+        provider = `Deferred (HTTP 429 · ${rateLimitState.code})`;
+        text = `Deferred after upstream HTTP 429 (\`${rateLimitState.code}\`). ${rateLimitState.guidance}`;
+      } else if (typeof invokeLlm === 'function' && requestBudget !== null && requestsUsed >= requestBudget) {
+        offline = true;
+        deferred = true;
+        budgetDeferred = true;
+        offlineCount++;
+        provider = `Deferred (${requestBudget}-Request Budget Reached)`;
+        text = `Deferred to stay within the ${requestBudget}-request keyless budget.`;
+      } else if (typeof invokeLlm === 'function') {
+        const messages = buildOrchestratedStepMessages({
+          step,
+          agent,
+          matchedSkills,
+          upstreamOutputs,
+          userPrompt: cleanPrompt,
+          studioContextText,
+          history
+        });
         try {
+          requestsUsed++;
           const resp = await invokeLlm({
             kind: 'step',
             step,
@@ -698,11 +944,34 @@ export async function runOrchestration({
           lastProvider = provider;
         } catch (err) {
           if (err?.name === 'AbortError') throw err;
+          const rl = extractRateLimitInfo(err);
           offline = true;
           offlineCount++;
-          provider = 'Offline Persona Draft (Live LLM Paused)';
-          text = buildOfflineStepDraft(step, agent, matchedSkills, cleanPrompt, upstreamOutputs);
-          onEvent?.({ type: 'step_error', step, agent, error: err.message });
+          if (rl) {
+            rateLimitState = rl;
+            rateLimited = true;
+            errorStatus = rl.status;
+            errorCode = rl.code;
+            retryAfter = rl.retryAfter;
+            provider = rl.retryAfter !== null
+              ? `Rate Limited (HTTP 429 · ${rl.code} · Retry ${rl.retryAfter}s)`
+              : `Rate Limited (HTTP 429 · ${rl.code})`;
+            text = `Rate limited (HTTP 429 · \`${rl.code}\`). ${rl.guidance} Stopped remaining orchestration steps.`;
+            onEvent?.({
+              type: 'step_error',
+              step,
+              agent,
+              error: rl.message,
+              status: rl.status,
+              code: rl.code,
+              retryAfter: rl.retryAfter,
+              rateLimited: true
+            });
+          } else {
+            provider = 'Offline Persona Draft (Live LLM Paused)';
+            text = buildOfflineStepDraft(step, agent, matchedSkills, cleanPrompt, upstreamOutputs);
+            onEvent?.({ type: 'step_error', step, agent, error: err.message });
+          }
         }
       } else {
         offline = true;
@@ -722,7 +991,10 @@ export async function runOrchestration({
         waveIndex,
         text,
         provider,
-        offline
+        offline,
+        ...(rateLimited ? { rateLimited: true, errorStatus, errorCode, retryAfter } : {}),
+        ...(deferred ? { deferred: true } : {}),
+        ...(budgetDeferred ? { budgetDeferred: true } : {})
       };
       stepResults.set(step.id, record);
       onEvent?.({ type: 'step_done', step, agent, record });
@@ -731,40 +1003,128 @@ export async function runOrchestration({
   }
 
   const orderedOutputs = plan.steps.map(s => stepResults.get(s.id)).filter(Boolean);
-  const finalStep = orderedOutputs.find(o => o.role === 'synthesizer') || orderedOutputs.at(-1);
-  const finalText = finalStep?.text || '';
-  const summaryProvider = offlineCount === orderedOutputs.length
-    ? 'Offline Orchestrated Draft (Live LLM Paused)'
-    : (lastProvider || 'Studio Auto-Orchestrator');
+  const deferredStepIds = orderedOutputs.filter(o => o.deferred).map(o => o.stepId);
+
+  let finalText;
+  let summaryProvider;
+  if (rateLimitState) {
+    finalText = buildRateLimitSummaryText(rateLimitState, orderedOutputs);
+    summaryProvider = rateLimitState.retryAfter !== null
+      ? `Rate Limited (HTTP 429 · ${rateLimitState.code} · Retry ${rateLimitState.retryAfter}s)`
+      : `Rate Limited (HTTP 429 · ${rateLimitState.code})`;
+    onEvent?.({ type: 'rate_limited', rateLimit: rateLimitState, deferredStepIds });
+  } else {
+    const finalStep = orderedOutputs.find(o => o.role === 'synthesizer') || orderedOutputs.at(-1);
+    finalText = finalStep?.text || '';
+    const allBudgetDeferred = orderedOutputs.length > 0 && orderedOutputs.every(o => o.budgetDeferred);
+    summaryProvider = allBudgetDeferred
+      ? `Deferred (${requestBudget}-Request Budget Reached)`
+      : offlineCount === orderedOutputs.length
+        ? 'Offline Orchestrated Draft (Live LLM Paused)'
+        : (lastProvider || 'Studio Auto-Orchestrator');
+  }
 
   const result = {
     plan,
     matchedSkills,
     outputs: orderedOutputs,
     finalText,
-    provider: summaryProvider
+    provider: summaryProvider,
+    requestsUsed,
+    requestBudget,
+    rateLimited: Boolean(rateLimitState),
+    rateLimit: rateLimitState,
+    deferredStepIds
   };
   onEvent?.({ type: 'complete', result });
   return result;
 }
 
 const FACTORY_NODE_RULES = [
-  { id: 'sb-manhattan', pattern: /\b(nyc|new york|manhattan|subway|succession|wall street|brooklyn|finance)\b/i },
-  { id: 'sb-monsoon', pattern: /\b(india|pune|monsoon|mumbai|upi|chai|khata|deccan|civic|flood)\b/i },
-  { id: 'sb-parallax', pattern: /\b(space|sci[- ]?fi|orbital|station|ring|habitat|mars|cyberpunk)\b/i },
-  { id: 'sb-tidebell', pattern: /\b(mystery|cave|acoustic|sound|bell|ocean|tide|music|concert)\b/i },
-  { id: 'sim-quadtree', pattern: /\b(dispatch|taxi|ride|quadtree|traffic|spatial|routing|map|fogsplit|city)\b/i },
-  { id: 'sim-stock', pattern: /\b(stock|market|auction|trade|trading|bid|bidding|crypto|token|economy|money)\b/i },
-  { id: 'sim-microgrid', pattern: /\b(grid|power|microgrid|upi|khata|merchant|payment|revolut|rate limit|clearinghouse)\b/i },
-  { id: 'ren-ue5-cesium', pattern: /\b(rtx|ue5|unreal|cesium|4k|photoreal|gta|flight simulator|high[- ]?end pc)\b/i },
-  { id: 'st-story-creative', pattern: /\b(story|storyline|plot|narrative|viral|video|trailer|social|tiktok|instagram|linkedin|reddit|twitter)\b/i },
-  { id: 'st-commissions', pattern: /\b(agent[- ]to[- ]agent|commission|hire|autonomous|economy|multi[- ]agent|crucible)\b/i },
-  { id: 'st-cast', pattern: /\b(character|npc|human|people|talk|dialogue|date|concert|cast|persona)\b/i },
-  { id: 'st-onboarding', pattern: /\b(easy|casual|simple|onboard|tutorial|hint|beginner|clear|linear)\b/i },
-  { id: 'cr-fantasy', pattern: /\b(viral|fun|immersive|magnetic|aesthetic|vibe|world|realistic|fame)\b/i },
-  { id: 'cr-difficulty', pattern: /\b(difficulty|retention|60[- ]?sec|engage|casual|18[- ]?40|interview|learning)\b/i },
-  { id: 'cr-g7', pattern: /\b(economy|token|payment|stripe|upi|crypto|ledger|market|bid|stock|monetiz)\b/i }
+  {
+    id: 'sb-manhattan',
+    pattern: /\b(?:nyc|new york|manhattan|subways?|succession|wall street|brooklyn|financ(?:e|es|ial|ing))\b/i,
+    explicitPattern: /\b(?:nyc|new york|manhattan|wall street|brooklyn|succession|subways?)\b/i
+  },
+  {
+    id: 'sb-monsoon',
+    pattern: /\b(?:india|indian|pune|monsoons?|mumbai|upi|chai|khata|deccan|civic|floods?|flooding)\b/i,
+    explicitPattern: /\b(?:pune|monsoons?|mumbai|nilaward|deccan|india|indian)\b/i
+  },
+  {
+    id: 'sb-parallax',
+    pattern: /\b(?:space|sci[- ]?fi|orbit(?:al|s)?|stations?|rings?|habitats?|mars|cyberpunk)\b/i,
+    explicitPattern: /\b(?:parallax|orbit(?:al|s)?|l5|mars|cyberpunk|sci[- ]?fi)\b/i
+  },
+  {
+    id: 'sb-tidebell',
+    pattern: /\b(?:myster(?:y|ies)|caves?|caverns?|acoustics?|sounds?|bells?|oceans?|tides?|tidal|music(?:al)?|concerts?)\b/i,
+    explicitPattern: /\b(?:tidebell|karst|limestone|caves?|caverns?|bells?|acoustics?)\b/i
+  },
+  {
+    id: 'sim-quadtree',
+    pattern: /\b(?:dispatch(?:er|es|ing)?|taxis?|cabs?|rides?|quadtrees?|traffic|spatial|rout(?:e|es|ing)|maps?|fogsplit|cit(?:y|ies))\b/i,
+    explicitPattern: /\b(?:quadtrees?|dispatch(?:er|es|ing)?|fogsplit|hungarian)\b/i
+  },
+  {
+    id: 'sim-stock',
+    pattern: /\b(?:stocks?|markets?|auctions?|trad(?:e|es|ing|ers?)|bids?|bidding|crypto|tokens?|econom(?:y|ies|ic|ics)|money)\b/i,
+    explicitPattern: /\b(?:stocks?|auctions?|vickrey|trad(?:e|es|ing|ers?)|crypto)\b/i
+  },
+  {
+    id: 'sim-microgrid',
+    pattern: /\b(?:grids?|power|microgrids?|upi|khata|merchants?|payments?|revolut|rate[- ]?limits?|clearinghouses?)\b/i,
+    explicitPattern: /\b(?:microgrids?|upi|khata|clearinghouses?|revolut|rate[- ]?limits?)\b/i
+  },
+  {
+    id: 'ren-ue5-cesium',
+    pattern: /\b(?:rtx|ue5(?:\.\d+)?|unreal(?:\s+engine)?|cesium|4k|photoreal(?:istic|ism)?|nanite|lumen|gta|flight simulators?|high[- ]?end pc)\b/i,
+    explicitPattern: /\b(?:rtx|ue5(?:\.\d+)?|unreal(?:\s+engine)?|cesium|nanite|lumen|high[- ]?end pc)\b/i,
+    explicitBoost: 18
+  },
+  {
+    id: 'st-story-creative',
+    pattern: /\b(?:stor(?:y|ies)|storylines?|plots?|narratives?|viral|videos?|trailers?|teasers?|social|tiktok|instagram|reels?|linkedin|reddit|twitter)\b/i,
+    explicitPattern: /\b(?:storylines?|narratives?|trailers?|tiktok|instagram|reels?|linkedin|reddit|twitter)\b/i
+  },
+  {
+    id: 'st-commissions',
+    pattern: /\b(?:agent[- ]to[- ]agent|commissions?|commissioned|commissioning|hir(?:e|es|ing)|autonomous|econom(?:y|ies|ic)|multi[- ]?agents?|crucible)\b/i,
+    explicitPattern: /\b(?:agent[- ]to[- ]agent|commissions?|commissioned|commissioning|multi[- ]?agents?|crucible)\b/i
+  },
+  {
+    id: 'st-cast',
+    pattern: /\b(?:characters?|npcs?|humans?|people|talk(?:ing)?|dialogues?|dat(?:e|es|ing)|concerts?|casts?|personas?|factions?|memor(?:y|ies))\b/i,
+    explicitPattern: /\b(?:characters?|npcs?|dialogues?|casts?|personas?|factions?)\b/i
+  },
+  {
+    id: 'st-onboarding',
+    pattern: /\b(?:easy|casual|simple|onboard(?:ing|ed|s)?|tutorials?|hints?|beginners?|clear|linear|graspab(?:le|ility))\b/i,
+    explicitPattern: /\b(?:onboard(?:ing|ed|s)?|tutorials?|beginners?)\b/i
+  },
+  {
+    id: 'cr-fantasy',
+    pattern: /\b(?:viral|fun|immers(?:ive|ion)|magnetic|aesthetics?|vibes?|worlds?|realis(?:tic|m)|fame|fantas(?:y|ies))\b/i,
+    explicitPattern: /\b(?:fantas(?:y|ies)|immers(?:ive|ion)|aesthetics?|gu1)\b/i
+  },
+  {
+    id: 'cr-difficulty',
+    pattern: /\b(?:difficult(?:y|ies)|retention|60[- ]?sec(?:onds?)?|engage(?:ment|ability|d|s)?|engaging|casual|18[- ]?40|interviews?|learning|replay(?:ability)?)\b/i,
+    explicitPattern: /\b(?:difficult(?:y|ies)|retention|60[- ]?sec(?:onds?)?|engage(?:ment|ability|d|s)?|engaging|gu3)\b/i
+  },
+  {
+    id: 'cr-g7',
+    pattern: /\b(?:econom(?:y|ies|ic)|tokens?|payments?|stripe|upi|crypto|ledgers?|markets?|bids?|bidding|stocks?|monetiz(?:e|es|ed|ing|ation))\b/i,
+    explicitPattern: /\b(?:g7|ledgers?|stripe|upi|multi[- ]?rail|payments?|tokens?)\b/i
+  }
 ];
+
+function countDistinctPatternMatches(text, pattern) {
+  if (!pattern) return 0;
+  const matches = String(text || '').match(new RegExp(pattern.source, 'gi'));
+  if (!matches) return 0;
+  return new Set(matches.map(m => m.toLowerCase())).size;
+}
 
 /**
  * Phase 2: Compiles a natural-language prompt directly onto the 4-layer Node Factory DAG,
@@ -775,25 +1135,47 @@ export function compilePromptToFactoryGraph(prompt, factoryLayers = [], agents =
   criticGate = true
 } = {}) {
   const cleanPrompt = String(prompt || '').trim();
+  const promptTokens = tokenize(cleanPrompt);
   const plan = fallbackRoutePrompt(cleanPrompt, agents, skills, { maxSpecialists: 3, criticGate });
 
   const matchedNodeIds = new Set();
+  const omittedNodeIds = [];
   const layerSelections = new Map();
 
   for (const layerObj of factoryLayers) {
-    const picked = [];
-    for (const node of layerObj.nodes || []) {
+    const candidates = [];
+    const nodes = layerObj.nodes || [];
+    for (let idx = 0; idx < nodes.length; idx++) {
+      const node = nodes[idx];
       if (node.adminOnly && !sentinelUnlocked) continue;
       const rule = FACTORY_NODE_RULES.find(r => r.id === node.id);
-      if (rule && rule.pattern.test(cleanPrompt)) {
-        picked.push(node.id);
-      } else {
-        // Also score custom factory nodes by lexical overlap
-        const nodeTokens = new Set(tokenize(`${node.name} ${node.tag || ''} ${node.desc || ''}`));
-        const hits = tokenize(cleanPrompt).filter(t => nodeTokens.has(t)).length;
-        if (hits >= 2) picked.push(node.id);
+      const patternHits = rule ? countDistinctPatternMatches(cleanPrompt, rule.pattern) : 0;
+      const explicitHits = rule ? countDistinctPatternMatches(cleanPrompt, rule.explicitPattern) : 0;
+
+      // Also score custom factory nodes by lexical overlap
+      const nodeTokens = new Set(tokenize(`${node.name} ${node.tag || ''} ${node.desc || ''}`));
+      const lexicalHits = new Set(promptTokens.filter(t => nodeTokens.has(t))).size;
+
+      if (patternHits > 0 || explicitHits > 0) {
+        const score = (patternHits * 3)
+          + (explicitHits * 4)
+          + (explicitHits > 0 ? (rule?.explicitBoost || 0) : 0)
+          + Math.min(lexicalHits, 2);
+        candidates.push({ id: node.id, score, explicitHits, patternHits, idx });
+      } else if (lexicalHits >= 2) {
+        candidates.push({ id: node.id, score: lexicalHits * 2, explicitHits: 0, patternHits: 0, idx });
       }
     }
+
+    // Rank explicit and multi-keyword matches ahead of weaker matches before capping at 2 nodes per layer.
+    candidates.sort((a, b) =>
+      b.score - a.score
+      || b.explicitHits - a.explicitHits
+      || b.patternHits - a.patternHits
+      || a.idx - b.idx
+    );
+
+    const picked = candidates.map(c => c.id);
 
     // Guarantee every layer has at least one sensible non-admin node wired
     if (picked.length === 0) {
@@ -803,13 +1185,14 @@ export function compilePromptToFactoryGraph(prompt, factoryLayers = [], agents =
         3: 'st-story-creative',
         4: 'cr-g7'
       };
-      const fallback = (layerObj.nodes || []).find(n => n.id === defaultsByLayer[layerObj.layer] && (!n.adminOnly || sentinelUnlocked))
-        || (layerObj.nodes || []).find(n => !n.adminOnly || sentinelUnlocked);
+      const fallback = nodes.find(n => n.id === defaultsByLayer[layerObj.layer] && (!n.adminOnly || sentinelUnlocked))
+        || nodes.find(n => !n.adminOnly || sentinelUnlocked);
       if (fallback) picked.push(fallback.id);
     }
 
     // Cap to 2 nodes per layer so the graph stays sharp and readable
     const capped = picked.slice(0, 2);
+    for (const droppedId of picked.slice(2)) omittedNodeIds.push(droppedId);
     layerSelections.set(layerObj.layer, capped);
     for (const id of capped) matchedNodeIds.add(id);
   }
@@ -817,6 +1200,7 @@ export function compilePromptToFactoryGraph(prompt, factoryLayers = [], agents =
   return {
     prompt: cleanPrompt,
     nodeIds: [...matchedNodeIds],
+    omittedNodeIds,
     byLayer: Object.fromEntries(layerSelections),
     skills: plan.skills,
     specialistIds: plan.specialistIds,

@@ -108,6 +108,98 @@ export async function sendCopilotPrompt({ agent, prompt, signal, onDelta, ...opt
   throw new Error('Copilot disconnected before confirming a saved reply.');
 }
 
+const RATE_LIMIT_CODES = new Set([
+  'queue_full',
+  'visitor_limit',
+  'rate_limited',
+  'rate_limit_exceeded',
+  'too_many_requests',
+  'quota_exceeded'
+]);
+
+function parseRetryAfterSeconds(headerValue) {
+  if (headerValue == null) return null;
+  const raw = String(headerValue).trim();
+  if (!raw) return null;
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const secs = Math.ceil(Number(raw));
+    return Number.isFinite(secs) && secs >= 0 ? secs : null;
+  }
+  const ts = Date.parse(raw);
+  if (Number.isFinite(ts)) {
+    return Math.max(0, Math.ceil((ts - Date.now()) / 1000));
+  }
+  return null;
+}
+
+function formatRetryGuidance(retryAfter) {
+  if (retryAfter == null || !Number.isFinite(retryAfter) || retryAfter <= 0) {
+    return 'Wait a moment before retrying.';
+  }
+  if (retryAfter >= 3600) {
+    const hours = Math.ceil(retryAfter / 3600);
+    return `Retry after ~${hours} hour${hours === 1 ? '' : 's'} (${retryAfter}s).`;
+  }
+  if (retryAfter >= 60) {
+    const mins = Math.ceil(retryAfter / 60);
+    return `Retry after ~${mins} minute${mins === 1 ? '' : 's'} (${retryAfter}s).`;
+  }
+  return `Retry after ${retryAfter}s.`;
+}
+
+export function isRateLimitError(err) {
+  if (!err) return false;
+  if (Number(err.status) === 429) return true;
+  const code = String(err.code || '').toLowerCase();
+  if (RATE_LIMIT_CODES.has(code)) return true;
+  return /\bHTTP\s*429\b|\bqueue_full\b|\bvisitor_limit\b|\brate_limit(?:ed|_exceeded)?\b/i.test(String(err.message || ''));
+}
+
+async function createHttpError(label, resp) {
+  const status = resp.status;
+  const retryAfterHeader = resp.headers?.get?.('retry-after') || resp.headers?.get?.('Retry-After') || null;
+  const retryAfter = parseRetryAfterSeconds(retryAfterHeader);
+  let code = null;
+  let detail = '';
+
+  try {
+    const rawText = await resp.text();
+    const trimmed = String(rawText || '').trim();
+    if (trimmed) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (typeof parsed?.error === 'string') {
+          code = parsed.error;
+        } else if (parsed?.error && typeof parsed.error === 'object') {
+          code = parsed.error.code || parsed.error.type || null;
+          detail = parsed.error.message || '';
+        } else if (typeof parsed?.code === 'string') {
+          code = parsed.code;
+        }
+        if (!detail && typeof parsed?.message === 'string') detail = parsed.message;
+      } catch {
+        detail = trimmed.slice(0, 120);
+      }
+    }
+  } catch {
+    // Ignore unreadable error bodies
+  }
+
+  if (!code && status === 429) code = 'rate_limited';
+  const parts = [];
+  if (code) parts.push(code);
+  if (detail && detail !== code) parts.push(detail.slice(0, 120));
+  if (status === 429) parts.push(formatRetryGuidance(retryAfter));
+
+  const err = new Error(`${label} HTTP ${status}${parts.length ? ` (${parts.join(' — ')})` : ''}`);
+  err.status = status;
+  if (code) err.code = code;
+  if (retryAfter !== null) err.retryAfter = retryAfter;
+  if (retryAfterHeader) err.retryAfterHeader = retryAfterHeader;
+  err.provider = label;
+  return err;
+}
+
 async function readSseOrJson(resp, onDelta) {
   const ctype = resp.headers.get('content-type') || '';
   if (ctype.includes('text/event-stream') && resp.body) {
@@ -126,21 +218,35 @@ async function readSseOrJson(resp, onDelta) {
         if (!trimmed.startsWith('data:')) continue;
         const raw = trimmed.slice(5).trim();
         if (!raw || raw === '[DONE]') continue;
+        let parsed;
         try {
-          const parsed = JSON.parse(raw);
-          const chunk = typeof parsed.delta === 'string'
-            ? parsed.delta
-            : typeof parsed.content === 'string'
-              ? parsed.content
-              : typeof parsed.choices?.[0]?.delta?.content === 'string'
-                ? parsed.choices[0].delta.content
-                : '';
-          if (chunk) {
-            full += chunk;
-            onDelta?.(full);
-          }
+          parsed = JSON.parse(raw);
         } catch {
           // Ignore partial SSE JSON
+          continue;
+        }
+        if (parsed?.error) {
+          const code = typeof parsed.error === 'string'
+            ? parsed.error
+            : (parsed.error.code || parsed.error.type || 'stream_error');
+          const msg = typeof parsed.error === 'string'
+            ? `Stream error (${code})`
+            : (parsed.error.message || `Stream error (${code})`);
+          const err = new Error(msg);
+          err.code = code;
+          if (RATE_LIMIT_CODES.has(String(code).toLowerCase())) err.status = 429;
+          throw err;
+        }
+        const chunk = typeof parsed.delta === 'string'
+          ? parsed.delta
+          : typeof parsed.content === 'string'
+            ? parsed.content
+            : typeof parsed.choices?.[0]?.delta?.content === 'string'
+              ? parsed.choices[0].delta.content
+              : '';
+        if (chunk) {
+          full += chunk;
+          onDelta?.(full);
         }
       }
     }
@@ -167,7 +273,7 @@ async function callSelfHostedGateway(messages, { signal, onDelta }) {
     body: JSON.stringify({ mode: 'chat', messages }),
     signal
   });
-  if (!resp.ok) throw new Error(`Self-hosted gateway HTTP ${resp.status}`);
+  if (!resp.ok) throw await createHttpError('Self-hosted gateway', resp);
   return readSseOrJson(resp, onDelta);
 }
 
@@ -179,10 +285,7 @@ async function callLocalStudioProxy(liveOrigin, messages, { signal, onDelta }) {
     body: JSON.stringify({ messages }),
     signal
   });
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => '');
-    throw new Error(`Local studio proxy HTTP ${resp.status}${errText ? `: ${errText.slice(0, 120)}` : ''}`);
-  }
+  if (!resp.ok) throw await createHttpError('Local studio proxy', resp);
   return readSseOrJson(resp, onDelta);
 }
 
@@ -201,7 +304,7 @@ async function callOpenAiByok(apiKey, messages, { signal, onDelta }) {
     }),
     signal
   });
-  if (!resp.ok) throw new Error(`OpenAI HTTP ${resp.status}`);
+  if (!resp.ok) throw await createHttpError('OpenAI', resp);
   return readSseOrJson(resp, onDelta);
 }
 
@@ -240,6 +343,7 @@ export async function sendRawStudioMessages({
   onDelta
 }) {
   const errors = [];
+  let rateLimitErr = null;
 
   // 1. If user explicitly supplied a BYOK OpenAI key, honor it first
   const byokKey = getSavedByokKey();
@@ -249,31 +353,57 @@ export async function sendRawStudioMessages({
       return { text, provider: `OpenAI ${BYOK_MODEL} (BYOK)` };
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
+      if (isRateLimitError(err)) rateLimitErr = err;
       errors.push(err.message);
     }
   }
 
-  // 2. Keyless Default: Nishad's Self-Hosted Qwen3.5-9B Gateway (zero daily cap!)
+  // 2. Keyless Default: Nishad's Self-Hosted Qwen3.5-9B Gateway
+  let gatewayRateLimited = false;
   try {
     const text = await callSelfHostedGateway(messages, { signal, onDelta });
     return { text, provider: 'Qwen3.5-9B (Self-Hosted)' };
   } catch (err) {
     if (err?.name === 'AbortError') throw err;
+    if (isRateLimitError(err)) {
+      gatewayRateLimited = true;
+      rateLimitErr = err;
+    }
     errors.push(err.message);
   }
 
-  // 3. Local studio-server loopback proxy (when running scripts/studio-server.mjs locally)
-  if (liveMode) {
+  // 3. Local studio-server loopback proxy (skip if self-hosted gateway already returned 429)
+  if (liveMode && !gatewayRateLimited) {
     try {
       const text = await callLocalStudioProxy(liveOrigin, messages, { signal, onDelta });
       return { text, provider: 'Local Studio LLM Proxy' };
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
+      if (isRateLimitError(err)) rateLimitErr = err;
       errors.push(err.message);
     }
   }
 
-  throw new Error(`No live AI backend responded (${errors.join(' | ')}). Start your local Qwen inference service or set an optional BYOK OpenAI key in the Agent Hub header.`);
+  if (rateLimitErr) {
+    const code = rateLimitErr.code || 'rate_limited';
+    const retryAfter = rateLimitErr.retryAfter ?? null;
+    const provider = rateLimitErr.provider || 'AI gateway';
+    const guidance = formatRetryGuidance(retryAfter);
+    const wrapped = new Error(
+      `Rate limited by ${provider} (HTTP 429 · ${code}). ${guidance}${code === 'visitor_limit' ? ' Or set an optional BYOK OpenAI key in the Agent Hub header.' : ''}`
+    );
+    wrapped.status = 429;
+    wrapped.code = code;
+    if (retryAfter !== null) wrapped.retryAfter = retryAfter;
+    if (rateLimitErr.retryAfterHeader) wrapped.retryAfterHeader = rateLimitErr.retryAfterHeader;
+    wrapped.provider = provider;
+    wrapped.errors = errors;
+    throw wrapped;
+  }
+
+  const fallbackErr = new Error(`No live AI backend responded (${errors.join(' | ')}). Start your local Qwen inference service or set an optional BYOK OpenAI key in the Agent Hub header.`);
+  fallbackErr.errors = errors;
+  throw fallbackErr;
 }
 
 export async function sendDirectAgentPrompt({

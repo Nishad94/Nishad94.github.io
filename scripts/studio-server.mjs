@@ -668,7 +668,7 @@ export function parseSkillMarkdown(md, { slug = 'skill' } = {}) {
     title,
     description,
     path: `.github/skills/${id}/SKILL.md`,
-    body: body.slice(0, 4500)
+    body
   };
 }
 
