@@ -1004,16 +1004,17 @@ function buildOfflineStepDraft(step, agent, matchedSkills, userPrompt, upstreamO
 
 function buildRateLimitSummaryText(rateLimit, orderedOutputs) {
   const completed = orderedOutputs.filter(o => !o.offline && !o.rateLimited && !o.deferred);
+  const partialOutputs = orderedOutputs.filter(o => o.partial && !o.deferred);
   const deferred = orderedOutputs.filter(o => o.deferred);
   const lines = [
     `### Rate Limit Reached — HTTP ${rateLimit.status} (\`${rateLimit.code}\`)`,
     '',
     `- **Retry Guidance:** ${rateLimit.guidance}`,
-    `- **Progress:** ${completed.length}/${orderedOutputs.length} step(s) completed before stopping${deferred.length ? `; deferred ${deferred.map(d => `\`${d.stepId}\``).join(', ')} to avoid hammering the rate-limited gateway` : ''}.`
+    `- **Progress:** ${completed.length}/${orderedOutputs.length} step(s) completed before stopping${partialOutputs.length ? ` (${partialOutputs.length} partial)` : ''}${deferred.length ? `; deferred ${deferred.map(d => `\`${d.stepId}\``).join(', ')} to avoid hammering the rate-limited gateway` : ''}.`
   ];
-  if (completed.length) {
+  if (completed.length || partialOutputs.length) {
     lines.push('', '#### Completed Partial Outputs');
-    for (const rec of completed) {
+    for (const rec of [...completed, ...partialOutputs]) {
       lines.push(`**${rec.agentName}** (\`${rec.agentId}\`):\n${compactStepOutput(rec.text, 700)}`);
     }
   }
@@ -1115,6 +1116,7 @@ export async function runOrchestration({
       criticGate
     });
   } else if (typeof invokeLlm === 'function' && (requestBudget === null || requestBudget > 4)) {
+    let routerCounted = false;
     try {
       const routerMessages = buildRouterMessages(cleanPrompt, agents, skills, { history, criticGate });
       const routed = await invokeLlm({
@@ -1123,6 +1125,7 @@ export async function runOrchestration({
         signal
       });
       requestsUsed++;
+      routerCounted = true;
       if (effectiveTransport === 'keyless') {
         keylessRequestsUsed++;
       } else if (isKeylessGatewayProvider(routed?.provider)) {
@@ -1139,7 +1142,7 @@ export async function runOrchestration({
       });
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
-      if (!explicitTransport && isCopilotRouterSkipError(err)) {
+      if (!routerCounted && !explicitTransport && isCopilotRouterSkipError(err)) {
         // Legacy callers (e.g. Copilot text bridge) skip LLM routing locally without hitting a gateway.
         effectiveTransport = 'copilot';
         if (!hasExplicitBudget) requestBudget = null;
@@ -1149,8 +1152,10 @@ export async function runOrchestration({
         });
         plan.routerFallbackReason = cleanText(err?.message || 'Using local BM25 router', 140);
       } else {
-        requestsUsed++;
-        if (effectiveTransport === 'keyless') keylessRequestsUsed++;
+        if (!routerCounted) {
+          requestsUsed++;
+          if (effectiveTransport === 'keyless') keylessRequestsUsed++;
+        }
         const rl = extractRateLimitInfo(err);
         if (rl) rateLimitState = rl;
         plan = fallbackRoutePrompt(cleanPrompt, agents, skills, {
@@ -1216,6 +1221,7 @@ export async function runOrchestration({
       let text = '';
       let provider = '';
       let offline = false;
+      let partial = false;
       let rateLimited = false;
       let deferred = false;
       let budgetDeferred = false;
@@ -1296,6 +1302,7 @@ export async function runOrchestration({
         } catch (err) {
           if (err?.name === 'AbortError') throw err;
           const rl = extractRateLimitInfo(err);
+          const partialText = typeof err?.partialText === 'string' ? err.partialText.trim() : '';
           offline = true;
           offlineCount++;
           if (rl) {
@@ -1307,7 +1314,12 @@ export async function runOrchestration({
             provider = rl.retryAfter !== null
               ? `Rate Limited (HTTP 429 · ${rl.code} · Retry ${rl.retryAfter}s)`
               : `Rate Limited (HTTP 429 · ${rl.code})`;
-            text = `Rate limited (HTTP 429 · \`${rl.code}\`). ${rl.guidance} Stopped remaining orchestration steps.`;
+            if (partialText) {
+              partial = true;
+              text = `${partialText}\n\n*(Stream interrupted: HTTP 429 · \`${rl.code}\`. ${rl.guidance} Stopped remaining orchestration steps.)*`;
+            } else {
+              text = `Rate limited (HTTP 429 · \`${rl.code}\`). ${rl.guidance} Stopped remaining orchestration steps.`;
+            }
             onEvent?.({
               type: 'step_error',
               step,
@@ -1316,7 +1328,26 @@ export async function runOrchestration({
               status: rl.status,
               code: rl.code,
               retryAfter: rl.retryAfter,
-              rateLimited: true
+              rateLimited: true,
+              ...(partialText ? { partial: true, partialText } : {})
+            });
+          } else if (partialText) {
+            partial = true;
+            errorCode = typeof err?.code === 'string' && err.code.trim() ? err.code.trim() : 'stream_interrupted';
+            const reason = err?.code
+              ? `${err.code}${err.message && !String(err.message).includes(err.code) ? ` — ${cleanText(err.message, 120)}` : ''}`
+              : cleanText(err?.message || 'stream interrupted', 120);
+            const providerBase = err?.provider || lastProvider || 'Studio LLM';
+            provider = `${providerBase} (Partial · ${errorCode})`;
+            text = `${partialText}\n\n*(Stream interrupted: ${reason}. Partial reply preserved.)*`;
+            onEvent?.({
+              type: 'step_error',
+              step,
+              agent,
+              error: err.message,
+              code: errorCode,
+              partial: true,
+              partialText
             });
           } else {
             provider = 'Offline Persona Draft (Live LLM Paused)';
@@ -1343,6 +1374,7 @@ export async function runOrchestration({
         text,
         provider,
         offline,
+        ...(partial ? { partial: true, errorCode } : {}),
         ...(rateLimited ? { rateLimited: true, errorStatus, errorCode, retryAfter } : {}),
         ...(deferred ? { deferred: true } : {}),
         ...(budgetDeferred ? { budgetDeferred: true } : {})
@@ -1368,11 +1400,14 @@ export async function runOrchestration({
     const finalStep = orderedOutputs.find(o => o.role === 'synthesizer') || orderedOutputs.at(-1);
     finalText = finalStep?.text || '';
     const allBudgetDeferred = orderedOutputs.length > 0 && orderedOutputs.every(o => o.budgetDeferred);
+    const anyPartial = orderedOutputs.some(o => o.partial);
     summaryProvider = allBudgetDeferred
       ? `Deferred (${requestBudget}-Request Budget Reached)`
-      : offlineCount === orderedOutputs.length
-        ? 'Offline Orchestrated Draft (Live LLM Paused)'
-        : (lastProvider || 'Studio Auto-Orchestrator');
+      : finalStep?.partial
+        ? finalStep.provider
+        : (offlineCount === orderedOutputs.length && !anyPartial)
+          ? 'Offline Orchestrated Draft (Live LLM Paused)'
+          : (lastProvider || (anyPartial ? orderedOutputs.find(o => o.partial)?.provider : '') || 'Studio Auto-Orchestrator');
   }
 
   const result = {

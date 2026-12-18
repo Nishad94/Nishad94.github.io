@@ -1263,3 +1263,152 @@ test('PR #75 review 8: request budgets follow actual transport (exempt Copilot, 
   assert.ok(midFallbackCalls <= 5, `mid-run BYOK->keyless fallback must stay <= 5 calls, got ${midFallbackCalls}`);
   assert.match(byokMidFallback.finalText, /MidFallback synth/);
 });
+
+test('PR #75 review round 2 (1/3): Copilot Re-run with forcedAgentIds passes transport and enforces 4,000-char bridge budget', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const appSource = await readFile(new URL('../studio/app.js', import.meta.url), 'utf8');
+  assert.match(
+    appSource,
+    /const transport = copilot \? 'copilot' : getSavedByokKey\(\) \? 'byok' : 'keyless';[\s\S]{0,400}runOrchestration\(\{[\s\S]{0,400}\btransport,/m,
+    'studio/app.js handleAutoOrchestratedSend must pass explicit transport for both ordinary sends and forcedAgentIds re-runs'
+  );
+
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+  const longHistory = Array.from({ length: 4 }, (_, i) => ({
+    role: 'assistant',
+    content: `RerunHistory_${i} ` + 'x'.repeat(1090)
+  }));
+  const seenSteps = [];
+  const rerun = await runOrchestration({
+    prompt: 'Shorten the second hook for TikTok, Instagram, and LinkedIn',
+    agents: agentCat.agents,
+    skills: skillCat.skills,
+    history: longHistory,
+    criticGate: true,
+    maxConcurrency: 1,
+    transport: 'copilot',
+    forcedAgentIds: ['social-tiktok', 'social-instagram', 'social-linkedin'],
+    invokeLlm: async ({ kind, step, messages }) => {
+      assert.notEqual(kind, 'route');
+      assert.ok(
+        messages[1].content.length <= 4000,
+        `Copilot Re-run step ${step.id} exceeded 4000 chars: ${messages[1].content.length}`
+      );
+      seenSteps.push(step.id);
+      return { text: `Copilot rerun ${step.id} ` + 'y'.repeat(1050), provider: 'GitHub Copilot' };
+    }
+  });
+  assert.equal(rerun.transport, 'copilot');
+  assert.equal(rerun.requestBudget, null);
+  assert.ok(rerun.plan.criticAgent, 'Copilot Re-run with 3 specialists must retain Critic Gate');
+  assert.equal(seenSteps.length, 5, 'expected 3 specialists + critic + synth on Copilot Re-run');
+});
+
+test('PR #75 review round 2 (2/3): rejected router JSON/DAG is counted once so 3-specialist fallback keeps all 3 specialists under 5-request budget', async () => {
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+  let totalCalls = 0;
+  const executedAgents = [];
+
+  const result = await runOrchestration({
+    prompt: 'Design viral gameplay videos for TikTok, Instagram Reels, and LinkedIn',
+    agents: agentCat.agents,
+    skills: skillCat.skills,
+    criticGate: true,
+    maxConcurrency: 1,
+    transport: 'keyless',
+    invokeLlm: async ({ kind, step }) => {
+      totalCalls++;
+      if (kind === 'route') {
+        // Valid transport response, but malformed dependency rejected by validateRoutingPlan()
+        return {
+          text: JSON.stringify({
+            mode: 'sequential',
+            skills: [],
+            steps: [
+              { id: 's1', agent: 'social-tiktok', task: 'Hook', depends_on: [] },
+              { id: 's2', agent: 'social-instagram', task: 'Reels', depends_on: ['missing_dep'] }
+            ]
+          })
+        };
+      }
+      executedAgents.push(step.agent);
+      return { text: `Step output from ${step.agent}`, provider: 'Qwen3.5-9B (Self-Hosted)' };
+    }
+  });
+
+  assert.equal(result.plan.routerSource, 'local-bm25');
+  assert.equal(result.requestBudget, 5);
+  assert.equal(result.requestsUsed, 5, 'router must be counted once (1 router + 3 specialists + 1 synth = 5)');
+  assert.equal(totalCalls, 5);
+  assert.equal(result.plan.specialistIds.length, 3, 'all 3 specialists must survive fallback without double-counting router');
+  assert.equal(result.plan.criticAgent, null, 'only optional Critic Gate should be dropped to fit 5 requests');
+  assert.equal(executedAgents.length, 4, 'expected 3 specialists + 1 synthesizer');
+});
+
+test('PR #75 review round 2 (3/3): runOrchestration preserves err.partialText after stream interruption instead of overwriting with offline persona draft', async () => {
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+  const originalFetch = globalThis.fetch;
+
+  try {
+    // 3a. Single-specialist SSE stream interrupted mid-reply with upstream_incomplete -> finalText retains partial text
+    globalThis.fetch = async () => new Response(
+      'data: {"delta":"Beat 1: Skyline flyover over Manhattan at dusk."}\n\n' +
+      'data: {"error":"upstream_incomplete"}\n\n',
+      { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } }
+    );
+    const events = [];
+    const singlePartial = await runOrchestration({
+      prompt: 'Pitch a TikTok hook for FOGSPLIT',
+      agents: agentCat.agents,
+      skills: skillCat.skills,
+      criticGate: false,
+      forcedAgentIds: ['social-tiktok'],
+      onEvent: ev => events.push(ev),
+      invokeLlm: async ({ messages, onDelta }) =>
+        sendRawStudioMessages({ messages, liveMode: true, liveOrigin: 'http://127.0.0.1:8787', onDelta })
+    });
+
+    assert.equal(singlePartial.outputs[0].partial, true);
+    assert.equal(singlePartial.outputs[0].errorCode, 'upstream_incomplete');
+    assert.match(singlePartial.finalText, /Beat 1: Skyline flyover over Manhattan at dusk\./);
+    assert.match(singlePartial.finalText, /Stream interrupted:.*upstream_incomplete/i);
+    assert.doesNotMatch(singlePartial.finalText, /Offline Draft|live LLM paused/i);
+    assert.match(singlePartial.provider, /Partial · upstream_incomplete/);
+    assert.doesNotMatch(singlePartial.provider, /Offline Orchestrated Draft/i);
+    const stepDone = events.find(e => e.type === 'step_done');
+    assert.match(stepDone?.record?.text || '', /Beat 1: Skyline flyover over Manhattan at dusk\./);
+
+    // 3b. Multi-specialist run where s1 streams partial text before upstream_timeout -> synth receives preserved partial text
+    let synthUserMsg = '';
+    const multiPartial = await runOrchestration({
+      prompt: 'Launch FOGSPLIT on TikTok and Reddit',
+      agents: agentCat.agents,
+      skills: skillCat.skills,
+      criticGate: false,
+      forcedAgentIds: ['social-tiktok', 'social-reddit'],
+      invokeLlm: async ({ step, messages }) => {
+        if (step.id === 's1') {
+          const err = new Error('Stream error (upstream_timeout)');
+          err.code = 'upstream_timeout';
+          err.provider = 'Self-hosted gateway';
+          err.nonRetryable = true;
+          err.partialText = 'TIKTOK_PARTIAL_HOOK_KEPT: Drop 12 AI agents into NYC.';
+          throw err;
+        }
+        if (step.id === 'synth') {
+          synthUserMsg = messages[1].content;
+          return { text: 'Synthesized plan incorporating partial TikTok hook + Reddit breakdown', provider: 'Qwen3.5-9B (Self-Hosted)' };
+        }
+        return { text: 'Complete Reddit engineering showcase draft', provider: 'Qwen3.5-9B (Self-Hosted)' };
+      }
+    });
+    const s1Record = multiPartial.outputs.find(o => o.stepId === 's1');
+    assert.equal(s1Record.partial, true);
+    assert.match(s1Record.text, /TIKTOK_PARTIAL_HOOK_KEPT/);
+    assert.match(s1Record.text, /upstream_timeout/);
+    assert.doesNotMatch(s1Record.text, /Offline Draft/i);
+    assert.ok(synthUserMsg.includes('TIKTOK_PARTIAL_HOOK_KEPT'), 'synthesizer must receive preserved partial specialist text');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -2029,7 +2029,8 @@ async function handleAutoOrchestratedSend(rawPrompt, { forcedAgentIds = null, fo
   });
 
   // Serial on local Qwen CPU (1 active slot); parallel on OpenAI BYOK
-  const maxConcurrency = (!copilot && getSavedByokKey()) ? 3 : 1;
+  const transport = copilot ? 'copilot' : getSavedByokKey() ? 'byok' : 'keyless';
+  const maxConcurrency = transport === 'byok' ? 3 : 1;
 
   try {
     const result = await runOrchestration({
@@ -2039,6 +2040,7 @@ async function handleAutoOrchestratedSend(rawPrompt, { forcedAgentIds = null, fo
       history: priorHistory,
       criticGate: hub.criticGate,
       maxConcurrency,
+      transport,
       forcedAgentIds,
       forcedSkillIds,
       studioContextText,
