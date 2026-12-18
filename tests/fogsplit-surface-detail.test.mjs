@@ -4,6 +4,8 @@ import {
   DETAIL_TIERS,
   GROUND_DETAIL_CACHE_KEY,
   FOLIAGE_DETAIL_CACHE_KEY,
+  DEFAULT_MAX_BACKING_PIXELS,
+  DEFAULT_MAX_SAMPLE_PIXELS,
   OCTAVE_CHANNEL_GAINS,
   clampAnisotropy,
   computeEffectivePixelRatio,
@@ -17,6 +19,7 @@ import {
   planFoliageCrownGeometryData,
   configureCrispTexture,
   createMultisampledComposerTarget,
+  configureComposerSinglePassMsaa,
   syncRendererResolution,
   createSurfaceDetailController
 } from '../fogsplit/surface-detail.js';
@@ -67,17 +70,28 @@ function createMockThree() {
   }
   class MeshStandardMaterial {
     constructor(opts = {}) { Object.assign(this, opts); this.disposed = false; activeMaterials++; }
+    onBeforeCompile() {}
+    // Mirrors Three.js Material.prototype.customProgramCacheKey() which reads this.onBeforeCompile at call time.
+    customProgramCacheKey() { return this.onBeforeCompile.toString(); }
     dispose() { if (!this.disposed) { this.disposed = true; activeMaterials--; } }
   }
   class DataTexture {
     constructor(data, width, height, format) {
       this.data = data; this.width = width; this.height = height; this.format = format;
+      this.colorSpace = 'unset';
       this.disposed = false; textureCount++; activeTextures++;
     }
     dispose() { if (!this.disposed) { this.disposed = true; activeTextures--; } }
   }
   class WebGLRenderTarget {
-    constructor(width, height, opts = {}) { this.width = width; this.height = height; this.opts = opts; this.disposed = false; }
+    constructor(width, height, opts = {}) {
+      this.width = width; this.height = height; this.opts = opts;
+      this.samples = opts.samples || 0;
+      this.depthBuffer = opts.depthBuffer !== false;
+      this.stencilBuffer = Boolean(opts.stencilBuffer);
+      this.disposed = false;
+    }
+    clone() { return new WebGLRenderTarget(this.width, this.height, { ...this.opts, samples: this.samples, depthBuffer: this.depthBuffer, stencilBuffer: this.stencilBuffer }); }
     dispose() { this.disposed = true; }
   }
   class Group {
@@ -242,7 +256,26 @@ test('device budgets, anisotropy clamping, and DPR resize cap protect mobile and
 
   // Capped DPR must never round upward above maxPixels even when exact sqrt is just below a hundredth
   const nearHundredth = computeEffectivePixelRatio({ dpr: 2.0, maxDpr: 2.0, width: 2561, height: 1440 });
-  assert.ok(2561 * 1440 * nearHundredth * nearHundredth <= 3840 * 2160, `capped DPR ${nearHundredth} must not round upward past budget`);
+  assert.ok(2561 * 1440 * nearHundredth * nearHundredth <= DEFAULT_MAX_BACKING_PIXELS, `capped DPR ${nearHundredth} must not round upward past budget`);
+
+  // MSAA sample-pixel budget keeps single-pass RGBA16F color memory <= 128 MB even on 4K & 5K viewports with 4x MSAA
+  for (const [w, h, dpr, samples] of [
+    [3840, 2160, 1, 4],
+    [5120, 2880, 1, 4],
+    [1920, 1080, 2.5, 4],
+    [3440, 1440, 2, 4],
+    [390, 844, 2, 2]
+  ]) {
+    const eff = computeEffectivePixelRatio({ dpr, maxDpr: 2.5, width: w, height: h, msaaSamples: samples });
+    const backingPx = w * h * eff * eff;
+    const colorSamplePx = backingPx * (samples + 1);
+    assert.ok(colorSamplePx <= DEFAULT_MAX_SAMPLE_PIXELS, `${w}x${h}@${dpr}x ${samples}xMSAA exceeded sample-pixel cap: ${colorSamplePx}`);
+    const rgba16fColorMiB = (colorSamplePx * 8) / (1024 * 1024);
+    assert.ok(rgba16fColorMiB <= 123, `RGBA16F MSAA color target must stay <= 123 MiB (got ${rgba16fColorMiB.toFixed(1)} MiB)`);
+  }
+  // Standard 1440x900@1x and mobile 390x844@1.75x keep full DPR under the MSAA sample-pixel budget
+  assert.equal(computeEffectivePixelRatio({ dpr: 1, maxDpr: 2.5, width: 1440, height: 900, msaaSamples: 4 }), 1);
+  assert.equal(computeEffectivePixelRatio({ dpr: 2, maxDpr: 1.75, width: 390, height: 844, msaaSamples: 2 }), 1.75);
 
   const low = resolveDeviceDetailBudget({ quality: 'low', maxAnisotropy: 16, maxSamples: 8, isWebGL2: true });
   const lowCapped = resolveDeviceDetailBudget({ quality: 'low', maxAnisotropy: 4, maxSamples: 8, isWebGL2: true });
@@ -375,22 +408,49 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
   const bloomPass = { setSize: (w, h) => calls.bloomSize.push([w, h]) };
   const camera = { aspect: 1, updateProjectionMatrix: () => { calls.proj++; } };
 
-  const ctrl = createSurfaceDetailController({ THREE, renderer, quality: 'high', width: 1440, dpr: 2 });
+  const ctrl = createSurfaceDetailController({ THREE, renderer, quality: 'high', width: 1440, height: 900, dpr: 2 });
   assert.equal(ctrl.budget.anisotropy, 8, 'clamps high tier 16x request to 8x hardware capability');
   assert.equal(ctrl.budget.msaaSamples, 4);
 
-  const rt = createMultisampledComposerTarget({ THREE, renderer, width: 1440, height: 900, samples: ctrl.budget.msaaSamples });
-  assert.equal(rt.opts.samples, 4);
-  assert.equal(rt.opts.type, THREE.HalfFloatType);
+  // Single-pass MSAA configuration restricts MSAA + depth strictly to renderTarget2 (readBuffer) and disables terminal swap
+  const baseRt = createMultisampledComposerTarget({ THREE, renderer, width: 1440, height: 900, samples: 0, depthBuffer: false });
+  const clonedRt2 = baseRt.clone();
+  const msaaComposer = {
+    renderTarget1: baseRt,
+    renderTarget2: clonedRt2,
+    writeBuffer: baseRt,
+    readBuffer: clonedRt2,
+    setPixelRatio: v => calls.compDpr.push(v),
+    setSize: (w, h) => calls.compSize.push([w, h])
+  };
+  const mockOutputPass = { needsSwap: true };
+  const msaaRes = configureComposerSinglePassMsaa({
+    THREE,
+    composer: msaaComposer,
+    renderer,
+    outputPass: mockOutputPass,
+    width: 1440,
+    height: 900,
+    samples: ctrl.budget.msaaSamples
+  });
+  assert.equal(clonedRt2.disposed, true, 'replaces and disposes initial cloned renderTarget2');
+  assert.equal(msaaComposer.renderTarget1.samples, 0, 'writeBuffer remains single-sampled');
+  assert.equal(msaaComposer.renderTarget1.depthBuffer, false, 'writeBuffer allocates no depth buffer');
+  assert.equal(msaaComposer.renderTarget2, msaaRes.sceneTarget);
+  assert.equal(msaaComposer.readBuffer, msaaRes.sceneTarget);
+  assert.equal(msaaComposer.renderTarget2.samples, 4, 'only the scene pass target retains MSAA');
+  assert.equal(msaaComposer.renderTarget2.depthBuffer, true);
+  assert.equal(mockOutputPass.needsSwap, false, 'disables swap on terminal OutputPass so RenderPass always hits sceneTarget');
 
-  // Resize across display DPR changes updates renderer & composer cleanly; composer owns bloomPass sizing (no CSS-pixel overwrite)
-  const r1 = ctrl.syncViewport({ composer, bloomPass, camera, width: 1440, height: 900, dpr: 1 });
-  const r2 = ctrl.syncViewport({ composer, bloomPass, camera, width: 1280, height: 720, dpr: 2.5 });
-  const r3 = ctrl.syncViewport({ composer, bloomPass, camera, width: 1920, height: 1080, dpr: 2.5 });
+  // Resize across display DPR changes budgets backing pixels against 4x MSAA; composer owns bloomPass sizing (no CSS-pixel overwrite)
+  const r1 = ctrl.syncViewport({ composer: msaaComposer, bloomPass, camera, width: 1440, height: 900, dpr: 1 });
+  const r2 = ctrl.syncViewport({ composer: msaaComposer, bloomPass, camera, width: 1280, height: 720, dpr: 2.5 });
+  const r3 = ctrl.syncViewport({ composer: msaaComposer, bloomPass, camera, width: 1920, height: 1080, dpr: 2.5 });
   assert.equal(r1.pixelRatio, 1);
-  assert.equal(r2.pixelRatio, 2.5);
-  assert.equal(r3.pixelRatio, 2, '1080p viewport caps DPR at 2.0 (exact 4K backing buffer)');
-  assert.deepEqual(calls.compDpr, [1, 2.5, 2]);
+  assert.equal(r2.pixelRatio, 1.86, '720p @ 2.5x with 4x MSAA caps to stay <= 16M color sample-pixels');
+  assert.equal(r3.pixelRatio, 1.24, '1080p @ 2.5x with 4x MSAA caps to stay <= 16M color sample-pixels');
+  assert.ok(r3.backingWidth * r3.backingHeight * (ctrl.budget.msaaSamples + 1) <= DEFAULT_MAX_SAMPLE_PIXELS);
+  assert.deepEqual(calls.compDpr, [1, 1.86, 1.24]);
   assert.deepEqual(calls.compSize, [[1440, 900], [1280, 720], [1920, 1080]]);
   assert.deepEqual(calls.bloomSize, [], 'must not overwrite composer DPR-scaled bloomPass size with CSS pixels');
   assert.equal(calls.proj, 3);
@@ -401,7 +461,7 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
   syncRendererResolution({ renderer, bloomPass: { setSize: (w, h) => standaloneBloom.push([w, h]) }, camera, width: 5120, height: 2880, dpr: 1, maxDpr: 2 });
   assert.deepEqual(standaloneBloom, [[2880, 1800], [3840, 2160]]);
 
-  // Texture helper applies trilinear mipmapping + hardware-clamped anisotropy, and skips needsUpdate on unloaded async textures
+  // Texture helper applies trilinear mipmapping + hardware-clamped anisotropy, resets sRGB -> NoColorSpace ("") when srgb:false, and skips needsUpdate on unloaded async textures
   const asyncTex = { repeat: { set(x, y) { this.x = x; this.y = y; } } };
   configureCrispTexture(asyncTex, { THREE, anisotropy: 16, hardwareMaxAnisotropy: 8, repeatX: 4, repeatY: 4, srgb: true });
   assert.equal(asyncTex.generateMipmaps, true);
@@ -411,9 +471,63 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
   assert.equal(asyncTex.colorSpace, THREE.SRGBColorSpace);
   assert.equal(asyncTex.needsUpdate, undefined, 'does not warn by setting needsUpdate before async image loads');
 
+  // Reconfiguring an sRGB texture with srgb:false must reset colorSpace to THREE.NoColorSpace (even though NoColorSpace === "")
+  configureCrispTexture(asyncTex, { THREE, srgb: false });
+  assert.equal(asyncTex.colorSpace, THREE.NoColorSpace, 'srgb:false must clear SRGBColorSpace back to empty-string NoColorSpace');
+
   const readyTex = { image: { width: 64, height: 64 } };
   configureCrispTexture(readyTex, { THREE, anisotropy: 8, hardwareMaxAnisotropy: 8 });
   assert.equal(readyTex.needsUpdate, true, 'marks already-populated Canvas/DataTexture for GPU upload');
+
+  // Regression: materials with Three.js's default customProgramCacheKey() and distinct onBeforeCompile hooks must get distinct cache keys
+  const gHookA = new THREE.MeshStandardMaterial({ roughness: 0.9 });
+  const gHookB = new THREE.MeshStandardMaterial({ roughness: 0.9 });
+  gHookA.onBeforeCompile = s => { s.tag = 'ground-A'; };
+  gHookB.onBeforeCompile = s => { s.tag = 'ground-B'; };
+  ctrl.enhanceGroundMaterial(gHookA);
+  ctrl.enhanceGroundMaterial(gHookB);
+  assert.notEqual(gHookA.customProgramCacheKey(), gHookB.customProgramCacheKey(), 'distinct ground onBeforeCompile hooks must not collide');
+  assert.ok(gHookA.customProgramCacheKey().endsWith(`|${GROUND_DETAIL_CACHE_KEY}`));
+  gHookA.dispose();
+  gHookB.dispose();
+
+  const fHookA = new THREE.MeshStandardMaterial({ roughness: 0.85 });
+  const fHookB = new THREE.MeshStandardMaterial({ roughness: 0.85 });
+  fHookA.onBeforeCompile = s => { s.tag = 'foliage-A'; };
+  fHookB.onBeforeCompile = s => { s.tag = 'foliage-B'; };
+  ctrl.enhanceFoliageMaterial(fHookA);
+  ctrl.enhanceFoliageMaterial(fHookB);
+  assert.notEqual(fHookA.customProgramCacheKey(), fHookB.customProgramCacheKey(), 'distinct foliage onBeforeCompile hooks must not collide');
+  assert.ok(fHookA.customProgramCacheKey().endsWith(`|${FOLIAGE_DETAIL_CACHE_KEY}`));
+  // Two plain materials with identical default hooks still share a cache key
+  const fPlainA = new THREE.MeshStandardMaterial({ roughness: 0.85 });
+  const fPlainB = new THREE.MeshStandardMaterial({ roughness: 0.85 });
+  ctrl.enhanceFoliageMaterial(fPlainA);
+  ctrl.enhanceFoliageMaterial(fPlainB);
+  assert.equal(fPlainA.customProgramCacheKey(), fPlainB.customProgramCacheKey());
+  fHookA.dispose(); fHookB.dispose(); fPlainA.dispose(); fPlainB.dispose();
+
+  // Cross-city GLB tree enhancement: enhances 'leaf' canopy materials, skips 'oak'/'timber' trunks, is idempotent, and uses modelMatrix[3].xz
+  const barkMap = { image: { width: 128, height: 128 } };
+  const barkMat = new THREE.MeshStandardMaterial({ name: 'oak', color: { r: 0.42, g: 0.26, b: 0.14 }, map: barkMap });
+  const leafMat = new THREE.MeshStandardMaterial({ name: 'leaf', color: { r: 0.29, g: 0.45, b: 0.2 } });
+  const mockGlbTree = {
+    traverse(fn) {
+      fn({ isMesh: true, name: 'cypress-tree-oak', material: barkMat });
+      fn({ isMesh: true, name: 'cypress-tree-leaf', material: leafMat });
+    }
+  };
+  assert.equal(ctrl.enhanceFoliageObject(mockGlbTree), 1, 'enhances only the leaf canopy material');
+  assert.equal(ctrl.enhanceFoliageObject(mockGlbTree), 0, 'idempotent: does not double-enhance shared GLB materials');
+  assert.equal(barkMat.userData?.sdFoliageEnhanced, undefined, 'trunk material is untouched');
+  assert.equal(barkMap.anisotropy, 8, 'trunk texture receives crisp anisotropy configuration');
+  assert.equal(leafMat.userData?.sdFoliageEnhanced, true);
+  const glbShader = sampleMeshStandardShader();
+  leafMat.onBeforeCompile(glbShader, renderer);
+  assert.match(glbShader.vertexShader, /dot\(\s*modelMatrix\[3\]\.xz/, 'non-instanced GLB trees seed per-tree from modelMatrix[3].xz');
+  assert.equal(glbShader.uniforms.uSdLeafMap.value.colorSpace, THREE.NoColorSpace, 'procedural DataTexture is explicitly tagged NoColorSpace');
+  barkMat.dispose();
+  leafMat.dispose();
 
   // Simulate repeated Pune -> SF -> NYC -> Pune map switches: shared detail textures are created ONCE and never leak!
   const treeData = Float32Array.from([
@@ -425,12 +539,14 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
     const groundMat = new THREE.MeshStandardMaterial({ roughness: 0.9 });
     groundMat.onBeforeCompile = () => { prevHookCalled = true; };
     ctrl.enhanceGroundMaterial(groundMat, { baseScale: cycle % 2 === 0 ? 1.0 : 0.5 });
-    assert.equal(groundMat.customProgramCacheKey(), GROUND_DETAIL_CACHE_KEY);
+    assert.ok(groundMat.customProgramCacheKey().includes('prevHookCalled'));
+    assert.ok(groundMat.customProgramCacheKey().endsWith(`|${GROUND_DETAIL_CACHE_KEY}`));
 
     const gShader = sampleMeshStandardShader();
     groundMat.onBeforeCompile(gShader, renderer);
     assert.equal(prevHookCalled, true, 'existing onBeforeCompile hook is preserved');
     assert.ok(gShader.uniforms.uSdDetailMap.value, 'ground detail texture bound');
+    assert.equal(gShader.uniforms.uSdDetailMap.value.colorSpace, THREE.NoColorSpace);
     assert.match(gShader.fragmentShader, /fwidth\( sdCoord \)/, 'Nyquist fwidth anti-aliasing injected');
     assert.match(gShader.fragmentShader, /sdPerturbNormal/, 'scale-invariant normal relief injected');
     // GLSL ES safety regressions: ascending smoothstep edges, uniform texture/derivative control flow, DPR-invariant derivatives, wet-roughness preservation
@@ -445,7 +561,7 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
 
     const foliage = ctrl.createFoliageInstancedGroup({ data: treeData, count: 2, stride: 6 });
     assert.equal(foliage.crownMesh.customProgramCacheKey, undefined);
-    assert.equal(foliage.crownMesh.material.customProgramCacheKey(), FOLIAGE_DETAIL_CACHE_KEY);
+    assert.ok(foliage.crownMesh.material.customProgramCacheKey().endsWith(`|${FOLIAGE_DETAIL_CACHE_KEY}`));
     assert.equal(foliage.crownMesh.count, 2);
     assert.equal(foliage.trunkMesh.count, 2);
 

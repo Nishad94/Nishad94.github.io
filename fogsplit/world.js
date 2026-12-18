@@ -17,7 +17,11 @@ import {
   isWaterPoint
 } from './sim.js';
 import { SUBWAY_STATIONS } from './subway.js';
-import { createSurfaceDetailController, createMultisampledComposerTarget } from './surface-detail.js';
+import {
+  createSurfaceDetailController,
+  createMultisampledComposerTarget,
+  configureComposerSinglePassMsaa
+} from './surface-detail.js';
 
 const WORLD_SPAN = 14; // Generous real-scale peninsula span [-7..+7]
 const MAX_DRIVERS = 48;
@@ -747,27 +751,42 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   container.appendChild(renderer.domElement);
 
   // Real Cinematic PerspectiveCamera with smooth OrbitControls + Succession Helicopter Flyover!
+  const initW = container.clientWidth || window.innerWidth;
+  const initH = container.clientHeight || window.innerHeight;
   const surfaceDetail = createSurfaceDetailController({
     THREE,
     renderer,
-    width: container.clientWidth || window.innerWidth,
+    width: initW,
+    height: initH,
     dpr: window.devicePixelRatio || 1
   });
+  renderer.setPixelRatio(surfaceDetail.getStats().pixelRatio);
   const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.15, 200);
-  const composerTarget = createMultisampledComposerTarget({
+  // Keep EffectComposer's secondary writeBuffer single-sampled with no depth; restrict MSAA strictly to the scene pass.
+  const composerBaseTarget = createMultisampledComposerTarget({
     THREE,
     renderer,
-    width: container.clientWidth || window.innerWidth,
-    height: container.clientHeight || window.innerHeight,
-    samples: surfaceDetail.budget.msaaSamples
+    width: initW,
+    height: initH,
+    samples: 0,
+    depthBuffer: false
   });
-  const composer = new EffectComposer(renderer, composerTarget);
+  const composer = new EffectComposer(renderer, composerBaseTarget);
   const renderPass = new RenderPass(scene, camera);
-  const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.34, 0.55, 0.78);
+  const bloomPass = new UnrealBloomPass(new THREE.Vector2(initW, initH), 0.34, 0.55, 0.78);
   const outputPass = new OutputPass();
   composer.addPass(renderPass);
   composer.addPass(bloomPass);
   composer.addPass(outputPass);
+  configureComposerSinglePassMsaa({
+    THREE,
+    composer,
+    renderer,
+    outputPass,
+    width: initW,
+    height: initH,
+    samples: surfaceDetail.budget.msaaSamples
+  });
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
   controls.dampingFactor = 0.07;
@@ -1206,11 +1225,13 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   gltfLoader.load('/sev1/assets/models/tree_cypress.glb', g => {
     cypressTemplate = g.scene;
     normalizeModelScale(cypressTemplate, 0.62);
+    surfaceDetail.enhanceFoliageObject(cypressTemplate, { leafScale: 1.15, leafContrast: 1.24, bumpStrength: 0.95 });
     populateRealTreesAndLamps(currentMapId);
   });
   gltfLoader.load('/sev1/assets/models/tree_pine.glb', g => {
     pineTemplate = g.scene;
     normalizeModelScale(pineTemplate, 0.72);
+    surfaceDetail.enhanceFoliageObject(pineTemplate, { leafScale: 1.2, leafContrast: 1.24, bumpStrength: 0.95 });
     populateRealTreesAndLamps(currentMapId);
   });
   gltfLoader.load('/sev1/assets/models/street_lamp.glb', g => {
@@ -3169,7 +3190,10 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
           } else {
             const cone = new THREE.Mesh(
               new THREE.ConeGeometry(0.11, 0.42, 7),
-              new THREE.MeshStandardMaterial({ color: '#2e6b3f', roughness: 0.85 })
+              surfaceDetail.enhanceFoliageMaterial(
+                new THREE.MeshStandardMaterial({ color: '#2e6b3f', roughness: 0.85 }),
+                { leafScale: 1.15, leafContrast: 1.24, bumpStrength: 0.95 }
+              )
             );
             cone.position.set(ox, 0.27, oz);
             node.add(cone);
@@ -4409,7 +4433,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       rainGeo.dispose();
       rainMat.dispose();
       surfaceDetail.dispose();
-      composerTarget.dispose();
+      bloomPass.dispose?.();
+      outputPass.dispose?.();
       composer.dispose?.();
       renderer.dispose();
     }

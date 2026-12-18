@@ -31,7 +31,9 @@ export const DETAIL_TIERS = Object.freeze({
 export const GROUND_DETAIL_CACHE_KEY = 'fogsplit-surface-detail-ground-v1';
 export const FOLIAGE_DETAIL_CACHE_KEY = 'fogsplit-surface-detail-foliage-v1';
 
-const DEFAULT_MAX_BACKING_PIXELS = 3840 * 2160;
+export const DEFAULT_MAX_BACKING_PIXELS = 3840 * 2160;
+// Bound single-pass RGBA16F MSAA scene target to <= 16M color sample-pixels (~122 MiB RGBA16F color incl. resolved texture).
+export const DEFAULT_MAX_SAMPLE_PIXELS = 16_000_000;
 const smoothstep = (edge0, edge1, x) => {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
@@ -56,25 +58,34 @@ export function computeEffectivePixelRatio({
   maxDpr = 2.0,
   width = 1280,
   height = 720,
-  maxPixels = DEFAULT_MAX_BACKING_PIXELS
+  maxPixels = DEFAULT_MAX_BACKING_PIXELS,
+  msaaSamples = 0,
+  maxSamplePixels = DEFAULT_MAX_SAMPLE_PIXELS
 } = {}) {
   const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
   const safeMaxDpr = Number.isFinite(maxDpr) && maxDpr > 0 ? maxDpr : 1;
   const safeW = Math.max(1, Number.isFinite(width) ? width : 1);
   const safeH = Math.max(1, Number.isFinite(height) ? height : 1);
+  const samples = Number.isFinite(msaaSamples) && msaaSamples > 0 ? Math.floor(msaaSamples) : 0;
+  // Single MSAA target stores `samples` multisampled color samples plus 1 resolved color texture per pixel.
+  const colorSamplesPerPixel = samples > 0 ? samples + 1 : 1;
+  let effectiveMaxPixels = Number.isFinite(maxPixels) && maxPixels > 0 ? maxPixels : Infinity;
+  if (samples > 0 && Number.isFinite(maxSamplePixels) && maxSamplePixels > 0) {
+    effectiveMaxPixels = Math.min(effectiveMaxPixels, Math.floor(maxSamplePixels / colorSamplesPerPixel));
+  }
   let target = Math.min(safeDpr, safeMaxDpr);
   let capped = false;
-  if (Number.isFinite(maxPixels) && maxPixels > 0) {
-    const pixelCapDpr = Math.sqrt(maxPixels / (safeW * safeH));
+  if (Number.isFinite(effectiveMaxPixels) && effectiveMaxPixels > 0) {
+    const pixelCapDpr = Math.sqrt(effectiveMaxPixels / (safeW * safeH));
     if (pixelCapDpr < target) {
       target = pixelCapDpr;
       capped = true;
     }
   }
   if (!capped) return Math.round(target * 100) / 100;
-  // Floor when capped so quantized backing pixels never exceed maxPixels (including viewports > 4K at DPR 1).
+  // Floor when capped so quantized backing pixels never exceed effectiveMaxPixels (including viewports > 4K at DPR 1).
   let quantized = Math.floor((target + 1e-12) * 100) / 100;
-  if (safeW * safeH * quantized * quantized > maxPixels) {
+  if (safeW * safeH * quantized * quantized > effectiveMaxPixels) {
     quantized = Math.floor(target * 100) / 100;
   }
   return quantized > 0 ? quantized : target;
@@ -789,8 +800,7 @@ vSdLocalPos = transformed;
 #ifdef USE_INSTANCING
   vSdInstSeed = fract( sin( dot( instanceMatrix[3].xz, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );
 #else
-  vec4 sdFolWp = modelMatrix * vec4( transformed, 1.0 );
-  vSdInstSeed = fract( sin( dot( sdFolWp.xz, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );
+  vSdInstSeed = fract( sin( dot( modelMatrix[3].xz, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );
 #endif`
     );
 
@@ -909,8 +919,8 @@ export function configureCrispTexture(texture, {
     } else if (repeatX != null || repeatY != null) {
       texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
     }
-    if (srgb === true && THREE.SRGBColorSpace) texture.colorSpace = THREE.SRGBColorSpace;
-    else if (srgb === false && THREE.NoColorSpace) texture.colorSpace = THREE.NoColorSpace;
+    if (srgb === true && THREE.SRGBColorSpace !== undefined) texture.colorSpace = THREE.SRGBColorSpace;
+    else if (srgb === false && THREE.NoColorSpace !== undefined) texture.colorSpace = THREE.NoColorSpace;
   }
   if (repeatX != null && repeatY != null && texture.repeat?.set) {
     texture.repeat.set(repeatX, repeatY);
@@ -920,7 +930,15 @@ export function configureCrispTexture(texture, {
   return texture;
 }
 
-export function createMultisampledComposerTarget({ THREE, renderer, width, height, samples = 4 }) {
+export function createMultisampledComposerTarget({
+  THREE,
+  renderer,
+  width,
+  height,
+  samples = 4,
+  depthBuffer = true,
+  stencilBuffer = false
+}) {
   const isWebGL2 = Boolean(renderer?.capabilities?.isWebGL2);
   const hwMax = renderer?.capabilities?.maxSamples || 0;
   const effectiveSamples = isWebGL2 && samples > 0 ? Math.min(samples, hwMax) : 0;
@@ -930,12 +948,50 @@ export function createMultisampledComposerTarget({ THREE, renderer, width, heigh
   const opts = {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
-    type: THREE.HalfFloatType
+    type: THREE.HalfFloatType,
+    depthBuffer,
+    stencilBuffer
   };
   if (effectiveSamples > 0) opts.samples = effectiveSamples;
   const rt = new THREE.WebGLRenderTarget(targetW, targetH, opts);
   rt.userData = { ...(rt.userData || {}), msaaSamples: effectiveSamples };
   return rt;
+}
+
+// Restricts MSAA + depth strictly to EffectComposer's scene-pass target (readBuffer / renderTarget2), keeping
+// writeBuffer (renderTarget1) single-sampled with no depth and disabling redundant swaps on the terminal OutputPass.
+export function configureComposerSinglePassMsaa({
+  THREE,
+  composer,
+  renderer,
+  outputPass = null,
+  width,
+  height,
+  samples = 4
+}) {
+  const sceneTarget = createMultisampledComposerTarget({
+    THREE,
+    renderer,
+    width,
+    height,
+    samples,
+    depthBuffer: true,
+    stencilBuffer: false
+  });
+  const effectiveSamples = sceneTarget.userData?.msaaSamples || 0;
+  if (composer) {
+    if (composer.renderTarget1) {
+      composer.renderTarget1.samples = 0;
+      composer.renderTarget1.depthBuffer = false;
+      composer.renderTarget1.stencilBuffer = false;
+    }
+    composer.renderTarget2?.dispose?.();
+    composer.renderTarget2 = sceneTarget;
+    composer.readBuffer = sceneTarget;
+    composer.writeBuffer = composer.renderTarget1;
+  }
+  if (outputPass) outputPass.needsSwap = false;
+  return { sceneTarget, msaaSamples: effectiveSamples };
 }
 
 export function syncRendererResolution({
@@ -947,11 +1003,13 @@ export function syncRendererResolution({
   height,
   dpr = globalThis.devicePixelRatio || 1,
   maxDpr = 2.0,
-  maxPixels = DEFAULT_MAX_BACKING_PIXELS
+  maxPixels = DEFAULT_MAX_BACKING_PIXELS,
+  msaaSamples = 0,
+  maxSamplePixels = DEFAULT_MAX_SAMPLE_PIXELS
 }) {
   const w = Math.max(1, Math.round(width || 1));
   const h = Math.max(1, Math.round(height || 1));
-  const pixelRatio = computeEffectivePixelRatio({ dpr, maxDpr, width: w, height: h, maxPixels });
+  const pixelRatio = computeEffectivePixelRatio({ dpr, maxDpr, width: w, height: h, maxPixels, msaaSamples, maxSamplePixels });
   const backingWidth = Math.max(1, Math.floor(w * pixelRatio));
   const backingHeight = Math.max(1, Math.floor(h * pixelRatio));
   renderer?.setPixelRatio?.(pixelRatio);
@@ -993,10 +1051,36 @@ function makeDataTexture({ THREE, pixels, size, anisotropy, hardwareMaxAnisotrop
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
-  if (THREE.NoColorSpace) tex.colorSpace = THREE.NoColorSpace;
+  if (THREE.NoColorSpace !== undefined) tex.colorSpace = THREE.NoColorSpace;
   tex.anisotropy = clampAnisotropy(anisotropy, hardwareMaxAnisotropy);
   tex.needsUpdate = true;
   return tex;
+}
+
+const FOLIAGE_NAME_RE = /(leaf|leaves|foliage|canopy|crown|needle|bush|hedge|frond)/i;
+const TRUNK_NAME_RE = /(trunk|bark|wood|oak|timber|stem|branch|log)/i;
+
+function isFoliageMaterial(material, meshName = '') {
+  const matName = String(material?.name || '');
+  const mName = String(meshName || '');
+  if (TRUNK_NAME_RE.test(matName) || TRUNK_NAME_RE.test(mName)) return false;
+  if (FOLIAGE_NAME_RE.test(matName) || FOLIAGE_NAME_RE.test(mName)) return true;
+  const col = material?.color;
+  return Boolean(col && Number.isFinite(col.g) && col.g > col.r * 1.08 && col.g > col.b * 1.05);
+}
+
+// Preserves original onBeforeCompile source so Three.js's default customProgramCacheKey() never collides across distinct hooks.
+function composeProgramCacheKey(material, prevCompile, prevKeyFn, tag) {
+  const prevCompileSrc = typeof prevCompile === 'function' ? prevCompile.toString() : '';
+  const wrapperSrc = material.onBeforeCompile.toString();
+  return () => {
+    const baseKey = typeof prevKeyFn === 'function' ? String(prevKeyFn.call(material)) : '';
+    const parts = [];
+    if (baseKey && baseKey !== wrapperSrc) parts.push(baseKey);
+    if (prevCompileSrc && !parts.includes(prevCompileSrc)) parts.push(prevCompileSrc);
+    parts.push(tag);
+    return parts.join('|');
+  };
 }
 
 const DEFAULT_BOTANICAL_GREENS = Object.freeze([
@@ -1009,6 +1093,7 @@ export function createSurfaceDetailController({
   renderer,
   quality = null,
   width = globalThis.innerWidth || 1280,
+  height = globalThis.innerHeight || 720,
   dpr = globalThis.devicePixelRatio || 1,
   coarsePointer = Boolean(globalThis.matchMedia?.('(pointer: coarse)').matches)
 }) {
@@ -1030,7 +1115,13 @@ export function createSurfaceDetailController({
   let texturesCreated = 0;
   let enhancedGroundCount = 0;
   let enhancedFoliageCount = 0;
-  let lastPixelRatio = computeEffectivePixelRatio({ dpr, maxDpr: budget.maxDpr, width, height: globalThis.innerHeight || 720 });
+  let lastPixelRatio = computeEffectivePixelRatio({
+    dpr,
+    maxDpr: budget.maxDpr,
+    width,
+    height,
+    msaaSamples: budget.msaaSamples
+  });
   let lastWeights = computeZoomLodWeights(22);
   let disposed = false;
 
@@ -1091,14 +1182,16 @@ export function createSurfaceDetailController({
 
   function enhanceGroundMaterial(material, opts = {}) {
     if (!material || disposed) return material;
+    if (material.userData?.sdGroundEnhanced) return material;
+    material.userData = { ...(material.userData || {}), sdGroundEnhanced: true };
     const prevCompile = material.onBeforeCompile;
-    const prevKey = material.customProgramCacheKey?.bind(material);
+    const prevKeyFn = material.customProgramCacheKey;
     ensureGrassDetailTexture();
     material.onBeforeCompile = (shader, r) => {
       if (typeof prevCompile === 'function') prevCompile.call(material, shader, r);
       buildGroundDetailShader(shader, sharedUniforms, opts);
     };
-    material.customProgramCacheKey = () => (prevKey ? `${prevKey()}|${GROUND_DETAIL_CACHE_KEY}` : GROUND_DETAIL_CACHE_KEY);
+    material.customProgramCacheKey = composeProgramCacheKey(material, prevCompile, prevKeyFn, GROUND_DETAIL_CACHE_KEY);
     material.needsUpdate = true;
     enhancedGroundCount++;
     return material;
@@ -1106,17 +1199,40 @@ export function createSurfaceDetailController({
 
   function enhanceFoliageMaterial(material, opts = {}) {
     if (!material || disposed) return material;
+    if (material.userData?.sdFoliageEnhanced) return material;
+    material.userData = { ...(material.userData || {}), sdFoliageEnhanced: true };
     const prevCompile = material.onBeforeCompile;
-    const prevKey = material.customProgramCacheKey?.bind(material);
+    const prevKeyFn = material.customProgramCacheKey;
     ensureLeafDetailTexture();
     material.onBeforeCompile = (shader, r) => {
       if (typeof prevCompile === 'function') prevCompile.call(material, shader, r);
       buildFoliageDetailShader(shader, sharedUniforms, opts);
     };
-    material.customProgramCacheKey = () => (prevKey ? `${prevKey()}|${FOLIAGE_DETAIL_CACHE_KEY}` : FOLIAGE_DETAIL_CACHE_KEY);
+    material.customProgramCacheKey = composeProgramCacheKey(material, prevCompile, prevKeyFn, FOLIAGE_DETAIL_CACHE_KEY);
     material.needsUpdate = true;
     enhancedFoliageCount++;
     return material;
+  }
+
+  // Idempotently enhances foliage/canopy materials inside a loaded GLB tree template (and configures crisp anisotropy on any bark/leaf maps).
+  function enhanceFoliageObject(root, opts = {}) {
+    if (!root || disposed || typeof root.traverse !== 'function') return 0;
+    const seen = new Set();
+    let count = 0;
+    root.traverse(obj => {
+      if (!obj?.isMesh || !obj.material) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (!m || seen.has(m)) continue;
+        seen.add(m);
+        if (m.map) configureTexture(m.map, { srgb: true });
+        if (isFoliageMaterial(m, obj.name)) {
+          if (!m.userData?.sdFoliageEnhanced) count++;
+          enhanceFoliageMaterial(m, opts);
+        }
+      }
+    });
+    return count;
   }
 
   function createFoliageMaterial(opts = {}) {
@@ -1236,7 +1352,8 @@ export function createSurfaceDetailController({
       width: vw,
       height: vh,
       dpr: curDpr,
-      maxDpr: budget.maxDpr
+      maxDpr: budget.maxDpr,
+      msaaSamples: budget.msaaSamples
     });
     lastPixelRatio = res.pixelRatio;
     return res;
@@ -1282,6 +1399,7 @@ export function createSurfaceDetailController({
     configureTexture,
     enhanceGroundMaterial,
     enhanceFoliageMaterial,
+    enhanceFoliageObject,
     createFoliageMaterial,
     createFoliageCrownGeometry: opts => createFoliageCrownGeometry({ THREE, detail: opts?.detail || budget.crownDetail }),
     createFoliageTrunkGeometry: opts => createFoliageTrunkGeometry({ THREE, detail: opts?.detail || budget.crownDetail }),
