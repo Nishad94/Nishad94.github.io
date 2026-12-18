@@ -57,7 +57,7 @@ export function safeIsoTimestamp(value) {
 
 export function stripFencedCodeBlocks(markdown) {
   if (typeof markdown !== 'string') return '';
-  return markdown.replace(/```[\s\S]*?```/g, ' ');
+  return markdown.replace(/(`{3,}|~{3,})[\s\S]*?\1/g, ' ');
 }
 
 export function summarizeMarkdown(raw, maxLen = 220) {
@@ -191,22 +191,77 @@ export function extractParentIssueNumber(issue, repo = DEFAULT_REPO) {
   return null;
 }
 
+const TABLE_ETA_RE = /^\|\s*(?:(\*{1,2}|_{1,2})ETA\s*:?\1|ETA)\s*:?\s*\|\s*(.+?)\s*\|$/id;
+const FIELD_ETA_RE = /^(?:>\s*)?(?:[-*•]\s+)?(?:(\*{1,3}|_{1,3})ETA\s*:\s*\1|(\*{1,3}|_{1,3})ETA\2\s*:|ETA\s*:)\s*(.+)$/id;
+const INLINE_EMPHASIZED_ETA_RE =
+  /(?<![A-Za-z0-9*])\*\*\*ETA\s*:\s*((?:[^*]|\*(?!\*\*))+?)\*\*\*(?!\*)|(?<![A-Za-z0-9*])\*\*ETA\s*:\s*((?:[^*]|\*(?!\*))+?)\*\*(?!\*)|(?<![A-Za-z0-9*])\*ETA\s*:\s*([^*]+?)\*(?!\*)|(?<![A-Za-z0-9_])__ETA\s*:\s*((?:[^_]|_(?!_))+?)__(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])_ETA\s*:\s*([^_]+?)_(?![A-Za-z0-9_])/gid;
+
+// Replace inline code spans with same-length placeholders so regex indices map 1:1 to the original line.
+function maskInlineCodeSpans(line) {
+  if (!line.includes('`')) return line;
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== '`') {
+      out += line[i++];
+      continue;
+    }
+    let tickEnd = i;
+    while (tickEnd < line.length && line[tickEnd] === '`') tickEnd++;
+    const tickLen = tickEnd - i;
+    let closeStart = -1;
+    let j = tickEnd;
+    while (j < line.length) {
+      if (line[j] !== '`') {
+        j++;
+        continue;
+      }
+      let runEnd = j;
+      while (runEnd < line.length && line[runEnd] === '`') runEnd++;
+      if (runEnd - j === tickLen) {
+        closeStart = j;
+        break;
+      }
+      j = runEnd;
+    }
+    if (closeStart !== -1) {
+      const spanEnd = closeStart + tickLen;
+      out += '\uE000'.repeat(spanEnd - i);
+      i = spanEnd;
+    } else {
+      out += line.slice(i, tickEnd);
+      i = tickEnd;
+    }
+  }
+  return out;
+}
+
 function findEtaInText(text) {
   if (typeof text !== 'string' || !text.trim()) return null;
-  const cleaned = stripFencedCodeBlocks(text);
+  const cleaned = stripFencedCodeBlocks(text).replace(/<!--[\s\S]*?-->/g, ' ');
   for (const rawLine of cleaned.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
+    const masked = maskInlineCodeSpans(line);
 
-    const tableMatch = line.match(/^\|\s*\*{0,2}ETA\*{0,2}\s*\|\s*(.+?)\s*\|$/i);
-    if (tableMatch) {
-      const value = summarizeMarkdown(tableMatch[1], 180);
+    const tableMatch = masked.match(TABLE_ETA_RE);
+    if (tableMatch?.indices?.[2]) {
+      const [start, end] = tableMatch.indices[2];
+      const value = summarizeMarkdown(line.slice(start, end), 180);
       if (value) return value;
     }
 
-    const fieldMatch = line.match(/^(?:[-*•]\s+)?(?:\*{1,2}ETA:?\*{1,2}\s*:?|\bETA\s*:)\s*(.+)$/i);
-    if (fieldMatch) {
-      const value = summarizeMarkdown(fieldMatch[1], 180);
+    const fieldMatch = masked.match(FIELD_ETA_RE);
+    if (fieldMatch?.indices?.[3]) {
+      const [start, end] = fieldMatch.indices[3];
+      const value = summarizeMarkdown(line.slice(start, end), 180);
+      if (value) return value;
+    }
+
+    for (const inlineMatch of masked.matchAll(INLINE_EMPHASIZED_ETA_RE)) {
+      const span = inlineMatch.indices?.slice(1).find(Boolean);
+      if (!span) continue;
+      const value = summarizeMarkdown(line.slice(span[0], span[1]), 180);
       if (value) return value;
     }
   }

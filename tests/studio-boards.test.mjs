@@ -222,6 +222,115 @@ test('extractEta prefers newest comment with ETA, supports table and field forma
   );
 });
 
+test('extractEta parses whole-phrase bold/italic and bounded inline ETA phrases without false positives', () => {
+  assert.equal(extractEta('**ETA: Unknown.**', ''), 'Unknown.');
+  assert.equal(extractEta('**ETA: 2–3 hours**', ''), '2–3 hours');
+  assert.equal(extractEta('- **ETA: Unknown.**', ''), 'Unknown.');
+  assert.equal(extractEta('*ETA: 2–3 hours*', ''), '2–3 hours');
+  assert.equal(
+    extractEta('**ETA: Unknown.** Full-fidelity acceptance (#35) stays open.', ''),
+    'Unknown.'
+  );
+  assert.equal(
+    extractEta('**ETA: after `#21` bake** (trailing note)', ''),
+    'after #21 bake'
+  );
+
+  // Exact inline formats (including #20 comment #17 with an earlier inline code bar)
+  assert.equal(
+    extractEta('**Progress:** ~60% build. **ETA: Unknown.** Full-fidelity acceptance (#35) stays open.', ''),
+    'Unknown.'
+  );
+  assert.equal(
+    extractEta(
+      '**Progress:** `▓▓▓▓▓▓░░░░` ~60% build (unchanged; this is rework on #27/#30/#32, not a new feature). **ETA: Unknown.** Full-fidelity acceptance (#35) stays open.',
+      ''
+    ),
+    'Unknown.'
+  );
+  assert.equal(
+    extractEta('**Progress:** ~60% build. *ETA: 2–3 hours* Full-fidelity acceptance (#35) stays open.', ''),
+    '2–3 hours'
+  );
+
+  // Label-only bold start-of-line fields containing nested bold must stay intact
+  assert.equal(
+    extractEta('**ETA:** Next Tuesday (**pending** bake)', ''),
+    'Next Tuesday (pending bake)'
+  );
+  assert.equal(
+    extractEta('**ETA:** **Unknown.** First range after #21', ''),
+    'Unknown. First range after #21'
+  );
+
+  // Newer inline ETA comment supersedes an older stale **ETA:** comment
+  assert.equal(
+    extractEta(
+      [
+        '**Progress:** `▓▓▓▓▓▓░░░░` ~60% build. **ETA: Unknown.** Full-fidelity acceptance (#35) stays open.',
+        '**ETA:** First evidence-backed ETA range after #21/#22'
+      ],
+      '| **ETA** | Old table ETA |'
+    ),
+    'Unknown.'
+  );
+
+  const snapshot = buildBoardsSnapshot({
+    generatedAt: '2026-12-18T04:00:00Z',
+    source: 'github-api',
+    issues: [{
+      number: 20,
+      title: 'Epic: Pune world',
+      html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/20',
+      state: 'open',
+      labels: [{ name: 'epic' }, { name: 'status:in-progress' }],
+      body: '| **ETA** | Old table ETA |',
+      created_at: '2026-12-17T10:00:00Z',
+      updated_at: '2026-12-18T03:20:20Z'
+    }],
+    comments: [
+      {
+        id: 1,
+        issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/20',
+        html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/20#issuecomment-1',
+        user: { login: 'Nishad94' },
+        body: '**ETA:** Stale 5-hour-old range',
+        created_at: '2026-12-17T22:00:00Z',
+        updated_at: '2026-12-17T22:00:00Z'
+      },
+      {
+        id: 17,
+        issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/20',
+        html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/20#issuecomment-17',
+        user: { login: 'Nishad94' },
+        body: '**Progress:** `▓▓▓▓▓▓░░░░` ~60% build. **ETA: Unknown.** Full-fidelity acceptance (#35) stays open.',
+        created_at: '2026-12-18T03:20:20Z',
+        updated_at: '2026-12-18T03:20:20Z'
+      }
+    ]
+  });
+  assert.equal(snapshot.epics[0].eta, 'Unknown.');
+
+  // Negative / false-positive guards
+  for (const nonEta of [
+    'META: foo',
+    'BETA: bar',
+    'THETA: baz',
+    '**META: foo**',
+    '**BETA: bar**',
+    '*THETA: baz*',
+    'Progress/ETA are reported on #20.',
+    '**ETA** parser fixed for #67.',
+    'Use `**ETA: Unknown.**` or `ETA: fake` in status updates.',
+    '<!-- **ETA: hidden** -->',
+    '```\n**ETA: fake**\n```',
+    '~~~\nETA: fake\n~~~',
+    'Inline prose mentioning ETA: not a structured field'
+  ]) {
+    assert.equal(extractEta(nonEta, ''), null, `expected null for: ${nonEta}`);
+  }
+});
+
 test('URL sanitization and markdown summarization block XSS and unsafe protocols', () => {
   const valid = 'https://github.com/Nishad94/Nishad94.github.io/issues/34#issuecomment-123';
   assert.equal(sanitizeGitHubUrl(valid), valid);
