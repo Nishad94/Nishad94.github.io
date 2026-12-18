@@ -698,3 +698,147 @@ test('clickable KPI cards filter status via mouse and keyboard, sort by upvotes 
   expect(widths.scroll).toBeLessThanOrEqual(widths.inner);
   expect(errors).toEqual([]);
 });
+
+test('Priority quick-filter pills (P0-P3) filter cards with live counts, URL deep-links, Copy view link, and Clear filters', async ({ page }) => {
+  const errors = [];
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  page.on('pageerror', err => errors.push(String(err)));
+
+  await page.addInitScript(() => {
+    window.__copied = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: text => { window.__copied.push(text); return Promise.resolve(); } }
+    });
+  });
+
+  const snapshot = structuredClone(SYNTHETIC_SNAPSHOT);
+  snapshot.issues.push(
+    {
+      ...snapshot.issues[3],
+      number: 10,
+      title: 'P0 critical blocker for studio',
+      url: 'https://github.com/Nishad94/Nishad94.github.io/issues/10',
+      status: 'blocked',
+      priority: 'p0',
+      area_labels: ['studio'],
+      labels: [{ name: 'studio', color: '006b75' }, { name: 'status:blocked', color: 'd93f0b' }]
+    },
+    {
+      ...snapshot.issues[1],
+      number: 42,
+      title: 'P3 low priority wrap-up',
+      url: 'https://github.com/Nishad94/Nishad94.github.io/issues/42',
+      status: 'ready',
+      priority: 'p3',
+      area_labels: ['pune'],
+      labels: [{ name: 'pune', color: 'fbca04' }, { name: 'status:ready', color: '0e8a16' }]
+    }
+  );
+  snapshot.summary.open_total = snapshot.issues.length;
+  snapshot.summary.by_status.blocked += 1;
+  snapshot.summary.by_status.ready += 1;
+
+  await page.route('**/studio/data/boards.json', route => route.fulfill({ json: snapshot }));
+  await page.goto('/studio/boards/');
+
+  const allPriBtn = page.locator('[data-priority-filter="all"]');
+  const p0Btn = page.locator('[data-priority-filter="p0"]');
+  const p1Btn = page.locator('[data-priority-filter="p1"]');
+  const p2Btn = page.locator('[data-priority-filter="p2"]');
+  const p3Btn = page.locator('[data-priority-filter="p3"]');
+
+  await expect(allPriBtn).toHaveText('All');
+  await expect(allPriBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(p0Btn).toHaveText('P0 (1)');
+  await expect(p1Btn).toHaveText('P1 (2)');
+  await expect(p2Btn).toHaveText('P2 (2)');
+  await expect(p3Btn).toHaveText('P3 (1)');
+  await expect(p0Btn).toHaveAttribute('aria-pressed', 'false');
+
+  // Keyboard activation of P0 pill preserves focus, filters cards, and syncs URL via replaceState
+  const historyLength = await page.evaluate(() => window.history.length);
+  await p0Btn.focus();
+  await page.keyboard.press('Enter');
+  await expect(p0Btn).toHaveAttribute('aria-pressed', 'true');
+  await expect(allPriBtn).toHaveAttribute('aria-pressed', 'false');
+  expect(await p0Btn.evaluate(el => document.activeElement === el)).toBe(true);
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 7');
+  await expect(page.locator('.issue-card')).toHaveCount(1);
+  await expect(page.locator('.issue-card[data-issue-number="10"]')).toBeVisible();
+  await expect(page.locator('#clear-filters-btn')).toBeVisible();
+  await expect.poll(() => new URL(page.url()).search).toBe('?priority=p0');
+  expect(await page.evaluate(() => window.history.length)).toBe(historyLength);
+
+  // Switch to P1 via Space and compose with Area: studio — live priority counts update in place
+  await p1Btn.focus();
+  await page.keyboard.press('Space');
+  await expect(p1Btn).toHaveAttribute('aria-pressed', 'true');
+  await expect(p0Btn).toHaveAttribute('aria-pressed', 'false');
+  expect(await p1Btn.evaluate(el => document.activeElement === el)).toBe(true);
+  await expect(page.locator('#results-summary')).toContainText('Showing 2 of 7');
+
+  await page.locator('[data-area-filter="studio"]').click();
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 7');
+  await expect(page.locator('.issue-card[data-issue-number="34"]')).toBeVisible();
+  await expect(p0Btn).toHaveText('P0 (1)');
+  await expect(p1Btn).toHaveText('P1 (1)');
+  await expect(p2Btn).toHaveText('P2 (0)');
+  await expect(p3Btn).toHaveText('P3 (0)');
+  await expect.poll(() => new URL(page.url()).search).toBe('?priority=p1&area=studio');
+
+  // Copy view link preserves priority + area across reload
+  await page.locator('#copy-view-link-btn').click();
+  await expect(page.locator('#copy-link-status')).toHaveText('View link copied ✓');
+  const [copiedUrl] = await page.evaluate(() => window.__copied);
+  expect(new URL(copiedUrl).search).toBe('?priority=p1&area=studio');
+
+  await page.goto(copiedUrl);
+  await expect(p1Btn).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-area-filter="studio"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 7');
+  await expect(page.locator('.issue-card[data-issue-number="34"]')).toBeVisible();
+
+  // Direct ?priority=p0 deep-link
+  await page.goto('/studio/boards/?priority=p0');
+  await expect(p0Btn).toHaveAttribute('aria-pressed', 'true');
+  await expect(allPriBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 7');
+  await expect(page.locator('.issue-card[data-issue-number="10"]')).toBeVisible();
+  await expect(page.locator('#clear-filters-btn')).toBeVisible();
+
+  // Clear filters resets priority pill, full counts, cards, and URL
+  await page.locator('#clear-filters-btn').click();
+  await expect(allPriBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(p0Btn).toHaveAttribute('aria-pressed', 'false');
+  await expect(p0Btn).toHaveText('P0 (1)');
+  await expect(p1Btn).toHaveText('P1 (2)');
+  await expect(p2Btn).toHaveText('P2 (2)');
+  await expect(p3Btn).toHaveText('P3 (1)');
+  await expect(page.locator('#results-summary')).toContainText('Showing 7 of 7');
+  await expect(page.locator('#clear-filters-btn')).toBeHidden();
+  await expect.poll(() => new URL(page.url()).search).toBe('');
+
+  // Hash fallback (#priority=P3) on fresh load and invalid value (?priority=p9) safety
+  await page.goto('about:blank');
+  await page.goto('/studio/boards/#priority=P3');
+  await expect(p3Btn).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.issue-card')).toHaveCount(1);
+  await expect(page.locator('.issue-card[data-issue-number="42"]')).toBeVisible();
+  await expect.poll(() => new URL(page.url()).search).toBe('?priority=p3');
+  expect(new URL(page.url()).hash).toBe('');
+
+  await page.goto('/studio/boards/?priority=p9');
+  await expect(allPriBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#results-summary')).toContainText('Showing 7 of 7');
+  await expect.poll(() => new URL(page.url()).search).toBe('');
+
+  // Responsive check at 320px width with Priority filter row visible
+  await page.setViewportSize({ width: 320, height: 800 });
+  const widths = await page.evaluate(() => ({
+    inner: window.innerWidth,
+    scroll: document.documentElement.scrollWidth
+  }));
+  expect(widths.scroll).toBeLessThanOrEqual(widths.inner);
+  expect(errors).toEqual([]);
+});

@@ -564,7 +564,7 @@ html, body {
   flex-wrap: wrap;
   gap: 6px;
 }
-.area-filter-row, .pr-filter-row {
+.area-filter-row, .pr-filter-row, .priority-filter-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -638,6 +638,16 @@ html, body {
   color: var(--text);
 }
 .filter-pill.is-owner-gate[aria-pressed="true"] {
+  background: rgba(255, 209, 102, 0.16);
+  border-color: var(--yellow);
+  color: var(--yellow);
+}
+.filter-pill.is-priority-p0[aria-pressed="true"] {
+  background: rgba(255, 92, 119, 0.16);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.filter-pill.is-priority-p1[aria-pressed="true"] {
   background: rgba(255, 209, 102, 0.16);
   border-color: var(--yellow);
   color: var(--yellow);

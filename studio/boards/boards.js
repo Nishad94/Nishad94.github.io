@@ -57,6 +57,30 @@ export function normalizeBoardQuery(raw) {
   return last >= 0xD800 && last <= 0xDBFF ? sliced.slice(0, -1) : sliced;
 }
 
+export const PRIORITY_FILTER_OPTIONS = [
+  { id: 'all', label: 'All' },
+  { id: 'p0', label: 'P0' },
+  { id: 'p1', label: 'P1' },
+  { id: 'p2', label: 'P2' },
+  { id: 'p3', label: 'P3' }
+];
+const PRIORITY_FILTER_IDS = new Set(PRIORITY_FILTER_OPTIONS.map(opt => opt.id));
+
+function normalizePriorityValue(raw) {
+  const value = String(raw ?? '').trim().toLowerCase();
+  return value !== 'all' && PRIORITY_FILTER_IDS.has(value) ? value : null;
+}
+
+export function countPriorityIssues(issues) {
+  const counts = { p0: 0, p1: 0, p2: 0, p3: 0 };
+  for (const issue of Array.isArray(issues) ? issues : []) {
+    if (!issue || typeof issue !== 'object') continue;
+    const priority = normalizePriorityValue(issue.priority);
+    if (priority) counts[priority] += 1;
+  }
+  return counts;
+}
+
 export const PR_FILTER_OPTIONS = [
   { id: 'all', label: 'All PRs' },
   { id: 'open', label: 'Has Open PR' },
@@ -76,16 +100,19 @@ export function countLinkedPrIssues(issues, repo = DEFAULT_REPO) {
   return { open, ownerGate };
 }
 
-export function filterIssues(issues, { status = 'all', area = 'all', query = '', pr = 'all', repo = DEFAULT_REPO } = {}) {
+export function filterIssues(issues, { status = 'all', priority = 'all', area = 'all', query = '', pr = 'all', repo = DEFAULT_REPO } = {}) {
   const needle = normalizeBoardQuery(query).trim().toLowerCase();
   const normalizedArea = String(area || 'all').toLowerCase();
   const normalizedStatus = String(status || 'all').toLowerCase();
+  const rawPriority = String(priority || 'all').trim().toLowerCase();
+  const normalizedPriority = PRIORITY_FILTER_IDS.has(rawPriority) ? rawPriority : 'all';
   const rawPr = String(pr || 'all').trim().toLowerCase();
   const normalizedPr = PR_FILTER_IDS.has(rawPr) ? rawPr : 'all';
 
   return (Array.isArray(issues) ? issues : []).filter(issue => {
     if (!issue || typeof issue !== 'object') return false;
     if (normalizedStatus !== 'all' && issue.status !== normalizedStatus) return false;
+    if (normalizedPriority !== 'all' && normalizePriorityValue(issue.priority) !== normalizedPriority) return false;
     if (normalizedArea !== 'all') {
       const hasArea = Array.isArray(issue.area_labels) &&
         issue.area_labels.some(label => String(label).toLowerCase() === normalizedArea);
@@ -117,7 +144,7 @@ export const SORT_OPTIONS = [
   { id: 'upvotes', label: 'Most upvoted (👍)' },
   { id: 'updated', label: 'Recently updated' }
 ];
-export const DEFAULT_VIEW = Object.freeze({ status: 'all', area: 'all', pr: 'all', query: '', sort: 'priority' });
+export const DEFAULT_VIEW = Object.freeze({ status: 'all', priority: 'all', area: 'all', pr: 'all', query: '', sort: 'priority' });
 const SORT_IDS = new Set(SORT_OPTIONS.map(opt => opt.id));
 
 function readParams(raw) {
@@ -137,6 +164,9 @@ export function parseBoardViewParams(search = '', hash = '', { areas = [] } = {}
 
   const status = String(pick('status') ?? '').trim().toLowerCase();
   if (status === 'all' || COLUMN_BY_ID.has(status)) view.status = status;
+
+  const priority = String(pick('priority') ?? '').trim().toLowerCase();
+  if (PRIORITY_FILTER_IDS.has(priority)) view.priority = priority;
 
   const area = String(pick('area') ?? '').trim().toLowerCase();
   if (area && area !== 'all') {
@@ -159,6 +189,8 @@ export function parseBoardViewParams(search = '', hash = '', { areas = [] } = {}
 export function serializeBoardViewParams(view = {}) {
   const params = new URLSearchParams();
   if (view.status && view.status !== DEFAULT_VIEW.status) params.set('status', view.status);
+  const priority = String(view.priority ?? '').trim().toLowerCase();
+  if (priority && priority !== DEFAULT_VIEW.priority && PRIORITY_FILTER_IDS.has(priority)) params.set('priority', priority);
   if (view.area && view.area !== DEFAULT_VIEW.area) params.set('area', view.area);
   const pr = String(view.pr ?? '').trim().toLowerCase();
   if (pr && pr !== DEFAULT_VIEW.pr && PR_FILTER_IDS.has(pr)) params.set('pr', pr);
@@ -612,6 +644,7 @@ export function renderBoardsApp(snapshot, root = document) {
   const copyBtn = root.getElementById('copy-view-link-btn');
   const copyStatus = root.getElementById('copy-link-status');
   const statusContainer = root.getElementById('status-filters');
+  const priorityContainer = root.getElementById('priority-filters');
   const prContainer = root.getElementById('pr-filters');
   const areaContainer = root.getElementById('area-filters');
   const clearBtn = root.getElementById('clear-filters-btn');
@@ -626,11 +659,18 @@ export function renderBoardsApp(snapshot, root = document) {
     : [];
 
   const statusButtons = new Map();
+  const priorityButtons = new Map();
   const prButtons = new Map();
   const areaButtons = new Map();
 
   function hasActiveFilters() {
-    return state.status !== 'all' || state.area !== 'all' || state.pr !== 'all' || Boolean(state.query.trim());
+    return (
+      state.status !== 'all' ||
+      state.priority !== 'all' ||
+      state.area !== 'all' ||
+      state.pr !== 'all' ||
+      Boolean(state.query.trim())
+    );
   }
 
   function currentViewUrl() {
@@ -660,6 +700,18 @@ export function renderBoardsApp(snapshot, root = document) {
     copyStatus.classList.toggle('is-error', !ok);
   }
 
+  function syncPriorityCounts() {
+    if (priorityButtons.size === 0) return;
+    const priorityScope = filterIssues(issues, { ...state, priority: 'all', repo });
+    const priorityCounts = countPriorityIssues(priorityScope);
+    for (const opt of PRIORITY_FILTER_OPTIONS) {
+      const btn = priorityButtons.get(opt.id);
+      if (!btn) continue;
+      const nextLabel = opt.id === 'all' ? opt.label : `${opt.label} (${priorityCounts[opt.id] || 0})`;
+      if (btn.textContent !== nextLabel) btn.textContent = nextLabel;
+    }
+  }
+
   function syncFilterControls() {
     for (const [id, btn] of statusButtons) {
       btn.setAttribute('aria-pressed', String(state.status === id));
@@ -671,6 +723,9 @@ export function renderBoardsApp(snapshot, root = document) {
     for (const btn of kpiSortButtons) {
       const targetSort = btn.getAttribute('data-kpi-sort');
       btn.setAttribute('aria-pressed', String(state.sort === targetSort));
+    }
+    for (const [id, btn] of priorityButtons) {
+      btn.setAttribute('aria-pressed', String(state.priority === id));
     }
     for (const [id, btn] of prButtons) {
       btn.setAttribute('aria-pressed', String(state.pr === id));
@@ -704,6 +759,25 @@ export function renderBoardsApp(snapshot, root = document) {
           renderColumns();
         });
         statusButtons.set(opt.id, btn);
+        return btn;
+      }));
+    }
+
+    if (priorityContainer) {
+      priorityContainer.replaceChildren(...PRIORITY_FILTER_OPTIONS.map(opt => {
+        const btn = el('button', {
+          type: 'button',
+          className: opt.id === 'all' ? 'filter-pill is-priority' : `filter-pill is-priority is-priority-${opt.id}`,
+          'aria-pressed': String(state.priority === opt.id),
+          'data-priority-filter': opt.id,
+          textContent: opt.label
+        });
+        btn.addEventListener('click', () => {
+          state.priority = opt.id;
+          syncFilterControls();
+          renderColumns();
+        });
+        priorityButtons.set(opt.id, btn);
         return btn;
       }));
     }
@@ -778,6 +852,7 @@ export function renderBoardsApp(snapshot, root = document) {
 
   function renderColumns() {
     syncUrl();
+    syncPriorityCounts();
     const filtered = sortIssues(filterIssues(issues, { ...state, repo }), state.sort);
     if (resultsSummary) {
       resultsSummary.textContent = isUnavailable
@@ -808,7 +883,7 @@ export function renderBoardsApp(snapshot, root = document) {
         el('p', {
           textContent: issues.length === 0
             ? 'All public backlog issues are currently closed.'
-            : 'Try clearing the search box or choosing another status, PR, or area filter.'
+            : 'Try clearing the search box or choosing another status, priority, PR, or area filter.'
         })
       );
       return;
@@ -862,6 +937,7 @@ export function renderBoardsApp(snapshot, root = document) {
   if (clearBtn) {
     clearBtn.addEventListener('click', () => {
       state.status = 'all';
+      state.priority = 'all';
       state.area = 'all';
       state.pr = 'all';
       state.query = '';

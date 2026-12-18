@@ -28,7 +28,9 @@ import {
 import {
   DEFAULT_VIEW,
   MAX_QUERY_LENGTH,
+  PRIORITY_FILTER_OPTIONS,
   countLinkedPrIssues,
+  countPriorityIssues,
   filterIssues,
   formatRelativeTime,
   groupIssuesByStatus,
@@ -824,12 +826,25 @@ test('parseBoardViewParams reads query and hash deep-links and ignores invalid v
   assert.deepEqual(parseBoardViewParams('', '', { areas }), DEFAULT_VIEW);
   assert.deepEqual(
     parseBoardViewParams('?status=Blocked&area=studio&q=%20bake%20&sort=upvotes', '', { areas }),
-    { status: 'blocked', area: 'Studio', pr: 'all', query: ' bake ', sort: 'upvotes' }
+    { status: 'blocked', priority: 'all', area: 'Studio', pr: 'all', query: ' bake ', sort: 'upvotes' }
   );
   assert.deepEqual(
     parseBoardViewParams('', '#status=ready&area=pune&sort=updated', { areas }),
-    { status: 'ready', area: 'pune', pr: 'all', query: '', sort: 'updated' }
+    { status: 'ready', priority: 'all', area: 'pune', pr: 'all', query: '', sort: 'updated' }
   );
+  assert.deepEqual(
+    parseBoardViewParams('?priority=p0', '', { areas }),
+    { ...DEFAULT_VIEW, priority: 'p0' }
+  );
+  assert.deepEqual(
+    parseBoardViewParams('?priority=P2', '', { areas }),
+    { ...DEFAULT_VIEW, priority: 'p2' }
+  );
+  assert.deepEqual(
+    parseBoardViewParams('', '#priority=p3', { areas }),
+    { ...DEFAULT_VIEW, priority: 'p3' }
+  );
+  assert.equal(parseBoardViewParams('?priority=p0', '#priority=p2', { areas }).priority, 'p0');
   assert.deepEqual(
     parseBoardViewParams('?pr=open', '', { areas }),
     { ...DEFAULT_VIEW, pr: 'open' }
@@ -845,35 +860,46 @@ test('parseBoardViewParams reads query and hash deep-links and ignores invalid v
   assert.equal(parseBoardViewParams('?pr=open', '#pr=owner-gate', { areas }).pr, 'open');
   assert.equal(parseBoardViewParams('?status=ready', '#status=blocked', { areas }).status, 'ready');
   assert.deepEqual(
-    parseBoardViewParams('?status=done&area=secret&pr=merged&sort=random&q=%3Cscript%3E', '', { areas }),
+    parseBoardViewParams('?status=done&priority=p9&area=secret&pr=merged&sort=random&q=%3Cscript%3E', '', { areas }),
     { ...DEFAULT_VIEW, query: '<script>' }
   );
+  assert.equal(parseBoardViewParams('?priority=urgent', '', { areas }).priority, 'all');
   assert.equal(parseBoardViewParams(`?q=${'x'.repeat(500)}`).query.length, 200);
 });
 
 test('serializeBoardViewParams omits defaults and round-trips through parse', () => {
   assert.equal(serializeBoardViewParams(DEFAULT_VIEW), '');
-  const view = { status: 'needs-review', area: 'pune', pr: 'all', query: 'p0 & more', sort: 'updated' };
+  const view = { status: 'needs-review', priority: 'all', area: 'pune', pr: 'all', query: 'p0 & more', sort: 'updated' };
   const text = serializeBoardViewParams(view);
   assert.equal(text, '?status=needs-review&area=pune&q=p0+%26+more&sort=updated');
   assert.deepEqual(parseBoardViewParams(text, '', { areas: ['pune'] }), view);
 
-  // Backward compatibility when callers omit `pr`
+  // Backward compatibility when callers omit `pr` and `priority`
   assert.equal(
     serializeBoardViewParams({ status: 'needs-review', area: 'pune', query: 'p0 & more', sort: 'updated' }),
     '?status=needs-review&area=pune&q=p0+%26+more&sort=updated'
   );
 
+  // Round-trip ?priority=p0..p3 (and uppercase canonicalization)
+  assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, priority: 'p0' }), '?priority=p0');
+  assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, priority: 'P1' }), '?priority=p1');
+  assert.deepEqual(parseBoardViewParams('?priority=p0'), { ...DEFAULT_VIEW, priority: 'p0' });
+
   // Round-trip ?pr=open and ?pr=owner-gate
   assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, pr: 'open' }), '?pr=open');
   assert.deepEqual(parseBoardViewParams('?pr=open'), { ...DEFAULT_VIEW, pr: 'open' });
 
-  const prView = { status: 'needs-review', area: 'pune', pr: 'owner-gate', query: 'gate', sort: 'upvotes' };
+  const prView = { status: 'needs-review', priority: 'all', area: 'pune', pr: 'owner-gate', query: 'gate', sort: 'upvotes' };
   const prText = serializeBoardViewParams(prView);
   assert.equal(prText, '?status=needs-review&area=pune&pr=owner-gate&q=gate&sort=upvotes');
   assert.deepEqual(parseBoardViewParams(prText, '', { areas: ['pune'] }), prView);
 
-  assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, pr: 'bogus', sort: 'bogus', query: '   ' }), '');
+  const composedView = { status: 'blocked', priority: 'p0', area: 'pune', pr: 'open', query: 'blocker', sort: 'updated' };
+  const composedText = serializeBoardViewParams(composedView);
+  assert.equal(composedText, '?status=blocked&priority=p0&area=pune&pr=open&q=blocker&sort=updated');
+  assert.deepEqual(parseBoardViewParams(composedText, '', { areas: ['pune'] }), composedView);
+
+  assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, priority: 'p9', pr: 'bogus', sort: 'bogus', query: '   ' }), '');
 });
 
 test('overlong search queries clamp consistently across input normalization, filtering, and URL round-trips', async () => {
@@ -1337,4 +1363,87 @@ test('filterIssues and countLinkedPrIssues support pr=open and pr=owner-gate whi
   assert.deepEqual(filterIssues(issues, { pr: 'open', area: 'studio' }).map(i => i.number), [79]);
   assert.deepEqual(filterIssues(issues, { pr: 'owner-gate', status: 'needs-review' }).map(i => i.number), [61]);
   assert.deepEqual(filterIssues(issues, { pr: 'open', repo: 'OtherOwner/OtherRepo' }).map(i => i.number), []);
+});
+
+test('countPriorityIssues and filterIssues({ priority }) handle case-insensitivity, invalid values, and composed filters', () => {
+  assert.deepEqual(PRIORITY_FILTER_OPTIONS.map(opt => opt.id), ['all', 'p0', 'p1', 'p2', 'p3']);
+
+  const issues = [
+    {
+      number: 10,
+      title: 'Critical gateway outage',
+      status: 'blocked',
+      priority: 'P0',
+      area_labels: ['studio', 'ops-tracking'],
+      linked_prs: [{ number: 90, url: `${REPO_BASE}/pull/90`, title: 'Hotfix', is_draft: false, is_uber_feature: true }]
+    },
+    {
+      number: 20,
+      title: 'Milestone board filter',
+      status: 'in-progress',
+      priority: ' p1 ',
+      area_labels: ['studio'],
+      linked_prs: [{ number: 91, url: `${REPO_BASE}/pull/91`, title: 'Feature', is_draft: false, is_uber_feature: false }]
+    },
+    {
+      number: 21,
+      title: 'Second P1 item',
+      status: 'ready',
+      priority: 'p1',
+      area_labels: ['pune'],
+      linked_prs: []
+    },
+    {
+      number: 30,
+      title: 'Standard backlog polish',
+      status: 'ready',
+      priority: 'p2',
+      area_labels: ['pune'],
+      linked_prs: []
+    },
+    {
+      number: 40,
+      title: 'Low priority cleanup',
+      status: 'needs-review',
+      priority: 'P3',
+      area_labels: ['testing'],
+      linked_prs: []
+    },
+    {
+      number: 50,
+      title: 'Unprioritized item',
+      status: 'untriaged',
+      priority: null,
+      area_labels: ['studio'],
+      linked_prs: []
+    },
+    {
+      number: 51,
+      title: 'Invalid priority label',
+      status: 'untriaged',
+      priority: 'p9',
+      area_labels: ['studio'],
+      linked_prs: []
+    },
+    null
+  ];
+
+  assert.deepEqual(countPriorityIssues(issues), { p0: 1, p1: 2, p2: 1, p3: 1 });
+  assert.deepEqual(countPriorityIssues([]), { p0: 0, p1: 0, p2: 0, p3: 0 });
+  assert.deepEqual(countPriorityIssues(null), { p0: 0, p1: 0, p2: 0, p3: 0 });
+
+  assert.deepEqual(filterIssues(issues, { priority: 'all' }).map(i => i.number), [10, 20, 21, 30, 40, 50, 51]);
+  assert.deepEqual(filterIssues(issues, { priority: 'bogus' }).map(i => i.number), [10, 20, 21, 30, 40, 50, 51]);
+  assert.deepEqual(filterIssues(issues, { priority: 'p4' }).map(i => i.number), [10, 20, 21, 30, 40, 50, 51]);
+  assert.deepEqual(filterIssues(issues, { priority: 'p0' }).map(i => i.number), [10]);
+  assert.deepEqual(filterIssues(issues, { priority: 'P1' }).map(i => i.number), [20, 21]);
+  assert.deepEqual(filterIssues(issues, { priority: ' p2 ' }).map(i => i.number), [30]);
+  assert.deepEqual(filterIssues(issues, { priority: 'p3' }).map(i => i.number), [40]);
+
+  // Composed filtering with status, area, pr, and search query
+  assert.deepEqual(filterIssues(issues, { priority: 'p1', area: 'studio' }).map(i => i.number), [20]);
+  assert.deepEqual(filterIssues(issues, { priority: 'p1', status: 'ready' }).map(i => i.number), [21]);
+  assert.deepEqual(filterIssues(issues, { priority: 'p0', pr: 'owner-gate', status: 'blocked' }).map(i => i.number), [10]);
+  assert.deepEqual(filterIssues(issues, { priority: 'p1', pr: 'open', query: 'milestone' }).map(i => i.number), [20]);
+  assert.deepEqual(filterIssues(issues, { priority: 'p0', area: 'pune' }).map(i => i.number), []);
 });
