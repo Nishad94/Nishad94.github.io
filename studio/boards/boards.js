@@ -100,7 +100,40 @@ export function countLinkedPrIssues(issues, repo = DEFAULT_REPO) {
   return { open, ownerGate };
 }
 
-export function filterIssues(issues, { status = 'all', priority = 'all', area = 'all', query = '', pr = 'all', repo = DEFAULT_REPO } = {}) {
+export function normalizeEpicNumber(raw) {
+  if (typeof raw === 'number') return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+  const text = String(raw ?? '').trim().replace(/^#/, '');
+  if (!/^[1-9]\d{0,8}$/.test(text)) return null;
+  return Number(text);
+}
+
+export function openEpicNumbers(epics) {
+  const numbers = new Set();
+  for (const epic of Array.isArray(epics) ? epics : []) {
+    const value = epic && typeof epic === 'object' ? epic.number : epic;
+    const state = epic && typeof epic === 'object' ? epic.state : 'open';
+    const number = normalizeEpicNumber(value);
+    if (number !== null && (state === undefined || state === null || state === 'open')) numbers.add(number);
+  }
+  return numbers;
+}
+
+export function issueBelongsToEpic(issue, epic) {
+  const number = normalizeEpicNumber(epic);
+  if (number === null || !issue || typeof issue !== 'object') return false;
+  return issue.number === number || normalizeEpicNumber(issue.parent_issue) === number;
+}
+
+export function countEpicIssues(issues, epics) {
+  const counts = {};
+  for (const number of openEpicNumbers(epics)) {
+    counts[number] = (Array.isArray(issues) ? issues : []).filter(issue => issueBelongsToEpic(issue, number)).length;
+  }
+  return counts;
+}
+
+export function filterIssues(issues, { status = 'all', priority = 'all', area = 'all', query = '', pr = 'all', epic = 'all', repo = DEFAULT_REPO } = {}) {
+  const normalizedEpic = epic === 'all' ? null : normalizeEpicNumber(epic);
   const needle = normalizeBoardQuery(query).trim().toLowerCase();
   const normalizedArea = String(area || 'all').toLowerCase();
   const normalizedStatus = String(status || 'all').toLowerCase();
@@ -113,6 +146,7 @@ export function filterIssues(issues, { status = 'all', priority = 'all', area = 
     if (!issue || typeof issue !== 'object') return false;
     if (normalizedStatus !== 'all' && issue.status !== normalizedStatus) return false;
     if (normalizedPriority !== 'all' && normalizePriorityValue(issue.priority) !== normalizedPriority) return false;
+    if (normalizedEpic !== null && !issueBelongsToEpic(issue, normalizedEpic)) return false;
     if (normalizedArea !== 'all') {
       const hasArea = Array.isArray(issue.area_labels) &&
         issue.area_labels.some(label => String(label).toLowerCase() === normalizedArea);
@@ -144,7 +178,7 @@ export const SORT_OPTIONS = [
   { id: 'upvotes', label: 'Most upvoted (👍)' },
   { id: 'updated', label: 'Recently updated' }
 ];
-export const DEFAULT_VIEW = Object.freeze({ status: 'all', priority: 'all', area: 'all', pr: 'all', query: '', sort: 'priority' });
+export const DEFAULT_VIEW = Object.freeze({ status: 'all', priority: 'all', area: 'all', pr: 'all', epic: 'all', query: '', sort: 'priority' });
 const SORT_IDS = new Set(SORT_OPTIONS.map(opt => opt.id));
 
 function readParams(raw) {
@@ -156,7 +190,7 @@ function readParams(raw) {
   }
 }
 
-export function parseBoardViewParams(search = '', hash = '', { areas = [] } = {}) {
+export function parseBoardViewParams(search = '', hash = '', { areas = [], epics = [] } = {}) {
   const view = { ...DEFAULT_VIEW };
   const fromSearch = readParams(search);
   const fromHash = readParams(hash);
@@ -177,6 +211,9 @@ export function parseBoardViewParams(search = '', hash = '', { areas = [] } = {}
   const pr = String(pick('pr') ?? '').trim().toLowerCase();
   if (PR_FILTER_IDS.has(pr)) view.pr = pr;
 
+  const epic = normalizeEpicNumber(pick('epic'));
+  if (epic !== null && openEpicNumbers(epics).has(epic)) view.epic = epic;
+
   const query = pick('q');
   if (typeof query === 'string') view.query = normalizeBoardQuery(query);
 
@@ -194,6 +231,8 @@ export function serializeBoardViewParams(view = {}) {
   if (view.area && view.area !== DEFAULT_VIEW.area) params.set('area', view.area);
   const pr = String(view.pr ?? '').trim().toLowerCase();
   if (pr && pr !== DEFAULT_VIEW.pr && PR_FILTER_IDS.has(pr)) params.set('pr', pr);
+  const epic = view.epic === 'all' ? null : normalizeEpicNumber(view.epic);
+  if (epic !== null) params.set('epic', String(epic));
   const query = normalizeBoardQuery(view.query).trim();
   if (query) params.set('q', query);
   if (view.sort && view.sort !== DEFAULT_VIEW.sort && SORT_IDS.has(view.sort)) params.set('sort', view.sort);
@@ -443,6 +482,18 @@ function renderEpicCard(epic, repo) {
     el('h3', { className: 'epic-title' }, [createSafeLink(issueUrl, epic.title, { repo })])
   );
 
+  const epicNumber = normalizeEpicNumber(epic.number);
+  if (epicNumber !== null) {
+    card.append(el('button', {
+      type: 'button',
+      className: 'btn-ghost epic-focus-btn',
+      'aria-pressed': 'false',
+      'data-epic-focus': String(epicNumber),
+      title: `Show epic #${epicNumber} and its open sub-issues on the taskboard`,
+      textContent: `🎯 Filter board to #${epicNumber}`
+    }));
+  }
+
   const epicPrRow = createPrRow(epic.linked_prs, repo);
   if (epicPrRow) card.append(epicPrRow);
 
@@ -637,7 +688,7 @@ export function renderBoardsApp(snapshot, root = document) {
 
   const win = root.defaultView || (typeof window !== 'undefined' ? window : null);
   const state = win?.location
-    ? parseBoardViewParams(win.location.search, win.location.hash, { areas })
+    ? parseBoardViewParams(win.location.search, win.location.hash, { areas, epics })
     : { ...DEFAULT_VIEW };
   const searchInput = root.getElementById('board-search');
   const sortSelect = root.getElementById('board-sort');
@@ -647,6 +698,7 @@ export function renderBoardsApp(snapshot, root = document) {
   const priorityContainer = root.getElementById('priority-filters');
   const prContainer = root.getElementById('pr-filters');
   const areaContainer = root.getElementById('area-filters');
+  const epicContainer = root.getElementById('epic-filters');
   const clearBtn = root.getElementById('clear-filters-btn');
   const columnsContainer = root.getElementById('board-columns');
   const emptyContainer = root.getElementById('board-empty');
@@ -662,6 +714,17 @@ export function renderBoardsApp(snapshot, root = document) {
   const priorityButtons = new Map();
   const prButtons = new Map();
   const areaButtons = new Map();
+  const epicButtons = new Map();
+  const epicFocusButtons = typeof root.querySelectorAll === 'function'
+    ? [...root.querySelectorAll('[data-epic-focus]')]
+    : [];
+
+  function setEpic(next) {
+    const number = next === 'all' ? null : normalizeEpicNumber(next);
+    state.epic = number === null || number === state.epic ? 'all' : number;
+    syncFilterControls();
+    renderColumns();
+  }
 
   function hasActiveFilters() {
     return (
@@ -669,6 +732,7 @@ export function renderBoardsApp(snapshot, root = document) {
       state.priority !== 'all' ||
       state.area !== 'all' ||
       state.pr !== 'all' ||
+      state.epic !== 'all' ||
       Boolean(state.query.trim())
     );
   }
@@ -732,6 +796,12 @@ export function renderBoardsApp(snapshot, root = document) {
     }
     for (const [area, btn] of areaButtons) {
       btn.setAttribute('aria-pressed', String(state.area === area));
+    }
+    for (const [epic, btn] of epicButtons) {
+      btn.setAttribute('aria-pressed', String(state.epic === epic));
+    }
+    for (const btn of epicFocusButtons) {
+      btn.setAttribute('aria-pressed', String(state.epic === normalizeEpicNumber(btn.getAttribute('data-epic-focus'))));
     }
     if (clearBtn) {
       clearBtn.hidden = !hasActiveFilters();
@@ -827,6 +897,52 @@ export function renderBoardsApp(snapshot, root = document) {
       }));
     }
 
+    if (epicContainer) {
+      const epicCounts = countEpicIssues(issues, epics);
+      const openEpics = epics.filter(epic => {
+        const number = normalizeEpicNumber(epic?.number);
+        return number !== null && Object.hasOwn(epicCounts, number);
+      });
+      const epicRow = epicContainer.closest?.('.epic-filter-row');
+      if (epicRow) epicRow.hidden = openEpics.length === 0;
+      const epicOptions = [
+        { id: 'all', label: 'All Epics', title: 'Show issues from every epic' },
+        ...openEpics.map(epic => {
+          const number = normalizeEpicNumber(epic.number);
+          const fullTitle = String(epic.title ?? '').replace(/^epic:\s*/i, '').trim();
+          const shortTitle = fullTitle.length > 32 ? `${fullTitle.slice(0, 31).trimEnd()}…` : fullTitle;
+          return {
+            id: number,
+            label: `#${number}${shortTitle ? ` ${shortTitle}` : ''} (${epicCounts[number]})`,
+            title: `Epic #${number}${fullTitle ? `: ${fullTitle}` : ''} and its open sub-issues`
+          };
+        })
+      ];
+      epicContainer.replaceChildren(...epicOptions.map(opt => {
+        const btn = el('button', {
+          type: 'button',
+          className: 'filter-pill is-epic',
+          'aria-pressed': String(state.epic === opt.id),
+          'data-epic-filter': String(opt.id),
+          title: opt.title,
+          textContent: opt.label
+        });
+        btn.addEventListener('click', () => setEpic(opt.id));
+        epicButtons.set(opt.id, btn);
+        return btn;
+      }));
+    }
+
+    for (const btn of epicFocusButtons) {
+      btn.addEventListener('click', () => {
+        setEpic(btn.getAttribute('data-epic-focus'));
+        const boardSection = root.getElementById('board-section');
+        if (state.epic !== 'all' && typeof boardSection?.scrollIntoView === 'function') {
+          boardSection.scrollIntoView({ block: 'start' });
+        }
+      });
+    }
+
     for (const btn of kpiStatusButtons) {
       const targetStatus = btn.getAttribute('data-kpi-status');
       if (targetStatus !== 'all' && !COLUMN_BY_ID.has(targetStatus)) continue;
@@ -883,7 +999,7 @@ export function renderBoardsApp(snapshot, root = document) {
         el('p', {
           textContent: issues.length === 0
             ? 'All public backlog issues are currently closed.'
-            : 'Try clearing the search box or choosing another status, priority, PR, or area filter.'
+            : 'Try clearing the search box or choosing another status, priority, PR, epic, or area filter.'
         })
       );
       return;
@@ -940,6 +1056,7 @@ export function renderBoardsApp(snapshot, root = document) {
       state.priority = 'all';
       state.area = 'all';
       state.pr = 'all';
+      state.epic = 'all';
       state.query = '';
       if (searchInput) searchInput.value = '';
       syncFilterControls();

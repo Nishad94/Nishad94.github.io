@@ -564,12 +564,13 @@ html, body {
   flex-wrap: wrap;
   gap: 6px;
 }
-.area-filter-row, .pr-filter-row, .priority-filter-row {
+.area-filter-row, .pr-filter-row, .priority-filter-row, .epic-filter-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
+.epic-filter-row[hidden] { display: none; }
 .filter-caption {
   font-family: var(--font-mono);
   font-size: 0.71rem;
@@ -641,6 +642,24 @@ html, body {
   background: rgba(255, 209, 102, 0.16);
   border-color: var(--yellow);
   color: var(--yellow);
+}
+.filter-pill.is-epic {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.filter-pill.is-epic[aria-pressed="true"],
+.epic-focus-btn[aria-pressed="true"] {
+  background: rgba(181, 140, 255, 0.18);
+  border-color: var(--purple);
+  color: var(--text);
+}
+.epic-focus-btn {
+  align-self: flex-start;
+}
+.epic-focus-btn:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 2px;
 }
 .filter-pill.is-priority-p0[aria-pressed="true"] {
   background: rgba(255, 92, 119, 0.16);

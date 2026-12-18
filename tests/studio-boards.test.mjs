@@ -29,6 +29,7 @@ import {
   DEFAULT_VIEW,
   MAX_QUERY_LENGTH,
   PRIORITY_FILTER_OPTIONS,
+  countEpicIssues,
   countLinkedPrIssues,
   countPriorityIssues,
   filterIssues,
@@ -967,11 +968,11 @@ test('parseBoardViewParams reads query and hash deep-links and ignores invalid v
   assert.deepEqual(parseBoardViewParams('', '', { areas }), DEFAULT_VIEW);
   assert.deepEqual(
     parseBoardViewParams('?status=Blocked&area=studio&q=%20bake%20&sort=upvotes', '', { areas }),
-    { status: 'blocked', priority: 'all', area: 'Studio', pr: 'all', query: ' bake ', sort: 'upvotes' }
+    { status: 'blocked', priority: 'all', area: 'Studio', pr: 'all', epic: 'all', query: ' bake ', sort: 'upvotes' }
   );
   assert.deepEqual(
     parseBoardViewParams('', '#status=ready&area=pune&sort=updated', { areas }),
-    { status: 'ready', priority: 'all', area: 'pune', pr: 'all', query: '', sort: 'updated' }
+    { status: 'ready', priority: 'all', area: 'pune', pr: 'all', epic: 'all', query: '', sort: 'updated' }
   );
   assert.deepEqual(
     parseBoardViewParams('?priority=p0', '', { areas }),
@@ -1010,7 +1011,7 @@ test('parseBoardViewParams reads query and hash deep-links and ignores invalid v
 
 test('serializeBoardViewParams omits defaults and round-trips through parse', () => {
   assert.equal(serializeBoardViewParams(DEFAULT_VIEW), '');
-  const view = { status: 'needs-review', priority: 'all', area: 'pune', pr: 'all', query: 'p0 & more', sort: 'updated' };
+  const view = { status: 'needs-review', priority: 'all', area: 'pune', pr: 'all', epic: 'all', query: 'p0 & more', sort: 'updated' };
   const text = serializeBoardViewParams(view);
   assert.equal(text, '?status=needs-review&area=pune&q=p0+%26+more&sort=updated');
   assert.deepEqual(parseBoardViewParams(text, '', { areas: ['pune'] }), view);
@@ -1030,17 +1031,50 @@ test('serializeBoardViewParams omits defaults and round-trips through parse', ()
   assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, pr: 'open' }), '?pr=open');
   assert.deepEqual(parseBoardViewParams('?pr=open'), { ...DEFAULT_VIEW, pr: 'open' });
 
-  const prView = { status: 'needs-review', priority: 'all', area: 'pune', pr: 'owner-gate', query: 'gate', sort: 'upvotes' };
+  const prView = { status: 'needs-review', priority: 'all', area: 'pune', pr: 'owner-gate', epic: 'all', query: 'gate', sort: 'upvotes' };
   const prText = serializeBoardViewParams(prView);
   assert.equal(prText, '?status=needs-review&area=pune&pr=owner-gate&q=gate&sort=upvotes');
   assert.deepEqual(parseBoardViewParams(prText, '', { areas: ['pune'] }), prView);
 
-  const composedView = { status: 'blocked', priority: 'p0', area: 'pune', pr: 'open', query: 'blocker', sort: 'updated' };
+  const composedView = { status: 'blocked', priority: 'p0', area: 'pune', pr: 'open', epic: 'all', query: 'blocker', sort: 'updated' };
   const composedText = serializeBoardViewParams(composedView);
   assert.equal(composedText, '?status=blocked&priority=p0&area=pune&pr=open&q=blocker&sort=updated');
   assert.deepEqual(parseBoardViewParams(composedText, '', { areas: ['pune'] }), composedView);
 
   assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, priority: 'p9', pr: 'bogus', sort: 'bogus', query: '   ' }), '');
+});
+
+test('epic filter keeps the epic and its sub-issues, composes with other filters, and deep-links round-trip', () => {
+  const issues = [
+    { number: 20, title: 'Epic Pune', status: 'in-progress', priority: 'p1', is_epic: true, parent_issue: null, area_labels: ['pune'] },
+    { number: 25, title: 'Calm HUD', status: 'ready', priority: 'p2', parent_issue: 20, area_labels: ['fogsplit'] },
+    { number: 35, title: 'Verification', status: 'blocked', priority: 'p2', parent_issue: 20, area_labels: ['testing'] },
+    { number: 98, title: 'Dispatcher epic', status: 'in-progress', priority: 'p1', is_epic: true, parent_issue: null, area_labels: ['studio'] },
+    { number: 104, title: 'Unrelated', status: 'ready', priority: 'p2', parent_issue: null, area_labels: ['studio'] }
+  ];
+  const epics = [{ number: 20, state: 'open' }, { number: 98, state: 'open' }, { number: 7, state: 'closed' }];
+
+  assert.deepEqual(filterIssues(issues, { epic: 20 }).map(i => i.number), [20, 25, 35]);
+  assert.deepEqual(filterIssues(issues, { epic: '98' }).map(i => i.number), [98]);
+  assert.deepEqual(filterIssues(issues, { epic: 20, status: 'blocked' }).map(i => i.number), [35]);
+  assert.equal(filterIssues(issues, { epic: 'all' }).length, 5);
+  assert.equal(filterIssues(issues, { epic: 'nope' }).length, 5);
+  assert.deepEqual(countEpicIssues(issues, epics), { 20: 3, 98: 1 });
+
+  assert.deepEqual(parseBoardViewParams('?epic=20', '', { epics }), { ...DEFAULT_VIEW, epic: 20 });
+  assert.equal(parseBoardViewParams('', '#epic=98', { epics }).epic, 98);
+  assert.equal(parseBoardViewParams('?epic=20', '#epic=98', { epics }).epic, 20);
+  for (const bad of ['7', '999', '0', '-20', '20abc', '1e3', '%3Cscript%3E', '']) {
+    assert.equal(parseBoardViewParams(`?epic=${bad}`, '', { epics }).epic, 'all', `epic=${bad}`);
+  }
+  assert.equal(parseBoardViewParams('?epic=20').epic, 'all');
+
+  assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, epic: 20 }), '?epic=20');
+  assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, epic: 'bogus' }), '');
+  const view = { status: 'blocked', priority: 'p2', area: 'testing', pr: 'open', epic: 20, query: 'verify', sort: 'updated' };
+  const text = serializeBoardViewParams(view);
+  assert.equal(text, '?status=blocked&priority=p2&area=testing&pr=open&epic=20&q=verify&sort=updated');
+  assert.deepEqual(parseBoardViewParams(text, '', { areas: ['testing'], epics }), view);
 });
 
 test('overlong search queries clamp consistently across input normalization, filtering, and URL round-trips', async () => {
@@ -1585,6 +1619,6 @@ test('countPriorityIssues and filterIssues({ priority }) handle case-insensitivi
   assert.deepEqual(filterIssues(issues, { priority: 'p1', area: 'studio' }).map(i => i.number), [20]);
   assert.deepEqual(filterIssues(issues, { priority: 'p1', status: 'ready' }).map(i => i.number), [21]);
   assert.deepEqual(filterIssues(issues, { priority: 'p0', pr: 'owner-gate', status: 'blocked' }).map(i => i.number), [10]);
-  assert.deepEqual(filterIssues(issues, { priority: 'p1', pr: 'open', query: 'milestone' }).map(i => i.number), [20]);
+  assert.deepEqual(filterIssues(issues, { priority: 'p1', pr: 'open', epic: 'all', query: 'milestone' }).map(i => i.number), [20]);
   assert.deepEqual(filterIssues(issues, { priority: 'p0', area: 'pune' }).map(i => i.number), []);
 });
