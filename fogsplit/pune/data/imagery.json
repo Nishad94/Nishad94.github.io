@@ -1,0 +1,63 @@
+{
+  "v": 1,
+  "product": "Sentinel-2 L2A true colour (TCI), 10 m native",
+  "scenes": {
+    "south": {
+      "id": "S2C_43QCA_20251114_0_L2A",
+      "datetime": "2025-11-14T05:44:05.674000Z",
+      "cloud": 0.000421,
+      "platform": "sentinel-2c"
+    },
+    "north": {
+      "id": "S2C_43QCB_20251114_0_L2A",
+      "datetime": "2025-11-14T05:43:51.242000Z",
+      "cloud": 0.00059,
+      "platform": "sentinel-2c"
+    }
+  },
+  "core": {
+    "file": "ground-s2-core.jpg",
+    "bbox": {
+      "south": 18.459671620620494,
+      "west": 73.74503958258366,
+      "north": 18.631328379379507,
+      "east": 73.92496041741633
+    },
+    "width": 2048,
+    "height": 2048,
+    "bytes": 1466346
+  },
+  "frontier": {
+    "seamLat": 18.985,
+    "bbox": {
+      "south": 18.36,
+      "west": 73.4,
+      "north": 19.28,
+      "east": 74.14
+    },
+    "south": {
+      "file": "frontier-s2-south.jpg",
+      "bbox": {
+        "west": 73.4,
+        "east": 74.14,
+        "south": 18.36,
+        "north": 18.985
+      },
+      "width": 1536,
+      "height": 1360,
+      "bytes": 680683
+    },
+    "north": {
+      "file": "frontier-s2-north.jpg",
+      "bbox": {
+        "west": 73.4,
+        "east": 74.14,
+        "south": 18.985,
+        "north": 19.28
+      },
+      "width": 1536,
+      "height": 642,
+      "bytes": 305851
+    }
+  }
+}

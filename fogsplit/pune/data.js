@@ -18,11 +18,13 @@ export async function decodeHeightPng(buffer) {
   const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(bmp.width, bmp.height) : Object.assign(document.createElement('canvas'), { width: bmp.width, height: bmp.height });
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(bmp, 0, 0);
-  const { data } = ctx.getImageData(0, 0, bmp.width, bmp.height);
-  const elev = new Float32Array(bmp.width * bmp.height);
-  for (let i = 0; i < elev.length; i++) elev[i] = decodeTerrarium(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]);
+  // ImageBitmap.close() zeroes width/height, so capture them first.
+  const w = bmp.width, h = bmp.height;
   bmp.close?.();
-  return { w: bmp.width, h: bmp.height, elev };
+  const { data } = ctx.getImageData(0, 0, w, h);
+  const elev = new Float32Array(w * h);
+  for (let i = 0; i < elev.length; i++) elev[i] = decodeTerrarium(data[i * 4], data[i * 4 + 1], data[i * 4 + 2]);
+  return { w, h, elev };
 }
 
 function bilinear(map, fx, fy) {
@@ -64,7 +66,14 @@ export function gridToWorldXZ(gx, gy) {
 export { elevationToWorldY, WORLD_PER_M };
 
 // Loads every baked asset with byte-weighted progress. `tracker` is a loader.js tracker; phases must already exist.
-export async function loadPuneData({ tracker, signal, includeRegion = true, manifest: preloaded }) {
+export const SATELLITE_FILES = Object.freeze({ core: 'ground-s2-core.jpg', south: 'frontier-s2-south.jpg', north: 'frontier-s2-north.jpg' });
+export const hasSatellite = manifest => Object.values(SATELLITE_FILES).every(f => manifest?.files?.[f]);
+
+async function decodeImage(buffer) {
+  return createImageBitmap(new Blob([buffer], { type: 'image/jpeg' }), { colorSpaceConversion: 'none' });
+}
+
+export async function loadPuneData({ tracker, signal, includeRegion = true, includeSatellite = true, manifest: preloaded }) {
   const manifest = preloaded || await loadManifest(signal);
   const size = name => manifest.files?.[name]?.bytes || 0;
   const jobs = {
@@ -72,19 +81,35 @@ export async function loadPuneData({ tracker, signal, includeRegion = true, mani
     core: { file: 'height-core.png', phase: 'terrain' },
     region: includeRegion ? { file: 'height-region.png', phase: 'frontier' } : null
   };
+  const useSat = includeSatellite && hasSatellite(manifest);
+  const satBytes = Object.values(SATELLITE_FILES).reduce((s, f) => s + size(f), 0);
   for (const job of Object.values(jobs)) if (job) tracker.begin(job.phase, { weight: size(job.file) || undefined });
+  if (useSat) tracker.begin('satellite', { weight: satBytes });
   const grab = async job => {
     if (!job) return null;
     const buf = await fetchWithProgress(dataUrl(job.file), (loaded, total) => tracker.report(job.phase, loaded, total || size(job.file) || undefined),
       { signal, expectedBytes: size(job.file) });
     return buf;
   };
-  const [vectorsBuf, coreBuf, regionBuf] = await Promise.all([grab(jobs.vectors), grab(jobs.core), grab(jobs.region)]);
+  const satLoaded = {};
+  const grabSat = async key => {
+    const file = SATELLITE_FILES[key];
+    const buf = await fetchWithProgress(dataUrl(file), loaded => {
+      satLoaded[file] = loaded;
+      tracker.report('satellite', Object.values(satLoaded).reduce((s, n) => s + n, 0), satBytes);
+    }, { signal, expectedBytes: size(file) });
+    return decodeImage(buf);
+  };
+  const [vectorsBuf, coreBuf, regionBuf, satellite] = await Promise.all([
+    grab(jobs.vectors), grab(jobs.core), grab(jobs.region),
+    useSat ? Promise.all(Object.keys(SATELLITE_FILES).map(grabSat)).then(([core, south, north]) => ({ core, south, north })) : null
+  ]);
+  if (satellite) tracker.complete('satellite');
   const vectors = JSON.parse(new TextDecoder().decode(vectorsBuf));
   tracker.complete('streets');
   const core = await decodeHeightPng(coreBuf);
   tracker.complete('terrain');
   const region = regionBuf ? await decodeHeightPng(regionBuf) : null;
   if (region) tracker.complete('frontier');
-  return { manifest, vectors, core, region, elevationM: createElevationSampler(core, region) };
+  return { manifest, vectors, core, region, satellite, elevationM: createElevationSampler(core, region) };
 }

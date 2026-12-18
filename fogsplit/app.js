@@ -1394,6 +1394,9 @@ window.__FOGSPLIT__ = {
   loadMap: (mapId, seed = activeSeed) => loadThenInit(mapId, seed),
   isMapReady: mapId => world.isMapReady(mapId),
   getPuneInfo: () => world.getPuneInfo(),
+  selectPerson: id => world.selectPerson(id),
+  auditGeometry: () => world.auditGeometry(),
+  flyToLandmark: (id, dist, instant) => world.flyToLandmark(id, dist, instant),
   getTrain: () => subway.getTrip(),
   start: startShift,
   command: cmd => simState && applyCommand(simState, cmd)

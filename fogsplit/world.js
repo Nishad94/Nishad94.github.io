@@ -4027,7 +4027,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     }
 
     const fogWorld = gridToWorld(state.fog.x, state.fog.y, state.mapId, 1.5);
-    fogGroup.visible = state.mapId !== 'stadium';
+    fogGroup.visible = state.mapId !== 'stadium' && state.mapId !== 'pune';
     fogGroup.position.set(fogWorld.x, 0, fogWorld.z);
 
     if (state.batch.mode === 'HOLDING') {
@@ -4243,6 +4243,54 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     },
     isMapReady(mapId) { return mapId !== 'pune' || Boolean(punePrepared); },
     getPuneInfo() { return puneScene ? { quality: punePrepared?.quality, ...puneScene.stats } : null; },
+    flyToLandmark(id, dist = 2.6, instant = false) {
+      const l = puneScene?.labels.find(x => x.id === id);
+      if (!l) return false;
+      const dir = camera.position.clone().sub(controls.target);
+      dir.y = 0;
+      if (dir.lengthSq() < 1e-6) dir.set(0.6, 0, 0.8);
+      dir.normalize();
+      const ground = l.y - (l.tier === 'far' ? 0.5 : 0.28);
+      camTargetGoal.set(l.x, ground + 0.05, l.z);
+      camPosGoal.set(l.x + dir.x * dist, ground + dist * 0.62, l.z + dir.z * dist);
+      manualView = false;
+      if (instant) {
+        camera.position.copy(camPosGoal);
+        controls.target.copy(camTargetGoal);
+        controls.update();
+        camTransitioning = false;
+      } else camTransitioning = true;
+      return true;
+    },
+    // Diagnostics: lists meshes whose position attribute contains NaN/Infinity (never expected; used by the Pune browser verifier).
+    auditGeometry() {
+      const bad = [];
+      const translucent = [];
+      let meshes = 0;
+      scene.traverse(o => {
+        const pos = o.geometry?.attributes?.position;
+        if (!pos) return;
+        meshes++;
+        if (o.material?.transparent && o.visible) {
+          o.geometry.computeBoundingSphere();
+          const r = o.geometry.boundingSphere.radius * Math.max(o.scale.x, o.scale.z);
+          if (r > 0.6) translucent.push({ type: o.geometry.type, material: o.material.type, radius: +r.toFixed(2), at: o.getWorldPosition(new THREE.Vector3()).toArray().map(n => +n.toFixed(2)), opacity: o.material.opacity, parent: o.parent?.name || o.parent?.type });
+        }
+        const a = pos.array;
+        for (let i = 0; i < a.length; i++) {
+          if (!Number.isFinite(a[i])) { bad.push({ type: o.geometry.type, verts: pos.count, parent: o.parent?.name || o.parent?.type, material: o.material?.type, at: i }); break; }
+        }
+      });
+      return { meshes, bad, camera: camera.position.toArray(), target: controls.target.toArray(), translucent };
+    },
+    selectPerson(id) {
+      const people = puneScene?.people;
+      const w = people?.named.find(x => x.person.id === id);
+      if (!w) return false;
+      if (!people.peopleMode) document.getElementById('btn-people')?.click();
+      people.select(w);
+      return true;
+    },
     spawnPopText,
     applyCityMutation,
     resetEvolution,

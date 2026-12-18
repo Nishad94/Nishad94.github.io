@@ -2,13 +2,42 @@
 //
 // Every instance is a box: [x, groundY, z, sx, sy, sz, rotY, tint]. Heights are exaggerated (BUILDING_EXAGGERATION) the
 // same way SF/NYC are stylised, because a 20 m block is sub-pixel at 19 km across 14 world units.
-import { GRID_SIZE, WORLD_SPAN, WORLD_PER_M } from './geo.js';
+import { GRID_SIZE, WORLD_SPAN, WORLD_PER_M, lonLatToWorld } from './geo.js';
 
 export const BUILDING_EXAGGERATION = 11;
 const MIN_HEIGHT_M = 5;
 const TOWER_MIN_M = 42;
 
 export const INSTANCE_STRIDE = 8;
+
+// OSM carries a height or level tag for only ~10% of Pune's building cells; the rest default to 7 m, which makes the real
+// (largely 4-8 storey, with 20-40 storey towers in the IT belt) city read as a village. Untagged cells are therefore lifted
+// by a transparent heuristic: a density-based storey count times a district factor. These are APPROXIMATIONS, not measurements.
+// Hub centres are approximate district centres (lon/lat) with a Gaussian radius in metres and a peak multiplier.
+export const RISE_HUBS = [
+  { id: 'baner-balewadi', lon: 73.775, lat: 18.568, r: 2300, k: 2.5 },
+  { id: 'aundh', lon: 73.808, lat: 18.559, r: 1700, k: 2.0 },
+  { id: 'wakad-hinjewadi-edge', lon: 73.760, lat: 18.598, r: 2400, k: 2.3 },
+  { id: 'yerawada-commerzone', lon: 73.884, lat: 18.562, r: 1500, k: 2.2 },
+  { id: 'viman-kalyani', lon: 73.908, lat: 18.558, r: 2200, k: 2.0 },
+  { id: 'shivajinagar-deccan', lon: 73.845, lat: 18.527, r: 1700, k: 1.6 },
+  { id: 'kothrud', lon: 73.807, lat: 18.507, r: 2300, k: 1.6 },
+  { id: 'camp-koregaon', lon: 73.880, lat: 18.527, r: 1900, k: 1.5 }
+];
+const HUBS_WORLD = RISE_HUBS.map(h => ({ ...h, ...lonLatToWorld(h.lon, h.lat), rw: h.r * WORLD_PER_M }));
+
+// Returns { hm, maxm } (metres) for a massing cell. Cells that already have mapped heights (hm > 8 or maxm > 13) are kept.
+export function inferHeights(hm, maxm, cover, wx, wz) {
+  if (hm > 8 || maxm > 13) return { hm, maxm, inferred: false, hub: 0 };
+  let hub = 0;
+  for (const h of HUBS_WORLD) {
+    const d = Math.hypot(wx - h.x, wz - h.z) / h.rw;
+    hub = Math.max(hub, (h.k - 1) * Math.exp(-d * d));
+  }
+  const base = cover >= 35 ? 14 : cover >= 20 ? 11.5 : 9;
+  const lifted = Math.min(120, base * (1 + hub));
+  return { hm: lifted, maxm: Math.min(160, lifted * (hub > 0.7 ? 2.4 : 1.5)), inferred: true, hub };
+}
 
 function hash3(a, b, c) {
   let h = (a * 374761393 + b * 668265263 + c * 2147483647) | 0;
@@ -36,7 +65,7 @@ export function planBuildings(vectors, { field, budget = 52000, exclude = [], su
     let blocked = false;
     for (const e of exclude) if (Math.hypot(wx - e.x, wz - e.z) < e.r) { blocked = true; break; }
     if (blocked) continue;
-    usable.push({ i, wx, wz, cover: mass[i + 2], hm: mass[i + 3], maxm: mass[i + 4] });
+    usable.push({ i, wx, wz, cover: mass[i + 2], ...inferHeights(mass[i + 3], mass[i + 4], mass[i + 2], wx, wz) });
   }
 
   const perCell = subdivide ? 4 : 1;

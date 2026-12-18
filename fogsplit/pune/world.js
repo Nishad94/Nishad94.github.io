@@ -1,7 +1,7 @@
 // Pune world: turns the plain-data package from prepare.js into THREE objects. Everything here is added to the shared mapGroup
 // so fogsplit/world.js can dispose it when the player switches maps.
 import * as THREE from 'three';
-import { WORLD_SPAN } from './geo.js';
+import { WORLD_SPAN, FRONTIER_IMAGE_BBOX, worldToLonLat } from './geo.js';
 import { LANDMARKS, ZONES, worldOf } from './landmarks.js';
 import { buildLandmarkModels } from './models.js';
 import { INSTANCE_STRIDE } from './buildings.js';
@@ -10,32 +10,38 @@ import { TREE_STRIDE } from './vegetation.js';
 import { createPeople } from './people.js';
 
 function facadeTextures() {
-  const size = 256, cols = 4, rows = 8;
+  // One tile = 4 floors x 8 bays: pale RCC wall, slab lines, continuous glazed bays (modern apartment / curtain-wall look).
+  const size = 256, cols = 8, rows = 4;
   const diff = document.createElement('canvas'), emis = document.createElement('canvas');
   diff.width = diff.height = emis.width = emis.height = size;
   const d = diff.getContext('2d'), e = emis.getContext('2d');
-  d.fillStyle = '#d9d4ca'; d.fillRect(0, 0, size, size);
+  d.fillStyle = '#eceae4'; d.fillRect(0, 0, size, size);
   e.fillStyle = '#000'; e.fillRect(0, 0, size, size);
   let s = 90210;
   const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
   const usable = size * 0.9, cw = size / cols, rh = usable / rows;
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    const x = c * cw + cw * 0.18, y = r * rh + rh * 0.2, w = cw * 0.64, h = rh * 0.58;
-    const lit = rnd() < 0.34;
-    d.fillStyle = lit ? '#cfa65a' : '#4c5b6b';
-    d.fillRect(x, y, w, h);
-    if (lit) { e.fillStyle = rnd() < 0.7 ? '#ffc874' : '#bfe6ff'; e.fillRect(x, y, w, h); }
+  const glass = ['#33556f', '#2e4c64', '#3d6280', '#2a465c'];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x = c * cw + cw * 0.07, y = r * rh + rh * 0.16, w = cw * 0.86, h = rh * 0.58;
+      const lit = rnd() < 0.2;
+      d.fillStyle = glass[Math.floor(rnd() * glass.length)];
+      d.fillRect(x, y, w, h);
+      d.fillStyle = 'rgba(255,255,255,0.16)'; d.fillRect(x, y, w, h * 0.22); // sky reflection on the upper pane
+      if (lit) { d.fillStyle = '#ffd9a0'; d.fillRect(x, y, w, h); e.fillStyle = rnd() < 0.75 ? '#ffcf86' : '#cfe9ff'; e.fillRect(x, y, w, h); }
+    }
+    d.fillStyle = '#c3c1ba'; d.fillRect(0, r * rh + rh * 0.8, size, rh * 0.09); // floor slab
   }
-  d.fillStyle = '#b9b3a6'; d.fillRect(0, usable, size, size - usable); // roof / parapet band (sampled for tops)
+  d.fillStyle = '#a4a4a1'; d.fillRect(0, usable, size, size - usable); // roof / parapet band (sampled for tops)
   const map = new THREE.CanvasTexture(diff), emissive = new THREE.CanvasTexture(emis);
   for (const t of [map, emissive]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; t.colorSpace = THREE.SRGBColorSpace; }
   return { map, emissive };
 }
 
 // Box facade material: window grid in object space (so it tiles by physical size), plain roof band on top faces.
-function createFacadeMaterial({ tileU, tileV, emissiveIntensity }) {
+function createFacadeMaterial({ tileU, tileV, emissiveIntensity, roughness = 0.7, metalness = 0.08 }) {
   const { map, emissive } = facadeTextures();
-  const mat = new THREE.MeshStandardMaterial({ map, emissiveMap: emissive, emissive: new THREE.Color('#ffffff'), emissiveIntensity, roughness: 0.78, metalness: 0.08 });
+  const mat = new THREE.MeshStandardMaterial({ map, emissiveMap: emissive, emissive: new THREE.Color('#ffffff'), emissiveIntensity, roughness, metalness });
   mat.onBeforeCompile = shader => {
     shader.uniforms.uTile = { value: new THREE.Vector2(1 / tileU, 1 / tileV) };
     shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform vec2 uTile;')
@@ -59,10 +65,11 @@ function createFacadeMaterial({ tileU, tileV, emissiveIntensity }) {
   return mat;
 }
 
+// Contemporary Pune: whitewashed / pastel RCC apartment blocks, cooler concrete mid-rises and blue-green glass towers.
 const PALETTE = {
-  low: ['#d5c3a3', '#cfa98a', '#c3b59c', '#d9b48f', '#bfa88d'],
-  mid: ['#b9b8b2', '#c2bdb0', '#a9aeb3', '#cdbfa6'],
-  high: ['#8fb0c4', '#9db6c6', '#7e9db3']
+  low: ['#f3f0e8', '#ece0c8', '#dde6ee', '#efd9c9', '#dbe3d3', '#f1e6b0', '#e6e2da'],
+  mid: ['#e4e7ea', '#d0d8de', '#dfe4dc', '#e9e3d6', '#c9d3dc'],
+  high: ['#8fc3e0', '#7db4d4', '#98cbe3', '#6aa7c4', '#a9d4e6']
 };
 function tintColor(t, k, out) {
   const list = t < 0.22 ? PALETTE.low : t < 0.5 ? PALETTE.mid : PALETTE.high;
@@ -148,7 +155,7 @@ function treeInstances(data, count) {
   return mesh;
 }
 
-export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, focusCamera, controlsTarget }) {
+export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, focusCamera }) {
   const { field, ground, terrain, region, buildings, towers, bridges, metro, trees, quality } = prepared;
   const disposables = [];
   const track = o => { disposables.push(o); return o; };
@@ -173,17 +180,44 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
   rGeo.setAttribute('position', new THREE.BufferAttribute(region.positions, 3));
   rGeo.setAttribute('color', new THREE.BufferAttribute(region.colors, 3));
   rGeo.setIndex(new THREE.BufferAttribute(region.indices, 1));
+  let frontierMat;
+  const sat = prepared.satellite;
+  if (sat?.south && sat?.north) {
+    // Real Sentinel-2 imagery: two stacked granules (north on top), UVs follow lon/lat so the seam is a plain latitude line.
+    const cw = sat.south.width, ch = sat.south.height + sat.north.height;
+    const canvas = document.createElement('canvas');
+    canvas.width = cw; canvas.height = ch;
+    const c2d = canvas.getContext('2d');
+    c2d.drawImage(sat.north, 0, 0);
+    c2d.drawImage(sat.south, 0, sat.north.height);
+    const tex = track(new THREE.CanvasTexture(canvas));
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = anisotropy;
+    tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+    const count = region.positions.length / 3;
+    const uv = new Float32Array(count * 2);
+    const { west, east, south, north } = FRONTIER_IMAGE_BBOX;
+    for (let i = 0; i < count; i++) {
+      const { lon, lat } = worldToLonLat(region.positions[i * 3], region.positions[i * 3 + 2]);
+      uv[i * 2] = Math.min(1, Math.max(0, (lon - west) / (east - west)));
+      uv[i * 2 + 1] = Math.min(1, Math.max(0, (lat - south) / (north - south)));
+    }
+    rGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    frontierMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 });
+  } else {
+    frontierMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
+  }
   rGeo.computeVertexNormals();
-  const frontier = new THREE.Mesh(rGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }));
+  const frontier = new THREE.Mesh(rGeo, frontierMat);
   frontier.position.y = -0.012;
   frontier.receiveShadow = true;
   group.add(frontier);
 
   // --- buildings & towers ---
-  const facade = track(createFacadeMaterial({ tileU: 0.05, tileV: 0.1, emissiveIntensity: 0.85 }));
+  const facade = track(createFacadeMaterial({ tileU: 0.02, tileV: 0.1, emissiveIntensity: 0.7 }));
   const massMesh = boxInstances(buildings.instances, buildings.count, facade, { castShadow: quality === 'high' });
   group.add(massMesh);
-  const towerFacade = track(createFacadeMaterial({ tileU: 0.04, tileV: 0.12, emissiveIntensity: 1.0 }));
+  const towerFacade = track(createFacadeMaterial({ tileU: 0.024, tileV: 0.1, emissiveIntensity: 0.85, roughness: 0.38, metalness: 0.45 }));
   const towerMesh = boxInstances(towers.instances, towers.count, towerFacade, { castShadow: true });
   group.add(towerMesh);
 
@@ -267,7 +301,8 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
     landmarks: landmarks.placed,
     animate,
     get people() { return people; },
-    stats: { buildings: buildings.count, towers: towers.count, bridges: bridges.segmentCount, trees: trees.count, trains: trains.length, regionTriangles: region.indices.length / 3, ...(people ? { people: people.stats() } : {}) },
+    // A getter so late-loading parts (Toffee's GLB) show up in getPuneInfo() instead of a build-time snapshot.
+    get stats() { return { buildings: buildings.count, towers: towers.count, bridges: bridges.segmentCount, trees: trees.count, trains: trains.length, regionTriangles: region.indices.length / 3, ...(people ? { people: people.stats() } : {}) }; },
     dispose() {
       disposed = true;
       peopleUi?.dispose(); peopleUi = null;

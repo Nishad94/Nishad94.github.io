@@ -72,6 +72,11 @@ export function coreBBox() {
 // Sahyadri frontier extent: Mulshi/Pawna west, Bhimashankar NW, Junnar/Lenyadri/Narayangaon north, Alephata east.
 export const REGION_BBOX = Object.freeze({ south: 18.36, west: 73.40, north: 19.28, east: 74.16 });
 
+// Sentinel-2 frontier imagery (scripts/pune/imagery.mjs): two granules stacked at SEAM_LAT; the last 0.02 deg east of the
+// nominal region has no 43QCB data, so the image (and its UVs) end at FRONTIER_IMAGE_BBOX.east and clamp beyond it.
+export const FRONTIER_SEAM_LAT = 18.985;
+export const FRONTIER_IMAGE_BBOX = Object.freeze({ south: REGION_BBOX.south, west: REGION_BBOX.west, north: REGION_BBOX.north, east: 74.14 });
+
 // Terrarium decode shared by the bake scripts and the browser: metres = (R * 256 + G + B / 256) - 32768.
 export function decodeTerrarium(r, g, b) {
   return r * 256 + g + b / 256 - 32768;

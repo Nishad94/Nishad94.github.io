@@ -25,6 +25,12 @@ export const PUNE_CREDITS = Object.freeze([
     note: 'Resampled to 0.25 m steps, drawn with exaggerated vertical scale (see geo.js) so hills read at city scale.'
   },
   {
+    id: 'sentinel2', name: 'Contains modified Copernicus Sentinel data 2025 (Sentinel-2 L2A, 14 Nov 2025)', url: 'https://sentinels.copernicus.eu/', license: 'Copernicus Sentinel data: free, full and open access (Regulation (EU) No 1159/2013)',
+    fidelity: 'measured', files: ['ground-s2-core.jpg', 'frontier-s2-south.jpg', 'frontier-s2-north.jpg', 'imagery.json'],
+    covers: 'True-colour satellite imagery under the city ground and over the Sahyadri frontier (scenes S2C_43QCA_20251114_0_L2A and S2C_43QCB_20251114_0_L2A, cloud cover below 0.001 %)',
+    note: '10 m native resolution, cropped via the Earth Search STAC catalogue and titiler.xyz. Roads, rivers and parks are re-drawn from OpenStreetMap on top; the 3D buildings are separate geometry.'
+  },
+  {
     id: 'building-heights', name: 'Building height estimates', url: 'https://wiki.openstreetmap.org/wiki/Key:building:levels', license: 'Project heuristic over ODbL data',
     fidelity: 'derived', files: [],
     covers: 'Heights where OpenStreetMap has no height or building:levels tag; footprints are measured, heights are estimated and exaggerated',

@@ -17,9 +17,7 @@ export function buildHumanGeometry() {
     geo.scale(scale[0], scale[1], scale[2]);
     geo.translate(pos[0], pos[1], pos[2]);
     const n = geo.attributes.position.count;
-    geo.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array(n).fill(part), 1));
-    geo.setAttribute('aJoint', new THREE.BufferAttribute(new Float32Array(n).fill(joint), 1));
-    geo.setAttribute('aReq', new THREE.BufferAttribute(new Float32Array(n).fill(req), 1));
+    geo.setAttribute('aRig', new THREE.BufferAttribute(new Float32Array(n * 3).map((_, i) => (i % 3 === 0 ? part : i % 3 === 1 ? joint : req)), 3));
     parts.push(geo);
   };
   const cyl = (rt, rb, h, seg = 10) => new THREE.CylinderGeometry(rt, rb, h, seg, 1);
@@ -61,14 +59,16 @@ function humanMaterial() {
     shader.uniforms.uTime = uniforms.uTime;
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
-attribute vec2 aMotion; attribute float aFlags; attribute vec3 aSkin; attribute vec3 aHair; attribute vec3 aTop; attribute vec3 aBottom; attribute vec3 aAccent;
-attribute float aPart; attribute float aJoint; attribute float aReq;
+attribute vec3 aMotion; attribute vec3 aSkin; attribute vec3 aHair; attribute vec3 aTop; attribute vec3 aBottom; attribute vec3 aAccent;
+attribute vec3 aRig;
 uniform float uTime; varying vec3 vTint;
 vec3 rotX(vec3 p, float py, float a){ float c = cos(a), s = sin(a); float y = p.y - py; return vec3(p.x, py + y * c - p.z * s, y * s + p.z * c); }`)
       .replace('#include <begin_vertex>', `vec3 transformed = vec3(position);
 {
+  // Packed to stay well inside MAX_VERTEX_ATTRIBS (16, and ANGLE reserves some): aRig = (part, joint, required flag bit), aMotion = (phase, amp, flags).
+  float aPart = aRig.x, aReq = aRig.z, aFlags = aMotion.z;
   float amp = aMotion.y, ph = aMotion.x;
-  int j = int(aJoint + 0.5);
+  int j = int(aRig.y + 0.5);
   if (aReq > 0.5 && mod(floor(aFlags / aReq), 2.0) < 0.5) {
     transformed = vec3(0.0);
   } else {
@@ -93,7 +93,7 @@ vec3 rotX(vec3 p, float py, float a){ float c = cos(a), s = sin(a); float y = p.
       .replace('#include <common>', '#include <common>\nvarying vec3 vTint;')
       .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= vTint;');
   };
-  mat.customProgramCacheKey = () => 'pune-human-v1';
+  mat.customProgramCacheKey = () => 'pune-human-v2';
   return { mat, uniforms };
 }
 
@@ -149,8 +149,8 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
   const geo = buildHumanGeometry();
   const total = walkers.length;
   const mkAttr = (itemSize, usage = THREE.DynamicDrawUsage) => { const a = new THREE.InstancedBufferAttribute(new Float32Array(total * itemSize), itemSize); a.setUsage(usage); return a; };
-  const aMotion = mkAttr(2), aFlags = mkAttr(1), aSkin = mkAttr(3), aHair = mkAttr(3), aTop = mkAttr(3), aBottom = mkAttr(3), aAccent = mkAttr(3);
-  Object.entries({ aMotion, aFlags, aSkin, aHair, aTop, aBottom, aAccent }).forEach(([k, a]) => geo.setAttribute(k, a));
+  const aMotion = mkAttr(3), aSkin = mkAttr(3), aHair = mkAttr(3), aTop = mkAttr(3), aBottom = mkAttr(3), aAccent = mkAttr(3);
+  Object.entries({ aMotion, aSkin, aHair, aTop, aBottom, aAccent }).forEach(([k, a]) => geo.setAttribute(k, a));
   const { mat, uniforms } = humanMaterial();
   const mesh = new THREE.InstancedMesh(geo, mat, total);
   mesh.frustumCulled = false;
@@ -221,17 +221,16 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
       dummy.scale.setScalar(s);
       dummy.updateMatrix();
       mesh.setMatrixAt(i, dummy.matrix);
-      aMotion.setXY(i, w.phase, w.amp);
+      aMotion.setXYZ(i, w.phase, w.amp, typeof w.look.flags === 'number' ? w.look.flags : 0);
       if (w.dirty || t0 === 0) {
         const l = w.look;
         setColor(aSkin, i, l.skin); setColor(aHair, i, l.hair); setColor(aTop, i, l.top); setColor(aBottom, i, l.bottom); setColor(aAccent, i, l.accent);
-        aFlags.setX(i, typeof l.flags === 'number' ? l.flags : 0);
         w.dirty = false;
       }
     }
     t0 = t || 1;
     mesh.instanceMatrix.needsUpdate = true;
-    aMotion.needsUpdate = aFlags.needsUpdate = aSkin.needsUpdate = aHair.needsUpdate = aTop.needsUpdate = aBottom.needsUpdate = aAccent.needsUpdate = true;
+    aMotion.needsUpdate = aSkin.needsUpdate = aHair.needsUpdate = aTop.needsUpdate = aBottom.needsUpdate = aAccent.needsUpdate = true;
 
     if (catWalker && catHolder) {
       catWalker.y = groundY(catWalker.x, catWalker.z, catWalker.hx, catWalker.hz);
@@ -345,7 +344,7 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
     get peopleMode() { return peopleMode; },
     get selected() { return selected; },
     named, update, pick, select, setPeopleMode,
-    stats: () => ({ pool, total, active: walkers.filter(w => w.active).length, named: named.length, drawCalls: 1, cat: catInfo.source, chains: net.chains.length }),
+    stats: () => ({ pool, total, active: walkers.filter(w => w.active).length, named: named.length, drawCalls: 1, cat: catInfo.source, catError: catInfo.error || null, catAttached: Boolean(catHolder && catHolder.parent), chains: net.chains.length }),
     dispose() {
       abort.abort();
       dom.removeEventListener('pointerdown', onDown); dom.removeEventListener('pointerup', onUp); dom.removeEventListener('pointermove', onMove);

@@ -1,0 +1,50 @@
+{
+  "v": 1,
+  "generatedAt": "2026-12-17",
+  "files": {
+    "core-vectors.json": {
+      "bytes": 1183794,
+      "sha256": "3e242b156e11671f625e2789452dcd2e67fe3093f727f8c3eae5f2c220116955",
+      "credit": "osm"
+    },
+    "frontier-s2-north.jpg": {
+      "bytes": 305851,
+      "sha256": "fb93e7c65c0494a7ebc0a2e44aa7e52d73c0d30c266b49653144bd844f1ef02c",
+      "credit": "sentinel2"
+    },
+    "frontier-s2-south.jpg": {
+      "bytes": 680683,
+      "sha256": "58adf38b752e8947416bc928b8bd06e0acffadc20c04cc517a786a548445a98d",
+      "credit": "sentinel2"
+    },
+    "ground-s2-core.jpg": {
+      "bytes": 1466346,
+      "sha256": "35b540a1c7d473740cebcc173d3f767265ec9a3d9c49b5cfc0dfdca47dc893c8",
+      "credit": "sentinel2"
+    },
+    "height-core.png": {
+      "bytes": 298137,
+      "sha256": "051ad80298697daa2efc219e504724131965830304efe6dab206696398f12dd5",
+      "credit": "terrain"
+    },
+    "height-region.png": {
+      "bytes": 301347,
+      "sha256": "5111e0f5dc034ef3a92a9293d66f7a83d933dda40c8755e4aa071c1f0938c24c",
+      "credit": "terrain"
+    },
+    "imagery.json": {
+      "bytes": 1330,
+      "sha256": "8de0f5483ee940a5b0de43b8bc0ca3df4bdfeffa86c047c11366d83576dea44c",
+      "credit": "sentinel2"
+    }
+  },
+  "credits": [
+    "osm",
+    "terrain",
+    "sentinel2",
+    "building-heights",
+    "landmark-models",
+    "people",
+    "toffee-cat"
+  ]
+}

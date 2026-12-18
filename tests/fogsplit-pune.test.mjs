@@ -99,6 +99,33 @@ test('geo: Terrarium encode/decode is exact to 1/256 m', () => {
   assert.ok(elevationToWorldY(801) > elevationToWorldY(560));
 });
 
+test('buildings: untagged cells are lifted by district (taller in the IT belt) while mapped heights are kept', async () => {
+  const { inferHeights, RISE_HUBS } = await import('../fogsplit/pune/buildings.js');
+  const hub = RISE_HUBS.find(h => h.id === 'baner-balewadi');
+  const w = lonLatToWorld(hub.lon, hub.lat);
+  const centre = inferHeights(7, 7, 40, w.x, w.z), outskirts = inferHeights(7, 7, 40, 6.9, 6.9), sparse = inferHeights(7, 7, 10, 6.9, 6.9);
+  assert.ok(centre.inferred && centre.hm > outskirts.hm * 2, `hub ${centre.hm} vs outskirts ${outskirts.hm}`);
+  assert.ok(outskirts.hm > 7 && outskirts.hm > sparse.hm && sparse.hm >= 9, 'dense untagged cells read as mid-rise, not 2-storey');
+  assert.ok(centre.maxm > centre.hm * 2, 'hubs keep tower spikes');
+  assert.deepEqual(inferHeights(24, 60, 40, w.x, w.z), { hm: 24, maxm: 60, inferred: false, hub: 0 });
+});
+
+test('data: decodeHeightPng keeps the bitmap size after close() (browsers zero it) so the sampler never returns NaN', async () => {
+  const { decodeHeightPng, createElevationSampler } = await import('../fogsplit/pune/data.js');
+  const w = 4, h = 4;
+  const pixels = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) pixels.set([...encodeTerrarium(600 + i), 255], i * 4);
+  const saved = { createImageBitmap: globalThis.createImageBitmap, OffscreenCanvas: globalThis.OffscreenCanvas };
+  globalThis.createImageBitmap = async () => { const b = { width: w, height: h, close() { this.width = 0; this.height = 0; } }; return b; };
+  globalThis.OffscreenCanvas = class { getContext() { return { drawImage() {}, getImageData: (_x, _y, cw, ch) => ({ data: cw * ch * 4 === pixels.length ? pixels : new Uint8ClampedArray(0) }) }; } };
+  try {
+    const map = await decodeHeightPng(new ArrayBuffer(8));
+    assert.deepEqual([map.w, map.h], [w, h]);
+    const e = createElevationSampler(map, null)(0, 0);
+    assert.ok(Number.isFinite(e) && e > 600 && e < 616, `elevation ${e}`);
+  } finally { Object.assign(globalThis, saved); }
+});
+
 test('landmarks: the requested places exist with provenance, inside the core or the frontier, with unique ids', () => {
   const ids = new Set(LANDMARKS.map(l => l.id));
   assert.equal(ids.size, LANDMARKS.length);

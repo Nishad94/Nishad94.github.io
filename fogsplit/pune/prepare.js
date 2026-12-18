@@ -1,7 +1,7 @@
 // Pune world preparation: downloads baked data and does every heavy computation OFF the render path, reporting honest
 // progress through a loader.js tracker. The result is a plain-data package that world.js turns into THREE objects.
 import { createLoadTracker } from './loader.js';
-import { loadManifest, loadPuneData } from './data.js';
+import { loadManifest, loadPuneData, hasSatellite, SATELLITE_FILES } from './data.js';
 import { rasterizeGround, rasterizeWaterMask } from './ground.js';
 import { createTerrainField, sampleHeightGrid } from './terrain.js';
 import { planBuildings, planTowers, budgetForQuality } from './buildings.js';
@@ -15,6 +15,7 @@ import { WORLD_SPAN } from './geo.js';
 export const PUNE_PHASES = [
   { id: 'terrain', label: 'Terrain & hills (SRTM elevation)' },
   { id: 'streets', label: 'Streets, rivers & buildings (OSM)' },
+  { id: 'satellite', label: 'Satellite imagery (Sentinel-2)' },
   { id: 'frontier', label: 'Sahyadri frontier terrain' },
   { id: 'imagery', label: 'Painting ground & rivers' },
   { id: 'buildings', label: 'Raising buildings & bridges' },
@@ -34,22 +35,25 @@ export async function preparePune({ quality = 'medium', signal, onTracker } = {}
   const q = QUALITY[quality] || QUALITY.medium;
   const manifest = await loadManifest(signal);
   const bytes = name => manifest.files?.[name]?.bytes || 0;
+  const withSatellite = hasSatellite(manifest);
+  const satBytes = Object.values(SATELLITE_FILES).reduce((s, f) => s + bytes(f), 0);
   const tracker = createLoadTracker({
-    phases: PUNE_PHASES.map(p => ({
+    phases: PUNE_PHASES.filter(p => p.id !== 'satellite' || withSatellite).map(p => ({
       ...p,
       weight: p.id === 'terrain' ? bytes('height-core.png') : p.id === 'streets' ? bytes('core-vectors.json')
+        : p.id === 'satellite' ? satBytes
         : p.id === 'frontier' ? bytes('height-region.png') : COMPUTE_WEIGHT[p.id]
     }))
   });
   tracker.start();
   onTracker?.(tracker);
   try {
-    const { vectors, elevationM } = await loadPuneData({ tracker, signal, manifest });
+    const { vectors, elevationM, satellite } = await loadPuneData({ tracker, signal, manifest });
     await nextFrame();
 
     tracker.begin('imagery');
     const ground = await rasterizeGround(vectors, {
-      size: q.ground,
+      size: q.ground, satellite: satellite?.core || null,
       onProgress: f => tracker.report('imagery', f * COMPUTE_WEIGHT.imagery * 0.9, COMPUTE_WEIGHT.imagery)
     });
     const waterMask = rasterizeWaterMask(vectors, 512);
@@ -80,7 +84,7 @@ export async function preparePune({ quality = 'medium', signal, onTracker } = {}
     tracker.complete('landmarks');
 
     return {
-      quality, q, manifest, vectors, field, ground, terrain: { seg, heights: terrainHeights },
+      quality, q, manifest, vectors, field, ground, satellite: satellite || null, terrain: { seg, heights: terrainHeights },
       buildings, towers, bridges, metro, trees, region,
       headingAt: (x, z) => metroHeadingAt(vectors, x, z)
     };

@@ -51,7 +51,7 @@ export function makeCanvas(size) {
   return c;
 }
 
-export async function rasterizeGround(vectors, { size = 2048, onProgress } = {}) {
+export async function rasterizeGround(vectors, { size = 2048, onProgress, satellite = null } = {}) {
   const q = vectors.q, s = size / GRID_SIZE;
   const canvas = makeCanvas(size);
   const ctx = canvas.getContext('2d');
@@ -61,28 +61,42 @@ export async function rasterizeGround(vectors, { size = 2048, onProgress } = {})
 
   ctx.fillStyle = '#8a7f68';
   ctx.fillRect(0, 0, size, size);
+  // Real Sentinel-2 true colour is the albedo base; OSM then tints/labels it (categories stay readable, geometry stays measured).
+  if (satellite) {
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(satellite, 0, 0, size, size);
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = 'rgba(255, 238, 214, 0.13)';
+    ctx.fillRect(0, 0, size, size);
+    ctx.globalCompositeOperation = 'source-over';
+  }
 
   for (const key of LAND_ORDER) {
     const polys = vectors.land?.[key];
     if (!polys?.length) continue;
+    ctx.globalAlpha = satellite ? (key === 'residential' || key === 'commercial' || key === 'other' ? 0 : 0.2) : 1;
     ctx.fillStyle = LAND_COLORS[key] || LAND_COLORS.other;
-    ctx.fill(pathFromPolys(polys, q, s));
-  }
-  await tick();
-
-  // Built-up fabric from building massing cells: darker, slightly varied roofs under the 3D blocks.
-  const cell = vectors.massCellGrid * s;
-  const mass = vectors.mass;
-  for (let i = 0; i < mass.length; i += 5) {
-    const cover = mass[i + 2], h = mass[i + 3];
-    const shade = h > 22 ? '#686c74' : h > 10 ? '#74726c' : '#7d6c5c';
-    ctx.globalAlpha = Math.min(0.92, 0.45 + cover / 130);
-    ctx.fillStyle = shade;
-    ctx.fillRect(mass[i] * cell, mass[i + 1] * cell, cell, cell);
+    if (ctx.globalAlpha > 0) ctx.fill(pathFromPolys(polys, q, s));
   }
   ctx.globalAlpha = 1;
   await tick();
 
+  // Built-up fabric from building massing cells: darker, slightly varied roofs under the 3D blocks (imagery already shows it).
+  const cell = vectors.massCellGrid * s;
+  const mass = vectors.mass;
+  if (!satellite) {
+    for (let i = 0; i < mass.length; i += 5) {
+      const cover = mass[i + 2], h = mass[i + 3];
+      const shade = h > 22 ? '#686c74' : h > 10 ? '#74726c' : '#7d6c5c';
+      ctx.globalAlpha = Math.min(0.92, 0.45 + cover / 130);
+      ctx.fillStyle = shade;
+      ctx.fillRect(mass[i] * cell, mass[i + 1] * cell, cell, cell);
+    }
+    ctx.globalAlpha = 1;
+  }
+  await tick();
+
+  ctx.globalAlpha = satellite ? 0.6 : 1;
   ctx.fillStyle = '#2f6f8c';
   ctx.fill(pathFromPolys(vectors.water, q, s));
   ctx.lineCap = ctx.lineJoin = 'round';
@@ -93,9 +107,11 @@ export async function rasterizeGround(vectors, { size = 2048, onProgress } = {})
     ctx.lineWidth = RIVER_WIDTH[kind] * s;
     ctx.stroke(pathFromLines(lines, q, s));
   }
+  ctx.globalAlpha = 1;
   await tick();
 
   ctx.lineCap = ctx.lineJoin = 'round';
+  ctx.globalAlpha = satellite ? 0.88 : 1;
   for (const cls of ROAD_DRAW_ORDER) {
     const lines = vectors.roads[cls];
     if (!lines?.length) continue;
@@ -104,6 +120,7 @@ export async function rasterizeGround(vectors, { size = 2048, onProgress } = {})
     if (st.casing) { ctx.strokeStyle = st.casing; ctx.lineWidth = (st.w + 0.7) * s; ctx.stroke(path); }
     ctx.strokeStyle = st.c; ctx.lineWidth = st.w * s; ctx.stroke(path);
   }
+  ctx.globalAlpha = 1;
   await tick();
 
   // Lane markings on the arterial network.
