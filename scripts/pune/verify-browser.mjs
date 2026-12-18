@@ -1,6 +1,7 @@
 // Browser verification for the Pune map: desktop + mobile, loading overlay, map switching, console errors, screenshots.
-// Usage: node scripts/pune/verify-browser.mjs [--out <dir>] [--desktop-quality high|medium|low] [--root <dir>] [--only desktop|mobile]
+// Usage: node scripts/pune/verify-browser.mjs [--out <dir>] [--desktop-quality high|medium|low] [--root <dir>] [--url <origin>] [--only desktop|mobile]
 // Serves the repo root statically (no Pages build needed; --root _site verifies the built site) and loads three.js from the game's CDN.
+// --url https://nishad.ai runs the same read-only checks against a deployed site instead (post-deploy verification).
 // Launches on the real GPU via scripts/dev/gl-browser.mjs (falls back to SwiftShader; DEV_GL=swiftshader forces software).
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, dirname, resolve } from 'node:path';
@@ -16,8 +17,9 @@ const outDir = arg('--out', join(repoRoot, '.pune-verify'));
 const desktopQuality = arg('--desktop-quality', 'medium');
 await mkdir(outDir, { recursive: true });
 
-const server = await startStaticServer({ root });
-const base = server.base;
+const remote = arg('--url', '');
+const server = remote ? null : await startStaticServer({ root });
+const base = remote ? remote.replace(/\/+$/, '') : server.base;
 
 const report = { base, runs: [] };
 const { browser, gl: glProfile, renderer: glRenderer } = await launchBrowser();
@@ -195,6 +197,6 @@ try {
 } finally {
   await writeFile(join(outDir, 'report.json'), JSON.stringify(report, null, 2));
   await browser.close();
-  await server.close();
+  await server?.close();
 }
 console.log(JSON.stringify(report, null, 2));

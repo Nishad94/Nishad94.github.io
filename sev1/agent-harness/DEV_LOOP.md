@@ -21,6 +21,7 @@ Rule: **evidence must say which renderer produced it** (`report.json` records it
 4. **Generic page check (~10 s):** `node scripts/dev/verify-page.mjs --path "/<game>/" --ready "<js expr>" --eval "<js expr>" --out <dir>` serves the repo (or `--root _site` for the built site, or `--url` for a live page), screenshots desktop and mobile and writes `report.json` with timings, console errors and failed requests.
 5. **Full feature verifier before commit (~2–3 min).** Per-feature scripts such as `scripts/pune/verify-browser.mjs` (shots, state, switching, draw calls, sim ticks).
 6. **Whole suite once before shipping:** `npm run test:syntax`, `node --test tests/*.test.mjs`, `npm test` (set `PLAYWRIGHT_GL=d3d11` on Windows or `metal` on macOS to run the Playwright suite on the GPU; unset keeps CI behaviour), `npm run build`, then re-run rung 4 against `--root _site`.
+7. **After a deploy, verify the live site (read-only, ~2 min).** Wait for the Pages run to finish, then run the same verifier against the origin, e.g. `node scripts/pune/verify-browser.mjs --url https://nishad.ai --out <dir>` or `verify-page.mjs --url <page>`. Check the build stamp in the served HTML (`?v=<head12>`) matches the merge commit, then read the report: console errors, failed requests, draw calls and switching must match the pre-merge numbers. `master` is PR-only, so the order is: PR, CI green, merge, Pages run, live check.
 
 ## 3. Tools (all under `scripts/dev/`, none ship to Pages)
 
