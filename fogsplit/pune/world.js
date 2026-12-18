@@ -8,6 +8,7 @@ import { INSTANCE_STRIDE } from './buildings.js';
 import { SEGMENT_STRIDE } from './structures.js';
 import { TREE_STRIDE } from './vegetation.js';
 import { createPeople } from './people.js';
+import { computeZoomScale } from '../scale-lod.js';
 
 function facadeTextures() {
   // One tile = 4 floors x 8 bays: pale RCC wall, slab lines, continuous glazed bays (modern apartment / curtain-wall look).
@@ -155,7 +156,7 @@ function treeInstances(data, count) {
   return mesh;
 }
 
-export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, focusCamera, streetLevel }) {
+export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, focusCamera, streetLevel, deviceProfile = null }) {
   const { field, ground, terrain, region, buildings, towers, bridges, metro, trees, quality } = prepared;
   const disposables = [];
   const track = o => { disposables.push(o); return o; };
@@ -239,7 +240,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
     const length = cum[cum.length - 1];
     if (length < 0.6) continue;
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.018, 0.022), trainMat);
-    mesh.castShadow = true;
+    mesh.castShadow = deviceProfile ? Boolean(deviceProfile.castVehicleShadows) : true;
     group.add(mesh);
     trains.push({ mesh, line, cum, length, speed: 0.22 + trains.length * 0.03, offset: trains.length * 0.37 });
   }
@@ -281,6 +282,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
     const dt = lastT == null ? 0.016 : Math.min(0.1, Math.max(0, t - lastT));
     lastT = t;
     people?.update(dt, t, focus || { x: 0, z: 0 }, camDist);
+    const trainScale = computeZoomScale('pune', 'train', camDist ?? 12);
     for (const tr of trains) {
       const span = tr.length * 2;
       let s = ((t * tr.speed + tr.offset * tr.length) % span + span) % span;
@@ -289,8 +291,9 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
       while (i < tr.cum.length - 1 && tr.cum[i] < s) i++;
       const [ax, az] = tr.line.pts[i - 1], [bx, bz] = tr.line.pts[i];
       const f = (s - tr.cum[i - 1]) / ((tr.cum[i] - tr.cum[i - 1]) || 1);
-      v.set(ax + (bx - ax) * f, tr.line.y0 + (tr.line.y1 - tr.line.y0) * (s / tr.length) + 0.017, az + (bz - az) * f);
+      v.set(ax + (bx - ax) * f, tr.line.y0 + (tr.line.y1 - tr.line.y0) * (s / tr.length) + 0.008 + 0.009 * trainScale, az + (bz - az) * f);
       tr.mesh.position.copy(v);
+      tr.mesh.scale.setScalar(trainScale);
       tmp.set(bx - ax, 0, bz - az);
       tr.mesh.rotation.y = Math.atan2(-tmp.z, tmp.x);
     }

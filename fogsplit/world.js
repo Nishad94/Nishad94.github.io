@@ -17,6 +17,7 @@ import {
   isWaterPoint
 } from './sim.js';
 import { SUBWAY_STATIONS } from './subway.js';
+import { detectDeviceProfile, createScaleLodManager } from './scale-lod.js';
 
 const WORLD_SPAN = 14; // Generous real-scale peninsula span [-7..+7]
 const MAX_DRIVERS = 48;
@@ -735,8 +736,19 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     powerPreference: 'high-performance',
     alpha: false
   });
-  // Dynamic 4K HDR Rendering (honors native high-DPI up to 4K!)
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2.5));
+  const glCtx = renderer.getContext();
+  const glDebug = glCtx?.getExtension?.('WEBGL_debug_renderer_info');
+  const deviceProfile = detectDeviceProfile({
+    webgl: {
+      maxTextureSize: renderer.capabilities?.maxTextureSize || 0,
+      maxAnisotropy: renderer.capabilities?.getMaxAnisotropy?.() || 4,
+      renderer: glDebug ? String(glCtx.getParameter(glDebug.UNMASKED_RENDERER_WEBGL) || '') : ''
+    }
+  });
+  const scaleLod = createScaleLodManager({ deviceProfile, mapId: 'sf', maxCars: MAX_DRIVERS });
+
+  // Device-adaptive DPR: Desktop keeps full native high-DPI up to 2.5x; Pixel/iOS cap cleanly for smooth frame pacing
+  renderer.setPixelRatio(deviceProfile.effectiveDpr);
   // Count the whole frame, rather than only the composer's last fullscreen pass.
   renderer.info.autoReset = false;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -749,7 +761,16 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.15, 200);
   const composer = new EffectComposer(renderer);
   const renderPass = new RenderPass(scene, camera);
-  const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.34, 0.55, 0.78);
+  const bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(
+      Math.max(1, Math.round(window.innerWidth * deviceProfile.bloomScale)),
+      Math.max(1, Math.round(window.innerHeight * deviceProfile.bloomScale))
+    ),
+    0.34,
+    0.55,
+    0.78
+  );
+  bloomPass.enabled = deviceProfile.bloomEnabled;
   const outputPass = new OutputPass();
   composer.addPass(renderPass);
   composer.addPass(bloomPass);
@@ -875,7 +896,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   const sun = new THREE.DirectionalLight('#ffe4bc', 2.2);
   sun.position.set(-15, 14, -13);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.mapSize.set(deviceProfile.shadowMapSize, deviceProfile.shadowMapSize);
   sun.shadow.camera.near = 2;
   sun.shadow.camera.far = 56;
   const sc = 13;
@@ -906,7 +927,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     const t = texLoader.load(url);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.repeat.set(rx, ry);
-    t.anisotropy = 8;
+    t.anisotropy = deviceProfile.maxAnisotropy;
     if (srgb) t.colorSpace = THREE.SRGBColorSpace;
     return t;
   };
@@ -931,9 +952,26 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   const carPool = [];
 
   const glbPropsGroup = new THREE.Group();
+  const glbTreeGroup = new THREE.Group();
+  const glbLampGroup = new THREE.Group();
+  const glbCafeGroup = new THREE.Group();
+  glbPropsGroup.add(glbTreeGroup, glbLampGroup, glbCafeGroup);
   scene.add(glbPropsGroup);
 
-  // 48 Animated Strolling Sidewalk Pedestrians (living San Francisco street life!)
+  // Shared 1-draw-call instanced canopy proxy for far-zoom tree LOD (zero allocation on LOD switch)
+  const MAX_SHARED_TREES = 64;
+  const treeProxyGeo = new THREE.ConeGeometry(0.18, 0.54, 6);
+  treeProxyGeo.translate(0, 0.31, 0);
+  const treeProxyMat = new THREE.MeshStandardMaterial({ color: '#3b6e3d', roughness: 0.9, metalness: 0.02 });
+  const treeProxyMesh = new THREE.InstancedMesh(treeProxyGeo, treeProxyMat, MAX_SHARED_TREES);
+  treeProxyMesh.count = 0;
+  treeProxyMesh.castShadow = false;
+  treeProxyMesh.receiveShadow = true;
+  treeProxyMesh.visible = false;
+  glbPropsGroup.add(treeProxyMesh);
+  const managedLamps = [];
+
+  // 48 Animated Strolling Sidewalk Pedestrians (living city street life on maps without a native crowd)
   const PED_COUNT = 48;
   const pedBodyMesh = new THREE.InstancedMesh(
     new THREE.CylinderGeometry(0.022, 0.028, 0.095, 7),
@@ -945,7 +983,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     new THREE.MeshStandardMaterial({ color: '#e9c4a6', roughness: 0.55 }),
     PED_COUNT
   );
-  pedBodyMesh.castShadow = true;
+  pedBodyMesh.castShadow = deviceProfile.castPropShadows;
   scene.add(pedBodyMesh, pedHeadMesh);
 
   const pedestrians = [];
@@ -966,7 +1004,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
 
   const CAR_PAINTS = ['#f4f6f9', '#d6dde6', '#1d3557', '#f5c02b', '#b91c1c', '#0f766e', '#334155', '#e2e8f0'];
 
-  function normalizeModelScale(root, targetHeight) {
+  function normalizeModelScale(root, targetHeight, castShadow = true) {
     const box = new THREE.Box3().setFromObject(root);
     const size = box.getSize(new THREE.Vector3());
     const maxDim = Math.max(size.y, 0.001);
@@ -976,18 +1014,20 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     root.position.y -= box2.min.y;
     root.traverse(child => {
       if (child.isMesh) {
-        child.castShadow = true;
+        child.castShadow = castShadow;
         child.receiveShadow = true;
       }
     });
   }
 
   function populateRealCars() {
-    if (!carTemplate || carPool.length > 0) return;
-    for (let i = 0; i < MAX_DRIVERS; i++) {
+    const highCap = Math.min(MAX_DRIVERS, deviceProfile.maxHighDetailCars);
+    if (!carTemplate || carPool.length > 0 || highCap <= 0) return;
+    for (let i = 0; i < highCap; i++) {
       const wrapper = new THREE.Group();
       const clone = carTemplate.clone(true);
       const paintHex = CAR_PAINTS[i % CAR_PAINTS.length];
+      const bodyMats = [];
       clone.traverse(ch => {
         if (ch.isMesh && ch.material) {
           const m = ch.material.clone();
@@ -996,11 +1036,13 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
             m.color.set(paintHex);
             m.metalness = 0.55;
             m.roughness = 0.22;
+            bodyMats.push(m);
           }
+          ch.castShadow = deviceProfile.castVehicleShadows;
           ch.material = m;
         }
       });
-      // Tight lane-sized Dispatch Halo Ring (fits cleanly inside road lanes!)
+      // Tight lane-sized Dispatch Halo Ring (scales cleanly with zoom via ScaleLodManager)
       const ring = new THREE.Mesh(
         new THREE.RingGeometry(0.11, 0.155, 20),
         new THREE.MeshBasicMaterial({ color: '#22e3b8', transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false })
@@ -1010,11 +1052,11 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       wrapper.add(clone, ring);
       wrapper.visible = false;
       glbCarGroup.add(wrapper);
-      carPool.push({ wrapper, ring });
+      carPool.push({ wrapper, ring, bodyMats, paintIdx: i % CAR_PAINTS.length });
     }
   }
 
-  // Shared glowing lamp bulb & warm pavement halo resources (zero allocation churn on GLB reload)
+  // Shared glowing lamp bulb & warm pavement halo resources (zero allocation churn on GLB reload or LOD switches)
   const lampBulbGeo = new THREE.SphereGeometry(0.032, 8, 8);
   const lampBulbMat = new THREE.MeshBasicMaterial({ color: '#ffdf9e' });
   const lampHaloGeo = new THREE.SphereGeometry(0.072, 8, 8);
@@ -1026,19 +1068,29 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   const lampFallbackPoleMat = new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.45, metalness: 0.8 });
   lampFallbackPoleMat.userData.sharedMat = true;
 
-  function addGlowingStreetLamp(parent, wx, wy, wz) {
+  function applyLampEntryLod(entry, lod) {
+    const showHigh = lod === 'high' && Boolean(entry.glb);
+    if (entry.glb) entry.glb.visible = showHigh;
+    if (entry.pole) entry.pole.visible = lod !== 'low' && !showHigh;
+    if (entry.halo) entry.halo.visible = lod !== 'low';
+    if (entry.pool) entry.pool.visible = lod === 'high';
+  }
+
+  function addGlowingStreetLamp(parent, wx, wy, wz, trackLod = false) {
     const g = new THREE.Group();
+    let glb = null;
     if (lampTemplate) {
-      const l = lampTemplate.clone(true);
-      l.userData.fromGlb = true;
-      g.add(l);
-    } else {
-      const pole = new THREE.Mesh(lampFallbackPoleGeo, lampFallbackPoleMat);
-      pole.userData.sharedGeo = true;
-      pole.userData.sharedMat = true;
-      pole.position.y = 0.17;
-      g.add(pole);
+      glb = lampTemplate.clone(true);
+      glb.userData.fromGlb = true;
+      g.add(glb);
     }
+    const pole = new THREE.Mesh(lampFallbackPoleGeo, lampFallbackPoleMat);
+    pole.userData.sharedGeo = true;
+    pole.userData.sharedMat = true;
+    pole.position.y = 0.17;
+    pole.visible = !glb;
+    g.add(pole);
+
     const bulb = new THREE.Mesh(lampBulbGeo, lampBulbMat);
     bulb.userData.sharedGeo = true;
     bulb.userData.sharedMat = true;
@@ -1054,11 +1106,51 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     g.add(bulb, halo, pool);
     g.position.set(wx, wy, wz);
     parent.add(g);
+
+    const entry = { group: g, glb, pole, bulb, halo, pool };
+    applyLampEntryLod(entry, scaleLod.getLod('lamp'));
+    if (trackLod) managedLamps.push(entry);
     return g;
   }
 
+  function keepPropByDensity(idx) {
+    if (deviceProfile.propDensity >= 1) return true;
+    return (((idx * 7 + 3) % 10) / 10) < deviceProfile.propDensity;
+  }
+
+  function applyTreeGroupLod(lod) {
+    const hasGlbTrees = glbTreeGroup.children.length > 0;
+    const useProxy = treeProxyMesh.count > 0 && (lod === 'low' || !hasGlbTrees);
+    glbTreeGroup.visible = hasGlbTrees && !useProxy;
+    treeProxyMesh.visible = useProxy;
+  }
+
+  // Register shared world-prop LOD adapters once; transitions only fire on hysteresis-guarded tier swaps.
+  scaleLod.register('props-trees', 'tree', {
+    onLodChange(lod) {
+      applyTreeGroupLod(lod);
+    }
+  });
+  scaleLod.register('props-lamps', 'lamp', {
+    onLodChange(lod) {
+      for (let i = 0; i < managedLamps.length; i++) applyLampEntryLod(managedLamps[i], lod);
+    }
+  });
+  scaleLod.register('props-cafes', 'cafe', {
+    onLodChange(lod) {
+      glbCafeGroup.visible = lod !== 'low';
+    }
+  });
+
   function populateRealTreesAndLamps(mapId) {
-    glbPropsGroup.clear();
+    glbTreeGroup.clear();
+    glbLampGroup.clear();
+    glbCafeGroup.clear();
+    managedLamps.length = 0;
+    treeProxyMesh.count = 0;
+    const proxyDummy = new THREE.Object3D();
+    let proxyCount = 0;
+
     if (mapId === 'sf') {
       const treeSpots = [
         // Golden Gate Park lush forest
@@ -1071,28 +1163,34 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         [-5.8, -11.4], [-4.1, -11.9], [-2.4, -11.2], [-6.9, -12.3]
       ];
       for (let i = 0; i < treeSpots.length; i++) {
+        if (!keepPropByDensity(i)) continue;
         const [wx, wz] = treeSpots[i];
+        const y = wz < -9 ? 0.65 : getTerrainHeight('sf', wx, wz);
+        const sVar = 0.72 + (i % 4) * 0.16;
+        if (proxyCount < MAX_SHARED_TREES) {
+          proxyDummy.position.set(wx, y - 0.03, wz);
+          proxyDummy.rotation.set(0, i * 1.3, 0);
+          proxyDummy.scale.setScalar(sVar);
+          proxyDummy.updateMatrix();
+          treeProxyMesh.setMatrixAt(proxyCount++, proxyDummy.matrix);
+        }
         const tpl = (i % 2 === 0 ? cypressTemplate : pineTemplate) || cypressTemplate || pineTemplate;
         if (!tpl) continue;
         const t = tpl.clone(true);
-        const y = wz < -9 ? 0.65 : getTerrainHeight('sf', wx, wz);
         t.position.set(wx, y - 0.03, wz);
         t.rotation.y = i * 1.3;
-        const sVar = 0.72 + (i % 4) * 0.16;
         t.scale.multiplyScalar(sVar);
-        glbPropsGroup.add(t);
+        glbTreeGroup.add(t);
       }
-      if (lampTemplate) {
-        const lampSpots = [
-          [4.8, -3.2], [5.1, -1.8], [5.15, -0.2], [5.2, 1.4], [5.25, 3.0],
-          [3.4, -1.2], [2.1, -0.1], [0.8, 1.0], [-0.5, 2.0]
-        ];
-        for (const [wx, wz] of lampSpots) {
-          const l = lampTemplate.clone(true);
-          const y = getTerrainHeight('sf', wx, wz);
-          l.position.set(wx, y, wz);
-          glbPropsGroup.add(l);
-        }
+      const lampSpots = [
+        [4.8, -3.2], [5.1, -1.8], [5.15, -0.2], [5.2, 1.4], [5.25, 3.0],
+        [3.4, -1.2], [2.1, -0.1], [0.8, 1.0], [-0.5, 2.0]
+      ];
+      for (let i = 0; i < lampSpots.length; i++) {
+        if (!keepPropByDensity(i)) continue;
+        const [wx, wz] = lampSpots[i];
+        const y = getTerrainHeight('sf', wx, wz);
+        addGlowingStreetLamp(glbLampGroup, wx, y, wz, true);
       }
       // Real-life SF Cafés, Bistro Patios & Pubs outdoor tables (cafe_set.glb)
       if (cafeSetTemplate) {
@@ -1103,18 +1201,16 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
           [0.45, -1.85], [-1.35, -2.75] // Nob Hill Jazz Pub & Russian Hill Wine Bar
         ];
         for (let i = 0; i < patioSpots.length; i++) {
+          if (!keepPropByDensity(i)) continue;
           const [wx, wz] = patioSpots[i];
           const c = cafeSetTemplate.clone(true);
           const y = getTerrainHeight('sf', wx, wz);
           c.position.set(wx, y, wz);
           c.rotation.y = i * 0.8;
-          glbPropsGroup.add(c);
+          glbCafeGroup.add(c);
         }
       }
-      return;
-    }
-
-    if (mapId === 'nyc') {
+    } else if (mapId === 'nyc') {
       // 42 Real GLB Trees across Central Park, Battery Park, Brooklyn Bridge Park / DUMBO & Manhattan avenue planters!
       const nycTreeSpots = [
         // Central Park (x: -5.8..-3.2, z: -5.8..-2.8 — framing the Jacqueline Kennedy Onassis Reservoir!)
@@ -1134,16 +1230,24 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         [-1.08, 4.45, 0.23], [-2.92, 1.25, 0.23], [-4.65, 1.25, 0.23], [-2.92, 3.25, 0.23]
       ];
       for (let i = 0; i < nycTreeSpots.length; i++) {
+        if (!keepPropByDensity(i)) continue;
         const [wx, wz, wy] = nycTreeSpots[i];
+        const inPark = wx < -3.0 && wz < -2.6;
+        const sVar = (inPark ? 0.82 : 0.62) + (i % 4) * 0.12;
+        if (proxyCount < MAX_SHARED_TREES) {
+          proxyDummy.position.set(wx, wy, wz);
+          proxyDummy.rotation.set(0, i * 1.15, 0);
+          proxyDummy.scale.setScalar(sVar);
+          proxyDummy.updateMatrix();
+          treeProxyMesh.setMatrixAt(proxyCount++, proxyDummy.matrix);
+        }
         const tpl = (i % 2 === 0 ? cypressTemplate : pineTemplate) || cypressTemplate || pineTemplate;
         if (!tpl) continue;
         const t = tpl.clone(true);
         t.position.set(wx, wy, wz);
         t.rotation.y = i * 1.15;
-        const inPark = wx < -3.0 && wz < -2.6;
-        const sVar = (inPark ? 0.82 : 0.62) + (i % 4) * 0.12;
         t.scale.multiplyScalar(sVar);
-        glbPropsGroup.add(t);
+        glbTreeGroup.add(t);
       }
 
       // 23 Real GLB Street Lamps topped with warm golden glowing bulbs (#ffdf9e)!
@@ -1158,8 +1262,10 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         // DUMBO / Brooklyn Bridge Park Promenade
         [1.06, -4.2], [1.06, -2.0], [1.06, 0.2], [1.06, 2.45], [1.06, 4.65]
       ];
-      for (const [wx, wz] of nycLampSpots) {
-        addGlowingStreetLamp(glbPropsGroup, wx, 0.235, wz);
+      for (let i = 0; i < nycLampSpots.length; i++) {
+        if (!keepPropByDensity(i)) continue;
+        const [wx, wz] = nycLampSpots[i];
+        addGlowingStreetLamp(glbLampGroup, wx, 0.235, wz, true);
       }
 
       // 10 Real GLB Sidewalk Cafe Sets outside SoHo / DUMBO / West Village / FiDi storefronts!
@@ -1176,41 +1282,50 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
           [-1.08, 5.15, 0.3],   // Fulton Oyster Bar
           [1.29, 1.15, 2.9]     // Stumptown SoHo
         ];
-        for (const [wx, wz, rot] of nycPatioSpots) {
+        for (let i = 0; i < nycPatioSpots.length; i++) {
+          if (!keepPropByDensity(i)) continue;
+          const [wx, wz, rot] = nycPatioSpots[i];
           const c = cafeSetTemplate.clone(true);
           c.position.set(wx, 0.238, wz);
           c.rotation.y = rot;
-          glbPropsGroup.add(c);
+          glbCafeGroup.add(c);
         }
       }
     }
+
+    treeProxyMesh.count = proxyCount;
+    treeProxyMesh.instanceMatrix.needsUpdate = true;
+    applyTreeGroupLod(scaleLod.getLod('tree'));
+    glbCafeGroup.visible = scaleLod.getLod('cafe') !== 'low';
   }
 
-  // Async load real licensed GLBs cleanly — lane-proportional car scale (0.078m tall!)
-  gltfLoader.load('/sev1/assets/models/car_hd.glb', g => {
-    carTemplate = g.scene;
-    normalizeModelScale(carTemplate, 0.082);
-    carTemplate.rotation.y = Math.PI / 2;
-    populateRealCars();
-  });
+  // Async load real licensed GLBs cleanly — skip 18-mesh GLB car download on tiers that use batched instanced cars
+  if (deviceProfile.maxHighDetailCars > 0) {
+    gltfLoader.load('/sev1/assets/models/car_hd.glb', g => {
+      carTemplate = g.scene;
+      normalizeModelScale(carTemplate, 0.082, deviceProfile.castVehicleShadows);
+      carTemplate.rotation.y = Math.PI / 2;
+      populateRealCars();
+    });
+  }
   gltfLoader.load('/sev1/assets/models/tree_cypress.glb', g => {
     cypressTemplate = g.scene;
-    normalizeModelScale(cypressTemplate, 0.62);
+    normalizeModelScale(cypressTemplate, 0.62, deviceProfile.castPropShadows);
     populateRealTreesAndLamps(currentMapId);
   });
   gltfLoader.load('/sev1/assets/models/tree_pine.glb', g => {
     pineTemplate = g.scene;
-    normalizeModelScale(pineTemplate, 0.72);
+    normalizeModelScale(pineTemplate, 0.72, deviceProfile.castPropShadows);
     populateRealTreesAndLamps(currentMapId);
   });
   gltfLoader.load('/sev1/assets/models/street_lamp.glb', g => {
     lampTemplate = g.scene;
-    normalizeModelScale(lampTemplate, 0.34);
+    normalizeModelScale(lampTemplate, 0.34, deviceProfile.castPropShadows);
     populateRealTreesAndLamps(currentMapId);
   });
   gltfLoader.load('/sev1/assets/models/cafe_set.glb', g => {
     cafeSetTemplate = g.scene;
-    normalizeModelScale(cafeSetTemplate, 0.14);
+    normalizeModelScale(cafeSetTemplate, 0.14, deviceProfile.castPropShadows);
     populateRealTreesAndLamps(currentMapId);
   });
 
@@ -1457,14 +1572,68 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   }
   scene.add(fogGroup);
 
-  // Fallback lane-sized instanced cars while car_hd.glb finishes streaming
+  // --- ZERO-ALLOCATION MULTI-LOD VEHICLE INSTANCED POOLS (LOW = 2 draws, MEDIUM = 5 draws, HIGH = GLB hero cars) ---
+  // Tier 0 ('low', far aerial overview): single proportional sedan proxy box seated at y = 0
+  const fbCarGeo = new THREE.BoxGeometry(0.28, 0.056, 0.114);
+  fbCarGeo.translate(0, 0.028, 0);
   const fbCarMesh = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(0.16, 0.06, 0.09),
-    new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.25, metalness: 0.5 }),
+    fbCarGeo,
+    new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.28, metalness: 0.48 }),
     MAX_DRIVERS
   );
   fbCarMesh.count = 0;
+  fbCarMesh.visible = false;
   scene.add(fbCarMesh);
+
+  // Tier 1 ('medium', mid-zoom & iOS/mobile close-up): 4-draw-call sculpted sedan (painted body + tinted cabin + dark wheel chassis + headlights)
+  const medCarBodyGeo = new THREE.BoxGeometry(0.28, 0.040, 0.112);
+  medCarBodyGeo.translate(0, 0.032, 0);
+  const medCarBodyMesh = new THREE.InstancedMesh(
+    medCarBodyGeo,
+    new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.24, metalness: 0.56 }),
+    MAX_DRIVERS
+  );
+  const medCarCabinGeo = new THREE.BoxGeometry(0.152, 0.034, 0.094);
+  medCarCabinGeo.translate(-0.018, 0.064, 0);
+  const medCarCabinMesh = new THREE.InstancedMesh(
+    medCarCabinGeo,
+    new THREE.MeshStandardMaterial({ color: '#1b2b3d', roughness: 0.14, metalness: 0.78 }),
+    MAX_DRIVERS
+  );
+  const medCarUnderGeo = new THREE.BoxGeometry(0.228, 0.020, 0.118);
+  medCarUnderGeo.translate(0, 0.010, 0);
+  const medCarUnderMesh = new THREE.InstancedMesh(
+    medCarUnderGeo,
+    new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.82, metalness: 0.15 }),
+    MAX_DRIVERS
+  );
+  const medCarLightGeo = new THREE.BoxGeometry(0.012, 0.012, 0.086);
+  medCarLightGeo.translate(0.141, 0.034, 0);
+  const medCarLightMesh = new THREE.InstancedMesh(
+    medCarLightGeo,
+    new THREE.MeshBasicMaterial({ color: '#fff6d6' }),
+    MAX_DRIVERS
+  );
+  for (const m of [medCarBodyMesh, medCarCabinMesh, medCarUnderMesh, medCarLightMesh]) {
+    m.count = 0;
+    m.visible = false;
+    m.castShadow = deviceProfile.castVehicleShadows;
+    m.receiveShadow = true;
+    scene.add(m);
+  }
+  medCarLightMesh.castShadow = false;
+
+  // Shared batched dispatch status halo ring for medium & low instanced cars (1 draw call for all cars)
+  const carRingGeo = new THREE.RingGeometry(0.11, 0.155, 20);
+  carRingGeo.rotateX(-Math.PI / 2);
+  const carRingMesh = new THREE.InstancedMesh(
+    carRingGeo,
+    new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: false }),
+    MAX_DRIVERS
+  );
+  carRingMesh.count = 0;
+  carRingMesh.visible = false;
+  scene.add(carRingMesh);
 
   // Commuter Rider Figures + Glowing Vertical Pickup Beacon + Ground Patience Halo
   const riderBodyMesh = new THREE.InstancedMesh(
@@ -1472,7 +1641,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.35, emissive: '#112238', emissiveIntensity: 0.35 }),
     MAX_PINGS
   );
-  riderBodyMesh.castShadow = true;
+  riderBodyMesh.castShadow = deviceProfile.castPropShadows;
   riderBodyMesh.count = 0;
   scene.add(riderBodyMesh);
 
@@ -1481,7 +1650,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     new THREE.MeshStandardMaterial({ color: '#f3d1b0', roughness: 0.4 }),
     MAX_PINGS
   );
-  riderHeadMesh.castShadow = true;
+  riderHeadMesh.castShadow = deviceProfile.castPropShadows;
   riderHeadMesh.count = 0;
   scene.add(riderHeadMesh);
 
@@ -3082,7 +3251,9 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       const sp = spawns[idx];
       if (!sp || typeof sp !== 'object' || !sp.kind) continue;
       const { wx, wy, wz } = resolveSpawnCoords(sp, idx);
-      const scale = typeof sp.scale === 'number' && sp.scale > 0 ? Math.min(2.5, Math.max(0.4, sp.scale)) : 1;
+      const requestedScale = typeof sp.scale === 'number' && sp.scale > 0 ? Math.min(2.5, Math.max(0.4, sp.scale)) : 1;
+      const scale = scaleLod.getEvolutionScale(sp.kind, requestedScale);
+      const airAltScale = Math.max(0.42, scaleLod.getCityProfile().evolutionBaseScale);
       const accent = sp.color || (activeAtmosphereName === 'cyberpunk-neon' ? '#38f2d8' : '#ffd166');
       let node = null;
 
@@ -3256,7 +3427,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
           node.add(fin);
         }
         node.add(hull, neonBand, gondola);
-        const alt = 4.9 + (dynamicVehicles.length % 3) * 0.65;
+        const alt = (4.9 + (dynamicVehicles.length % 3) * 0.65) * airAltScale;
         node.position.set(wx, alt, wz);
         evolutionGroup.add(node);
         registerPopIn(node, scale);
@@ -3284,7 +3455,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         const cStrobe = new THREE.Mesh(new THREE.SphereGeometry(0.028, 6, 6), nycBeaconRed);
         cStrobe.position.set(-0.68, 0.09, 0);
         node.add(cBody, cTail, cRotor, cStrobe);
-        const alt = 3.7 + (dynamicVehicles.length % 4) * 0.48;
+        const alt = (3.7 + (dynamicVehicles.length % 4) * 0.48) * airAltScale;
         node.position.set(wx, alt, wz);
         evolutionGroup.add(node);
         registerPopIn(node, scale);
@@ -3315,7 +3486,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         const riverX = currentMapId === 'nyc' ? ((dynamicVehicles.length % 2 === 0 ? -0.22 : 0.24)) : wx;
         node.position.set(riverX, 0.01, wz);
         evolutionGroup.add(node);
-        registerPopIn(node, currentMapId === 'pune' ? scale * 0.4 : scale);
+        registerPopIn(node, scale);
         dynamicVehicles.push({
           kind: 'yacht',
           mesh: node,
@@ -3398,6 +3569,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     steamPuffs.length = 0;
     faaBeacons.length = 0;
     currentMapId = mapId;
+    scaleLod.setMap(mapId, controls.getDistance(), performance.now());
     const map = MAPS[mapId] || MAPS.sf;
     const isNyc = mapId === 'nyc';
     const isPune = mapId === 'pune' && Boolean(punePrepared && puneBuild);
@@ -3441,8 +3613,9 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     if (isPune) {
       activeTerrainMat = null;
       setRain(0);
+      populateRealTreesAndLamps('pune');
       puneHeightAt = punePrepared.field.heightAt;
-      puneScene = puneBuild.buildPuneScene({ prepared: punePrepared, group: mapGroup, anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy?.() || 4), camera, dom: renderer.domElement, focusCamera: focusPerson, streetLevel: setStreetLevel });
+      puneScene = puneBuild.buildPuneScene({ prepared: punePrepared, group: mapGroup, anisotropy: deviceProfile.maxAnisotropy, camera, dom: renderer.domElement, focusCamera: focusPerson, streetLevel: setStreetLevel, deviceProfile });
     } else if (mapId === 'sf') {
       setRain(0);
       addSanFranciscoArchitecture(mapGroup);
@@ -3593,8 +3766,6 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   }
 
   const PUNE_TIER_RANK = { 1: 0, 2: 1, 3: 2, far: 3 };
-  // Pickup pawn height on Pune ≈ 0.03 world units (~2x a 1.7 m walker at this map's scale) vs 0.37 on the SF-tuned default.
-  const PUNE_RIDER_SCALE = 0.08;
   function puneTierVisible(tier, dist) {
     if (tier === 1 || tier === '1') return true;
     if (tier === 2 || tier === '2') return dist < 21;
@@ -3712,7 +3883,10 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     const h = container.clientHeight || window.innerHeight;
     renderer.setSize(w, h, false);
     composer.setSize(w, h);
-    bloomPass.setSize(w, h);
+    bloomPass.setSize(
+      Math.max(1, Math.round(w * deviceProfile.bloomScale)),
+      Math.max(1, Math.round(h * deviceProfile.bloomScale))
+    );
     camera.aspect = w / Math.max(1, h);
     camera.updateProjectionMatrix();
   }
@@ -3786,6 +3960,18 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
 
   const dummy = new THREE.Object3D();
   const colorTmp = new THREE.Color();
+  const tmpPos = new THREE.Vector3();
+  const tmpPosB = new THREE.Vector3();
+  const tmpMid = new THREE.Vector3();
+  const tmpDir = new THREE.Vector3();
+  const driverLookup = new Map();
+
+  function gridToWorldInto(gx, gy, mapId, yOffset, out) {
+    const wx = (gx / GRID_SIZE - 0.5) * WORLD_SPAN;
+    const wz = (gy / GRID_SIZE - 0.5) * WORLD_SPAN;
+    out.set(wx, getTerrainHeight(mapId, wx, wz) + yOffset, wz);
+    return out;
+  }
 
   function render(state, timeSec, trip = null, showTransit = false) {
     latestSimState = state;
@@ -3793,7 +3979,6 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       buildMapGeometry(state.mapId);
       lastGridSignature = '';
     }
-    if (puneScene && state.mapId === 'pune') puneScene.animate(timeSec, controls.target, camera.position.distanceTo(controls.target));
 
     // Smooth Succession Helicopter Orbit Flyover when cameraPreset === 'flyover'
     if (cameraPreset === 'flyover' && !manualView && !reducedMotion) {
@@ -3810,6 +3995,11 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       }
     }
     controls.update();
+    const camDist = camera.position.distanceTo(controls.target);
+    const frameNowMs = performance.now();
+    scaleLod.update(camDist, frameNowMs);
+    const cityProfile = scaleLod.getCityProfile();
+    if (puneScene && state.mapId === 'pune') puneScene.animate(timeSec, controls.target, camDist);
     if (controls.minDistance < 2.1) {
       // Street-level mode: the near plane follows the camera distance so a far view keeps its depth precision.
       const near = THREE.MathUtils.clamp(camera.position.distanceTo(controls.target) * 0.05, 0.004, 0.15);
@@ -4059,94 +4249,194 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       batchRingMesh.visible = false;
     }
 
-    // Update Real GLB Cars (or fallback instanced cars while GLB loads)
-    if (carPool.length > 0) {
-      fbCarMesh.count = 0;
-      for (let i = 0; i < carPool.length; i++) {
-        const d = state.drivers[i];
-        const slot = carPool[i];
-        if (!d) { slot.wrapper.visible = false; continue; }
+    // --- ZOOM-ADAPTIVE MULTI-LOD VEHICLES (ZERO-ALLOCATION UPDATE LOOP) ---
+    const carScale = scaleLod.getScale('car');
+    const carRingScale = scaleLod.getScale('carRing');
+    const carLod = scaleLod.getLod('car');
+    const carYOffset = 0.002 + 0.012 * carScale;
+    const driverCount = Math.min(state.drivers.length, MAX_DRIVERS);
+    const useHighGlb = carLod === 'high' && carPool.length > 0;
+    const highFlags = scaleLod.highDetailFlags;
+    if (useHighGlb) {
+      scaleLod.computeHighDetailCars(
+        state.drivers,
+        driverCount,
+        controls.target.x,
+        controls.target.z,
+        GRID_SIZE,
+        WORLD_SPAN
+      );
+    }
+
+    let poolIdx = 0;
+    let medCount = 0;
+    let lowCount = 0;
+    let ringCount = 0;
+    const ringRatio = carRingScale / Math.max(0.01, carScale);
+
+    for (let i = 0; i < driverCount; i++) {
+      const d = state.drivers[i];
+      gridToWorldInto(d.x, d.y, state.mapId, carYOffset, tmpPos);
+      const paintIdx = i % CAR_PAINTS.length;
+      const isEnroute = d.status === 'enroute';
+      const statusHex = isEnroute ? (d.matchStyle === 'batch' ? '#f7c948' : '#22e3b8') : '#e2e8f0';
+
+      if (useHighGlb && highFlags[i] === 1 && poolIdx < carPool.length) {
+        const slot = carPool[poolIdx++];
+        if (slot.paintIdx !== paintIdx) {
+          slot.paintIdx = paintIdx;
+          const hex = CAR_PAINTS[paintIdx];
+          for (let m = 0; m < slot.bodyMats.length; m++) slot.bodyMats[m].color.set(hex);
+        }
         slot.wrapper.visible = true;
-        const pos = gridToWorld(d.x, d.y, state.mapId, 0.02);
-        slot.wrapper.position.copy(pos);
+        slot.wrapper.position.copy(tmpPos);
         slot.wrapper.rotation.y = -d.heading;
-        if (d.status === 'enroute') {
-          slot.ring.material.color.set(d.matchStyle === 'batch' ? '#f7c948' : '#22e3b8');
-          slot.ring.material.opacity = 0.9;
-        } else {
-          slot.ring.material.opacity = 0.18;
-          slot.ring.material.color.set('#e2e8f0');
+        slot.wrapper.scale.setScalar(carScale);
+        slot.ring.scale.setScalar(ringRatio);
+        slot.ring.material.color.set(statusHex);
+        slot.ring.material.opacity = isEnroute ? 0.85 : 0.10;
+      } else if (carLod === 'low') {
+        dummy.position.copy(tmpPos);
+        dummy.rotation.set(0, -d.heading, 0);
+        dummy.scale.setScalar(carScale);
+        dummy.updateMatrix();
+        fbCarMesh.setMatrixAt(lowCount, dummy.matrix);
+        colorTmp.set(isEnroute ? statusHex : CAR_PAINTS[paintIdx]);
+        fbCarMesh.setColorAt(lowCount, colorTmp);
+        lowCount++;
+
+        dummy.position.set(tmpPos.x, tmpPos.y + 0.002, tmpPos.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.setScalar(carRingScale * (isEnroute ? 1.05 : 0.78));
+        dummy.updateMatrix();
+        carRingMesh.setMatrixAt(ringCount, dummy.matrix);
+        colorTmp.set(isEnroute ? statusHex : '#94a3b8');
+        carRingMesh.setColorAt(ringCount, colorTmp);
+        ringCount++;
+      } else {
+        // Tier 1 ('medium') sculpted 4-part instanced sedan (used at mid-zoom on desktop, close/mid on iOS & mobile, and non-hero Pixel cars)
+        dummy.position.copy(tmpPos);
+        dummy.rotation.set(0, -d.heading, 0);
+        dummy.scale.setScalar(carScale);
+        dummy.updateMatrix();
+        medCarBodyMesh.setMatrixAt(medCount, dummy.matrix);
+        medCarCabinMesh.setMatrixAt(medCount, dummy.matrix);
+        medCarUnderMesh.setMatrixAt(medCount, dummy.matrix);
+        medCarLightMesh.setMatrixAt(medCount, dummy.matrix);
+        colorTmp.set(CAR_PAINTS[paintIdx]);
+        medCarBodyMesh.setColorAt(medCount, colorTmp);
+        medCount++;
+
+        if (isEnroute || carLod !== 'high') {
+          dummy.position.set(tmpPos.x, tmpPos.y + 0.002, tmpPos.z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.setScalar(carRingScale * (isEnroute ? 1.02 : 0.74));
+          dummy.updateMatrix();
+          carRingMesh.setMatrixAt(ringCount, dummy.matrix);
+          colorTmp.set(isEnroute ? statusHex : '#94a3b8');
+          carRingMesh.setColorAt(ringCount, colorTmp);
+          ringCount++;
         }
       }
-    } else {
-      let dCount = 0;
-      for (const d of state.drivers) {
-        if (dCount >= MAX_DRIVERS) break;
-        const pos = gridToWorld(d.x, d.y, state.mapId, 0.08);
-        dummy.position.copy(pos);
-        dummy.rotation.set(0, -d.heading, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        fbCarMesh.setMatrixAt(dCount, dummy.matrix);
-        colorTmp.set(d.status === 'enroute' ? (d.matchStyle === 'batch' ? '#f7c948' : '#22e3b8') : '#f1f5f9');
-        fbCarMesh.setColorAt(dCount, colorTmp);
-        dCount++;
-      }
-      fbCarMesh.count = dCount;
+    }
+
+    for (let j = poolIdx; j < carPool.length; j++) carPool[j].wrapper.visible = false;
+    glbCarGroup.visible = poolIdx > 0;
+
+    fbCarMesh.count = lowCount;
+    fbCarMesh.visible = lowCount > 0;
+    if (lowCount > 0) {
       fbCarMesh.instanceMatrix.needsUpdate = true;
       if (fbCarMesh.instanceColor) fbCarMesh.instanceColor.needsUpdate = true;
     }
 
-    // Animate 48 Strolling Sidewalk Pedestrians (living San Francisco city life!)
-    for (let i = 0; i < pedestrians.length; i++) {
-      const ped = pedestrians[i];
-      if (!reducedMotion) {
-        ped.pos += ped.dir * ped.speed * 0.016;
-        if (ped.pos > 880) ped.dir = -1;
-        if (ped.pos < 120) ped.dir = 1;
-      }
-      const gx = ped.alongX ? ped.pos : ped.fixed;
-      const gy = ped.alongX ? ped.fixed : ped.pos;
-      const pos = gridToWorld(gx, gy, state.mapId, 0.05);
-      const bob = reducedMotion ? 0 : Math.abs(Math.sin(timeSec * 6.5 + ped.phase)) * 0.014;
-      dummy.position.set(pos.x, pos.y + bob, pos.z);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      pedBodyMesh.setMatrixAt(i, dummy.matrix);
-      colorTmp.set(ped.coat);
-      pedBodyMesh.setColorAt(i, colorTmp);
-
-      dummy.position.set(pos.x, pos.y + 0.068 + bob, pos.z);
-      dummy.updateMatrix();
-      pedHeadMesh.setMatrixAt(i, dummy.matrix);
+    medCarBodyMesh.count = medCount;
+    medCarCabinMesh.count = medCount;
+    medCarUnderMesh.count = medCount;
+    medCarLightMesh.count = medCount;
+    const showMed = medCount > 0;
+    medCarBodyMesh.visible = showMed;
+    medCarCabinMesh.visible = showMed;
+    medCarUnderMesh.visible = showMed;
+    medCarLightMesh.visible = showMed;
+    if (showMed) {
+      medCarBodyMesh.instanceMatrix.needsUpdate = true;
+      medCarCabinMesh.instanceMatrix.needsUpdate = true;
+      medCarUnderMesh.instanceMatrix.needsUpdate = true;
+      medCarLightMesh.instanceMatrix.needsUpdate = true;
+      if (medCarBodyMesh.instanceColor) medCarBodyMesh.instanceColor.needsUpdate = true;
     }
-    pedBodyMesh.instanceMatrix.needsUpdate = true;
-    pedHeadMesh.instanceMatrix.needsUpdate = true;
-    if (pedBodyMesh.instanceColor) pedBodyMesh.instanceColor.needsUpdate = true;
 
-    // Update Standing Commuters & Glowing Ground Patience Halos
-    // Waiting riders are gameplay pawns sized for SF/NYC (~0.37 tall); at Pune's scale that is several houses high, so shrink the figure
-    // (the pickup ring and beacon still carry visibility) and let the map-aware crowd supply street life instead of the SF pedestrians.
-    const figK = state.mapId === 'pune' ? PUNE_RIDER_SCALE : 1;
-    pedBodyMesh.visible = pedHeadMesh.visible = state.mapId !== 'pune';
+    carRingMesh.count = ringCount;
+    carRingMesh.visible = ringCount > 0;
+    if (ringCount > 0) {
+      carRingMesh.instanceMatrix.needsUpdate = true;
+      if (carRingMesh.instanceColor) carRingMesh.instanceColor.needsUpdate = true;
+    }
+
+    // --- ZOOM-ADAPTIVE SHARED SIDEWALK PEDESTRIANS (SKIPPED ON CITIES WITH NATIVE CROWD) ---
+    const showSharedPeds = !cityProfile.hasNativeCrowd;
+    const pedLod = scaleLod.getLod('pedestrian');
+    const pedScale = scaleLod.getScale('pedestrian');
+    pedBodyMesh.visible = showSharedPeds;
+    pedHeadMesh.visible = showSharedPeds && pedLod !== 'low';
+    if (showSharedPeds) {
+      for (let i = 0; i < pedestrians.length; i++) {
+        const ped = pedestrians[i];
+        if (!reducedMotion) {
+          ped.pos += ped.dir * ped.speed * 0.016;
+          if (ped.pos > 880) ped.dir = -1;
+          if (ped.pos < 120) ped.dir = 1;
+        }
+        const gx = ped.alongX ? ped.pos : ped.fixed;
+        const gy = ped.alongX ? ped.fixed : ped.pos;
+        gridToWorldInto(gx, gy, state.mapId, 0.05 * pedScale, tmpPos);
+        const bob = reducedMotion ? 0 : Math.abs(Math.sin(timeSec * 6.5 + ped.phase)) * 0.014 * pedScale;
+        dummy.position.set(tmpPos.x, tmpPos.y + bob, tmpPos.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.setScalar(pedScale);
+        dummy.updateMatrix();
+        pedBodyMesh.setMatrixAt(i, dummy.matrix);
+        colorTmp.set(ped.coat);
+        pedBodyMesh.setColorAt(i, colorTmp);
+
+        if (pedHeadMesh.visible) {
+          dummy.position.set(tmpPos.x, tmpPos.y + 0.068 * pedScale + bob, tmpPos.z);
+          dummy.updateMatrix();
+          pedHeadMesh.setMatrixAt(i, dummy.matrix);
+        }
+      }
+      pedBodyMesh.instanceMatrix.needsUpdate = true;
+      if (pedHeadMesh.visible) pedHeadMesh.instanceMatrix.needsUpdate = true;
+      if (pedBodyMesh.instanceColor) pedBodyMesh.instanceColor.needsUpdate = true;
+    }
+
+    // --- ZOOM-ADAPTIVE COMMUTER RIDERS & PATIENCE HALOS ---
+    const riderScale = scaleLod.getScale('rider');
+    const riderRingScale = scaleLod.getScale('riderRing');
+    const riderLod = scaleLod.getLod('rider');
+    const showRiderHeads = riderLod !== 'low';
+    riderHeadMesh.visible = showRiderHeads;
     let pCount = 0;
-    const activePings = state.pings.filter(p => p.status === 'waiting' || p.status === 'batched');
-    for (const p of activePings) {
+    for (let i = 0; i < state.pings.length; i++) {
+      const p = state.pings[i];
+      if (p.status !== 'waiting' && p.status !== 'batched') continue;
       if (pCount >= MAX_PINGS) break;
-      const hop = reducedMotion ? 0 : Math.abs(Math.sin(timeSec * 4.5 + p.id)) * 0.06 * figK;
-      const pos = gridToWorld(p.x, p.y, state.mapId, 0.16 * figK + hop);
-      const scale = (p.status === 'batched' ? 1.3 : 1.1) * figK;
+      const hop = reducedMotion ? 0 : Math.abs(Math.sin(timeSec * 4.5 + p.id)) * 0.06 * riderScale;
+      gridToWorldInto(p.x, p.y, state.mapId, 0.13 * riderScale + hop, tmpPos);
+      const scale = (p.status === 'batched' ? 1.28 : 1.08) * riderScale;
 
-      dummy.position.copy(pos);
+      dummy.position.copy(tmpPos);
       dummy.rotation.set(0, 0, 0);
       dummy.scale.setScalar(scale);
       dummy.updateMatrix();
       riderBodyMesh.setMatrixAt(pCount, dummy.matrix);
 
-      dummy.position.set(pos.x, pos.y + 0.18 * scale, pos.z);
-      dummy.updateMatrix();
-      riderHeadMesh.setMatrixAt(pCount, dummy.matrix);
+      if (showRiderHeads) {
+        dummy.position.set(tmpPos.x, tmpPos.y + 0.18 * scale, tmpPos.z);
+        dummy.updateMatrix();
+        riderHeadMesh.setMatrixAt(pCount, dummy.matrix);
+      }
 
       const urgency = p.waitElapsedMs / Math.max(1, p.patienceMs);
       if (p.status === 'batched') colorTmp.set('#f7c948');
@@ -4155,26 +4445,31 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       else colorTmp.set('#22e3b8');
       riderBodyMesh.setColorAt(pCount, colorTmp);
 
-      const rPos = gridToWorld(p.x, p.y, state.mapId, 0.06);
-      dummy.position.copy(rPos);
-      dummy.scale.setScalar(Math.max(0.45, 1.45 - urgency * 0.85));
+      gridToWorldInto(p.x, p.y, state.mapId, 0.004 + 0.025 * riderRingScale, tmpPosB);
+      dummy.position.copy(tmpPosB);
+      dummy.scale.setScalar(Math.max(0.45, 1.45 - urgency * 0.85) * riderRingScale);
       dummy.updateMatrix();
       pRingMesh.setMatrixAt(pCount, dummy.matrix);
       pRingMesh.setColorAt(pCount, colorTmp);
       pCount++;
     }
     riderBodyMesh.count = pCount;
-    riderHeadMesh.count = pCount;
+    riderHeadMesh.count = showRiderHeads ? pCount : 0;
     pRingMesh.count = pCount;
     riderBodyMesh.instanceMatrix.needsUpdate = true;
-    riderHeadMesh.instanceMatrix.needsUpdate = true;
+    if (showRiderHeads) riderHeadMesh.instanceMatrix.needsUpdate = true;
     pRingMesh.instanceMatrix.needsUpdate = true;
     if (riderBodyMesh.instanceColor) riderBodyMesh.instanceColor.needsUpdate = true;
     if (pRingMesh.instanceColor) pRingMesh.instanceColor.needsUpdate = true;
 
-    // Update Radar Spiderweb & Glowing Match Lasers
+    // --- ZOOM-ADAPTIVE RADAR SPIDERWEB & GLOWING MATCH LASERS ---
+    const beamScale = scaleLod.getScale('beam');
+    const rayElev = cityProfile.rayElevation;
+    const beamElev = cityProfile.beamElevation;
+    const batchArc = cityProfile.batchArcHeight;
     let coralIdx = 0, mintIdx = 0, goldIdx = 0, spillIdx = 0, beamCount = 0;
-    const driverById = new Map(state.drivers.map(d => [d.id, d]));
+    driverLookup.clear();
+    for (let i = 0; i < state.drivers.length; i++) driverLookup.set(state.drivers[i].id, state.drivers[i]);
 
     function pushSeg(pool, idx, p1, p2) {
       if (idx >= MAX_RAYS) return idx;
@@ -4184,48 +4479,52 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       return idx + 1;
     }
 
-    for (const p of activePings) {
+    for (let i = 0; i < state.pings.length; i++) {
+      const p = state.pings[i];
+      if (p.status !== 'waiting' && p.status !== 'batched') continue;
       const leaf = state.nodes[p.leafId];
       if (!leaf) continue;
-      const pPos = gridToWorld(p.x, p.y, state.mapId, 0.35);
+      gridToWorldInto(p.x, p.y, state.mapId, rayElev * 1.15, tmpPos);
       if (leaf.status === 'overloaded') {
         let localCount = 0;
-        for (const did of leaf.driverIds) {
-          if (localCount >= 10) break;
-          const drv = driverById.get(did);
+        for (let k = 0; k < leaf.driverIds.length && localCount < 10; k++) {
+          const drv = driverLookup.get(leaf.driverIds[k]);
           if (!drv) continue;
-          const dPos = gridToWorld(drv.x, drv.y, state.mapId, 0.25);
-          coralIdx = pushSeg(coralWebPool, coralIdx, pPos, dPos);
+          gridToWorldInto(drv.x, drv.y, state.mapId, rayElev * 0.85, tmpPosB);
+          coralIdx = pushSeg(coralWebPool, coralIdx, tmpPos, tmpPosB);
           localCount++;
         }
       } else if (leaf.status === 'empty_spillover') {
-        const r = 0.75 + ((timeSec * 0.75) % 0.8);
+        const r = (0.75 + ((timeSec * 0.75) % 0.8)) * Math.max(0.35, beamScale);
         for (let a = 0; a < 4; a++) {
           const ang = (a * Math.PI) / 2 + (reducedMotion ? 0 : timeSec * 0.4);
-          spillIdx = pushSeg(spilloverPool, spillIdx, pPos, new THREE.Vector3(pPos.x + Math.cos(ang) * r, pPos.y, pPos.z + Math.sin(ang) * r));
+          tmpPosB.set(tmpPos.x + Math.cos(ang) * r, tmpPos.y, tmpPos.z + Math.sin(ang) * r);
+          spillIdx = pushSeg(spilloverPool, spillIdx, tmpPos, tmpPosB);
         }
       }
     }
 
-    for (const m of state.activeMatches) {
-      const a = gridToWorld(m.x1, m.y1, state.mapId, m.style === 'batch' ? 0.7 : 0.48);
-      const b = gridToWorld(m.x2, m.y2, state.mapId, m.style === 'batch' ? 0.7 : 0.48);
+    for (let i = 0; i < state.activeMatches.length; i++) {
+      const m = state.activeMatches[i];
+      const yLift = m.style === 'batch' ? beamElev * 1.45 : beamElev;
+      gridToWorldInto(m.x1, m.y1, state.mapId, yLift, tmpPos);
+      gridToWorldInto(m.x2, m.y2, state.mapId, yLift, tmpPosB);
       if (m.style === 'batch') {
-        const mid = a.clone().lerp(b, 0.5);
-        mid.y += 0.75;
-        goldIdx = pushSeg(goldBatchPool, goldIdx, a, mid);
-        goldIdx = pushSeg(goldBatchPool, goldIdx, mid, b);
+        tmpMid.copy(tmpPos).lerp(tmpPosB, 0.5);
+        tmpMid.y += batchArc;
+        goldIdx = pushSeg(goldBatchPool, goldIdx, tmpPos, tmpMid);
+        goldIdx = pushSeg(goldBatchPool, goldIdx, tmpMid, tmpPosB);
       } else {
-        mintIdx = pushSeg(mintLaserPool, mintIdx, a, b);
+        mintIdx = pushSeg(mintLaserPool, mintIdx, tmpPos, tmpPosB);
       }
       if (beamCount < 64) {
-        const dir = b.clone().sub(a);
-        const len = Math.max(0.05, dir.length());
-        const midPt = a.clone().lerp(b, 0.5);
-        dummy.position.copy(midPt);
-        dummy.rotation.set(0, -Math.atan2(dir.z, dir.x), 0);
+        tmpDir.copy(tmpPosB).sub(tmpPos);
+        const len = Math.max(0.05, tmpDir.length());
+        tmpMid.copy(tmpPos).lerp(tmpPosB, 0.5);
+        dummy.position.copy(tmpMid);
+        dummy.rotation.set(0, -Math.atan2(tmpDir.z, tmpDir.x), 0);
         const fade = Math.max(0.28, m.ttlMs / Math.max(1, m.maxTtlMs));
-        dummy.scale.set(len, 1, (m.style === 'batch' ? 1.6 : 1.1) * fade);
+        dummy.scale.set(len, beamScale, (m.style === 'batch' ? 1.6 : 1.1) * fade * beamScale);
         dummy.updateMatrix();
         beamMesh.setMatrixAt(beamCount, dummy.matrix);
         colorTmp.set(m.style === 'batch' ? '#f7c948' : '#22e3b8');
@@ -4245,8 +4544,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       if (pool.dashed && count > 0) pool.lines.computeLineDistances();
     }
 
-    const now = performance.now();
-    while (popQueue.length && popQueue[0].expiresAt <= now) popQueue.shift().el.remove();
+    while (popQueue.length && popQueue[0].expiresAt <= frameNowMs) popQueue.shift().el.remove();
 
     syncOverlayPills(state);
     renderer.info.reset();
@@ -4283,6 +4581,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         controls.target.copy(camTargetGoal);
         controls.update();
         camTransitioning = false;
+        scaleLod.update(camera.position.distanceTo(controls.target), performance.now(), true);
       } else camTransitioning = true;
       return true;
     },
@@ -4330,7 +4629,23 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     getDrawCalls() { return renderer.info.render.calls; },
     getCameraPreset() { return cameraPreset; },
     getView() { return { center: controls.target.toArray(), distance: controls.getDistance() }; },
-    setCameraPreset(preset) { applyCameraPreset(preset, true); },
+    getScaleLodState() { return scaleLod.snapshot(); },
+    setCameraDistance(dist) {
+      const targetDist = Math.max(controls.minDistance, Math.min(controls.maxDistance, Number(dist) || 12));
+      const dir = camera.position.clone().sub(controls.target);
+      if (dir.lengthSq() < 1e-6) dir.set(0.55, 0.72, 0.55);
+      dir.normalize().multiplyScalar(targetDist);
+      camera.position.copy(controls.target).add(dir);
+      controls.update();
+      camTransitioning = false;
+      manualView = true;
+      scaleLod.update(camera.position.distanceTo(controls.target), performance.now(), true);
+      return camera.position.distanceTo(controls.target);
+    },
+    setCameraPreset(preset) {
+      applyCameraPreset(preset, true);
+      scaleLod.update(camera.position.distanceTo(controls.target), performance.now(), true);
+    },
     getRenderTarget() {
       const gl = renderer.getContext();
       const debug = gl.getExtension('WEBGL_debug_renderer_info');
@@ -4342,9 +4657,16 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     dispose() {
       window.removeEventListener('resize', resize);
       controls.dispose();
+      scaleLod.unregister('props-trees');
+      scaleLod.unregister('props-lamps');
+      scaleLod.unregister('props-cafes');
       disposeGroup(mapGroup);
       disposeGroup(gridGroup);
       disposeGroup(evolutionGroup);
+      for (const m of [fbCarMesh, medCarBodyMesh, medCarCabinMesh, medCarUnderMesh, medCarLightMesh, carRingMesh, treeProxyMesh]) {
+        m.geometry?.dispose?.();
+        m.material?.dispose?.();
+      }
       rainGeo.dispose();
       rainMat.dispose();
       renderer.dispose();

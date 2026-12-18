@@ -1391,6 +1391,8 @@ window.__FOGSPLIT__ = {
   getMultiplayer: () => mp,
   getDrawCalls: () => world.getDrawCalls(),
   getView: () => world.getView(),
+  getScaleLodState: () => world.getScaleLodState(),
+  setCameraDistance: dist => world.setCameraDistance(dist),
   loadMap: (mapId, seed = activeSeed) => loadThenInit(mapId, seed),
   isMapReady: mapId => world.isMapReady(mapId),
   getPuneInfo: () => world.getPuneInfo(),
