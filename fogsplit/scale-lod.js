@@ -22,8 +22,10 @@ export const MANAGED_KINDS = Object.freeze([
 
 // Reference natural dimensions (in world units) of the shared base assets normalized in fogsplit/world.js.
 // Used both for calibration and deterministic proportionality checks (e.g., car width vs city road width).
+// car: conservative envelope across all 3 LODs — car_hd.glb (0.118555w x 0.271578l x 0.082h normalized incl. wheels)
+//      and medium/low instanced sedans (up to 0.118w x 0.287l x 0.081h).
 export const REFERENCE_ASSET_METRICS = Object.freeze({
-  car: Object.freeze({ height: 0.082, width: 0.115, length: 0.29 }),
+  car: Object.freeze({ height: 0.082, width: 0.1186, length: 0.287 }),
   carRing: Object.freeze({ outerDiameter: 0.31 }),
   rider: Object.freeze({ height: 0.37 }),
   riderRing: Object.freeze({ outerDiameter: 0.66 }),

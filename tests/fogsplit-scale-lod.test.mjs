@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   DEVICE_TIERS,
   LOD_THRESHOLDS,
   MANAGED_KINDS,
+  REFERENCE_ASSET_METRICS,
   CITY_SCALE_PROFILES,
   detectDeviceProfile,
   getCityScaleProfile,
@@ -181,6 +183,46 @@ test('detectDeviceProfile: supports deterministic ?tier= and #tier= overrides wi
 });
 
 // --- 2. Per-City Physical Proportionality & Zoom-Adaptive Scaling ---
+
+test('reference metrics: REFERENCE_ASSET_METRICS.car conservatively bounds the committed car_hd.glb after 0.082 normalization', () => {
+  const buf = readFileSync(new URL('../sev1/assets/models/car_hd.glb', import.meta.url));
+  const gltf = JSON.parse(buf.subarray(20, 20 + buf.readUInt32LE(12)).toString('utf8'));
+  const out = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
+  function visit(idx, tx = 0, ty = 0, tz = 0, sx = 1, sy = 1, sz = 1) {
+    const n = gltf.nodes[idx];
+    const nt = n.translation || [0, 0, 0];
+    const ns = n.scale || [1, 1, 1];
+    const cx = tx + nt[0] * sx, cy = ty + nt[1] * sy, cz = tz + nt[2] * sz;
+    const csx = sx * ns[0], csy = sy * ns[1], csz = sz * ns[2];
+    if (n.mesh !== undefined) {
+      for (const p of gltf.meshes[n.mesh].primitives) {
+        const a = gltf.accessors[p.attributes.POSITION];
+        const div = a.normalized ? (a.componentType === 5123 ? 65535 : a.componentType === 5122 ? 32767 : 1) : 1;
+        for (let k = 0; k < 3; k++) {
+          const c = k === 0 ? cx : k === 1 ? cy : cz;
+          const sc = k === 0 ? csx : k === 1 ? csy : csz;
+          const lo = c + (a.min[k] / div) * sc;
+          const hi = c + (a.max[k] / div) * sc;
+          out.min[k] = Math.min(out.min[k], lo, hi);
+          out.max[k] = Math.max(out.max[k], lo, hi);
+        }
+      }
+    }
+    for (const ch of n.children || []) visit(ch, cx, cy, cz, csx, csy, csz);
+  }
+  visit(0);
+  const rawW = out.max[0] - out.min[0];
+  const rawH = out.max[1] - out.min[1];
+  const rawL = out.max[2] - out.min[2];
+  const normScale = REFERENCE_ASSET_METRICS.car.height / rawH;
+  const glbNormWidth = rawW * normScale;
+  const glbNormLength = rawL * normScale;
+
+  assert.ok(REFERENCE_ASSET_METRICS.car.width >= glbNormWidth, `ref width ${REFERENCE_ASSET_METRICS.car.width} must >= normalized GLB width ${glbNormWidth.toFixed(6)}`);
+  assert.ok(REFERENCE_ASSET_METRICS.car.width <= glbNormWidth + 0.002, `ref width should stay tight to normalized GLB width ${glbNormWidth.toFixed(6)}`);
+  assert.ok(REFERENCE_ASSET_METRICS.car.length >= glbNormLength, `ref length ${REFERENCE_ASSET_METRICS.car.length} must >= normalized GLB length ${glbNormLength.toFixed(6)}`);
+  assert.ok(REFERENCE_ASSET_METRICS.car.length >= 0.287, 'ref length conservatively bounds medium instanced sedan LOD');
+});
 
 test('proportionality: Pune cars fit inside a single road lane and stay proportional to buildings when zoomed in', () => {
   const puneClose = computeCarToRoadRatio('pune', 2.4);
