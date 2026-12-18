@@ -460,6 +460,147 @@ test('extractEta handles CommonMark line-aware fences and multiline inline code 
   assert.equal(extractEta('~~**ETA: struck**~~', ''), null);
 });
 
+test('extractEta parses mid-line emphasized ETA labels, stops cleanly at field boundaries, and preserves guards', () => {
+  // Real Epic #20 Status Update #30/#31 mid-line format (including trailing softbreak <sub> pulse line)
+  assert.equal(
+    extractEta(
+      '- **Next step:** Ship PR #93. **ETA:** Unknown (pending #35 real-phone acceptance).',
+      ''
+    ),
+    'Unknown (pending #35 real-phone acceptance).'
+  );
+  assert.equal(
+    extractEta(
+      [
+        [
+          '- **Next step:** Verify & merge PR #93. **ETA:** Unknown (pending `#35` real-phone acceptance & owner approvals).',
+          '<sub>📡 **Live pulse**</sub>'
+        ].join('\n'),
+        '- **ETA:** Unknown (pending #78/#76/#86 landing and #35 real-phone acceptance).'
+      ],
+      '| **ETA** | Old table ETA |'
+    ),
+    'Unknown (pending #35 real-phone acceptance & owner approvals).'
+  );
+
+  // Mid-line emphasized label variants
+  assert.equal(extractEta('Status: ok. *ETA:* 2 days', ''), '2 days');
+  assert.equal(extractEta('Status: ok. **ETA**: Friday', ''), 'Friday');
+  assert.equal(extractEta('Status: ok. *ETA*: Friday', ''), 'Friday');
+  assert.equal(extractEta('Status: ok. ***ETA:*** next week', ''), 'next week');
+  assert.equal(extractEta('Status: ok. ***ETA***: next week', ''), 'next week');
+  assert.equal(extractEta('Status: ok. **_ETA:_** next week', ''), 'next week');
+  assert.equal(extractEta('Status: ok. _**ETA**:_ next week', ''), 'next week');
+  assert.equal(extractEta('Status: ok. ***ETA**: Value* Trailing.', ''), 'Value');
+  assert.equal(extractEta('Status: ok. ***ETA:** Value* Trailing.', ''), 'Value');
+  assert.equal(extractEta('*Status: ok. **ETA:** 2 days* Trailing prose.', ''), '2 days');
+
+  // Multi-field boundaries and prose preservation
+  assert.equal(extractEta('- **State:** in-progress · **ETA:** 2 days · **Owner:** @Nishad94', ''), '2 days');
+  assert.equal(extractEta('- **State:** in-progress | **ETA:** 2 days | **Owner:** @Nishad94', ''), '2 days');
+  assert.equal(extractEta('- **Next step:** Ship PR. **ETA:** 2 days — **Blocker:** None', ''), '2 days');
+  assert.equal(extractEta('- **Next step:** Ship PR. **ETA:** 2 days. **Blocker:** None', ''), '2 days.');
+  assert.equal(extractEta('Status: ok. **ETA:** *2 days **Owner:** @Nishad94*', ''), '2 days');
+  assert.equal(extractEta('Status: ok. **ETA:** *2 days — **Owner**: @Nishad94*', ''), '2 days');
+  assert.equal(extractEta('Status: ok. **ETA:** 2 days. ***Owner:** @Nishad94*', ''), '2 days.');
+  assert.equal(extractEta('**ETA:** *2 days **Owner:** @Nishad94*', ''), '2 days');
+  assert.equal(
+    extractEta('- **Next step:** Ship PR. **ETA:** **Unknown** — pending #21 bake', ''),
+    'Unknown — pending #21 bake'
+  );
+  assert.equal(
+    extractEta('- **Next step:** Ship PR. **ETA:** Next Tuesday (**pending** bake)', ''),
+    'Next Tuesday (pending bake)'
+  );
+  assert.equal(
+    extractEta('- **Next step:** Ship PR. **ETA:** **Unknown.** First range after #21', ''),
+    'Unknown. First range after #21'
+  );
+  // Leading emphasized ETA state/value prefixes are preserved while subsequent metadata labels still stop the ETA
+  assert.equal(extractEta('**ETA:** **Unknown:** waiting on #35', ''), 'Unknown: waiting on #35');
+  assert.equal(extractEta('- **ETA:** **TBD:** pending #35', ''), 'TBD: pending #35');
+  assert.equal(
+    extractEta('- **Next step:** Ship PR. **ETA:** **Unknown:** waiting on #35', ''),
+    'Unknown: waiting on #35'
+  );
+  assert.equal(
+    extractEta('- **Next step:** Ship PR. **ETA:** **TBD:** pending #35', ''),
+    'TBD: pending #35'
+  );
+  assert.equal(
+    extractEta('**ETA:** **Unknown:** waiting on #35 · **Owner:** @Nishad94', ''),
+    'Unknown: waiting on #35'
+  );
+  assert.equal(
+    extractEta('Status: ok. **ETA:** **Unknown:** waiting on #35. **Owner:** @Nishad94', ''),
+    'Unknown: waiting on #35.'
+  );
+  assert.equal(extractEta('**ETA:** **Blocked:** waiting on #35', ''), 'Blocked: waiting on #35');
+  assert.equal(extractEta('**ETA:** **At risk:** pending CI', ''), 'At risk: pending CI');
+  assert.equal(extractEta('**ETA:** **Owner:** @Nishad94', ''), null);
+  assert.equal(extractEta('Status: ok. **ETA:** **Next step:** Ship PR', ''), null);
+  assert.equal(extractEta('Status: ok. **ETA:** **Blocker:** None', ''), null);
+  assert.equal(
+    extractEta('- **Next step:** Ship PR. **ETA:** after `a | b` passes · **Owner:** @Nishad94', ''),
+    'after a | b passes'
+  );
+  assert.equal(
+    extractEta(
+      '- **Next step:** Ship PR. **ETA:** pending [PR #93 · Credits](https://github.com/Nishad94/Nishad94.github.io/pull/93) · **Owner:** @Nishad94',
+      ''
+    ),
+    'pending PR #93 · Credits'
+  );
+  assert.equal(
+    extractEta('- **Next step:** Ship PR. **ETA:** Unknown (pending #35; **Note:** phone test)', ''),
+    'Unknown (pending #35; Note: phone test)'
+  );
+  assert.equal(extractEta('Status: ok. **ETA:** ~~old~~ 2 days', ''), '2 days');
+  assert.equal(extractEta('Status: ok. ~~old~~ **ETA:** Friday', ''), 'Friday');
+  assert.equal(extractEta('Status: ok. **ETA:** --- · **ETA:** Friday', ''), 'Friday');
+
+  // Bounded emphasized ETA phrases must still stop at their span boundary
+  assert.equal(extractEta('Status: ok. **ETA: 2 days.** Trailing prose.', ''), '2 days.');
+
+  // Negative & edge-case guards
+  for (const nonEta of [
+    'Status: ok. ~~**ETA:** old~~',
+    '~~line 1\n**ETA:** struck~~',
+    'foo**ETA:** bar',
+    'B*ETA:* bar',
+    'foo**ETA**: bar',
+    'foo***ETA:*** bar',
+    '**B***ETA:* bar',
+    'Status: ok. `**ETA:** fake`',
+    'Status: ok. **ETA:**',
+    'Status: ok. **ETA:** ---',
+    'Status: ok. **ETA:** ~~old~~',
+    'Status: ok. **ETA:** **Owner:** @Nishad94',
+    'Status: ok. **ETA:**\nNext line text',
+    'Status: ok. **ETA** is TBD',
+    'Status: ok. **ETA: ---** Trailing prose.',
+    'Status: ok. **ETA: ~~old~~** Trailing prose.'
+  ]) {
+    assert.equal(extractEta(nonEta, ''), null, `expected null for: ${nonEta}`);
+  }
+
+  // Adversarial linear-time / ReDoS guard on repeated mid-line ETA labels, deeply nested emphasis, and long separator runs
+  const startMs = performance.now();
+  assert.equal(
+    extractEta(`Status: ${'**ETA:** '.repeat(1500)}**ETA:** Friday`, ''),
+    'Friday'
+  );
+  assert.equal(
+    extractEta(`Status: **ETA:** ${'—'.repeat(5000)} **Owner:** @Nishad94`, ''),
+    null
+  );
+  const deepWrapped = `${'*'.repeat(600)}2 days **Owner:** @Nishad94${'*'.repeat(600)}`;
+  assert.equal(extractEta(`Status: ok. **ETA:** ${deepWrapped}`, ''), '2 days');
+  const deepNonLabel = `${'*'.repeat(600)}no label here${'*'.repeat(600)}`;
+  assert.equal(extractEta(`Status: ok. **ETA:** ${deepNonLabel} **Owner:** @Nishad94`, ''), 'no label here');
+  assert.ok(performance.now() - startMs < 500, 'adversarial mid-line ETA patterns must finish in O(N) time');
+});
+
 test('URL sanitization and markdown summarization block XSS and unsafe protocols', () => {
   const valid = 'https://github.com/Nishad94/Nishad94.github.io/issues/34#issuecomment-123';
   assert.equal(sanitizeGitHubUrl(valid), valid);
