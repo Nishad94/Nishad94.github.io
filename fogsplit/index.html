@@ -102,6 +102,7 @@
       <button type="button" class="util-btn util-mp" id="btn-multiplayer" title="Cross-device Laptop &amp; Phone Multiplayer + Cloud World Saves" aria-pressed="false">🌐 Room · Save</button>
       <button type="button" class="util-btn util-accent" id="btn-economy" title="Open AI Agent Customer &amp; Multi-Rail Token Payment Desk" aria-pressed="false">⚡ Agent Economy</button>
       <button type="button" class="util-btn" id="btn-stadium-map" title="Explore Stadium Arena map">🏟️ Stadium Map</button>
+      <button type="button" class="util-btn" id="btn-credits" title="Pune data credits, licences &amp; Measured / Derived / Artistic fidelity legend">📜 Data Credits</button>
       <button type="button" class="util-btn" id="btn-mute" title="Toggle audio" aria-pressed="false">Sound On</button>
       <button type="button" class="util-btn" id="btn-motion" title="Toggle reduced motion" aria-pressed="false">Motion</button>
       <button type="button" class="util-btn" id="gpu-test" title="Test local WebGL renderer (15s)">📊 GPU Test</button>
@@ -464,10 +465,13 @@
         </div>
       </div>
       <p class="lead" style="margin-bottom:8px;font-size:0.82rem;"><strong>Controls:</strong> <strong>Left-drag</strong> to orbit · <strong>Right-drag / 1-finger</strong> to pan · <strong>Scroll / pinch</strong> to zoom · <strong>Tap</strong> oddities, landmarks, or people · <kbd>V</kbd> toggles Skyline / Flyover · <kbd>Ctrl/⌘+K</kbd> command palette.</p>
-      <div class="pune-legend" aria-label="Pune data fidelity legend">
-        <span class="measured"><b></b>Measured: OpenStreetMap &amp; SRTM/Copernicus DEM</span>
-        <span class="photo"><b></b>Satellite: Copernicus Sentinel-2 L2A</span>
-        <span class="artistic"><b></b>Artistic: Procedural landmarks, 1732 Shaniwar Wada reconstruction &amp; street life</span>
+      <div class="pune-legend-row">
+        <div class="pune-legend" aria-label="Pune data fidelity legend">
+          <span class="measured"><b></b>Measured open data: OpenStreetMap, AWS Terrarium DEM &amp; Sentinel-2 L2A</span>
+          <span class="derived photo"><b></b>Derived from open data: Building height estimates</span>
+          <span class="artistic"><b></b>Artistic approximation: Procedural landmarks, 1732 Shaniwar Wada &amp; AI locals</span>
+        </div>
+        <button type="button" class="btn-secondary pune-credits-trigger" id="btn-open-credits">📜 Data Credits &amp; Licenses</button>
       </div>
     </section>
   </div>
