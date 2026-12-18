@@ -233,3 +233,73 @@ test('fetchOwnerProdEvents rejects non-decreasing pagination cursors instead of 
   );
   assert.equal(calls, 2);
 });
+
+test('fetchOwnerProdEvents rejects warning-bearing stale cached responses from createHistory', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'studio-cadence-warn-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  let currentNow = NOW;
+  t.mock.method(Date, 'now', () => currentNow);
+
+  const cachedReleases = [
+    { type: 'prod', ts: NOW - 30 * MINUTE, head: 'a'.repeat(40), note: 'Cached release 1' },
+    { type: 'prod', ts: NOW - 2 * HOUR, head: 'b'.repeat(40), note: 'Cached release 2' }
+  ];
+  let failRefresh = false;
+  const history = createHistory(dir, {
+    releases: async () => {
+      if (failRefresh) throw new Error('GitHub API unreachable');
+      return cachedReleases;
+    }
+  });
+
+  // First load succeeds with warning: null.
+  const healthy = await fetchOwnerProdEvents(async path => {
+    const params = Object.fromEntries(new URLSearchParams(path.slice(1)));
+    const response = await history.request('feed', { ...params, end: params.end ?? currentNow });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.warning, null);
+    return response.body;
+  });
+  assert.equal(healthy.events.length, 2);
+
+  // Subsequent refresh (>60s later) fails: createHistory returns HTTP 200 with cached releases + warning.
+  currentNow += 61_000;
+  failRefresh = true;
+  await assert.rejects(
+    () => fetchOwnerProdEvents(async path => {
+      const params = Object.fromEntries(new URLSearchParams(path.slice(1)));
+      const response = await history.request('feed', { ...params, end: params.end ?? currentNow });
+      assert.equal(response.status, 200);
+      assert.equal(response.body.prodCount, 2, 'backend still returns cached releases');
+      assert.match(response.body.warning, /incomplete/i);
+      return response.body;
+    }),
+    /Production history may be incomplete/
+  );
+});
+
+test('fetchOwnerProdEvents rejects a warning appearing on a later page and allows empty/null warnings', async () => {
+  let page = 0;
+  await assert.rejects(
+    () => fetchOwnerProdEvents(async () => {
+      page++;
+      if (page === 1) {
+        return {
+          end: NOW,
+          groups: [{ start: NOW - 15 * MINUTE, events: [{ type: 'prod', ts: NOW - 10 * MINUTE }] }],
+          warning: '',
+          nextBefore: NOW - 15 * MINUTE
+        };
+      }
+      return {
+        end: NOW,
+        groups: [{ start: NOW - 30 * MINUTE, events: [{ type: 'prod', ts: NOW - 25 * MINUTE }] }],
+        warning: 'Cannot refresh GitHub Pages deployments. Production history may be incomplete.',
+        nextBefore: null
+      };
+    }),
+    /Production history may be incomplete/
+  );
+  assert.equal(page, 2);
+});

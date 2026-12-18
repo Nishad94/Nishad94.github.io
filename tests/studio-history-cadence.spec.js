@@ -232,3 +232,84 @@ test('owner mode paginates all >20 pages and counts 6.5-day-old releases in Prod
   await expect(strip.locator('[data-cadence="latest"]')).toHaveText('1h ago');
   await expect(strip.locator('[data-cadence="median"]')).toHaveText('30m');
 });
+
+test('owner mode renders Unavailable instead of stale totals when /api/history returns a warning', async ({ page }) => {
+  const end = Date.now() - 60_000;
+  const cachedReleases = [
+    { type: 'prod', ts: end - 30 * 60_000, head: HEAD, runId: 6002, note: 'Cached recent deploy' },
+    { type: 'prod', ts: end - 2 * HOUR, head: 'e'.repeat(40), runId: 6001, note: 'Cached earlier deploy' }
+  ];
+  const staleWarning = 'Cannot refresh GitHub Pages deployments. Production history may be incomplete.';
+
+  await page.addInitScript(() => {
+    window.EventSource = class MockEventSource {
+      addEventListener() {}
+      close() {}
+    };
+  });
+
+  await page.route(INFERENCE_METRICS_ENDPOINT, route => route.abort('failed'));
+  await page.route('**/studio/data/releases.json*', route =>
+    route.fulfill({ json: { head: HEAD, subject: 'Owner snapshot', releases: [] } }));
+  await page.route('**/studio/data/agents-catalog.json', route =>
+    route.fulfill({
+      json: {
+        schema: 'sev1.studio-agents.v1',
+        count: 1,
+        agents: [{ id: 'story-creative', name: 'Story Creative', category: 'studios', builtIn: true, starterPrompts: ['Hi'] }]
+      }
+    }));
+  await page.route('**/api/session', route => route.fulfill({
+    json: { authenticated: true, role: 'super_admin', copilot: false, expiresAt: Date.now() + 600_000 }
+  }));
+  await page.route('**/api/live', route => route.fulfill({
+    json: {
+      run_id: 'owner-cadence-warn-test',
+      mode: 'lean',
+      generated_at: new Date(end).toISOString(),
+      source_revision: HEAD,
+      stats: {},
+      stages: [],
+      summaries: {}
+    }
+  }));
+  await page.route('**/api/agents', route => route.fulfill({
+    json: {
+      schema: 'sev1.studio-agents.v1',
+      count: 1,
+      agents: [{ id: 'story-creative', name: 'Story Creative', category: 'studios', builtIn: true, starterPrompts: ['Hi'] }]
+    }
+  }));
+  await page.route('**/api/plan', route => route.fulfill({ status: 404, body: '' }));
+  await page.route('**/api/history*', route => {
+    const url = new URL(route.request().url());
+    const minutes = Number(url.searchParams.get('minutes'));
+    const scope = url.searchParams.get('scope') || 'all';
+    const reqEnd = Number(url.searchParams.get('end') || end);
+    const before = Number(url.searchParams.get('before') || reqEnd + 1);
+    const pageData = groupEvents(cachedReleases, { minutes, scope, end: reqEnd, before });
+    const groups = pageData.groups.slice(0, 10);
+    return route.fulfill({
+      json: {
+        ...pageData,
+        groups,
+        warning: staleWarning,
+        nextBefore: groups.length < pageData.groups.length ? groups.at(-1).start : null
+      }
+    });
+  });
+
+  await page.goto('/studio/?tab=history');
+  const strip = page.locator('.hist-cadence');
+  await expect(strip).toBeVisible({ timeout: 20000 });
+  await expect(strip).toHaveAttribute('aria-busy', 'false');
+
+  for (const key of ['freshness', '24h', '7d', 'latest', 'median']) {
+    await expect(strip.locator(`[data-cadence="${key}"]`)).toHaveText('Unavailable');
+  }
+  await expect(strip.locator('[data-cadence="freshness"]')).toHaveClass(/hist-freshness--unavailable/);
+  await expect(strip.locator('[data-cadence="latest"]')).not.toHaveAttribute('datetime');
+  await expect(strip).toContainText('Release record unavailable');
+  await expect(strip).not.toContainText(/\b[02]\b/);
+  await expect(page.locator('.hist-warning')).toHaveText(staleWarning);
+});

@@ -340,6 +340,11 @@ export async function fetchOwnerProdEvents(fetchPage, signal) {
     }
     const data = await fetchPage(`?${params}`, signal);
     if (signal?.aborted) break;
+    if (!data || typeof data !== 'object') throw new Error('Invalid history response');
+    const pageWarning = typeof data.warning === 'string' ? data.warning.trim() : data.warning;
+    if (pageWarning) {
+      throw new Error(typeof pageWarning === 'string' ? pageWarning : 'Production history may be incomplete');
+    }
     if (end == null) end = data.end;
     for (const group of data.groups || []) {
       for (const event of group.events || []) events.push(event);
