@@ -59,15 +59,25 @@ export function computeEffectivePixelRatio({
   maxPixels = DEFAULT_MAX_BACKING_PIXELS
 } = {}) {
   const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
-  const safeMaxDpr = Number.isFinite(maxDpr) && maxDpr >= 1 ? maxDpr : 1;
+  const safeMaxDpr = Number.isFinite(maxDpr) && maxDpr > 0 ? maxDpr : 1;
   const safeW = Math.max(1, Number.isFinite(width) ? width : 1);
   const safeH = Math.max(1, Number.isFinite(height) ? height : 1);
-  let target = Math.max(1, Math.min(safeDpr, safeMaxDpr));
+  let target = Math.min(safeDpr, safeMaxDpr);
+  let capped = false;
   if (Number.isFinite(maxPixels) && maxPixels > 0) {
     const pixelCapDpr = Math.sqrt(maxPixels / (safeW * safeH));
-    if (pixelCapDpr < target) target = Math.max(1, pixelCapDpr);
+    if (pixelCapDpr < target) {
+      target = pixelCapDpr;
+      capped = true;
+    }
   }
-  return Math.round(target * 100) / 100;
+  if (!capped) return Math.round(target * 100) / 100;
+  // Floor when capped so quantized backing pixels never exceed maxPixels (including viewports > 4K at DPR 1).
+  let quantized = Math.floor((target + 1e-12) * 100) / 100;
+  if (safeW * safeH * quantized * quantized > maxPixels) {
+    quantized = Math.floor(target * 100) / 100;
+  }
+  return quantized > 0 ? quantized : target;
 }
 
 export function resolveDeviceDetailBudget({
@@ -126,6 +136,30 @@ export function computeZoomLodWeights(cameraDist, { distanceScale = 1 } = {}) {
     zoomOctave,
     foliageZoomBoost
   };
+}
+
+// Octave-invariant Nyquist filter and endpoint-smooth cascade weights (mirrors buildGroundDetailShader GLSL exactly).
+export const OCTAVE_CHANNEL_GAINS = Object.freeze({
+  macro: 0.72,
+  blade: 1.12,
+  grain: 0.96,
+  height: 1.15
+});
+
+export function computeOctaveCascadeWeights(zoomOctave, { zoomEnv = 1, baseScale = 1, footprint = 0 } = {}) {
+  const safeOct = Number.isFinite(zoomOctave) ? zoomOctave : 0;
+  const safeEnv = Number.isFinite(zoomEnv) ? Math.max(0, zoomEnv) : 0;
+  const safeScale = Number.isFinite(baseScale) && baseScale > 0 ? baseScale : 1;
+  const safeFp = Number.isFinite(footprint) && footprint >= 0 ? footprint : 0;
+  const oct0 = Math.floor(safeOct);
+  const frac = safeOct - oct0;
+  const blend = smoothstep(0, 1, frac);
+  const aa = oct => 1 - smoothstep(0.32, 0.86, Math.pow(2, oct) * safeScale * safeFp);
+  return [
+    { octave: oct0, weight: 0.5 * (1 - blend) * aa(oct0) * safeEnv },
+    { octave: oct0 + 1, weight: 0.5 * aa(oct0 + 1) * safeEnv },
+    { octave: oct0 + 2, weight: 0.5 * blend * aa(oct0 + 2) * safeEnv }
+  ];
 }
 
 // --- Toroidally seamless periodic noise & procedural detail texture painters (pure Uint8ClampedArray) ---
@@ -449,23 +483,29 @@ export function planFoliageCrownGeometryData(detail = 'medium') {
 
 // --- Reusable GLSL shader injections (Three.js 0.170.0 MeshStandardMaterial) ---
 
+// Branchless screen-space derivative normal perturbation so dFdx/dFdy always execute in uniform control flow.
 const GLSL_PERTURB_NORMAL = `
 vec3 sdPerturbNormal( vec3 surfPos, vec3 surfNorm, float heightVal, float strength ) {
   vec3 sx = dFdx( surfPos );
   vec3 sy = dFdy( surfPos );
+  float dhx = dFdx( heightVal );
+  float dhy = dFdy( heightVal );
   float px = max( length( sx ), length( sy ) );
-  if ( px < 1e-7 || strength <= 0.001 ) return surfNorm;
-  sx /= px;
-  sy /= px;
-  vec3 r1 = cross( sy, surfNorm );
-  vec3 r2 = cross( surfNorm, sx );
-  float det = dot( sx, r1 );
-  if ( abs( det ) < 1e-5 ) return surfNorm;
-  det *= ( float( gl_FrontFacing ) * 2.0 - 1.0 );
-  float hx = dFdx( heightVal ) * strength;
-  float hy = dFdy( heightVal ) * strength;
-  vec3 grad = sign( det ) * ( hx * r1 + hy * r2 );
-  return normalize( abs( det ) * surfNorm - grad );
+  float safePx = max( px, 1e-7 );
+  vec3 sxN = sx / safePx;
+  vec3 syN = sy / safePx;
+  vec3 r1 = cross( syN, surfNorm );
+  vec3 r2 = cross( surfNorm, sxN );
+  float det = dot( sxN, r1 );
+  float absDet = abs( det );
+  float signedDet = det * ( float( gl_FrontFacing ) * 2.0 - 1.0 );
+  float detSign = signedDet < 0.0 ? -1.0 : 1.0;
+  vec3 grad = detSign * ( ( dhx * strength ) * r1 + ( dhy * strength ) * r2 );
+  vec3 candidate = absDet * surfNorm - grad;
+  float candLen = length( candidate );
+  vec3 perturbed = candidate / max( candLen, 1e-7 );
+  float valid = step( 1e-7, px ) * step( 1e-5, absDet ) * step( 0.001, strength ) * step( 1e-7, candLen );
+  return normalize( mix( surfNorm, perturbed, valid ) );
 }`;
 
 export function buildGroundDetailShader(shader, sharedUniforms, options = {}) {
@@ -531,6 +571,9 @@ vec2 sdOctaveUv( vec2 coord, float octaveIndex, float baseScale ) {
   vec2 rot = mat2( ca, -sa, sa, ca ) * coord;
   vec2 shift = fract( vec2( octaveIndex * 0.371, octaveIndex * 0.619 ) );
   return rot * ( exp2( octaveIndex ) * baseScale ) + shift;
+}
+float sdOctaveAA( float octaveIndex, float baseScale, float footprint ) {
+  return 1.0 - smoothstep( 0.32, 0.86, exp2( octaveIndex ) * baseScale * footprint );
 }`
     )
     .replace(
@@ -555,8 +598,9 @@ float sdBumpAmt = 0.0;
   float sdHillHeight = smoothstep( 0.22, 0.52, vSdWorldPos.y );
   float sdDryGrass = smoothstep( 0.16, 0.46, sdWarmEarth ) * ( 0.42 + sdHillHeight * 0.58 );
 
+  // Ascending-edge smoothstep for underwater fade (GLSL ES requires edge0 < edge1)
   float sdWaterMask = clamp(
-    smoothstep( -0.01, -0.045, vSdWorldPos.y ) +
+    ( 1.0 - smoothstep( -0.045, -0.01, vSdWorldPos.y ) ) +
     smoothstep( 0.008, 0.065, sdBase.b - sdBase.g * 0.96 ),
     0.0, 1.0
   );
@@ -570,37 +614,30 @@ float sdBumpAmt = 0.0;
   vec2 sdSideUV = vec2( vSdWorldPos.x * 0.7071 + vSdWorldPos.z * 0.7071, vSdWorldPos.y * 2.4 );
   vec2 sdCoord = mix( sdHorizXZ, sdSideUV, sdSlopeMix * 0.68 );
 
-  // Continuous C1-seamless logarithmic zoom-octave cascade driven by uniform camera zoom scale,
-  // paired with per-pixel fwidth Nyquist fade on oblique/distant horizon pixels (zero shimmer!).
+  // Continuous C1-seamless logarithmic zoom-octave cascade:
+  // Uniform-only branch keeps texture2D strictly inside uniform control flow across shorelines.
   float sdFootprint = max( length( fwidth( sdCoord ) ), 1e-6 );
-  float sdZoomEnv = uSdZoomWeights.w;
-
-  if ( sdZoomEnv > 0.003 && sdDryLand > 0.01 ) {
+  if ( uSdZoomWeights.w > 0.003 ) {
+    float sdZoomEnv = uSdZoomWeights.w;
     float oct0 = floor( uSdZoomOctave );
-    float frac = fract( uSdZoomOctave );
+    float blend = smoothstep( 0.0, 1.0, fract( uSdZoomOctave ) );
     float oct1 = oct0 + 1.0;
     float oct2 = oct0 + 2.0;
-
-    float f0 = exp2( oct0 ) * sdScale;
-    float f1 = f0 * 2.0;
-    float f2 = f0 * 4.0;
-
-    // Gentle per-pixel Nyquist guard (hardware trilinear+anisotropic mipmaps already filter texture samples)
-    float aa0 = 1.0 - smoothstep( 0.36, 0.92, f0 * sdFootprint );
-    float aa1 = 1.0 - smoothstep( 0.32, 0.85, f1 * sdFootprint );
-    float aa2 = 1.0 - smoothstep( 0.28, 0.78, f2 * sdFootprint );
-
-    float w0 = 0.5 * ( 1.0 - frac ) * aa0 * sdZoomEnv;
-    float w1 = 0.5 * aa1 * sdZoomEnv;
-    float w2 = 0.5 * frac * aa2 * sdZoomEnv;
 
     vec4 s0 = texture2D( uSdDetailMap, sdOctaveUv( sdCoord, oct0, sdScale ) );
     vec4 s1 = texture2D( uSdDetailMap, sdOctaveUv( sdCoord, oct1, sdScale ) );
     vec4 s2 = texture2D( uSdDetailMap, sdOctaveUv( sdCoord, oct2, sdScale ) );
 
-    float macroSig = ( s0.r - 0.5 ) * w0 + ( s1.r - 0.5 ) * ( w1 * 0.75 ) + ( s2.r - 0.5 ) * ( w2 * 0.4 );
-    float bladeSig = ( s0.g - 0.5 ) * ( w0 * 0.65 ) + ( s1.g - 0.5 ) * ( w1 * 1.15 ) + ( s2.g - 0.5 ) * ( w2 * 1.25 );
-    float grainSig = ( s0.b - 0.5 ) * ( w0 * 0.6 ) + ( s1.b - 0.5 ) * ( w1 * 1.0 ) + ( s2.b - 0.5 ) * ( w2 * 1.15 );
+    float w0 = 0.5 * ( 1.0 - blend ) * sdOctaveAA( oct0, sdScale, sdFootprint ) * sdZoomEnv * sdDryLand;
+    float w1 = 0.5 * sdOctaveAA( oct1, sdScale, sdFootprint ) * sdZoomEnv * sdDryLand;
+    float w2 = 0.5 * blend * sdOctaveAA( oct2, sdScale, sdFootprint ) * sdZoomEnv * sdDryLand;
+
+    // Identical channel gains across all octaves guarantee exact C1 continuity at integer octave boundaries
+    vec4 sdSig = ( s0 - 0.5 ) * w0 + ( s1 - 0.5 ) * w1 + ( s2 - 0.5 ) * w2;
+    float macroSig = sdSig.r * ${OCTAVE_CHANNEL_GAINS.macro.toFixed(2)};
+    float bladeSig = sdSig.g * ${OCTAVE_CHANNEL_GAINS.blade.toFixed(2)};
+    float grainSig = sdSig.b * ${OCTAVE_CHANNEL_GAINS.grain.toFixed(2)};
+    float hMix = sdSig.a * ${OCTAVE_CHANNEL_GAINS.height.toFixed(2)};
 
     float grassSignal = macroSig * 0.58 + bladeSig * 1.18;
     float grassAmp = sdVegMask * uSdGroundParams.y;
@@ -616,7 +653,6 @@ float sdBumpAmt = 0.0;
     float lumaMod = 1.0 + grassSignal * grassAmp * 0.92 + grainSig * rockAmp * 0.82;
     diffuseColor.rgb = max( vec3( 0.004 ), diffuseColor.rgb * clamp( lumaMod, 0.48, 1.62 ) + grassTint * grassAmp * ( 0.26 + sdLum * 1.35 ) );
 
-    float hMix = ( s0.a - 0.5 ) * w0 + ( s1.a - 0.5 ) * ( w1 * 1.15 ) + ( s2.a - 0.5 ) * ( w2 * 1.25 );
     sdMicroHeight = 0.5 + hMix;
     float wVis = min( 1.0, ( w0 + w1 + w2 ) * 1.25 );
     sdBumpAmt = uSdGroundParams.w * sdDryLand * ( 0.42 + sdVegMask * 0.68 + sdSlopeMix * 0.65 ) * wVis;
@@ -627,14 +663,12 @@ float sdBumpAmt = 0.0;
     .replace(
       '#include <roughnessmap_fragment>',
       `#include <roughnessmap_fragment>
-roughnessFactor = clamp( roughnessFactor + sdRoughDelta, 0.22, 0.99 );`
+roughnessFactor = clamp( roughnessFactor + sdRoughDelta, min( roughnessFactor, 0.22 ), max( roughnessFactor, 0.99 ) );`
     )
     .replace(
       '#include <normal_fragment_maps>',
       `#include <normal_fragment_maps>
-if ( sdBumpAmt > 0.001 ) {
-  normal = sdPerturbNormal( -vViewPosition, normal, sdMicroHeight, sdBumpAmt );
-}`
+normal = sdPerturbNormal( -vViewPosition, normal, sdMicroHeight, sdBumpAmt );`
     );
 
   return shader;
@@ -729,10 +763,11 @@ float sdLeafBump = 0.0;
   float crownSun = smoothstep( -0.28, 0.85, vSdWorldNormal.y );
   diffuseColor.rgb *= mix( vec3( 0.78, 0.86, 0.86 ), vec3( 1.16, 1.14, 0.94 ), crownSun );
 
-  float wSum = wA + wB;
-  if ( wSum > 0.002 ) {
-    vec4 sA = wA > 0.002 ? sdSampleLeafTriplanar( sdP, sdBlend, fA ) : vec4( 0.5 );
-    vec4 sB = wB > 0.002 ? sdSampleLeafTriplanar( sdP + vec3( 0.41, 0.23, 0.67 ), sdBlend, fB ) : vec4( 0.5 );
+  // Uniform-only branch keeps all triplanar texture2D calls in uniform control flow
+  if ( uSdFoliageWeights.x + uSdFoliageWeights.y > 0.002 ) {
+    vec4 sA = sdSampleLeafTriplanar( sdP, sdBlend, fA );
+    vec4 sB = sdSampleLeafTriplanar( sdP + vec3( 0.41, 0.23, 0.67 ), sdBlend, fB );
+    float wSum = wA + wB;
 
     float leafTone = ( sA.r - 0.5 ) * 0.88 * wA + ( sB.r - 0.5 ) * 0.74 * wB;
     float gap = mix( 1.0, 0.46 + sA.g * 0.66, wA ) * mix( 1.0, 0.64 + sB.g * 0.48, wB * 0.9 );
@@ -756,14 +791,12 @@ float sdLeafBump = 0.0;
     .replace(
       '#include <roughnessmap_fragment>',
       `#include <roughnessmap_fragment>
-roughnessFactor = clamp( roughnessFactor + sdLeafRoughDelta, 0.48, 0.98 );`
+roughnessFactor = clamp( roughnessFactor + sdLeafRoughDelta, min( roughnessFactor, 0.48 ), max( roughnessFactor, 0.98 ) );`
     )
     .replace(
       '#include <normal_fragment_maps>',
       `#include <normal_fragment_maps>
-if ( sdLeafBump > 0.001 ) {
-  normal = sdPerturbNormal( -vViewPosition, normal, sdLeafHeight, sdLeafBump );
-}`
+normal = sdPerturbNormal( -vViewPosition, normal, sdLeafHeight, sdLeafBump );`
     );
 
   return shader;
@@ -1091,8 +1124,10 @@ export function createSurfaceDetailController({
       dispose() {
         if (localDisposed) return;
         localDisposed = true;
+        crownMesh.dispose?.();
         crownGeo.dispose?.();
         crownMat.dispose?.();
+        trunkMesh?.dispose?.();
         trunkGeo?.dispose?.();
         trunkMat?.dispose?.();
       }

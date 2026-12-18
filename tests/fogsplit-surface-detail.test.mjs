@@ -4,10 +4,12 @@ import {
   DETAIL_TIERS,
   GROUND_DETAIL_CACHE_KEY,
   FOLIAGE_DETAIL_CACHE_KEY,
+  OCTAVE_CHANNEL_GAINS,
   clampAnisotropy,
   computeEffectivePixelRatio,
   resolveDeviceDetailBudget,
   computeZoomLodWeights,
+  computeOctaveCascadeWeights,
   paintSeamlessGrassDetail,
   paintSeamlessLeafDetail,
   planFoliageCrownGeometryData,
@@ -22,6 +24,8 @@ function createMockThree() {
   let activeTextures = 0;
   let activeGeometries = 0;
   let activeMaterials = 0;
+  let activeInstancedMeshes = 0;
+  let instancedMeshDisposals = 0;
 
   class Vector4 {
     constructor(x = 0, y = 0, z = 0, w = 0) { this.set(x, y, z, w); }
@@ -88,10 +92,13 @@ function createMockThree() {
       this.colors = [];
       this.instanceMatrix = { needsUpdate: false };
       this.instanceColor = { needsUpdate: false };
+      this.disposed = false;
+      activeInstancedMeshes++;
     }
     setMatrixAt(i, m) { this.matrices[i] = m.clone(); }
     setColorAt(i, c) { this.colors[i] = c.clone(); }
     computeBoundingSphere() { this.boundingSphere = { radius: 1 }; }
+    dispose() { if (!this.disposed) { this.disposed = true; activeInstancedMeshes--; instancedMeshDisposals++; } }
   }
 
   const THREE = {
@@ -109,7 +116,7 @@ function createMockThree() {
   };
   return {
     THREE,
-    counts: () => ({ textureCount, activeTextures, activeGeometries, activeMaterials })
+    counts: () => ({ textureCount, activeTextures, activeGeometries, activeMaterials, activeInstancedMeshes, instancedMeshDisposals })
   };
 }
 
@@ -159,6 +166,55 @@ test('zoom LOD weights: fade cleanly to zero at city-wide overview and sharpen m
   assert.equal(computeZoomLodWeights(-5).detailScale, 0);
 });
 
+test('ground zoom-octave cascade: strictly C0/C1 continuous across integer octave boundaries (e.g. dist = 4)', () => {
+  // Deterministic per-octave RGBA sample stand-in so any gain/AA mismatch produces an immediate jump
+  const sampleAt = oct => [
+    0.2 + ((oct * 0.23) % 0.7),
+    0.15 + ((oct * 0.37) % 0.75),
+    0.25 + ((oct * 0.19) % 0.65),
+    0.1 + ((oct * 0.41) % 0.8)
+  ];
+  const evalAt = (dist, footprint) => {
+    const lod = computeZoomLodWeights(dist);
+    const terms = computeOctaveCascadeWeights(lod.zoomOctave, { zoomEnv: lod.detailScale, baseScale: 1.0, footprint });
+    const rgba = [0, 0, 0, 0];
+    let weightSum = 0;
+    for (const { octave, weight } of terms) {
+      const s = sampleAt(octave);
+      for (let c = 0; c < 4; c++) rgba[c] += (s[c] - 0.5) * weight;
+      weightSum += weight;
+    }
+    return {
+      macroSig: rgba[0] * OCTAVE_CHANNEL_GAINS.macro,
+      bladeSig: rgba[1] * OCTAVE_CHANNEL_GAINS.blade,
+      grainSig: rgba[2] * OCTAVE_CHANNEL_GAINS.grain,
+      hMix: rgba[3] * OCTAVE_CHANNEL_GAINS.height,
+      weightSum
+    };
+  };
+
+  // Camera distances 8, 4, 2, 1, 0.5 correspond to exact integer zoomOctave = 1, 2, 3, 4, 5
+  const eps = 1e-4;
+  for (const dist of [8, 4, 2, 1, 0.5]) {
+    const footprint = dist * 0.015;
+    const left = evalAt(dist + eps, footprint);
+    const exact = evalAt(dist, footprint);
+    const right = evalAt(dist - eps, footprint);
+    for (const key of ['macroSig', 'bladeSig', 'grainSig', 'hMix', 'weightSum']) {
+      assert.ok(Math.abs(left[key] - exact[key]) < 1e-4, `C0 left jump on ${key} at dist=${dist}: ${left[key]} vs ${exact[key]}`);
+      assert.ok(Math.abs(right[key] - exact[key]) < 1e-4, `C0 right jump on ${key} at dist=${dist}: ${right[key]} vs ${exact[key]}`);
+    }
+  }
+
+  // Verify zero slope kink across integer octave boundary when holding zoomEnv/footprint fixed (C1 endpoint smoothness)
+  const h = 1e-4;
+  const blendAt = oct => computeOctaveCascadeWeights(oct, { zoomEnv: 1, baseScale: 1, footprint: 0.02 })
+    .reduce((acc, { octave, weight }) => acc + (sampleAt(octave)[3] - 0.5) * weight * OCTAVE_CHANNEL_GAINS.height, 0);
+  const dLeft = (blendAt(2.0) - blendAt(2.0 - h)) / h;
+  const dRight = (blendAt(2.0 + h) - blendAt(2.0)) / h;
+  assert.ok(Math.abs(dLeft) < 1e-3 && Math.abs(dRight) < 1e-3, `expected C1 zero-kink derivatives at oct=2, got ${dLeft}, ${dRight}`);
+});
+
 test('device budgets, anisotropy clamping, and DPR resize cap protect mobile and 4K displays', () => {
   assert.equal(clampAnisotropy(16, 8), 8);
   assert.equal(clampAnisotropy(4, 16), 4);
@@ -168,10 +224,19 @@ test('device budgets, anisotropy clamping, and DPR resize cap protect mobile and
 
   assert.equal(computeEffectivePixelRatio({ dpr: 3, maxDpr: 2.0, width: 1440, height: 900 }), 2.0);
   assert.equal(computeEffectivePixelRatio({ dpr: 1.5, maxDpr: 2.0, width: 390, height: 844 }), 1.5);
-  // Ultrawide viewport at 2.5x DPR gets capped to avoid exceeding 4K backing pixels
+  // Ultrawide viewport at 2.5x DPR gets capped strictly <= 4K backing pixels without rounding up
   const capped = computeEffectivePixelRatio({ dpr: 2.5, maxDpr: 2.5, width: 3440, height: 1440 });
   assert.ok(capped < 2.5 && capped >= 1, `expected ultrawide DPR cap < 2.5, got ${capped}`);
-  assert.ok(3440 * 1440 * capped * capped <= 3840 * 2160 * 1.03);
+  assert.ok(3440 * 1440 * capped * capped <= 3840 * 2160, 'ultrawide backing pixels must stay <= 4K budget');
+
+  // >4K CSS viewports (e.g. 5120x2880 at DPR 1 = 14.7M px) scale below DPR 1 to honor the 8.3M backing-pixel budget
+  const cap5k = computeEffectivePixelRatio({ dpr: 1, maxDpr: 2.0, width: 5120, height: 2880 });
+  assert.equal(cap5k, 0.75);
+  assert.ok(5120 * 2880 * cap5k * cap5k <= 3840 * 2160, '5K viewport must respect 8.3M backing-pixel cap');
+
+  // Capped DPR must never round upward above maxPixels even when exact sqrt is just below a hundredth
+  const nearHundredth = computeEffectivePixelRatio({ dpr: 2.0, maxDpr: 2.0, width: 2561, height: 1440 });
+  assert.ok(2561 * 1440 * nearHundredth * nearHundredth <= 3840 * 2160, `capped DPR ${nearHundredth} must not round upward past budget`);
 
   const low = resolveDeviceDetailBudget({ quality: 'low', maxAnisotropy: 16, maxSamples: 8, isWebGL2: true });
   const high = resolveDeviceDetailBudget({ quality: 'high', maxAnisotropy: 16, maxSamples: 8, isWebGL2: true });
@@ -312,6 +377,13 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
     assert.ok(gShader.uniforms.uSdDetailMap.value, 'ground detail texture bound');
     assert.match(gShader.fragmentShader, /fwidth\( sdCoord \)/, 'Nyquist fwidth anti-aliasing injected');
     assert.match(gShader.fragmentShader, /sdPerturbNormal/, 'scale-invariant normal relief injected');
+    // GLSL ES safety regressions: ascending smoothstep edges, uniform texture/derivative control flow, wet-roughness preservation
+    assert.doesNotMatch(gShader.fragmentShader, /smoothstep\(\s*-0\.01\s*,\s*-0\.045/, 'water mask smoothstep edges must be ascending');
+    assert.match(gShader.fragmentShader, /1\.0 - smoothstep\(\s*-0\.045,\s*-0\.01,\s*vSdWorldPos\.y\s*\)/);
+    assert.match(gShader.fragmentShader, /if \(\s*uSdZoomWeights\.w > 0\.003\s*\)/, 'ground texture2D gated strictly on uniform');
+    assert.doesNotMatch(gShader.fragmentShader, /if \(\s*sdBumpAmt >/, 'sdPerturbNormal called unconditionally');
+    assert.doesNotMatch(gShader.fragmentShader, /if \(\s*px < 1e-7[\s\S]*?return surfNorm/, 'sdPerturbNormal has no early return before derivatives');
+    assert.match(gShader.fragmentShader, /min\(\s*roughnessFactor,\s*0\.22\s*\)/, 'preserves wet base roughness below 0.22');
 
     const foliage = ctrl.createFoliageInstancedGroup({ data: treeData, count: 2, stride: 6 });
     assert.equal(foliage.crownMesh.customProgramCacheKey, undefined);
@@ -323,6 +395,9 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
     foliage.crownMesh.material.onBeforeCompile(fShader, renderer);
     assert.ok(fShader.uniforms.uSdLeafMap.value, 'leaf detail texture bound');
     assert.match(fShader.fragmentShader, /sdSampleLeafTriplanar/, 'triplanar foliage sampling injected');
+    assert.match(fShader.fragmentShader, /if \(\s*uSdFoliageWeights\.x \+ uSdFoliageWeights\.y > 0\.002\s*\)/, 'foliage texture2D gated strictly on uniforms');
+    assert.doesNotMatch(fShader.fragmentShader, /wA > 0\.002 \?/, 'no per-pixel ternary around triplanar texture2D');
+    assert.doesNotMatch(fShader.fragmentShader, /if \(\s*sdLeafBump >/, 'foliage sdPerturbNormal called unconditionally');
 
     // Camera zoom update mutates shared uniforms directly
     ctrl.update(2.2);
@@ -334,13 +409,17 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
     groundMat.dispose();
     foliage.dispose();
     foliage.dispose(); // idempotent
+    assert.equal(foliage.crownMesh.disposed, true, 'crown InstancedMesh GPU instance buffers disposed');
+    assert.equal(foliage.trunkMesh.disposed, true, 'trunk InstancedMesh GPU instance buffers disposed');
   }
 
-  // Across all 4 map switches, only 2 shared detail textures were ever created and zero per-map geos/mats leaked!
+  // Across all 4 map switches, only 2 shared detail textures were ever created and zero per-map geos/mats/instanced meshes leaked!
   assert.equal(counts().textureCount, 2);
   assert.equal(counts().activeTextures, 2);
   assert.equal(counts().activeGeometries, 0);
   assert.equal(counts().activeMaterials, 0);
+  assert.equal(counts().activeInstancedMeshes, 0);
+  assert.equal(counts().instancedMeshDisposals, 8, 'both crown and trunk InstancedMeshes disposed once per cycle');
   assert.equal(ctrl.getStats().activeDetailTextures, 2);
 
   // Full world dispose frees the 2 shared detail textures and is idempotent
