@@ -286,11 +286,17 @@ function extractBoundedEmphasizedEta(innerTokens) {
   let i = 0;
   while (i < innerTokens.length) {
     const t = innerTokens[i];
-    if (t.type === 'html_inline' || t.type === 'strong_open' || t.type === 'em_open') {
+    if (t.type === 'html_inline' || (t.type === 'text' && !t.content)) {
       i++;
       continue;
     }
-    if (t.type === 'text' && !t.content) {
+    if (t.type === 'strong_open' || t.type === 'em_open') {
+      // Check the tighter nested emphasis span first so "***ETA: Unknown.** Trailing.*" stays bounded.
+      const nestedClose = findMatchingClose(innerTokens, i);
+      if (nestedClose !== -1) {
+        const nestedEta = extractBoundedEmphasizedEta(innerTokens.slice(i + 1, nestedClose));
+        if (nestedEta) return nestedEta;
+      }
       i++;
       continue;
     }

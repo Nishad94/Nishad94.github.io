@@ -413,7 +413,19 @@ test('extractEta handles CommonMark line-aware fences and multiline inline code 
   assert.equal(extractEta('<!-- ` --> `<!--` **ETA: visible** <!-- ` -->', ''), 'visible');
   assert.equal(extractEta('<!-- unclosed\n**ETA: hidden**', ''), null);
 
-  // Full GFM table rows, escaped emphasis, strikethrough, and mid-word emphasis
+  // Full GFM table rows, nested emphasis boundaries, escaped emphasis, strikethrough, and mid-word emphasis
+  assert.equal(
+    extractEta('***ETA: Unknown.** Full-fidelity acceptance stays open.*', ''),
+    'Unknown.'
+  );
+  assert.equal(
+    extractEta('**_ETA: Unknown._ Trailing note.**', ''),
+    'Unknown.'
+  );
+  assert.equal(
+    extractEta('***ETA: 2–3 hours***', ''),
+    '2–3 hours'
+  );
   assert.equal(
     extractEta('| Field | Value |\n| --- | --- |\n| **ETA** | **Unknown.** First range after #21 |', ''),
     'Unknown. First range after #21'
