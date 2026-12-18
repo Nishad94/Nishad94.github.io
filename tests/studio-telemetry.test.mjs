@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isValidAgentEntry, loadTelemetry, relativeAge, summarizeCatalog, summarizeMetrics, summarizeRelease } from '../studio/timeline.js';
+import { isValidAgentEntry, loadTelemetry, relativeAge, summarizeCatalog, summarizeMetrics, summarizeRelease, summarizeSkillsCatalog } from '../studio/timeline.js';
 import { metricsFixture } from './inference-metrics-fixture.mjs';
 
 const head = 'a'.repeat(40);
@@ -91,4 +91,37 @@ test('loadTelemetry isolates failures per source', async () => {
 
   const disabled = await loadTelemetry({ metricsUrl: '', fetchImpl, now: () => now });
   assert.equal(disabled.metrics, null);
+});
+
+test('summarizeSkillsCatalog validates entries and returns null instead of zero on failure', () => {
+  assert.deepEqual(summarizeSkillsCatalog({ skills: [{ id: 'issue-tracking', name: 'issue-tracking' }, { id: 'pune', name: 'Pune' }] }), { total: 2 });
+  assert.deepEqual(summarizeSkillsCatalog({ skills: [] }), { total: 0 });
+  assert.equal(summarizeSkillsCatalog(null), null);
+  assert.equal(summarizeSkillsCatalog([]), null);
+  assert.equal(summarizeSkillsCatalog({ count: 3 }), null);
+  assert.equal(summarizeSkillsCatalog({ skills: 'many' }), null);
+  assert.equal(summarizeSkillsCatalog({ skills: [null] }), null);
+  assert.equal(summarizeSkillsCatalog({ skills: [['issue-tracking']] }), null);
+  assert.equal(summarizeSkillsCatalog({ skills: [{ id: '', name: 'x' }] }), null);
+  assert.equal(summarizeSkillsCatalog({ skills: [{ id: '__proto__', name: 'x' }] }), null);
+  assert.equal(summarizeSkillsCatalog({ skills: [{ id: 'ok', name: '  ' }] }), null);
+  assert.equal(summarizeSkillsCatalog({ skills: [{ id: 'ok' }] }), null);
+});
+
+test('loadTelemetry fetches skills catalog independently of the agent catalog', async () => {
+  let skillsOk = false;
+  const fetchImpl = async url => {
+    if (url === './data/agents-catalog.json') return { ok: true, json: async () => ({ agents: [{ id: 'a', name: 'A' }] }) };
+    if (url === './data/skills-catalog.json') return skillsOk
+      ? { ok: true, json: async () => ({ skills: [{ id: 's', name: 'S' }] }) }
+      : { ok: false, status: 503 };
+    throw new TypeError('network down');
+  };
+  const degraded = await loadTelemetry({ metricsUrl: '', fetchImpl, now: () => now });
+  assert.equal(degraded.catalog.total, 1);
+  assert.equal(degraded.skills, null);
+  skillsOk = true;
+  const recovered = await loadTelemetry({ metricsUrl: '', fetchImpl, now: () => now });
+  assert.deepEqual(recovered.skills, { total: 1 });
+  assert.equal(recovered.catalog.total, 1);
 });

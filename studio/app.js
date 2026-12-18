@@ -3415,7 +3415,13 @@ function upLabel(value) {
   return value === true ? 'up' : value === false ? 'down' : 'unknown';
 }
 
-function renderTelemetry({ release, catalog, metrics, checkedAt }) {
+// Skills lead the subtext so the count stays visible when the category breakdown is ellipsized.
+function skillsSuffix(skills) {
+  if (!skills) return 'Skills unavailable';
+  return `${skills.total} ${skills.total === 1 ? 'skill' : 'skills'}`;
+}
+
+function renderTelemetry({ release, catalog, metrics, skills, checkedAt }) {
   if (release) {
     setTelemetry('tele-release', release.sha, { title: release.subject });
     const sub = document.getElementById('tele-release-sub');
@@ -3436,10 +3442,11 @@ function renderTelemetry({ release, catalog, metrics, checkedAt }) {
     setTelemetry('tele-agents', String(catalog.total));
     const breakdown = catalog.categories
       .map(({ name, count }) => `${AGENT_CATEGORY_META[name]?.label || name} ${count}`).join(' · ');
-    setTelemetry('tele-agents-sub', breakdown || 'No categories', { title: breakdown });
+    const agentsSub = `${skillsSuffix(skills)} · ${breakdown || 'No categories'}`;
+    setTelemetry('tele-agents-sub', agentsSub, { title: agentsSub });
   } else {
     setTelemetry('tele-agents', UNAVAILABLE, { unavailable: true });
-    setTelemetry('tele-agents-sub', 'Agent catalog unreachable', { unavailable: true });
+    setTelemetry('tele-agents-sub', `${skillsSuffix(skills)} · Agent catalog unreachable`, { unavailable: true });
   }
 
   if (metrics) {
