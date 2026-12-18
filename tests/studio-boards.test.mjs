@@ -516,6 +516,30 @@ test('extractEta parses mid-line emphasized ETA labels, stops cleanly at field b
     extractEta('- **Next step:** Ship PR. **ETA:** **Unknown.** First range after #21', ''),
     'Unknown. First range after #21'
   );
+  // Leading emphasized ETA state/value prefixes are preserved while subsequent metadata labels still stop the ETA
+  assert.equal(extractEta('**ETA:** **Unknown:** waiting on #35', ''), 'Unknown: waiting on #35');
+  assert.equal(extractEta('- **ETA:** **TBD:** pending #35', ''), 'TBD: pending #35');
+  assert.equal(
+    extractEta('- **Next step:** Ship PR. **ETA:** **Unknown:** waiting on #35', ''),
+    'Unknown: waiting on #35'
+  );
+  assert.equal(
+    extractEta('- **Next step:** Ship PR. **ETA:** **TBD:** pending #35', ''),
+    'TBD: pending #35'
+  );
+  assert.equal(
+    extractEta('**ETA:** **Unknown:** waiting on #35 · **Owner:** @Nishad94', ''),
+    'Unknown: waiting on #35'
+  );
+  assert.equal(
+    extractEta('Status: ok. **ETA:** **Unknown:** waiting on #35. **Owner:** @Nishad94', ''),
+    'Unknown: waiting on #35.'
+  );
+  assert.equal(extractEta('**ETA:** **Blocked:** waiting on #35', ''), 'Blocked: waiting on #35');
+  assert.equal(extractEta('**ETA:** **At risk:** pending CI', ''), 'At risk: pending CI');
+  assert.equal(extractEta('**ETA:** **Owner:** @Nishad94', ''), null);
+  assert.equal(extractEta('Status: ok. **ETA:** **Next step:** Ship PR', ''), null);
+  assert.equal(extractEta('Status: ok. **ETA:** **Blocker:** None', ''), null);
   assert.equal(
     extractEta('- **Next step:** Ship PR. **ETA:** after `a | b` passes · **Owner:** @Nishad94', ''),
     'after a | b passes'

@@ -439,6 +439,49 @@ function extractStandalonePipeRowEta(lineTokens) {
 }
 
 const FIELD_LABEL_STEM_RE = /^[A-Za-z][A-Za-z0-9 /&_-]{0,38}$/;
+const LEADING_METADATA_FIELD_LABELS = new Set([
+  'area',
+  'assignee',
+  'assignees',
+  'blocker',
+  'blockers',
+  'blockers / decisions needed',
+  'branch',
+  'commit',
+  'commits',
+  'decision',
+  'decisions',
+  'decisions needed',
+  'dependencies',
+  'dependency',
+  'eta',
+  'evidence',
+  'issue',
+  'issues',
+  'link',
+  'links',
+  'next',
+  'next step',
+  'next steps',
+  'open issues',
+  'owner',
+  'owners',
+  'pr',
+  'pr / commit',
+  'prs',
+  'priority',
+  'progress',
+  'reviewer',
+  'reviewers',
+  'risk',
+  'risks',
+  'scope',
+  'state',
+  'status',
+  'summary',
+  'tracking',
+  'verification'
+]);
 
 function buildFieldLabelCache(tokens, closeByOpen) {
   const spanTextByOpen = new Map();
@@ -504,17 +547,20 @@ function buildFieldLabelCache(tokens, closeByOpen) {
   return { spanTextByOpen, nextSignificant };
 }
 
-function isEmphasizedFieldLabel(tokens, openPos, closePos, limit, fieldLabelCache) {
+function getEmphasizedFieldLabelStem(tokens, openPos, closePos, limit, fieldLabelCache) {
   const raw = fieldLabelCache.spanTextByOpen.get(openPos);
-  if (typeof raw !== 'string') return false;
+  if (typeof raw !== 'string') return null;
   const label = raw.replace(/\s+/g, ' ').trim();
-  if (!label) return false;
+  if (!label) return null;
   if (label.endsWith(':')) {
-    return FIELD_LABEL_STEM_RE.test(label.slice(0, -1).trim());
+    const stem = label.slice(0, -1).trim();
+    return FIELD_LABEL_STEM_RE.test(stem) ? stem : null;
   }
-  if (!FIELD_LABEL_STEM_RE.test(label)) return false;
+  if (!FIELD_LABEL_STEM_RE.test(label)) return null;
   const next = fieldLabelCache.nextSignificant[closePos];
-  return next < limit && tokens[next].type === 'text' && /^\s*:/.test(tokens[next].content);
+  return next < limit && tokens[next].type === 'text' && /^\s*:/.test(tokens[next].content)
+    ? label
+    : null;
 }
 
 function stripTrailingFieldSeparator(text) {
@@ -562,6 +608,7 @@ function scanTextForSegmentBoundary(str, parenDepth, prevEndedWithWs, atEnd) {
 
 function extractFieldEtaValue(tokens, start, end, closeByOpen, fieldLabelMemo, initialText = '') {
   let out = '';
+  let hasValue = false;
   let strikeDepth = 0;
   let parenDepth = 0;
   let linkDepth = 0;
@@ -572,7 +619,10 @@ function extractFieldEtaValue(tokens, start, end, closeByOpen, fieldLabelMemo, i
     const scanned = scanTextForSegmentBoundary(initialText, parenDepth, prevEndedWithWs, start >= end);
     out += scanned.text;
     parenDepth = scanned.parenDepth;
-    if (scanned.text) prevEndedWithWs = /\s/.test(scanned.text[scanned.text.length - 1]);
+    if (scanned.text) {
+      if (!hasValue && /\S/.test(scanned.text)) hasValue = true;
+      prevEndedWithWs = /\s/.test(scanned.text[scanned.text.length - 1]);
+    }
     if (scanned.stopped) stoppedAtBoundary = true;
   }
 
@@ -605,7 +655,8 @@ function extractFieldEtaValue(tokens, start, end, closeByOpen, fieldLabelMemo, i
           if (!fieldLabelMemo.cache) {
             fieldLabelMemo.cache = buildFieldLabelCache(tokens, closeByOpen);
           }
-          if (isEmphasizedFieldLabel(tokens, i, closePos, end, fieldLabelMemo.cache)) {
+          const fieldStem = getEmphasizedFieldLabelStem(tokens, i, closePos, end, fieldLabelMemo.cache);
+          if (fieldStem && (hasValue || LEADING_METADATA_FIELD_LABELS.has(fieldStem.toLowerCase()))) {
             stoppedAtBoundary = true;
             break;
           }
@@ -618,27 +669,37 @@ function extractFieldEtaValue(tokens, start, end, closeByOpen, fieldLabelMemo, i
       if (!token.content) continue;
       if (linkDepth > 0) {
         out += token.content;
+        if (!hasValue && /\S/.test(token.content)) hasValue = true;
         prevEndedWithWs = /\s/.test(token.content[token.content.length - 1]);
         continue;
       }
       const scanned = scanTextForSegmentBoundary(token.content, parenDepth, prevEndedWithWs, i + 1 >= end);
       out += scanned.text;
       parenDepth = scanned.parenDepth;
-      if (scanned.text) prevEndedWithWs = /\s/.test(scanned.text[scanned.text.length - 1]);
+      if (scanned.text) {
+        if (!hasValue && /\S/.test(scanned.text)) hasValue = true;
+        prevEndedWithWs = /\s/.test(scanned.text[scanned.text.length - 1]);
+      }
       if (scanned.stopped) {
         stoppedAtBoundary = true;
         break;
       }
     } else if (token.type === 'code_inline') {
       out += token.content;
-      if (token.content) prevEndedWithWs = /\s/.test(token.content[token.content.length - 1]);
+      if (token.content) {
+        if (!hasValue && /\S/.test(token.content)) hasValue = true;
+        prevEndedWithWs = /\s/.test(token.content[token.content.length - 1]);
+      }
     } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
       out += ' ';
       prevEndedWithWs = true;
     } else if (token.type === 'image') {
       const alt = token.children ? tokensToPlainText(token.children) : (token.content || '');
       out += alt;
-      if (alt) prevEndedWithWs = /\s/.test(alt[alt.length - 1]);
+      if (alt) {
+        if (!hasValue && /\S/.test(alt)) hasValue = true;
+        prevEndedWithWs = /\s/.test(alt[alt.length - 1]);
+      }
     }
   }
 
