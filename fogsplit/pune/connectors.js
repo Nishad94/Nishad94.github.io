@@ -184,9 +184,9 @@ function evaluateReservoirSdf(spec, dx, dz) {
 }
 
 // Plans a terrain-anchored sculpted water surface mesh + dam crest pose for one reservoir using a high-resolution
-// real-DEM BFS valley flood-fill strictly upstream of the dam plane. Every emitted water vertex lies flat at `surfaceY`
-// with exact per-vertex water depth (`depth`) so the fragment shader renders Beer-Lambert absorption and soft
-// alpha-feathered shorelines with zero jagged polygon seams or tilted crease triangles.
+// BFS valley flood-fill strictly upstream of the dam plane against the supplied terrain height sampler (pass a
+// `createRenderedTerrainSampler({ field, region })` for frontier lakes so water depth and wet cells match the exact
+// rendered region triangles with zero ground-through-water occlusion).
 export function planReservoir(spec, field) {
   const origin = lonLatToWorld(spec.lon, spec.lat);
   const heightAt = typeof field === 'function' ? field : field.heightAt;
@@ -259,7 +259,7 @@ export function planReservoir(spec, field) {
       const envFactor = 1 - smoothstep(-fadeMargin * 0.2, fadeMargin, envD);
       const rawDepth = surfaceY - ty;
       // Preserve crisp full depth right against the dam crest wall while feathering smoothly into uphill shorelines.
-      const effDepth = rawDepth > 0 ? rawDepth * (rawDamDist < 0.12 ? 1 : envFactor) : rawDepth;
+      const effDepth = rawDepth > 0 ? rawDepth * (rawDamDist < 0.12 ? 1 : envFactor) : 0;
       depthArr[idx] = effDepth;
       const shoreT = 1 - smoothstep(0.0, spec.waterLift * 0.9, Math.max(0, effDepth));
       shore[idx] = clamp(shoreT, 0, 1);
@@ -273,23 +273,26 @@ export function planReservoir(spec, field) {
     }
   }
 
-  // Connected real-DEM BFS valley flood-fill starting strictly from a single submerged cell directly upstream of the
-  // dam outlet, expanding only through connected submerged cells so ridge-separated valleys never flood as part of the lake.
+  // Connected BFS valley flood-fill starting strictly from a submerged cell within <= 2 grid cells of the dam outlet.
+  // Never jumps across a dry ridge to an unrelated valley; returns an empty basin cleanly if the outlet neighborhood is dry.
   const wet = new Uint8Array(vertCount);
   const queue = [];
-  const floodTol = spec.zone === 'core' ? 0.004 : 0.012;
+  const submergeEps = 1e-4;
   const outletOffset = spec.zone === 'core' ? 0.04 : 0.35;
   const seedTargetX = damDx + unx * outletOffset;
   const seedTargetZ = damDz + unz * outletOffset;
+  const si = clamp(Math.round((seedTargetX - minLx) / spanX * seg), 0, seg);
+  const sj = clamp(Math.round((seedTargetZ - minLz) / spanZ * seg), 0, seg);
+  const seedRadiusCells = 2;
   let outletSeedIdx = -1;
   let bestSeedDist = Infinity;
-  for (let j = 0; j <= seg; j++) {
+  for (let j = Math.max(0, sj - seedRadiusCells); j <= Math.min(seg, sj + seedRadiusCells); j++) {
     const vz = minLz + (j / seg) * spanZ;
-    for (let i = 0; i <= seg; i++) {
+    for (let i = Math.max(0, si - seedRadiusCells); i <= Math.min(seg, si + seedRadiusCells); i++) {
       const vx = minLx + (i / seg) * spanX;
       const idx = j * cols + i;
       if (damGrid[idx] < 0 || envGrid[idx] > fadeMargin) continue;
-      if (terrainGrid[idx] > surfaceY + floodTol) continue;
+      if (terrainGrid[idx] > surfaceY - submergeEps) continue;
       const dist = Math.hypot(vx - seedTargetX, vz - seedTargetZ);
       if (dist < bestSeedDist) {
         bestSeedDist = dist;
@@ -297,10 +300,54 @@ export function planReservoir(spec, field) {
       }
     }
   }
-  if (outletSeedIdx >= 0) {
-    wet[outletSeedIdx] = 1;
-    queue.push(outletSeedIdx);
+
+  const damInfo = {
+    localX: damDx,
+    localZ: damDz,
+    worldX: damWorldX,
+    worldZ: damWorldZ,
+    localBaseY: damBaseY - groundY,
+    localTopY: damTopY - groundY,
+    localSurfaceY: surfaceY - groundY,
+    localTailraceY: tailraceY - groundY,
+    worldTopY: damTopY,
+    heading: damHeading,
+    upstreamNormal: spec.upstreamNormal,
+    length: spec.damLength,
+    height: Math.max(spec.damHeight, damTopY - damBaseY + (spec.zone === 'core' ? 0.015 : 0.11)),
+    thickness: spec.damThickness,
+    spillwayBays: spec.spillwayBays,
+    tailraceLength: spec.tailraceLength
+  };
+
+  if (outletSeedIdx < 0) {
+    return {
+      id: spec.id,
+      name: spec.name,
+      damName: spec.damName,
+      river: spec.river,
+      zone: spec.zone,
+      empty: true,
+      origin: { x: origin.x, y: groundY, z: origin.z },
+      basinY,
+      surfaceY,
+      water: {
+        positions: new Float32Array(0),
+        uvs: new Float32Array(0),
+        shore: new Float32Array(0),
+        depth: new Float32Array(0),
+        wet: new Uint8Array(0),
+        indices: new Uint32Array(0),
+        triangleCount: 0
+      },
+      dam: damInfo,
+      bounds: { minX: origin.x, maxX: origin.x, minZ: origin.z, maxZ: origin.z, surfaceY, radius: 0 },
+      palette: spec.palette
+    };
   }
+
+  wet[outletSeedIdx] = 1;
+  queue.push(outletSeedIdx);
   let head = 0;
   while (head < queue.length) {
     const cur = queue[head++];
@@ -310,40 +357,30 @@ export function planReservoir(spec, field) {
       if (ni < 0 || ni > seg || nj < 0 || nj > seg) continue;
       const nIdx = nj * cols + ni;
       if (wet[nIdx] || damGrid[nIdx] < -0.02 || envGrid[nIdx] > fadeMargin) continue;
-      if (terrainGrid[nIdx] <= surfaceY + floodTol) {
+      if (terrainGrid[nIdx] <= surfaceY - submergeEps) {
         wet[nIdx] = 1;
         queue.push(nIdx);
       }
     }
   }
 
-  // Expand by a 2-cell shoreline collar so smooth alpha-feathering crosses the exact terrain=surfaceY contour line.
-  let collar = wet;
-  for (let pass = 0; pass < 2; pass++) {
-    const next = collar.slice();
-    for (let j = 0; j <= seg; j++) {
-      for (let i = 0; i <= seg; i++) {
-        const idx = j * cols + i;
-        if (!collar[idx]) continue;
-        for (const [di, dj] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
-          const ni = i + di, nj = j + dj;
-          if (ni < 0 || ni > seg || nj < 0 || nj > seg) continue;
-          const nIdx = nj * cols + ni;
-          if (damGrid[nIdx] >= -0.04 && envGrid[nIdx] <= fadeMargin * 1.15) next[nIdx] = 1;
-        }
-      }
+  // Strictly enforce zero depth / alpha on every non-wet vertex so the 1-cell shoreline feathering skirt never re-wets
+  // a dry ridge or leaks across a 1-cell ridge into a disconnected submerged valley.
+  for (let idx = 0; idx < vertCount; idx++) {
+    if (!wet[idx]) {
+      depthArr[idx] = 0;
+      shore[idx] = 1;
     }
-    collar = next;
   }
 
+  // Emit ONLY triangles containing at least one wet vertex (1-cell shoreline feathering collar to adjacent boundary vertices).
   const indices = [];
   for (let j = 0; j < seg; j++) {
     for (let i = 0; i < seg; i++) {
       const a = j * cols + i, b = a + 1, c = a + cols, d = c + 1;
-      if (!(collar[a] || collar[b] || collar[c] || collar[d])) continue;
       if (damGrid[a] < -0.02 && damGrid[b] < -0.02 && damGrid[c] < -0.02 && damGrid[d] < -0.02) continue;
-      // +Y upward winding matching region.js
-      indices.push(a, c, b, b, c, d);
+      if (wet[a] || wet[c] || wet[b]) indices.push(a, c, b);
+      if (wet[b] || wet[c] || wet[d]) indices.push(b, c, d);
     }
   }
 
@@ -357,7 +394,8 @@ export function planReservoir(spec, field) {
     if (wz < wMinZ) wMinZ = wz;
     if (wz > wMaxZ) wMaxZ = wz;
   }
-  const radius = Math.hypot((wMaxX - wMinX) * 0.5, (wMaxZ - wMinZ) * 0.5);
+  const hasTris = indices.length > 0;
+  const radius = hasTris ? Math.hypot((wMaxX - wMinX) * 0.5, (wMaxZ - wMinZ) * 0.5) : 0;
 
   return {
     id: spec.id,
@@ -365,6 +403,7 @@ export function planReservoir(spec, field) {
     damName: spec.damName,
     river: spec.river,
     zone: spec.zone,
+    empty: !hasTris,
     origin: { x: origin.x, y: groundY, z: origin.z },
     basinY,
     surfaceY,
@@ -373,28 +412,14 @@ export function planReservoir(spec, field) {
       uvs,
       shore,
       depth: depthArr,
+      wet,
       indices: Uint32Array.from(indices),
       triangleCount: indices.length / 3
     },
-    dam: {
-      localX: damDx,
-      localZ: damDz,
-      worldX: damWorldX,
-      worldZ: damWorldZ,
-      localBaseY: damBaseY - groundY,
-      localTopY: damTopY - groundY,
-      localSurfaceY: surfaceY - groundY,
-      localTailraceY: tailraceY - groundY,
-      worldTopY: damTopY,
-      heading: damHeading,
-      upstreamNormal: spec.upstreamNormal,
-      length: spec.damLength,
-      height: Math.max(spec.damHeight, damTopY - damBaseY + (spec.zone === 'core' ? 0.015 : 0.11)),
-      thickness: spec.damThickness,
-      spillwayBays: spec.spillwayBays,
-      tailraceLength: spec.tailraceLength
-    },
-    bounds: { minX: wMinX, maxX: wMaxX, minZ: wMinZ, maxZ: wMaxZ, surfaceY, radius },
+    dam: damInfo,
+    bounds: hasTris
+      ? { minX: wMinX, maxX: wMaxX, minZ: wMinZ, maxZ: wMaxZ, surfaceY, radius }
+      : { minX: origin.x, maxX: origin.x, minZ: origin.z, maxZ: origin.z, surfaceY, radius: 0 },
     palette: spec.palette
   };
 }

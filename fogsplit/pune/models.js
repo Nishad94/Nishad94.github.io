@@ -134,11 +134,11 @@ function createReservoirWaterMaterial(palette = { deep: '#041b30', shallow: '#0d
         float camDist = length(cameraPosition - vWorldPos);
         float detailFade = 1.0 - smoothstep(12.0, 48.0, camDist);
 
-        // Organic shoreline contour breakup so even coarse DEM banks look naturally sculpted
+        // Organic shoreline contour breakup gated by vDepth so non-wet boundary vertices (vDepth == 0) stay strictly alpha = 0.
         float shoreNoise = snoiseGrad(wp * 4.5 + vec2(0.12, -0.09)).x * 0.0045
                          + snoiseGrad(wp * 13.0).x * 0.0018;
-        float d = vDepth + shoreNoise;
-        float alpha = smoothstep(-0.001, 0.014, d);
+        float d = vDepth + shoreNoise * smoothstep(0.0, 0.008, vDepth);
+        float alpha = smoothstep(0.0, 0.014, d);
         if (alpha < 0.01) discard;
 
         vec3 N = computeWaterNormal(wp, uTime, detailFade);
@@ -676,20 +676,23 @@ function lake(m, ctx) {
   g.name = `reservoir-${spec.id}`;
   g.userData.reservoirPlan = plan;
 
-  // 1) Real-DEM flood-filled water surface with per-vertex depth for Beer-Lambert absorption & alpha-feathered shores
-  const wGeo = new THREE.BufferGeometry();
-  wGeo.setAttribute('position', new THREE.BufferAttribute(plan.water.positions, 3));
-  wGeo.setAttribute('uv', new THREE.BufferAttribute(plan.water.uvs, 2));
-  wGeo.setAttribute('aShore', new THREE.BufferAttribute(plan.water.shore, 1));
-  wGeo.setAttribute('aDepth', new THREE.BufferAttribute(plan.water.depth, 1));
-  wGeo.setIndex(new THREE.BufferAttribute(plan.water.indices, 1));
-  wGeo.computeVertexNormals();
-  const waterMat = createReservoirWaterMaterial(plan.palette);
-  ctx.waterMaterials?.push(waterMat);
-  const waterMesh = new THREE.Mesh(wGeo, waterMat);
-  waterMesh.name = `reservoir-water-${spec.id}`;
-  waterMesh.renderOrder = 2;
-  g.add(waterMesh);
+  // 1) Real-DEM flood-filled water surface with per-vertex depth for Beer-Lambert absorption & alpha-feathered shores.
+  //    Skip creating water geometry cleanly when an outlet neighborhood is dry (empty basin: 0 triangles).
+  if (plan.water.triangleCount > 0) {
+    const wGeo = new THREE.BufferGeometry();
+    wGeo.setAttribute('position', new THREE.BufferAttribute(plan.water.positions, 3));
+    wGeo.setAttribute('uv', new THREE.BufferAttribute(plan.water.uvs, 2));
+    wGeo.setAttribute('aShore', new THREE.BufferAttribute(plan.water.shore, 1));
+    wGeo.setAttribute('aDepth', new THREE.BufferAttribute(plan.water.depth, 1));
+    wGeo.setIndex(new THREE.BufferAttribute(plan.water.indices, 1));
+    wGeo.computeVertexNormals();
+    const waterMat = createReservoirWaterMaterial(plan.palette);
+    ctx.waterMaterials?.push(waterMat);
+    const waterMesh = new THREE.Mesh(wGeo, waterMat);
+    waterMesh.name = `reservoir-water-${spec.id}`;
+    waterMesh.renderOrder = 2;
+    g.add(waterMesh);
+  }
 
   // 2) Iconic Maharashtra composite gravity-and-earth dam (like Khadakwasla / Pavana / Mulshi / Manikdoh):
   //    - Central weathered sandstone-and-concrete trapezoidal masonry spillway section

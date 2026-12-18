@@ -1954,7 +1954,9 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     dom: renderer.domElement,
     audio,
     onEnter(interior) {
+      const hadGatewayTour = Boolean(gatewayTour);
       stopGatewayTour();
+      if (hadGatewayTour) manualView = true;
       const people = puneScene?.people;
       const hadPeopleMode = Boolean(people?.peopleMode);
       savedOuterView = {
@@ -3946,8 +3948,10 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   }
 
   function buildMapGeometry(mapId) {
+    const cancelledGatewayTour = Boolean(gatewayTour);
     stopGatewayTour();
     if (interiors.isActive()) interiors.exit();
+    const wasOutsideCore = Math.abs(controls.target.x) > WORLD_SPAN / 2 || Math.abs(controls.target.z) > WORLD_SPAN / 2;
     // Pune's disposer walks mapGroup for texture maps, so it must run before disposeGroup() clears the group's children.
     puneScene?.dispose();
     puneScene = null;
@@ -3959,6 +3963,9 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     camera.near = 0.15;
     camera.updateProjectionMatrix();
     currentMapId = mapId;
+    if (cancelledGatewayTour || (wasOutsideCore && mapId !== 'pune')) {
+      applyCameraPreset(cameraPreset, true);
+    }
     resetEvolution();
     ferryBoat = null;
     cargoShip = null;

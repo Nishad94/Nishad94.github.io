@@ -43,6 +43,12 @@ export const PUNE_CREDITS = Object.freeze([
     note: 'Positions follow OpenStreetMap/public listings; shapes are stylised and drawn larger than life so they read at city zoom.'
   },
   {
+    id: 'sahyadri-reservoirs-connectors', name: 'Sahyadri reservoirs, composite dams & Contrast Connectors', url: 'https://nishad.ai/fogsplit/', license: 'Original work for this project',
+    fidelity: 'artistic', files: [],
+    covers: 'Stylised water surfaces and composite gravity-and-earth dams/spillways for Pawna Lake, Mulshi Lake, Khadakwasla Dam, Manikdoh Dam, and Pashan Lake; Ghat Gateway Darwaza portals, Contrast Connector sightlines, biome transition groves, and frontier cliff/canopy shading',
+    note: 'Dam coordinates follow OpenStreetMap and reservoir basins are flood-filled from AWS Terrarium DEM terrain, but dam profiles, spillway cascades, water shaders, gateway arches, and connector accents are artistic approximations rather than measured reconstructions.'
+  },
+  {
     id: 'people', name: 'Pune people: roster, crowd and humanoid rig', url: 'https://nishad.ai/fogsplit/', license: 'Original work for this project',
     fidelity: 'artistic', files: [],
     covers: 'Every pedestrian and named character. The named people are fictional characters played by AI (the Nishad entry is a clearly labelled AI persona built from public site facts)',

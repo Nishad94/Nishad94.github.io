@@ -10,7 +10,7 @@ import { QUALITY } from '../fogsplit/pune/quality.js';
 import { planBuildings, planTowers, INSTANCE_STRIDE } from '../fogsplit/pune/buildings.js';
 import { planTrees } from '../fogsplit/pune/vegetation.js';
 import { planBridges, planMetro, SEGMENT_STRIDE } from '../fogsplit/pune/structures.js';
-import { planRegionMesh } from '../fogsplit/pune/region.js';
+import { planRegionMesh, createRenderedTerrainSampler } from '../fogsplit/pune/region.js';
 import {
   RESERVOIRS,
   FRONTIER_RESERVOIRS,
@@ -392,9 +392,9 @@ test('reservoirs: every frontier lake landmark is planned with finite terrain-an
   }
   assert.equal(FRONTIER_RESERVOIRS.length, 4);
 
-  // Synthetic valley terrain: elevated basin with ridges and lower valleys so dam clamping & shoreline depth are exercised.
+  // Synthetic gentle valley terrain so each reservoir's dam outlet sits in a submerged basin while ridges rise outside.
   const valleyField = createTerrainField({
-    elevationM: (x, z) => 595 + Math.sin(x * 0.25) * 45 + Math.cos(z * 0.22) * 35,
+    elevationM: (x, z) => 595 + Math.sin(x * 0.08) * 6 + Math.cos(z * 0.07) * 5,
     waterMask: null
   });
   const plans = planReservoirs(valleyField, RESERVOIRS);
@@ -602,4 +602,138 @@ test('shaders & water sync: GLSL smoothstep edges are ascending, terrain shades 
   assert.equal(spillwayMat.uniforms.uFogColor.value.hex, '#181030');
   assert.equal(spillwayMat.uniforms.uFogDensity.value, 0.0135);
   assert.equal(spillwayMat.uniforms.uSunColor.value.hex, '#a78bfa');
+});
+
+// ---- PR #100 round-2 review regression tests (findings #1-#8) ----
+test('credits: PUNE_CREDITS explicitly discloses artistic Sahyadri reservoirs, composite dams, Ghat gateways & connectors', () => {
+  const entry = PUNE_CREDITS.find(c => c.id === 'sahyadri-reservoirs-connectors');
+  assert.ok(entry, 'missing artistic disclosure entry for Sahyadri reservoirs & connectors');
+  assert.equal(entry.fidelity, 'artistic');
+  assert.ok(entry.url.startsWith('https://') && entry.license && entry.note);
+  for (const term of ['Pawna', 'Mulshi', 'Khadakwasla', 'Manikdoh', 'Pashan', 'dam', 'Ghat Gateway', 'Contrast Connector']) {
+    assert.ok(entry.covers.toLowerCase().includes(term.toLowerCase()), `credits disclosure missing "${term}"`);
+  }
+});
+
+test('reservoirs & rendered sampler: zero rendered-triangle occlusion over wet basin cells at low (0.56) and medium (0.35) tiers', () => {
+  const gorgeElev = (wx, wz) => {
+    // Carve realistic valley troughs around Mulshi (extending east to Mulshi Dam at dx=+2.8) & Manikdoh (extending west from dx=0)
+    // walled by steep surrounding gorges so coarse low/medium triangles bridge across slopes.
+    const mulshi = lonLatToWorld(73.46962, 18.53123);
+    const manikdoh = lonLatToWorld(73.81417, 19.23508);
+    const dM = Math.hypot((wx - (mulshi.x + 1.1)) * 0.36, wz - mulshi.z);
+    const dK = Math.hypot((wx - (manikdoh.x - 1.2)) * 0.4, (wz - manikdoh.z) * 1.0);
+    if (dM < 2.2) return 599 + Math.max(0, dM - 0.9) * 60;
+    if (dK < 2.2) return 702 + Math.max(0, dK - 0.85) * 65;
+    return 780 + Math.sin(wx * 0.3) * 40;
+  };
+  const field = createTerrainField({ elevationM: gorgeElev, waterMask: null });
+  for (const [tier, maxTris] of [['low', 45000], ['medium', 110000]]) {
+    const cell = QUALITY[tier].regionCell;
+    const region = planRegionMesh({ field, elevationM: gorgeElev, cell });
+    const triCount = region.indices.length / 3;
+    assert.ok(triCount <= maxTris, `${tier} region triangle budget exceeded: ${triCount} > ${maxTris}`);
+    const renderedHeightAt = createRenderedTerrainSampler({ field, region });
+
+    // Barycentric sanity check inside a frontier cell: height at midpoint of (a,b) equals average of ya & yb.
+    const iTest = 2, jTest = 2, cols = region.segX + 1;
+    const aIdx = jTest * cols + iTest, bIdx = aIdx + 1;
+    const midX = region.x0 + (iTest + 0.5) * cell, midZ = region.z0 + jTest * cell;
+    const expectedMidY = 0.5 * (region.positions[aIdx * 3 + 1] + region.positions[bIdx * 3 + 1]);
+    assert.ok(Math.abs(renderedHeightAt(midX, midZ) - expectedMidY) < 1e-5, 'rendered sampler must match triangle plane');
+
+    for (const id of ['mulshi-lake', 'manikdoh']) {
+      const spec = getReservoirSpec(id);
+      const plan = planReservoir(spec, renderedHeightAt);
+      assert.ok(plan.water.triangleCount > 20, `${id} at ${tier} (${cell}) must emit water triangles`);
+      const wet = plan.water.wet;
+      for (let idx = 0; idx < wet.length; idx++) {
+        if (!wet[idx]) continue;
+        const wx = plan.origin.x + plan.water.positions[idx * 3];
+        const wz = plan.origin.z + plan.water.positions[idx * 3 + 2];
+        const rY = renderedHeightAt(wx, wz);
+        assert.ok(rY < plan.surfaceY, `${id} at ${tier}: rendered triangle (${rY}) occluded wet cell at surfaceY (${plan.surfaceY})`);
+      }
+    }
+  }
+});
+
+test('reservoirs: dry outlet neighborhood returns an empty basin and never jumps across a ridge to a distant submerged valley', () => {
+  const spec = getReservoirSpec('pawna-lake');
+  const origin = lonLatToWorld(spec.lon, spec.lat);
+  // High dry ridge covering the entire outlet neighborhood (dx > -1.2), with a submerged valley far upstream (dx < -1.8).
+  const dryOutletField = createTerrainField({
+    elevationM: (wx, _wz) => ((wx - origin.x) > -1.5 ? 840 : 590),
+    waterMask: null
+  });
+  const plan = planReservoir(spec, dryOutletField);
+  assert.equal(plan.empty, true);
+  assert.equal(plan.water.triangleCount, 0);
+  assert.equal(plan.water.indices.length, 0);
+  assert.equal(plan.bounds.radius, 0);
+});
+
+test('reservoirs: 1-cell dry ridge blocks shoreline collar from re-wetting a disconnected submerged valley', () => {
+  const spec = getReservoirSpec('pawna-lake');
+  const origin = lonLatToWorld(spec.lon, spec.lat);
+  const cellStepX = (spec.searchBounds.maxX - spec.searchBounds.minX) / spec.gridRes;
+  // Place a narrow ~1-cell dry ridge at dx = -1.25 separating wet Valley A (dx in [-1.15, 0.2]) from submerged Valley B (dx < -1.4).
+  const ridgeCenter = -1.25;
+  const ridgeHalf = cellStepX * 0.7;
+  const splitField = createTerrainField({
+    elevationM: (wx, _wz) => {
+      const dx = wx - origin.x;
+      return Math.abs(dx - ridgeCenter) <= ridgeHalf ? 720 : 600;
+    },
+    waterMask: null
+  });
+  const plan = planReservoir(spec, splitField);
+  assert.ok(plan.water.triangleCount > 20, 'outlet-connected Valley A must flood');
+
+  const { positions, depth, shore, wet, indices } = plan.water;
+  // 1) Every non-wet vertex must have exact depth === 0 and shore === 1.
+  for (let i = 0; i < wet.length; i++) {
+    if (!wet[i]) {
+      assert.equal(depth[i], 0, `non-wet vertex ${i} must have depth 0`);
+      assert.equal(shore[i], 1, `non-wet vertex ${i} must have shore 1`);
+    }
+    // 2) Every vertex in disconnected Valley B (beyond the 1-cell ridge) must stay strictly non-wet & depth === 0.
+    const vx = positions[i * 3];
+    if (vx < ridgeCenter - ridgeHalf - 1e-4) {
+      assert.equal(wet[i], 0, `Valley B vertex at vx=${vx} must stay non-wet`);
+      assert.equal(depth[i], 0, `Valley B vertex at vx=${vx} must have depth 0`);
+    }
+  }
+  // 3) Every emitted triangle must contain at least one wet vertex (never connecting 3 non-wet vertices or entering Valley B).
+  for (let t = 0; t < indices.length; t += 3) {
+    const a = indices[t], b = indices[t + 1], c = indices[t + 2];
+    assert.ok(wet[a] || wet[b] || wet[c], `triangle ${t / 3} connects only non-wet vertices`);
+    for (const vIdx of [a, b, c]) {
+      assert.ok(positions[vIdx * 3] >= ridgeCenter - ridgeHalf - cellStepX - 1e-4, `triangle touched disconnected Valley B at vx=${positions[vIdx * 3]}`);
+    }
+  }
+});
+
+test('region & satellite shader: planRegionMesh emits aConnectorTint attribute wired into enhanceSahyadriFrontierMaterial', () => {
+  const field = createTerrainField({ elevationM: () => 620, waterMask: null });
+  const region = planRegionMesh({ field, elevationM: () => 620, cell: 0.56 });
+  const vertCount = region.positions.length / 3;
+  assert.ok(region.connectorTint instanceof Float32Array);
+  assert.equal(region.connectorTint.length, vertCount * 4);
+
+  let tintedUrban = 0, tintedGhat = 0, untinted = 0;
+  for (let i = 0; i < vertCount; i++) {
+    const r = region.connectorTint[i * 4];
+    const g = region.connectorTint[i * 4 + 1];
+    const w = region.connectorTint[i * 4 + 3];
+    assert.ok(w >= 0 && w <= 0.42 + 1e-6, `connector tint weight ${w} out of bounds`);
+    if (w === 0) untinted++;
+    else if (r > g) tintedUrban++;
+    else tintedGhat++;
+  }
+  assert.ok(tintedUrban > 0 && tintedGhat > 0 && untinted > 0, `expected urban (${tintedUrban}), ghat (${tintedGhat}), and untinted (${untinted}) vertices`);
+
+  const worldSrc = readFileSync(new URL('../fogsplit/pune/world.js', import.meta.url), 'utf8');
+  assert.match(worldSrc, /setAttribute\('aConnectorTint'/, 'frontier BufferGeometry must attach aConnectorTint for both satellite and fallback materials');
+  assert.match(worldSrc, /vConnectorTint\.a/, 'enhanceSahyadriFrontierMaterial must blend vConnectorTint after #include <color_fragment>');
 });

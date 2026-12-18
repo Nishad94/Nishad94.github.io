@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { WORLD_SPAN, FRONTIER_IMAGE_BBOX, worldToLonLat, lonLatToWorld } from './geo.js';
 import { LANDMARKS, ZONES, worldOf } from './landmarks.js';
 import { buildLandmarkModels } from './models.js';
+import { createRenderedTerrainSampler } from './region.js';
 import { planContrastConnectors, planGatewayFlyover, syncWaterAtmosphereUniforms } from './connectors.js';
 import { INSTANCE_STRIDE } from './buildings.js';
 import { SEGMENT_STRIDE } from './structures.js';
@@ -269,15 +270,19 @@ function enhanceSahyadriFrontierMaterial(mat) {
     prevCompile?.(shader, renderer);
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', `#include <common>
+attribute vec4 aConnectorTint;
 varying vec3 vSahyadriPos;
-varying vec3 vSahyadriNorm;`)
+varying vec3 vSahyadriNorm;
+varying vec4 vConnectorTint;`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>
   vSahyadriPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
-  vSahyadriNorm = normalize(mat3(modelMatrix) * objectNormal);`);
+  vSahyadriNorm = normalize(mat3(modelMatrix) * objectNormal);
+  vConnectorTint = aConnectorTint;`);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
 varying vec3 vSahyadriPos;
 varying vec3 vSahyadriNorm;
+varying vec4 vConnectorTint;
 
 float sahHash(vec2 p) {
   p = fract(p * vec2(127.1, 311.7));
@@ -306,6 +311,10 @@ float sahFbm(vec2 p) {
 }`)
       .replace('#include <color_fragment>', `#include <color_fragment>
   {
+    if (vConnectorTint.a > 0.001) {
+      vec3 connLin = pow(max(vConnectorTint.rgb, vec3(0.0)), vec3(2.2));
+      diffuseColor.rgb = mix(diffuseColor.rgb, connLin, clamp(vConnectorTint.a, 0.0, 0.42));
+    }
     vec3 wn = normalize(vSahyadriNorm);
     float slope = 1.0 - clamp(wn.y, 0.0, 1.0);
     vec2 wxz = vSahyadriPos.xz;
@@ -783,6 +792,9 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
   const rGeo = track(new THREE.BufferGeometry());
   rGeo.setAttribute('position', new THREE.BufferAttribute(region.positions, 3));
   rGeo.setAttribute('color', new THREE.BufferAttribute(region.colors, 3));
+  if (region.connectorTint) {
+    rGeo.setAttribute('aConnectorTint', new THREE.BufferAttribute(region.connectorTint, 4));
+  }
   rGeo.setIndex(new THREE.BufferAttribute(region.indices, 1));
   let frontierMat;
   const sat = prepared.satellite;
@@ -880,15 +892,16 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
   addStreetlamps(group, field, track);
   addStreetCafes(group, field, track);
 
-  // --- landmarks & sculpted frontier reservoirs ---
-  const landmarks = buildLandmarkModels({ landmarks: LANDMARKS, worldOf, heightAt: field.heightAt, headingAt: prepared.headingAt });
+  // --- landmarks & sculpted frontier reservoirs (sampled on the exact rendered region triangles so ground never pokes through water) ---
+  const renderedHeightAt = createRenderedTerrainSampler({ field, region });
+  const landmarks = buildLandmarkModels({ landmarks: LANDMARKS, worldOf, heightAt: renderedHeightAt, headingAt: prepared.headingAt });
   group.add(landmarks.group);
   const reservoirWaterMats = landmarks.waterMaterials || [];
   const flutterFlags = [];
   landmarks.group.traverse(o => { if (o.userData?.flutter) flutterFlags.push(o); });
 
   // --- Sahyadri Contrast Connectors & Ghat Gateways ---
-  const connectorVisuals = buildContrastConnectors(group, field, track, detail, quality);
+  const connectorVisuals = buildContrastConnectors(group, renderedHeightAt, track, detail, quality);
 
   // --- soft drifting Sahyadri mist ---
   const mistClouds = [...addSahyadriMist(group, field, track), ...connectorVisuals.mistClouds];
@@ -982,7 +995,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
     landmarks: landmarks.placed,
     reservoirs: landmarks.reservoirs || [],
     connectors: connectorVisuals.plans,
-    planGatewayTour(connectorId) { return planGatewayFlyover(connectorId, field); },
+    planGatewayTour(connectorId) { return planGatewayFlyover(connectorId, renderedHeightAt); },
     exitPeopleMode,
     animate,
     get people() { return people; },
