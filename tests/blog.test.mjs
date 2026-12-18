@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadPosts, parseGitActivity, parsePost, renderBlog } from '../scripts/build-site.mjs';
+import { loadPosts, parseGitActivity, parsePost, renderBlog, versionModuleReferences } from '../scripts/build-site.mjs';
 import { fixture, source } from './blog-fixture.mjs';
 
 test('metadata is explicit, calendar-valid, filename-safe, and escaped', () => {
@@ -97,4 +97,35 @@ test('unknown URLs have an explicit noindex 404 with recovery navigation', () =>
   assert.match(html, /name="robots" content="noindex"/);
   assert.match(html, /href="\/blog\/"/);
   assert.ok(!html.includes('rel="canonical"'));
+});
+
+test('versionModuleReferences stamps homepage, asset, and transitive ontology imports consistently', () => {
+  const ver = 'abc123def456';
+  const indexSnippet = [
+    '<link rel="stylesheet" href="/analytics.css">',
+    '<script type="module" src="/analytics.js"></script>',
+    "import { PROFILE } from './ontology.js';",
+    "import { createSiteKnowledge } from './assets/site-knowledge.js';",
+    "const mod = await import('https://esm.run/@mlc-ai/web-llm');",
+    '<a href="/blog/">Blog</a>'
+  ].join('\n');
+  const versionedIndex = versionModuleReferences(indexSnippet, ver);
+  assert.ok(versionedIndex.includes(`href="/analytics.css?v=${ver}"`));
+  assert.ok(versionedIndex.includes(`src="/analytics.js?v=${ver}"`));
+  assert.ok(versionedIndex.includes(`from './ontology.js?v=${ver}'`));
+  assert.ok(versionedIndex.includes(`from './assets/site-knowledge.js?v=${ver}'`));
+  assert.ok(versionedIndex.includes("import('https://esm.run/@mlc-ai/web-llm')"));
+  assert.ok(versionedIndex.includes('href="/blog/"'));
+
+  const knowledgeSnippet = "import { PROFILE } from '../ontology.js';";
+  assert.equal(versionModuleReferences(knowledgeSnippet, ver), `import { PROFILE } from '../ontology.js?v=${ver}';`);
+
+  const analyticsSnippet = "import './assets/ai-proxy-compat.js?v=2';\nimport './assets/ads.js';";
+  assert.equal(
+    versionModuleReferences(analyticsSnippet, ver),
+    `import './assets/ai-proxy-compat.js?v=${ver}';\nimport './assets/ads.js?v=${ver}';`
+  );
+
+  const deepSnippet = "import { PROFILE } from '../../ontology.js';";
+  assert.equal(versionModuleReferences(deepSnippet, ver), `import { PROFILE } from '../../ontology.js?v=${ver}';`);
 });

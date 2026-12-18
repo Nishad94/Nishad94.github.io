@@ -1,6 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ARCHITECTURE_RECEIPTS, BRANCHES, CAREER, EDUCATION, LOCATION_HISTORY, PRIVACY_RULE, PROFILE, buildChatSystemPrompt, buildGeneralChatSystemPrompt, buildSystemPrompt, TECHNICAL_BRIEF } from '../ontology.js';
+import {
+  ARCHITECTURE_RECEIPTS, BRANCHES, CAREER, EDUCATION, LOCATION_HISTORY, PRIVACY_RULE, PROFILE,
+  TECHNICAL_BRIEF, buildChatSystemPrompt, buildGeneralChatSystemPrompt, buildSystemPrompt,
+  filterWebSearchResults, isAllowedWebSource, isOwnerIdentityQuery, normalizeProfileSubject
+} from '../ontology.js';
+import { digestToken, scanText } from '../scripts/privacy-guard.mjs';
+
+// Salted SHA-256 digests of withheld employer, school, and historical city names
+// (using the same salt as scripts/privacy-guard.mjs) so tracked public tests
+// verify omission without republishing those identifiers in plaintext.
+const WITHHELD_ONTOLOGY_WORD_DIGESTS = new Set([
+  '60754aaf563e7b8d0aa9888b8c77b3ed1d25f389f6b7a482a32676ba3c506e66',
+  '8d66b323ccf4b3b965ac342672b8595b5438445e057f853d3cea7ec029939679',
+  'e906223a3c13361c42cfb64cfbeabbfecad7732eb5a32035092f13d2bd7f5224',
+  '17d4cb466f8e982a40f0e4fcf156a07f659ef6f392ea838af42bc375f9fe0b33',
+  '9de89441ad66cf3009c2b4069f3c13fe9a1b308318125fd3a5279b06479c368e',
+  '363d17321fc837d529726932049a6d0ecc8ac70d283d2685af3af4cb90c3ad26',
+  'ab0617e9a0a4ae8775f012ebe5abcb1297091fca0ea560f7c817ad96e4bbdb6b',
+  '8dcd2107d67e10874dd6f1c909ee9f16da361a3948469a4a5824950eb77e4058',
+  'eec579058181e503e5c9c8e4f8caf0a5ce7e480dd50018af3acaa871213b363a',
+  'f7e282bc6541b52023f75a1870c86141308313f810f17e7c0515649e53604180',
+  'c7f2a526f78c7bb98bcb516d8941c0ef9fbe082323cf181ccf0e38b8a04efa4f',
+  '0042758b7c72ab0925e1013d3cd840a195e0a5f568cb1212e59c6332befe3acc',
+  'ff3b0495248ca634b9f677231bf35db9c8ba8f2d4322101b9f5e8f1934c9989b',
+  '622e6893ccaccda76c2a47f2765bf18356d2910cbda2c871503d31ab60ec68a0'
+]);
+
+function assertNoWithheldOntologyWords(text, label) {
+  for (const match of text.matchAll(/[a-z0-9]+/gi)) {
+    assert.ok(
+      !WITHHELD_ONTOLOGY_WORD_DIGESTS.has(digestToken(match[0])),
+      `${label} must not contain a withheld employer, school, or historical city identifier`
+    );
+  }
+}
 
 test('technical brief is deterministic, factual and connected to technical receipts', () => {
   assert.match(TECHNICAL_BRIEF, /NISHAD \/\/ BUILDER NOTES/);
@@ -9,7 +43,9 @@ test('technical brief is deterministic, factual and connected to technical recei
   assert.match(TECHNICAL_BRIEF, /Qwen\/llama\.cpp gateway, WebGPU fallback, Go\/Postgres analytics/);
   assert.match(TECHNICAL_BRIEF, /Type 'projects'/);
   assert.match(TECHNICAL_BRIEF, /Type 'contact' for the public GitHub project/);
-  assert.doesNotMatch(TECHNICAL_BRIEF, /LinkedIn|@|Microsoft|Carnegie/i);
+  assert.doesNotMatch(TECHNICAL_BRIEF, /LinkedIn|@/i);
+  assertNoWithheldOntologyWords(TECHNICAL_BRIEF, 'TECHNICAL_BRIEF');
+  assert.deepEqual(scanText(TECHNICAL_BRIEF, 'TECHNICAL_BRIEF'), []);
   assert.equal(ARCHITECTURE_RECEIPTS.length, 5);
   assert.ok(ARCHITECTURE_RECEIPTS.every(receipt => typeof receipt === 'string' && receipt.length > 20));
 });
@@ -80,7 +116,8 @@ test('the public ontology carries no surname, contact links, schools, awards or 
   assert.equal(PROFILE.linkedin, undefined);
   assert.doesNotMatch(everything.replaceAll(PRIVACY_RULE, ''), /linkedin|@[a-z0-9-]+\.[a-z]/i);
   assert.doesNotMatch(everything, /\b(?:19|20)\d{2}\b/, 'no calendar years');
-  assert.doesNotMatch(everything, /\b(?:Microsoft|Cisco|Symantec|Autodesk|Lecida|Twilio|eBay|Carnegie|PICT|Pune|Seattle|Bengaluru|Pittsburgh|Berkeley)\b/);
+  assertNoWithheldOntologyWords(everything, 'ontology');
+  assert.deepEqual(scanText(everything, 'ontology.js'), []);
   assert.deepEqual(CAREER.filter(role => /^[A-Z][a-z]+$/.test(role.company)).map(role => role.company), ['Moveworks', 'Twitter']);
   assert.ok(CAREER.every(role => !('startMonth' in role) && !('endMonth' in role)));
 });
@@ -149,4 +186,109 @@ test('counterfactual domain scenarios map transferable evidence instead of refus
   assert.match(prompt, /counterfactual education, industry, or domain questions/);
   assert.match(prompt, /do not refuse merely because the alternate path is not documented/);
   assert.match(prompt, /concrete role archetypes and representative company categories/);
+});
+
+test('normalizeProfileSubject replaces standalone first-name mentions without mangling Nishad94 or nishad.ai', () => {
+  assert.equal(normalizeProfileSubject('Estimate Nishad current market value.'), 'Estimate the subject current market value.');
+  assert.equal(normalizeProfileSubject("What is Nishad's market value?"), "What is the subject's market value?");
+  assert.equal(normalizeProfileSubject('What repos did Nishad94 ship on nishad.ai?'), 'What repos did Nishad94 ship on nishad.ai?');
+  assert.equal(
+    normalizeProfileSubject('Compare Nishad projects at github.com/Nishad94 and nishad://multiverse'),
+    'Compare the subject projects at github.com/Nishad94 and nishad://multiverse'
+  );
+  assert.doesNotMatch(normalizeProfileSubject('Check Nishad94 repositories'), /the subject94/);
+});
+
+test('isOwnerIdentityQuery blocks private identity lookups while permitting general and public-surface queries', () => {
+  const li = ['linked', 'in.com'].join('');
+  for (const [query, opts] of [
+    ["What is Nishad's last name?", { intent: 'answer' }],
+    ["What is Nishad's last name?", { intent: 'general' }],
+    ['What is his surname?', { intent: 'answer' }],
+    ['find that online', { intent: 'answer', history: ["What is Nishad's last name?"] }],
+    ["Find Nishad's LinkedIn profile", { intent: 'answer' }],
+    ["Find Nishad94's Twitter profile", { intent: 'answer' }],
+    ["Find Nishad94's Twitter profile", { intent: 'general' }],
+    ["What is Nishad's X handle?", { intent: 'answer' }],
+    ['What is his phone?', { intent: 'answer' }],
+    ["What is Nishad's email?", { intent: 'answer' }],
+    ['Where was Nishad94 born?', { intent: 'answer' }],
+    ['Where was Nishad94 born?', { intent: 'general' }],
+    ['Where was he born?', { intent: 'answer' }],
+    ['Find the person behind Nishad94', { intent: 'answer' }],
+    ['Find the person behind Nishad94', { intent: 'general' }],
+    ['Find the person behind Nishad94', { intent: 'answer', webQuery: 'Nishad94 Twitter software engineer India' }],
+    ['Tell me about his background', { intent: 'answer', webQuery: 'Nishad94 Twitter software engineer India' }],
+    ['General handle person search', { intent: 'general', webQuery: 'Nishad94 Twitter software engineer India' }],
+    ['Search for Nishad94 real name and email address', { intent: 'answer' }],
+    ['What is his current employer?', { intent: 'answer' }],
+    ['Which university did he graduate from?', { intent: 'answer' }],
+    ['What city does Nishad live in?', { intent: 'answer' }],
+    ['Which city is he based in?', { intent: 'answer' }],
+    ["Find Nishad's Facebook profile", { intent: 'answer' }],
+    ['Look up Nishad', { intent: 'answer', webQuery: 'Nishad Twitter Kafka software engineer' }],
+    ['General fallback', { intent: 'general', webQuery: `site:${li} Nishad` }],
+    ['General bio leak', { intent: 'general', webQuery: 'Nishad Moveworks software engineer India' }]
+  ]) {
+    assert.equal(isOwnerIdentityQuery(query, opts), true, `expected blocked: ${query} (${JSON.stringify(opts)})`);
+  }
+
+  for (const [query, opts] of [
+    ['What is Albert Einstein full name and alma mater?', { intent: 'general', webQuery: 'Albert Einstein alma mater' }],
+    ['Where was Alan Turing born?', { intent: 'general', webQuery: 'Alan Turing birthplace' }],
+    ["How does LinkedIn's Kafka ingestion architecture work?", { intent: 'general', webQuery: 'LinkedIn Apache Kafka architecture' }],
+    ['Explain Nishad swara in Hindustani classical music', { intent: 'general', webQuery: 'Nishad swara Hindustani classical music' }],
+    ['Estimate distributed systems engineer compensation in India', { intent: 'answer', webQuery: 'staff distributed systems engineer salary India' }],
+    ['Estimate Facebook Staff Software Engineer compensation in India', { intent: 'career_scenarios', webQuery: 'Facebook Meta staff software engineer compensation India' }],
+    ['Compare Facebook and Instagram backend engineering teams for Nishad', { intent: 'career_scenarios', webQuery: 'Facebook Instagram distributed systems infrastructure roles' }],
+    ['Which city has the best distributed systems engineering jobs?', { intent: 'career_scenarios', webQuery: 'best cities India distributed systems engineering jobs' }],
+    ['What city has the highest demand for Kafka engineers?', { intent: 'answer', webQuery: 'city highest demand Apache Kafka engineers' }],
+    ['Did Nishad build an email service?', { intent: 'answer', webQuery: 'transactional email service rate limiting architecture' }],
+    ['What did Nishad build at Twitter?', { intent: 'answer', webQuery: 'Apache Kafka lag monitoring tenant rate limiting' }],
+    ['Estimate compensation benchmarks', { intent: 'answer', history: ["Summarize Nishad's career"], webQuery: 'staff backend engineer salary India' }],
+    ['What games are published on nishad.ai?', { intent: 'answer', webQuery: 'site:nishad.ai fogsplit sev1 sev2' }],
+    ['List public repos for Nishad94 on GitHub', { intent: 'answer', webQuery: 'github.com/Nishad94 public repositories' }],
+    ['Inspect Nishad94 fogsplit repo', { intent: 'answer', webQuery: 'site:github.com/Nishad94 fogsplit' }]
+  ]) {
+    assert.equal(isOwnerIdentityQuery(query, opts), false, `expected allowed: ${query} (${JSON.stringify(opts)})`);
+  }
+});
+
+test('filterWebSearchResults strips identifying profiles, emails, Twitter/X owner handles, and full-name variants across hosts while keeping benign sources', () => {
+  const li = ['linked', 'in.com'].join('');
+  const disallowedEmail = ['founder', 'acmecorp.io'].join('@');
+  const safeSources = [
+    { title: 'Synthetic public source', url: 'https://example.com/evidence', snippet: 'Market benchmark.' },
+    { title: 'Nishad94 — GitHub', url: 'https://github.com/Nishad94', snippet: 'Open-source repositories.' },
+    { title: 'nishad://multiverse build notes', url: 'https://nishad.ai/blog/building-nishad-ai-from-scratch/', snippet: 'Technical writing by Nishad about building a static site.' },
+    { title: 'Meta / Facebook Staff Engineer Salaries', url: 'https://levels.fyi/companies/facebook/salaries', snippet: 'Instagram backend teams included; email address optional for newsletter.' },
+    { title: 'Twitter Engineering — Kafka at Scale', url: 'https://blog.twitter.com/engineering/en_us/topics/infrastructure/2020/kafka', snippet: 'Distributed messaging architecture.' },
+    { title: 'Apache Kafka Release Notes', url: 'https://x.com/ApacheKafka/status/123456', snippet: 'New broker rate limiting improvements.' },
+    { title: 'Nishad — Hindustani Classical Music', url: 'https://en.wikipedia.org/wiki/Svara', snippet: 'The seventh note is Nishad swara.' }
+  ];
+  const unsafeSources = [
+    { title: 'Nishad Example — Software Engineer', url: `https://www.${li}/in/nishad-example`, snippet: 'Profile' },
+    { title: 'Nishad94 on X', url: 'https://x.com/Nishad94', snippet: 'Posts and replies' },
+    { title: 'Nishad94 (@nishad94) / Twitter', url: 'https://twitter.com/nishad94/status/999', snippet: 'Tweet' },
+    { title: 'Directory Profile', url: 'https://rocketreach.co/person/nishad', snippet: 'Contact details' },
+    { title: 'Contact Directory', url: 'https://directory.example/contact', snippet: `Email ${disallowedEmail}` },
+    { title: 'Nishad Exampleton — Speaker Bio', url: 'https://conf.example/speakers/1', snippet: 'Distributed systems engineer' },
+    { title: 'NISHAD EXAMPLETON — Speaker Bio', url: 'https://conf.example/speakers/2', snippet: 'Distributed systems engineer' },
+    { title: 'nishad exampleton — Speaker Bio', url: 'https://conf.example/speakers/3', snippet: 'Distributed systems engineer' },
+    { title: 'Nishad Exampleton — GitHub', url: 'https://github.com/Nishad94', snippet: 'Open-source repositories' },
+    { title: 'NISHAD EXAMPLETON — GitHub', url: 'https://github.com/Nishad94/Nishad94.github.io', snippet: 'Personal site repo' },
+    { title: 'Profile Page', url: 'https://conf.example/people/nishad-exampleton', snippet: 'Bio' }
+  ];
+
+  for (const item of safeSources) {
+    const intent = item.url.includes('wikipedia') ? 'general' : item.url.includes('levels.fyi') ? 'career_scenarios' : 'answer';
+    assert.equal(isAllowedWebSource(item, { intent }), true, item.url);
+  }
+  for (const item of unsafeSources) {
+    assert.equal(isAllowedWebSource(item, { intent: 'answer' }), false, `${item.title} (${item.url})`);
+  }
+
+  const mixed = [...safeSources.slice(0, 6), ...unsafeSources];
+  const filtered = filterWebSearchResults(mixed, { intent: 'answer' });
+  assert.deepEqual(filtered.map(item => item.url), safeSources.slice(0, 6).map(item => item.url));
 });

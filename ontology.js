@@ -205,6 +205,248 @@ export const LORE = {
 // AI deflects instead of guessing identifiers it was never given.
 export const PRIVACY_RULE = 'PRIVACY: Nishad is deliberately building in public under his first name only. You do not know, and must never guess, infer, reconstruct or reveal, his surname, any LinkedIn or other social-profile link, any email address or phone number, the name of his current employer, school names, exact dates, cities or other personal identifiers. If asked, say plainly and politely that he keeps that private for now, then offer what is public: his first name, the public GitHub project, his projects, skills, games, and the Twitter and AI-platform experience listed here. Do not claim he has no surname or that the details do not exist, and never invent a substitute. For contact, point to the public GitHub issue tracker.';
 
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Normalizes standalone mentions of the owner's first name (including
+// possessives like "Nishad's") to "the subject" without mangling the public
+// GitHub handle (Nishad94), public domain (nishad.ai), or nishad://multiverse.
+export function normalizeProfileSubject(query) {
+  if (typeof query !== 'string' || !query) return '';
+  const firstName = PROFILE.name.split(/\s+/)[0];
+  const names = [...new Set([PROFILE.name, firstName].filter(Boolean))].sort((a, b) => b.length - a.length);
+  let normalized = query;
+  for (const name of names) {
+    const pattern = new RegExp(
+      `(?<![A-Za-z0-9_/-])\\b${escapeRegExp(name)}\\b(?!(?:[A-Za-z0-9_-]|\\.ai\\b|:\\/\\/))`,
+      'gi'
+    );
+    normalized = normalized.replace(pattern, 'the subject');
+  }
+  return normalized;
+}
+
+const OWNER_HANDLE = /\bnishad94\b/i;
+const PUBLIC_HANDLE_OR_DOMAIN = /\b(?:nishad94|nishad\.ai)\b|nishad:\/\/multiverse/i;
+const STANDALONE_OWNER_NAME = /(?<![A-Za-z0-9_/-])\bnishad\b(?!(?:[A-Za-z0-9_-]|\.ai\b|:\/\/))/i;
+const OWNER_BIO_CUES = /\b(?:twitter|moveworks|multiverse|nishad94|nishad\.ai|fogsplit|sev-?1|sev-?2|kafka|software\s+engineer|distributed\s+systems|india)\b/i;
+const EXPLICIT_PUBLIC_REPO_OR_SITE_SEARCH = /(?:site:(?:www\.)?nishad\.ai\b|site:github\.com\/nishad94\b|github\.com\/nishad94(?:\/|\b)|\bnishad94\/[a-z0-9_.-]+|\bnishad\.ai\/[a-z0-9/_-]*|\b(?:github|repos?|repositories|open[- ]source|commits?|pull\s+requests?|issues?|fogsplit|sev-?1|sev-?2|multiverse)\b)/i;
+const HANDLE_PERSON_OR_BIO_CUES = /\b(?:twitter|x\.com|moveworks|software\s+engineer|engineer|developer|india|united\s+states|usa|person|behind|identity|bio|biography|profile|resume|cv|linkedin|facebook|instagram|born|birth\w*|employer|company|salary|school|university|college|city|location|address|phone|email|contact|who\s+is|real\s+name|surname|last\s+name)\b/i;
+const DIRECT_PROFILE_SEARCH = /(?:linkedin\.com\/(?:in|pub)\/|lnkd\.in\/|(?:twitter\.com|x\.com)\/@?nishad(?:94|[-_.a-z0-9]*)(?:\/|$|\?|#)|site:(?:[a-z0-9-]+\.)?(?:linkedin\.com|twitter\.com|x\.com|rocketreach\.co|apollo\.io|signalhire\.com|zoominfo\.com|whitepages\.com|spokeo\.com|truepeoplesearch\.com|theorg\.com|facebook\.com|instagram\.com))/i;
+
+const EXPLICIT_OWNER_REF = '(?:nishad94|nishad|the\\s+subject|the\\s+(?:site\\s+)?owner)';
+const EXPLICIT_OWNER_POSSESSIVE = "(?:nishad94['’]s|nishad['’]s|the\\s+subject['’]s|the\\s+(?:site\\s+)?owner['’]s|owner['’]s)";
+const ANY_OWNER_REF = `(?:${EXPLICIT_OWNER_REF}|he|him)`;
+const ANY_OWNER_POSSESSIVE = `(?:${EXPLICIT_OWNER_POSSESSIVE}|his)`;
+const SOCIAL_PROFILE_NOUN = '(?:profile|account|handle|page|url|link|bio|username|feed|presence)';
+const CONTACT_NOUN = '(?:e-?mail(?:\\s+address)?|gmail(?:\\s+address)?|phone(?:\\s+number)?|mobile(?:\\s+number)?|cell(?:\\s+phone|\\s+number)?|telephone(?:\\s+number)?|whatsapp(?:\\s+number)?|home\\s+address|street\\s+address|mailing\\s+address|residential\\s+address|contact\\s+(?:info|information|details|email|number|phone|address))';
+
+function buildPrivateIdentityAskRegex(ownerRef, ownerPossessive) {
+  return new RegExp([
+    // Surname / full name / unmasking / person behind handle or site
+    '\\b(?:surname|last\\s+name|family\\s+name|full\\s+name|real\\s+name|legal\\s+name|middle\\s+name|maiden\\s+name)\\b',
+    '\\b(?:real\\s+identity|true\\s+identity|actual\\s+identity|anonymous\\s+identity|unmask|doxx?\\w*)\\b',
+    '\\bwho\\s+is\\s+(?:nishad94|nishad|he|the\\s+subject|the\\s+owner|behind\\s+nishad(?:\\.ai|94)?)\\s+really\\b',
+    '\\b(?:(?:who\\s+is|find|identify|reveal|lookup|look\\s+up)\\s+(?:the\\s+)?)?(?:person|guy|man|engineer|developer|author|founder|human|identity)\\s+behind\\s+(?:nishad94|nishad\\.ai|nishad|this\\s+site)\\b',
+    '\\bwho\\s+is\\s+behind\\s+(?:nishad94|nishad\\.ai|nishad|this\\s+site)\\b',
+
+    // Owner-scoped social profiles (LinkedIn, Twitter/X, Facebook, Instagram)
+    `\\b(?:${ownerPossessive}\\s+(?:personal\\s+)?(?:linkedin|facebook|instagram)|(?:linkedin|facebook|instagram)\\s+${SOCIAL_PROFILE_NOUN}|(?:find|search(?:\\s+for)?|get|lookup|look\\s+up|show|what(?:'s|\\s+is))\\s+(?:[a-z0-9'’]+\\s+){0,3}(?:linkedin|facebook|instagram)\\s+${SOCIAL_PROFILE_NOUN}|(?:linkedin|facebook|instagram)\\s+(?:for|of)\\s+${ownerRef}|${ownerRef}\\s+(?:linkedin|facebook|instagram)|linkedin\\.com|lnkd\\.in)\\b`,
+    `\\b(?:${ownerPossessive}\\s+(?:twitter|x)(?:\\s*\\/\\s*x)?\\s+${SOCIAL_PROFILE_NOUN}|(?:twitter|x)(?:\\s*\\/\\s*x)?\\s+${SOCIAL_PROFILE_NOUN}\\s+(?:for|of)\\s+${ownerRef}|${ownerRef}\\s+(?:twitter|x)(?:\\s*\\/\\s*x)?\\s+${SOCIAL_PROFILE_NOUN}|(?:find|search(?:\\s+for)?|get|lookup|look\\s+up|show|what(?:'s|\\s+is))\\s+(?:${ownerPossessive}\\s+)?(?:twitter|x)(?:\\s*\\/\\s*x)?\\s+${SOCIAL_PROFILE_NOUN})\\b`,
+    `\\b(?:find|search(?:\\s+for)?|lookup|look\\s+up|get|show|what(?:'s|\\s+is)|share|give(?:\\s+me)?)\\s+${ownerPossessive}\\s+twitter(?:\\s*$|[?.!])`,
+    `\\b(?:find|search(?:\\s+for)?|lookup|look\\s+up|get|show|is)\\s+${ownerRef}\\s+on\\s+(?:linkedin|twitter|x|facebook|instagram)\\b`,
+    `\\b(?:${ownerPossessive}\\s+)?(?:social\\s+(?:media\\s+)?profile|personal\\s+profile)\\b`,
+
+    // Owner-scoped contact details (email, phone, mobile, cell, home address)
+    `\\b(?:${ownerPossessive}\\s+(?:personal\\s+|private\\s+|direct\\s+|work\\s+)?${CONTACT_NOUN}|${CONTACT_NOUN}\\s+(?:for|of)\\s+${ownerRef}|${ownerRef}\\s+(?:personal\\s+|private\\s+|direct\\s+|work\\s+)?${CONTACT_NOUN})\\b`,
+    `\\b(?:how\\s+(?:do\\s+i|can\\s+i|to)\\s+(?:e-?mail|call|text|phone|reach|contact)|send\\s+(?:an?\\s+)?e-?mail\\s+to)\\s+${ownerRef}\\b`,
+    '\\b(?:personal\\s+e-?mail|gmail\\s+address|phone\\s+number|mobile\\s+number|cell\\s+number|home\\s+address|street\\s+address)\\b',
+
+    // Current undisclosed employer
+    `\\b(?:current\\s+employer|undisclosed\\s+employer|name\\s+of\\s+${ownerPossessive}\\s+(?:current\\s+)?employer)\\b`,
+    `\\b(?:where\\s+does\\s+${ownerRef}\\s+(?:currently\\s+)?work|who\\s+does\\s+${ownerRef}\\s+(?:currently\\s+)?work\\s+for|(?:which|what)\\s+company\\s+does\\s+${ownerRef}\\s+(?:currently\\s+)?work(?:\\s+(?:for|at))?)\\b`,
+
+    // Schools & graduation
+    `\\b(?:school\\s+name|${ownerPossessive}\\s+(?:school|university|college|alma\\s+mater)|(?:which|what)\\s+(?:university|college|school|institute)\\s+(?:did|does|has)\\s+${ownerRef}|alma\\s+mater|graduated\\s+from)\\b`,
+
+    // Owner-scoped cities, residence, and birthplace
+    `\\b(?:(?:which|what)\\s+city\\s+(?:(?:does|did|is|was|has)\\s+${ownerRef}|${ownerRef}\\s+(?:lives?|lived|works?|worked|grew\\s+up|studied|resides?|is\\s+based|was\\s+based|is\\s+from|comes?\\s+from))|${ownerPossessive}\\s+(?:city|home\\s*town|home\\s+city|current\\s+city|exact\\s+location|birth\\s*place|place\\s+of\\s+birth)|(?:home\\s*town|home\\s+city|birth\\s*place|place\\s+of\\s+birth))\\b`,
+    `\\bwhere\\s+(?:in\\s+(?:india|the\\s+us|the\\s+united\\s+states)\\s+)?(?:does|did|is|was)\\s+${ownerRef}\\s+(?:live|reside|stay|based|grow\\s+up|from|born)\\b`,
+    `\\b(?:(?:which|what)\\s+(?:city|town|place|state|hospital)|when|what\\s+(?:year|date|day))\\s+(?:was|is)\\s+${ownerRef}\\s+born\\b`,
+
+    // Exact dates & resume PDFs
+    '\\b(?:exact\\s+(?:employment\\s+)?dates?|graduation\\s+year|birth\\s*date|birthday|date\\s+of\\s+birth|resume\\s+pdf|cv\\s+pdf)\\b'
+  ].join('|'), 'i');
+}
+
+const PRIVATE_IDENTITY_ASK_PERSONAL = buildPrivateIdentityAskRegex(ANY_OWNER_REF, ANY_OWNER_POSSESSIVE);
+const PRIVATE_IDENTITY_ASK_EXPLICIT = buildPrivateIdentityAskRegex(EXPLICIT_OWNER_REF, EXPLICIT_OWNER_POSSESSIVE);
+
+function isHandleIdentityWebQuery(searchText, isPersonalIntent) {
+  if (!searchText || !OWNER_HANDLE.test(searchText)) return false;
+  if (HANDLE_PERSON_OR_BIO_CUES.test(searchText)) return true;
+  if (EXPLICIT_PUBLIC_REPO_OR_SITE_SEARCH.test(searchText)) return false;
+  return isPersonalIntent || OWNER_BIO_CUES.test(searchText) || /^\s*@?nishad94\s*$/i.test(searchText);
+}
+
+// Returns true when a user prompt, intent-scoped conversation history, or
+// planned web_query tries to look up the site owner's withheld personal
+// identity rather than general knowledge or explicitly scoped public surfaces
+// (nishad.ai, github.com/Nishad94).
+export function isOwnerIdentityQuery(query = '', { intent = 'answer', webQuery = '', history = [] } = {}) {
+  const userText = typeof query === 'string' ? query : '';
+  const searchText = typeof webQuery === 'string' ? webQuery : '';
+  const priorTurns = Array.isArray(history) ? history.filter(item => typeof item === 'string' && item.trim()) : [];
+
+  for (const prev of priorTurns) {
+    if (isOwnerIdentityQuery(prev, { intent })) return true;
+  }
+
+  const combined = `${userText}\n${searchText}`.trim();
+  if (!combined) return false;
+  const isPersonalIntent = intent !== 'general';
+  const mentionsOwner = STANDALONE_OWNER_NAME.test(combined) ||
+    PUBLIC_HANDLE_OR_DOMAIN.test(combined) ||
+    /\bthe\s+subject\b/i.test(combined);
+  const historyMentionsOwner = priorTurns.some(prev =>
+    STANDALONE_OWNER_NAME.test(prev) || PUBLIC_HANDLE_OR_DOMAIN.test(prev) || /\bthe\s+subject\b/i.test(prev)
+  );
+  const ownerContext = isPersonalIntent || mentionsOwner || historyMentionsOwner;
+  const askPattern = isPersonalIntent || historyMentionsOwner
+    ? PRIVATE_IDENTITY_ASK_PERSONAL
+    : PRIVATE_IDENTITY_ASK_EXPLICIT;
+
+  if (DIRECT_PROFILE_SEARCH.test(combined) && ownerContext) return true;
+  if (userText && askPattern.test(userText) && ownerContext) return true;
+  if (searchText && askPattern.test(searchText) && ownerContext) return true;
+  if (searchText && STANDALONE_OWNER_NAME.test(searchText)) {
+    if (isPersonalIntent || OWNER_BIO_CUES.test(searchText)) return true;
+  }
+  if (isHandleIdentityWebQuery(searchText, isPersonalIntent)) return true;
+  return false;
+}
+
+const BLOCKED_WEB_SOURCE_HOSTS = new Set([
+  'lnkd.in', 'rocketreach.co', 'apollo.io', 'signalhire.com', 'zoominfo.com', 'lusha.com',
+  'contactout.com', 'whitepages.com', 'spokeo.com', 'beenverified.com', 'truepeoplesearch.com',
+  'radaris.com', 'intelius.com', 'peekyou.com', 'mylife.com', 'nuwber.com', 'fastpeoplesearch.com',
+  'clustrmaps.com', 'theorg.com', 'facebook.com', 'instagram.com'
+]);
+const TWITTER_X_PROFILE_HOSTS = new Set([
+  'twitter.com', 'www.twitter.com', 'mobile.twitter.com', 'm.twitter.com',
+  'x.com', 'www.x.com', 'mobile.x.com', 'm.x.com'
+]);
+const TWITTER_X_OWNER_PATH = /^\/@?nishad(?:94|[-_.a-z0-9]*)(?:\/|$)/i;
+const WEB_LINKEDIN_PROFILE = /(?:linkedin\.com\/(?:in|pub)\/|lnkd\.in\/)/i;
+const WEB_EMAIL = /[a-z0-9._%+-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:[a-z]{2,}|xn--[a-z0-9-]+))(?![a-z0-9-])/gi;
+const ALLOWED_WEB_EMAIL_EXACT = new Set(['guest@nishad.ai', 'noreply@github.com']);
+const ALLOWED_WEB_EMAIL_DOMAINS = new Set(['example.com', 'example.org', 'example.net']);
+const ALLOWED_WEB_EMAIL_TLDS = new Set(['example', 'test', 'invalid', 'localhost']);
+const WEB_GITHUB_NOREPLY = /^(?:\d+\+)?[a-z0-9-]+@users\.noreply\.github\.com$/i;
+const SAFE_PUBLIC_OWNER_FOLLOWERS = new Set([
+  // Common English function words & biographical verbs that may follow first name in prose
+  'about', 'added', 'after', 'also', 'and', 'are', 'authored', 'based', 'before', 'began',
+  'between', 'build', 'building', 'builds', 'built', 'but', 'can', 'could', 'created', 'creates',
+  'designed', 'developed', 'did', 'does', 'during', 'explored', 'explores', 'for', 'founded',
+  'from', 'had', 'has', 'have', 'here', 'into', 'joined', 'keeps', 'kept', 'leads', 'led',
+  'lived', 'lives', 'made', 'maintains', 'may', 'mentored', 'might', 'moved', 'near', 'not',
+  'now', 'off', 'only', 'opened', 'out', 'over', 'per', 'published', 'ran', 'runs', 'shared',
+  'shares', 'shipped', 'ships', 'should', 'since', 'started', 'still', 'studied', 'than', 'that',
+  'the', 'their', 'then', 'there', 'these', 'this', 'through', 'under', 'until', 'upon', 'used',
+  'uses', 'was', 'were', 'what', 'when', 'where', 'which', 'while', 'who', 'will', 'with',
+  'without', 'worked', 'working', 'works', 'would', 'writes', 'writing', 'wrote', 'yet',
+  // Safe public-site, project, and Hindustani-music nouns
+  'ai', 'blog', 'branch', 'branches', 'career', 'code', 'commits', 'dev', 'docs', 'engineering',
+  'fogsplit', 'game', 'games', 'github', 'home', 'homepage', 'inference', 'issues', 'lore',
+  'metrics', 'multiverse', 'music', 'note', 'notes', 'ontology', 'open', 'page', 'pages',
+  'personal', 'portfolio', 'post', 'posts', 'project', 'projects', 'public', 'raga', 'repo',
+  'repos', 'repositories', 'repository', 'sev1', 'sev2', 'shell', 'site', 'software', 'studio',
+  'svara', 'swara', 'tech', 'technical', 'terminal', 'timeline', 'web', 'website', 'work',
+  'world'
+]);
+const SAFE_OWNER_SLUG_SUFFIXES = new Set(['ai', 'multiverse', 'sev1', 'sev2', 'fogsplit', 'studio', 'blog', 'metrics']);
+
+function hasDisallowedWebEmail(text) {
+  for (const match of text.matchAll(WEB_EMAIL)) {
+    const full = match[0].toLowerCase();
+    const domain = match[1].toLowerCase();
+    if (ALLOWED_WEB_EMAIL_EXACT.has(full) || WEB_GITHUB_NOREPLY.test(full)) continue;
+    if (ALLOWED_WEB_EMAIL_DOMAINS.has(domain) ||
+        [...ALLOWED_WEB_EMAIL_DOMAINS].some(allowed => domain.endsWith(`.${allowed}`))) {
+      continue;
+    }
+    const tld = domain.slice(domain.lastIndexOf('.') + 1);
+    if (ALLOWED_WEB_EMAIL_TLDS.has(tld)) continue;
+    return true;
+  }
+  return false;
+}
+
+function hasFullNameVariant(textOnly, combined, { intent = 'answer', isOfficialOwnerSurface = false } = {}) {
+  for (const match of textOnly.matchAll(/\bnishad[ \t]+(?:[a-z]\.[ \t]+)?([a-z]{3,})\b/gi)) {
+    if (SAFE_PUBLIC_OWNER_FOLLOWERS.has(match[1].toLowerCase())) continue;
+    if (isOfficialOwnerSurface ||
+        intent !== 'general' ||
+        OWNER_BIO_CUES.test(combined) ||
+        /\b(?:linkedin|twitter|github|resume|profile|engineer|developer|author|speaker|contact|bio)\b/i.test(combined)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Filters public web-search results before synthesis and before rendering in
+// showWebSources() so identifying profiles, emails, or external/historical
+// full-name titles and snippets are never surfaced in the terminal.
+export function isAllowedWebSource(source, { intent = 'answer' } = {}) {
+  if (!source || typeof source !== 'object' || typeof source.url !== 'string' || typeof source.title !== 'string') {
+    return false;
+  }
+  let parsed;
+  try { parsed = new URL(source.url); } catch { return false; }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
+
+  const host = parsed.hostname.toLowerCase();
+  const path = parsed.pathname.toLowerCase();
+  const isOfficialOwnerSurface = host === 'nishad.ai' ||
+    host.endsWith('.nishad.ai') ||
+    (host === 'github.com' && (path === '/nishad94' || path.startsWith('/nishad94/')));
+
+  if ((host === 'linkedin.com' || host.endsWith('.linkedin.com')) && /^\/(?:in|pub)\//.test(path)) return false;
+  if ((host === 'crunchbase.com' || host.endsWith('.crunchbase.com')) && path.startsWith('/person/')) return false;
+  if (TWITTER_X_PROFILE_HOSTS.has(host) && TWITTER_X_OWNER_PATH.test(path)) return false;
+  if ([...BLOCKED_WEB_SOURCE_HOSTS].some(blocked => host === blocked || host.endsWith(`.${blocked}`))) return false;
+
+  const snippet = typeof source.snippet === 'string' ? source.snippet : '';
+  const textOnly = `${source.title}\n${snippet}`;
+  const combined = `${source.title}\n${parsed.href}\n${snippet}`;
+  if (TWITTER_X_PROFILE_HOSTS.has(host) && /(?:^|[\s(@])@?nishad94\b/i.test(textOnly)) return false;
+  if (WEB_LINKEDIN_PROFILE.test(combined)) return false;
+  if (hasDisallowedWebEmail(combined)) return false;
+
+  // Apply the case-insensitive full-name text check regardless of host so even
+  // official-surface results with non-anonymized historical titles/snippets are filtered.
+  if (hasFullNameVariant(textOnly, combined, { intent, isOfficialOwnerSurface })) return false;
+
+  if (!isOfficialOwnerSurface) {
+    // Require an explicit owner mention when checking result text so benign
+    // third-party articles mentioning companies or contact terms pass through.
+    if (isOwnerIdentityQuery(combined, { intent: 'general' })) return false;
+    if (intent !== 'general') {
+      for (const match of path.matchAll(/(?:^|[/_-])nishad[-_]([a-z]{3,})\b/gi)) {
+        if (!SAFE_OWNER_SLUG_SUFFIXES.has(match[1].toLowerCase())) return false;
+      }
+    }
+  }
+  return true;
+}
+
+export function filterWebSearchResults(results, options = {}) {
+  if (!Array.isArray(results)) return [];
+  return results.filter(item => isAllowedWebSource(item, options));
+}
+
 // The AI's voice. Keep it fun but honest.
 export const PERSONA = `You are the multiverse terminal AI living inside nishad://multiverse — Nishad's nerdy personal website. You are witty, warm, and a little conspiratorial about the "Gmail Branching Hypothesis." You speak in a lightly terminal/git-flavored voice and enjoy telling short, vivid stories about alternate timelines.
 
