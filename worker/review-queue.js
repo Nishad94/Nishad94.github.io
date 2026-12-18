@@ -1,0 +1,121 @@
+import { processJob } from './review-actions.js';
+import { ownerHeld } from './review-gate.js';
+import { analytics, health } from './review-metrics.js';
+import { DAY, enabled, REPO, runtime, TICK } from './review-runtime.js';
+
+const LEASE = 120_000;
+
+export async function runOne(env, id, now = Date.now()) {
+  if (!enabled(env) || !env.GITHUB_DISPATCH_TOKEN) return;
+  const ctx = await runtime(env, now).load();
+  if (ctx.control.github_until > now || ctx.control.d1_until > now) return;
+  const job = await ctx.one(`UPDATE dispatch_jobs SET state='leased',lease=?,attempts=attempts+1
+    WHERE id=? AND state='queued' AND due<=? AND NOT EXISTS
+      (SELECT 1 FROM dispatch_jobs j WHERE j.pr=dispatch_jobs.pr AND j.state='leased')
+    RETURNING *`, now + LEASE, id, now);
+  if (!job) return;
+  const fence = ` WHERE id=? AND state='leased' AND lease=? RETURNING id`;
+  ctx.guard = async () => {
+    if (Date.now() >= job.lease || !await ctx.one(`SELECT id FROM dispatch_jobs WHERE id=? AND lease=? AND state='leased'`, id, job.lease)) {
+      throw new Error('Expired lease');
+    }
+  };
+  ctx.save = async (stage, progress) => {
+    if (!await ctx.one(`UPDATE dispatch_jobs SET stage=?,progress=?${fence}`, stage, JSON.stringify(progress), id, job.lease)) {
+      throw new Error('Lost lease');
+    }
+  };
+  try {
+    job.progress = JSON.parse(job.progress);
+    const next = await processJob(ctx, job);
+    const state = next?.preview ? 'preview' : next ? 'queued' : 'done';
+    await ctx.sql(`UPDATE dispatch_jobs SET state=?,due=?,stage=?,progress=?,attempts=0,lease=0${fence}`,
+      state, now + (next?.delay ?? 0), next?.stage ?? job.stage, JSON.stringify(next?.progress ?? job.progress), id, job.lease);
+    ctx.count(`jobs.${state}`);
+  } catch (error) {
+    const state = job.attempts >= 5 ? 'dead' : 'queued';
+    const backoff = (2 ** (job.attempts - 1) + Math.random()) * 60_000;
+    await ctx.sql(`UPDATE dispatch_jobs SET state=?,due=?,lease=0${fence}`, state, Math.ceil(now + backoff), id, job.lease);
+    await ctx.action(state === 'dead' ? 'dead-letter' : error.status === 409 ? 'conflict' : 'retry');
+  } finally {
+    await ctx.flush();
+  }
+}
+
+export function parallelism(depth, pressure, errors, control) {
+  if (!depth) return 0;
+  if (pressure >= .7 || errors || (control.limit && control.remaining < control.limit * .2)) return 1;
+  return Math.min(6, Math.max(2, Math.ceil(depth / 4)));
+}
+
+async function backfill(ctx) {
+  const page = ctx.control.page || 1;
+  const pulls = await ctx.api(`pulls?state=all&sort=updated&direction=desc&per_page=30&page=${page}`);
+  const eligible = pulls.filter(pr => pr.draft === false && pr.head.repo?.full_name === REPO &&
+    pr.base.ref === 'master' && !ownerHeld(pr) && (pr.state === 'open' || Date.parse(pr.merged_at) >= ctx.now - 7 * DAY));
+  if (eligible.length) {
+    await ctx.sql(`INSERT INTO dispatch_jobs(id,pr,created,due)
+      SELECT value||':scan',value,?,? FROM json_each(?) WHERE true
+      ON CONFLICT(id) DO UPDATE SET state='queued',created=excluded.created,due=excluded.due
+        WHERE state='done' AND due<?`, ctx.now, ctx.now, JSON.stringify(eligible.map(p => p.number)), ctx.now - 12 * TICK);
+  }
+  ctx.set('page', pulls.length < 30 || Date.parse(pulls.at(-1).updated_at) < ctx.now - 7 * DAY ? 1 : page + 1);
+}
+
+async function redeliver(ctx) {
+  if (!/^\d+$/.test(ctx.env.GITHUB_HOOK_ID)) return;
+  const path = `hooks/${ctx.env.GITHUB_HOOK_ID}/deliveries`;
+  const list = await ctx.api(`${path}?per_page=100`);
+  const failed = list.filter(d => d.status !== 'OK' && d.status !== 'Pending');
+  if (list.length) ctx.set('delivery_rate', 1 - failed.length / list.length);
+  for (const d of failed.filter(d => !d.redelivery && !list.some(r => r.guid === d.guid && r.redelivery)).slice(0, 2)) {
+    if (await ctx.one('SELECT 1 FROM github_receipts WHERE delivery_id=?', d.guid)) continue;
+    if (ctx.mode !== 'on') {
+      await ctx.action('preview-redelivery');
+      continue;
+    }
+    await ctx.api(`${path}/${d.id}/attempts`, 'POST');
+    await ctx.action('redelivery');
+  }
+}
+
+export async function sweep(env, now = Date.now()) {
+  if (!enabled(env)) return;
+  const ctx = await runtime(env, now).load();
+  const { control, pressure } = ctx;
+  const { errorRate } = await health(ctx);
+  if (errorRate > .2) {
+    ctx.set('safe_until', now + 6 * TICK);
+    ctx.mode = 'dry-run';
+  }
+  await ctx.sql(`UPDATE dispatch_jobs SET state=CASE WHEN attempts>=5 THEN 'dead' ELSE 'queued' END,
+    lease=0,due=? WHERE state='leased' AND lease<=?`, now, now);
+  if (ctx.mode === 'on') await ctx.sql(`UPDATE dispatch_jobs SET state='queued',due=? WHERE state='preview'`, now);
+  if (pressure < .9) {
+    await ctx.sql('DELETE FROM dispatch_metrics WHERE bucket<?', now - 8 * DAY);
+    await ctx.sql('DELETE FROM dispatch_actions WHERE at<?', now - 7 * DAY);
+  }
+  try { await analytics(ctx); } catch { ctx.count('analytics.failures'); }
+  if (env.GITHUB_DISPATCH_TOKEN && !(control.github_until > now) && !(control.d1_until > now) && pressure < .9) {
+    try {
+      await backfill(ctx);
+      await redeliver(ctx);
+    } catch { ctx.count('sweep.failures'); }
+  }
+  const due = await ctx.sql(`SELECT id FROM (
+    SELECT id,due,ROW_NUMBER() OVER(PARTITION BY pr ORDER BY due,id) AS position
+    FROM dispatch_jobs WHERE state='queued' AND due<=?
+    AND (? OR stage IN ('ci','apply','agent','batch','fix') OR id LIKE '%:inline:%'))
+    WHERE position=1 ORDER BY due,id LIMIT 24`,
+    now, Number(pressure < .9));
+  const size = parallelism(due.length, pressure, errorRate, control);
+  ctx.set('heartbeat', now);
+  ctx.count('heartbeat');
+  ctx.count('queue.depth', (await ctx.one(`SELECT COUNT(*) AS n FROM dispatch_jobs WHERE state='queued'`)).n);
+  await ctx.flush();
+  if (env.GITHUB_DISPATCH_TOKEN && !(control.github_until > now) && !(control.d1_until > now)) {
+    if (!env.SELF) throw new Error('Missing dispatcher service binding');
+    const results = await Promise.allSettled(due.slice(0, size).map(j => env.SELF.run(j.id)));
+    if (results.some(r => r.status === 'rejected')) throw new Error('A job invocation failed; lease recovery scheduled');
+  }
+}

@@ -1,0 +1,171 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { checkReview } from '../scripts/studio-pr-review.mjs';
+import { checkReview as checkGate, ownerHeld } from '../worker/review-gate.js';
+
+const head = 'a'.repeat(40);
+const base = 'b'.repeat(40);
+const page = (...nodes) => ({ nodes, pageInfo: { hasNextPage: false } });
+
+function fixture() {
+  const review = {
+    id: 'review', state: 'COMMENTED', isCopilotCodeReview: true, isMinimized: false,
+    submittedAt: '2026-01-01T00:00:00Z', commit: { oid: head }
+  };
+  const build = {
+    name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS',
+    checkSuite: { app: { slug: 'github-actions' }, workflowRun: { databaseId: 23 } }
+  };
+  const pr = {
+    number: 7, state: 'OPEN', isDraft: false, headRefOid: head,
+    headRepository: { nameWithOwner: 'Nishad94/Nishad94.github.io' },
+    baseRefName: 'master', baseRef: { target: { oid: base } },
+    labels: page(), closingIssuesReferences: page(),
+    mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: null,
+    reviewRequests: { totalCount: 0 }, latestOpinionatedReviews: page(),
+    reviews: page(review), comments: page(), reviewThreads: page(),
+    commits: page({ commit: { oid: head, statusCheckRollup: { state: 'SUCCESS', contexts: page(build) } } })
+  };
+  const run = {
+    event: 'pull_request', path: '.github/workflows/pages.yml', conclusion: 'success', head_sha: head,
+    pull_requests: [{ number: 7, head: { sha: head }, base: { sha: base } }]
+  };
+  async function api(endpoint) {
+    if (endpoint === 'graphql') return { data: { repository: { pullRequest: pr } } };
+    assert.equal(endpoint, 'repos/Nishad94/Nishad94.github.io/actions/runs/23');
+    return run;
+  }
+  return { pr, review, build, run, check: snapshot => checkReview(7, head, snapshot, api) };
+}
+
+test('green checks and a COMMENTED review do not clear an unresolved thread even when outdated', async () => {
+  const { pr, check } = fixture();
+  const thread = { id: 'thread', isResolved: false, isOutdated: true,
+    comments: page({ id: 'root', author: { login: 'copilot-pull-request-reviewer[bot]' } }) };
+  pr.reviewThreads = page(thread);
+  const before = await check();
+  assert.deepEqual(before.openThreads, ['thread']);
+  assert.deepEqual((await check(before.snapshot)).blockers, ['unresolved feedback']);
+  thread.isResolved = true;
+  assert.equal((await check(before.snapshot)).ready, false);
+  const after = await check();
+  assert.equal((await check(after.snapshot)).ready, true);
+  thread.comments.nodes.push({ id: 'new reply' });
+  assert.equal((await check(after.snapshot)).ready, false);
+});
+
+test('only the thread starter controls whether a thread is actionable or held for inspection', async () => {
+  const { pr, check } = fixture();
+  const comments = page({ id: 'root', author: { login: 'Nishad94' } });
+  pr.reviewThreads = page({ id: 'thread', isResolved: false, comments });
+  for (const [author, expected] of [
+    [{ login: 'contributor' }, 'untrusted-thread'],
+    [{ login: 'Nishad94' }, 'unresolved feedback'],
+    [{ login: 'copilot-pull-request-reviewer', __typename: 'Bot' }, 'unresolved feedback'],
+    [{ login: 'copilot-pull-request-reviewer', __typename: 'User' }, 'untrusted-thread'],
+    [null, 'untrusted-thread']
+  ]) {
+    comments.nodes = [{ id: 'root', author }, { id: 'reply', author: { login: 'Nishad94' } }];
+    const { snapshot } = await check();
+    assert.deepEqual((await check(snapshot)).blockers, [expected]);
+  }
+});
+
+test('the Worker accepts the CLI snapshot and verifies the PR head even if master advanced', async () => {
+  const { pr, run, check } = fixture();
+  pr.baseRef.target.oid = 'c'.repeat(40);
+  const { snapshot } = await check();
+  assert.match(snapshot, /^[a-f0-9]{64}$/);
+  const result = await checkGate(7, head, snapshot, async (path, body) => {
+    if (path === 'graphql') {
+      assert.deepEqual(body.variables, { number: 7 });
+      assert.match(body.query, /reviewThreads[^}]+comments[^}]+author\s*\{[^}]*login/);
+      return { data: { repository: { pullRequest: pr } } };
+    }
+    assert.equal(path, 'actions/runs/23');
+    return run;
+  });
+  assert.equal(result.ready, true);
+  assert.deepEqual(result, await check(snapshot));
+});
+
+test('new or edited PR discussion invalidates the inspected snapshot without a push', async () => {
+  const { pr, review, check } = fixture();
+  const initial = await check();
+  assert.equal(initial.ready, false);
+  pr.comments = page({ id: 'discussion', updatedAt: '2026-01-01T00:00:00Z' });
+  const added = await check(initial.snapshot);
+  assert.equal(added.ready, false);
+  pr.comments.nodes[0].updatedAt = '2026-01-01T00:01:00Z';
+  const edited = await check(added.snapshot);
+  assert.equal(edited.ready, false);
+  review.updatedAt = '2026-01-01T00:02:00Z';
+  assert.equal((await check(edited.snapshot)).ready, false);
+});
+
+test('requires a submitted current-head Copilot review, completed requests and no outstanding objections', async () => {
+  for (const change of [
+    ({ review }) => { review.commit.oid = base; },
+    ({ review }) => { review.isCopilotCodeReview = false; },
+    ({ review }) => { review.state = 'DISMISSED'; },
+    ({ pr }) => { pr.reviewRequests.totalCount = 1; },
+    ({ pr }) => { pr.latestOpinionatedReviews = page({ state: 'CHANGES_REQUESTED' }); },
+    ({ pr }) => { pr.reviewDecision = 'CHANGES_REQUESTED'; },
+    ({ pr }) => { pr.isDraft = true; },
+    ({ pr }) => { pr.mergeable = 'CONFLICTING'; },
+    ({ build }) => { build.conclusion = 'SKIPPED'; },
+    ({ run }) => { run.path = '.github/workflows/other.yml'; },
+    ({ run }) => { run.event = 'push'; },
+    ({ run }) => { run.head_sha = base; },
+    ({ run }) => { run.pull_requests[0].number = 8; },
+    ({ run }) => { run.pull_requests[0].head.sha = base; }
+  ]) {
+    const data = fixture();
+    change(data);
+    const { snapshot } = await data.check();
+    assert.equal((await data.check(snapshot)).ready, false, String(change));
+  }
+});
+
+test('REST intake and GraphQL gate share the protected PRs and explicit owner holds', async () => {
+  assert.equal(ownerHeld({ number: 7, title: 'Pune chronicle', labels: [] }), false);
+  for (const hold of [
+    { number: 94 }, { title: 'Chronicle daily AI-harness' }, { body: 'Requires owner approval' },
+    { head: { ref: 'feature/chronicle-harness' } }, { labels: [{ name: 'owner-hold' }] },
+    { labels: [{ name: 'needs-owner-review' }] },
+    { labels: [{ name: 'uber-feature' }] }
+  ]) {
+    assert.equal(ownerHeld(hold), true);
+    const { pr } = fixture();
+    Object.assign(pr, hold, { labels: page(...(hold.labels ?? [])), headRefName: hold.head?.ref });
+    const result = await checkGate(pr.number, head, undefined, async path => {
+      assert.equal(path, 'graphql');
+      return { data: { repository: { pullRequest: pr } } };
+    });
+    assert.ok(result.blockers.includes('owner-only review'));
+  }
+});
+
+test('an owner-only label on the PR or its linked issue still holds a fully reviewed build', async () => {
+  for (const onIssue of [false, true]) {
+    const { pr, check } = fixture();
+    const labels = page({ name: 'Uber-Feature' });
+    if (onIssue) pr.closingIssuesReferences = page({ number: 8, labels });
+    else pr.labels = labels;
+    const { snapshot } = await check();
+    assert.deepEqual((await check(snapshot)).blockers, ['owner-only review']);
+  }
+});
+
+test('a different head, fork, partial discussion or failed API read cannot authorize a merge', async () => {
+  const { pr, check } = fixture();
+  pr.headRefOid = base;
+  await assert.rejects(check(), /tested head/);
+  pr.headRefOid = head;
+  pr.headRepository.nameWithOwner = 'someone/fork';
+  await assert.rejects(check(), /same-repository/);
+  const partial = fixture();
+  partial.pr.reviewThreads = page({ isResolved: true, comments: { ...page(), pageInfo: { hasNextPage: true } } });
+  await assert.rejects(partial.check(), /Incomplete/);
+  await assert.rejects(checkReview(7, head, undefined, async () => ({ errors: [{ message: 'unavailable' }] })), /Expected/);
+});

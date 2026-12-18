@@ -1,0 +1,30 @@
+name = "nishad-studio-webhook"
+main = "review-entry.js"
+compatibility_date = "2026-10-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+preview_urls = false
+
+# Configure GITHUB_HOOK_ID at deployment and GITHUB_WEBHOOK_SECRET via secret put.
+[vars]
+DISPATCH_MODE = "off"
+SMALL_FIX_MAX_LINES = "20"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[ai]
+binding = "AI"
+
+[[services]]
+binding = "SELF"
+service = "nishad-studio-webhook"
+entrypoint = "Dispatch"
+
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "RECEIPTS"
+database_name = "studio-github-receipts"
+database_id = "95833687-89eb-4969-9556-065c7efe559e"

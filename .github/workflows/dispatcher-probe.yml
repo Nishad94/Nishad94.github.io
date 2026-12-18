@@ -1,0 +1,49 @@
+name: Review dispatcher probe
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+concurrency:
+  group: dispatcher-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check configuration
+        id: config
+        env:
+          DISPATCHER_URL: ${{ secrets.DISPATCHER_URL }}
+        run: |
+          if [[ -n "$DISPATCHER_URL" ]]; then echo 'enabled=true' >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.config.outputs.enabled == 'true'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/dispatcher-probe.mjs
+            scripts/studio-ops.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.config.outputs.enabled == 'true'
+        with:
+          node-version: 22
+      - name: Check dispatcher and reconcile ops-alert
+        id: probe
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          DISPATCHER_URL: ${{ secrets.DISPATCHER_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/dispatcher-probe.mjs
+      # The next run reads this step's conclusion, not logs or an uploaded artifact.
+      - name: Unhealthy sample
+        if: "!cancelled() && steps.probe.outputs.unhealthy == 'true'"
+        run: echo 'Dispatcher check failed.'

@@ -85,5 +85,14 @@ run(brief, revision):
 ## Lean mode
 One creative seed per studio (9 total), 3 survivors, craft roles grouped into 3 tasks per candidate (game/story/world; art/audio/physics; sim/learning/director), no hybrids, independent reviews from at least fun/learning/QA/business/novelty perspectives (group only compatible roles; no self-review). Same gates, 2–3 dossiers, one repair maximum. Use manual runs if no adapter; record which roles actually ran.
 
+## After the human gate: approved implementation only
+
+The design tournament still stops at the creative director. For separately
+authorized implementation, the PR owner follows the [PR feedback gate](PR_REVIEW.md):
+run review and CI in parallel → inspect feedback → batch fixes on the same PR →
+verify the latest commit with fresh Copilot review → check for late feedback →
+authorized merge only after the gate passes, or hold. Route findings to the
+implementer, not another round of creative judges. Skip dispatcher-owned repairs.
+
 ## Live Game AI Studio observatory (automatic)
 At Stage 0 follow the owner setup in the repository README. Launch `node scripts/studio-server.mjs --run-dir <private-run-dir> --plan-file <path> --snapshot-interval 20 --port 8787` in a visible terminal, open `http://127.0.0.1:8787/studio/` and update `<private-run-dir>/summaries.json` after every stage. Only the owner may approve sign-in. Live run and plan events stay on the authenticated loopback origin, not Pages. Add `--copilot` for optional text-only catalog conversations.

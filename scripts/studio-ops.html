@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Review dispatcher · Local Studio</title>
+  <style>
+    :root { color-scheme: dark; --mint: #67fbd3; --yellow: #ffd87c; --pink: #ff88b7; --line: #2a3349; }
+    * { box-sizing: border-box; }
+    body { max-width: 1100px; margin: auto; padding: clamp(16px,4vw,48px); background: #090e19; color: #edf4ff; font: 14px/1.6 ui-monospace, monospace; }
+    header, .row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    a, h2 { color: var(--mint); }
+    button { color: var(--mint); background: #112633; border: 1px solid currentColor; border-radius: 6px; padding: 10px 18px; font: inherit; cursor: pointer; }
+    button:disabled { opacity: .5; }
+    h1 { font: bold clamp(28px,5vw,44px)/1.1 system-ui, sans-serif; margin-bottom: 12px; }
+    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .1em; margin: 0 0 12px; }
+    p, .row { color: #b1bfd6; }
+    main { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,310px),1fr)); gap: 14px; }
+    section { border-radius: 12px; background: #101827; padding: 20px; border: 1px solid var(--line); }
+    .row { padding: 5px 0; overflow-wrap: anywhere; }
+    .row + .row { border-top: 1px solid var(--line); }
+    strong { color: #fff; font-weight: 500; }
+    meter { width: 100%; margin: 0 0 6px; }
+    .warn { color: var(--yellow); }
+    .bad { color: var(--pink); }
+    section:last-child { grid-column: 1/-1; }
+  </style>
+  <script type="module" src="./ops.js"></script>
+</head>
+<body>
+  <header><a href="/studio/">← Local Studio · Owner sign-in</a><button id="refresh">Refresh</button></header>
+  <h1>Review dispatcher</h1>
+  <p id="status" role="status">Checking owner access…</p>
+  <main></main>
+</body>
+</html>

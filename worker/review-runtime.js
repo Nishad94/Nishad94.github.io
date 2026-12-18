@@ -1,0 +1,152 @@
+export const REPO = 'Nishad94/Nishad94.github.io';
+export const TICK = 300_000;
+export const DAY = 86_400_000;
+export const MAX_JSON = 2 * 1024 * 1024;
+const limits = { requests: 100_000, reads: 5_000_000, writes: 100_000, neurons: 10_000 };
+const outages = new WeakMap();
+
+export const enabled = env => ['on', 'dry-run'].includes(env.DISPATCH_MODE);
+export const bucket = now => Math.floor(now / TICK) * TICK;
+
+export async function boundedJSON(response) {
+  if (Number(response.headers.get('content-length')) > MAX_JSON) throw new Error('Response too large');
+  const decoder = new TextDecoder();
+  let size = 0, text = '';
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > MAX_JSON) throw new Error('Response too large');
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return JSON.parse(text + decoder.decode());
+}
+
+export function runtime(env, now = Date.now()) {
+  const counts = { requests: 1 };
+  const control = {};
+  const pending = new Map();
+  const ctx = { env, now, control, quota: {}, mode: 'off', count, set, sql, one, load, flush, action, api, runAI };
+  function count(key, by = 1) { counts[key] = (counts[key] || 0) + by; }
+  function set(key, value) {
+    control[key] = value;
+    pending.set(key, JSON.stringify(value));
+  }
+
+  async function sql(query, ...args) {
+    const db = env.RECEIPTS;
+    // D1 cannot record its own outage while unavailable. Locally trip first,
+    // then publish the failure on the first successful half-open request.
+    const until = outages.get(db);
+    if (until > Date.now()) throw new Error('D1 circuit open');
+    try {
+      count('d1.attempts');
+      const statement = db.prepare(query);
+      const result = await (args.length ? statement.bind(...args) : statement).all();
+      if (result.success === false) throw new Error('D1 statement failed');
+      count('reads', result.meta?.rows_read ?? result.results.length);
+      count('writes', result.meta?.rows_written ?? 0);
+      if (until) {
+        outages.delete(db);
+        count('d1.failures');
+        set('d1_until', now + TICK);
+      }
+      return result.results;
+    } catch (error) {
+      if (db) outages.set(db, Date.now() + 30_000);
+      throw error;
+    }
+  }
+  async function one(...args) { return (await sql(...args))[0]; }
+
+  async function load() {
+    for (const row of await sql('SELECT key,value FROM dispatch_control')) control[row.key] = JSON.parse(row.value);
+    const daily = await sql(`SELECT key,SUM(value) AS n FROM dispatch_metrics
+      WHERE bucket>=? AND key IN ('requests','reads','writes','neurons') GROUP BY key`, now - now % DAY);
+    const totals = Object.fromEntries(daily.map(r => [r.key, r.n]));
+    for (const [key, limit] of Object.entries(limits)) ctx.quota[key] = (totals[key] || 0) / limit;
+    ctx.pressure = Math.max(...Object.values(ctx.quota));
+    ctx.mode = !enabled(env) ? 'off' : env.DISPATCH_MODE === 'on' && env.GITHUB_DISPATCH_TOKEN &&
+      !(control.safe_until > now) ? 'on' : 'dry-run';
+    return ctx;
+  }
+  async function flush() {
+    if (pending.size) {
+      await sql(`INSERT INTO dispatch_control(key,value) VALUES ${[...pending].map(() => '(?,?)')}
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value`, ...[...pending].flat());
+      pending.clear();
+    }
+    count('writes', Object.keys(counts).length + 1);
+    const entries = Object.entries(counts);
+    await sql(`INSERT INTO dispatch_metrics(bucket,key,value) VALUES ${entries.map(() => '(?,?,?)')}
+      ON CONFLICT(bucket,key) DO UPDATE SET value=value+excluded.value`,
+    ...entries.flatMap(([key, value]) => [bucket(now), key, value]));
+  }
+  async function action(name) {
+    count('action.' + name);
+    await sql('INSERT INTO dispatch_actions(at,action) VALUES (?,?)', now, name);
+  }
+  async function api(path, method = 'GET', body) {
+    const graph = path === 'graphql';
+    if (graph && typeof method === 'object') {
+      body = method;
+      method = 'POST';
+    }
+    const read = method === 'GET' || (graph && /^\s*query\b/.test(body.query));
+    if (!env.GITHUB_DISPATCH_TOKEN || control.github_until > now) throw new Error('GitHub circuit open');
+    if (!read) {
+      if (ctx.mode !== 'on') throw new Error('GitHub writes disabled');
+      if (ctx.guard) await ctx.guard();
+    }
+    const url = graph ? 'https://api.github.com/graphql' : `https://api.github.com/repos/${REPO}/${path}`;
+    count('github.attempts');
+    let response;
+    try {
+      response = await fetch(url, {
+        method, redirect: 'error', signal: AbortSignal.timeout(12_000),
+        headers: { authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN}`, 'user-agent': 'review-dispatch',
+          accept: 'application/vnd.github+json', 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body)
+      });
+      const h = response.headers;
+      if (h.has('x-ratelimit-remaining')) {
+        set('remaining', Number(h.get('x-ratelimit-remaining')));
+        set('limit', Number(h.get('x-ratelimit-limit')));
+      }
+      const expiry = Date.parse(h.get('github-authentication-token-expiration'));
+      if (Number.isFinite(expiry)) set('expiresAt', expiry);
+      if (!response.ok) throw Object.assign(new Error('GitHub HTTP error'), { status: response.status });
+      const data = response.status === 204 || (response.status === 202 && path.startsWith('hooks/')) ?
+        null : await boundedJSON(response);
+      if (graph && (data?.errors?.length || !data?.data)) throw new Error('Incomplete GraphQL response');
+      return data;
+    } catch (error) {
+      const missingHookAccess = path.startsWith('hooks/') && error.status === 403 &&
+        !response.headers.has('retry-after') && response.headers.get('x-ratelimit-remaining') !== '0';
+      if (missingHookAccess) count('redelivery.denied');
+      else if (error.status !== 404 && error.status !== 409 && error.status !== 422) {
+        count('github.failures');
+        const h = response?.headers;
+        const retry = Number(h?.get('retry-after')) * 1000 || 0;
+        const reset = h?.get('x-ratelimit-remaining') === '0' ? Number(h.get('x-ratelimit-reset')) * 1000 : 0;
+        set('github_until', Math.max(now + TICK, now + retry, reset));
+      }
+      throw error;
+    }
+  }
+  async function runAI(model, inputs) {
+    if (!env.AI || ctx.pressure >= .9 || control.ai_until > now) throw new Error('AI unavailable');
+    count('ai.attempts');
+    try {
+      const result = await env.AI.run(model, inputs);
+      // Conservative estimate for the coding model, not account-wide billing.
+      const usage = result.usage;
+      count('neurons', Math.ceil((usage?.prompt_tokens ?? JSON.stringify(inputs).length) * .06 +
+        (usage?.completion_tokens ?? inputs.max_tokens ?? 1024) * .1));
+      return result;
+    } catch (error) {
+      count('ai.failures');
+      set('ai_until', now + (/4006|quota/i.test(error.message) ? 6 : 1) * TICK);
+      throw error;
+    }
+  }
+  return ctx;
+}

@@ -11,6 +11,7 @@ import { createCopilotBridge } from './studio-copilot.mjs';
 import { createRenderPool } from './studio-render.mjs';
 import { createHistory } from './studio-history.mjs';
 import { fetchBoardsSnapshot } from './studio-boards.mjs';
+import { serveOpsMetrics } from './studio-ops.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -710,6 +711,7 @@ const LOCAL_BOARDS_REDIRECTS = new Map([
   ['/', '/studio/'],
   ['/studio', '/studio/'],
   ['/studio/boards', '/studio/boards/'],
+  ['/studio/ops', '/studio/ops/'],
   ['/fogsplit', '/fogsplit/']
 ]);
 
@@ -865,6 +867,9 @@ export function resolveLocalStudioAsset(pathname) {
   if (pathname === '/studio/data/boards.json') {
     return { boardsSnapshot: true };
   }
+  // Like Studio itself the shell has no data. The owner cookie is scoped to /api/.
+  if (pathname === '/studio/ops/') return { asset: '/scripts/studio-ops.html' };
+  if (pathname === '/studio/ops/ops.js') return { asset: '/scripts/studio-ops.js' };
   const asset = pathname.endsWith('/') ? `${pathname}index.html` : pathname;
   const allowed = asset === '/deployment.js'
     || /^\/(studio|fogsplit)\/[\w-]+\.(html|js|css)$/.test(asset)
@@ -1118,6 +1123,7 @@ async function main() {
     if (pathname.startsWith('/api/')) {
       ownerSignal = await authorize(req, res, pathname, readJsonBody);
       if (!ownerSignal) return;
+      if (pathname === '/api/ops') return serveOpsMetrics(req, res, ownerSignal);
       const historyRoute = {
         'GET /api/history': 'feed', 'GET /api/history/commit': 'commit', 'POST /api/history/summary': 'summary'
       }[`${req.method} ${pathname}`];
@@ -1287,6 +1293,10 @@ async function main() {
     }
     if (route.redirect) {
       return res.writeHead(302, { Location: route.redirect }).end();
+    }
+    if (pathname.startsWith('/studio/ops/')) {
+      if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405).end();
+      res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
     }
     if (route.boardsSnapshot) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
