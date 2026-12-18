@@ -631,6 +631,143 @@ test('multiplayer BroadcastChannel fallback: announces peers into status.players
   );
 });
 
+test('multiplayer cloud + BroadcastChannel: departing peer stays suppressed across stale cloud polls until rejoin or room switch', async t => {
+  let serverClock = 1_700_000_000_000;
+  let localClock = 1_700_000_000_000;
+  const cloudRooms = new Map();
+  const roomRoster = r => {
+    if (!cloudRooms.has(r)) cloudRooms.set(r, new Map());
+    return cloudRooms.get(r);
+  };
+
+  t.mock.method(globalThis, 'fetch', async (url, opts = {}) => {
+    if (opts.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      const roster = roomRoster(body.roomId);
+      roster.set(body.playerId, {
+        id: body.playerId,
+        name: body.playerName,
+        device: body.device,
+        lastSeenMs: serverClock
+      });
+      return Response.json({
+        ok: true,
+        roomId: body.roomId,
+        storageBackend: 'cloudflare-durable-sqlite',
+        players: [...roster.values()],
+        events: []
+      });
+    }
+    const u = new URL(url);
+    const rId = u.searchParams.get('room');
+    const roster = roomRoster(rId);
+    return Response.json({
+      roomId: rId,
+      storageBackend: 'cloudflare-durable-sqlite',
+      players: [...roster.values()],
+      events: []
+    });
+  });
+
+  const room = `pune-cloud-bc-${Math.floor(Math.random() * 1e9)}`;
+  const otherRoom = `${room}-other`;
+  let statusA = null;
+  let statusB = null;
+
+  const a = createMultiplayerClient({
+    now: () => localClock,
+    peerTtlMs: 35_000,
+    pollIntervalMs: 40,
+    onStatusChange: s => { statusA = s; }
+  });
+  const b = createMultiplayerClient({
+    now: () => localClock,
+    peerTtlMs: 35_000,
+    pollIntervalMs: 40,
+    onStatusChange: s => { statusB = s; }
+  });
+  t.after(() => { a.leave(); b.leave(); });
+
+  await a.join(room);
+  await b.join(room);
+  await a.send('HEARTBEAT');
+  assert.equal(
+    await waitFor(() =>
+      statusA?.storageBackend === 'cloudflare-durable-sqlite' &&
+      statusA.players.some(p => p.id === b.getIdentity().id) &&
+      statusB?.players.some(p => p.id === a.getIdentity().id)
+    ),
+    true,
+    'both peers appear in cloud + BroadcastChannel roster'
+  );
+
+  // B switches rooms -> BroadcastChannel leave reaches A immediately while cloud still retains B's old lastSeenMs!
+  await b.join(otherRoom);
+  assert.equal(
+    await waitFor(() => !statusA.players.some(p => p.id === b.getIdentity().id)),
+    true,
+    'A removes B immediately even though B is still in the cloud roster'
+  );
+
+  // Subsequent cloud poll returning the stale cloud lastSeenMs must NOT resurrect B.
+  localClock += 1_000;
+  await a.send('HEARTBEAT');
+  assert.equal(
+    statusA.players.some(p => p.id === b.getIdentity().id),
+    false,
+    'stale cloud roster poll keeps departed peer suppressed'
+  );
+
+  // Rejoin via a strictly newer cloud lastSeenMs (even without BroadcastChannel) restores B cleanly.
+  serverClock += 5_000;
+  roomRoster(room).set(b.getIdentity().id, {
+    id: b.getIdentity().id,
+    name: b.getIdentity().name,
+    device: b.getIdentity().device,
+    lastSeenMs: serverClock
+  });
+  await a.send('HEARTBEAT');
+  assert.equal(
+    statusA.players.some(p => p.id === b.getIdentity().id),
+    true,
+    'strictly newer cloud lastSeenMs clears suppression and restores peer'
+  );
+
+  // Depart again via BroadcastChannel leave, then rejoin via BroadcastChannel presence (even with unchanged cloud lastSeenMs).
+  const bcFake = new BroadcastChannel(`fogsplit-room:${room}`);
+  t.after(() => { try { bcFake.close(); } catch {} });
+  bcFake.postMessage({ type: 'leave', playerId: b.getIdentity().id });
+  assert.equal(
+    await waitFor(() => !statusA.players.some(p => p.id === b.getIdentity().id)),
+    true,
+    'explicit BroadcastChannel leave suppresses peer again'
+  );
+  await a.send('HEARTBEAT');
+  assert.equal(statusA.players.some(p => p.id === b.getIdentity().id), false);
+
+  bcFake.postMessage({
+    type: 'presence',
+    playerId: b.getIdentity().id,
+    reply: true,
+    player: b.getIdentity()
+  });
+  assert.equal(
+    await waitFor(() => statusA.players.some(p => p.id === b.getIdentity().id)),
+    true,
+    'fresh BroadcastChannel presence immediately clears departure suppression'
+  );
+
+  // Switching A to anotherRoom clears departedPeers so B (already in otherRoom's cloud roster) is visible immediately.
+  bcFake.postMessage({ type: 'leave', playerId: b.getIdentity().id });
+  assert.equal(await waitFor(() => !statusA.players.some(p => p.id === b.getIdentity().id)), true);
+  await a.join(otherRoom);
+  assert.equal(
+    await waitFor(() => statusA.players.some(p => p.id === b.getIdentity().id)),
+    true,
+    'changing rooms clears departure suppression for the new room'
+  );
+});
+
 test('people-ui: clicking a remote human walker opens & focuses Room chat and NEVER calls askPerson', async () => {
   const { doc, win } = createFakeDom();
   doc.register('btn-people', 'button');

@@ -5,6 +5,7 @@
 const DEFAULT_ROOM_ENDPOINT = 'https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/fogsplit/room';
 const WORLD_SAVE_PREFIX = 'nishad_fogsplit_world_save_v1:';
 export const BROADCAST_PEER_TTL_MS = 35_000;
+const MAX_DEPARTED_PEERS = 64;
 
 // Coarse display labels only. Never transmit a raw user agent or infer identity from it.
 export function deviceLabel({ userAgent: ua = '', maxTouchPoints = 0 } = globalThis.navigator ?? {}) {
@@ -91,6 +92,7 @@ export function createMultiplayerClient({
   let cloudPlayers = [];
   let cloudUpdatedAt = 0;
   const localPeers = new Map();
+  const departedPeers = new Map();
   let players = [{ id: identity.id, name: identity.name, device: identity.device, lastSeenMs: now() }];
   let lastSavedAt = 0;
   let membership = 0;
@@ -119,8 +121,17 @@ export function createMultiplayerClient({
     return removed;
   }
 
+  function pruneDepartedPeers(ts = now()) {
+    for (const [peerId, entry] of departedPeers) {
+      if (ts - entry.departedAtMs > peerTtlMs) {
+        departedPeers.delete(peerId);
+      }
+    }
+  }
+
   function rebuildPlayers(ts = now()) {
     pruneLocalPeers(ts);
+    pruneDepartedPeers(ts);
     if (cloudPlayers.length && ts - cloudUpdatedAt <= peerTtlMs) {
       let cloudRefMs = 0;
       for (const p of cloudPlayers) {
@@ -130,7 +141,20 @@ export function createMultiplayerClient({
       }
       const merged = new Map();
       for (const p of cloudPlayers) {
-        if (p?.id) merged.set(p.id, p);
+        if (!p?.id) continue;
+        const departed = departedPeers.get(p.id);
+        if (departed) {
+          const hasNewerCloudSeen = departed.cloudLastSeenMs !== null &&
+            typeof p.lastSeenMs === 'number' &&
+            Number.isFinite(p.lastSeenMs) &&
+            p.lastSeenMs > departed.cloudLastSeenMs;
+          if (hasNewerCloudSeen) {
+            departedPeers.delete(p.id);
+          } else {
+            continue;
+          }
+        }
+        merged.set(p.id, p);
       }
       for (const peer of localPeers.values()) {
         if (!merged.has(peer.id)) {
@@ -164,14 +188,46 @@ export function createMultiplayerClient({
     if (!peerId || peerId === identity.id) return false;
     const name = sanitizePeerName(raw.name);
     const device = sanitizePeerDevice(raw.device, name);
+    const wasDeparted = departedPeers.delete(peerId);
     const prev = localPeers.get(peerId);
-    const changed = !prev || prev.name !== name || prev.device !== device;
+    const changed = wasDeparted || !prev || prev.name !== name || prev.device !== device;
     localPeers.delete(peerId);
     localPeers.set(peerId, { id: peerId, name, device, lastSeenMs: ts });
     while (localPeers.size > 64) {
       localPeers.delete(localPeers.keys().next().value);
     }
     return changed;
+  }
+
+  function markPeerDeparted(rawId, ts = now()) {
+    const peerId = sanitizePeerId(rawId);
+    if (!peerId || peerId === identity.id) return false;
+    const wasLocal = localPeers.delete(peerId);
+    const cloudEntry = cloudPlayers.find(p => p?.id === peerId);
+    const wasVisible = wasLocal || Boolean(cloudEntry) || players.some(p => p?.id === peerId);
+    const cloudLastSeenMs = typeof cloudEntry?.lastSeenMs === 'number' &&
+      Number.isFinite(cloudEntry.lastSeenMs) &&
+      cloudEntry.lastSeenMs > 0
+      ? cloudEntry.lastSeenMs
+      : null;
+    departedPeers.delete(peerId);
+    departedPeers.set(peerId, { departedAtMs: ts, cloudLastSeenMs });
+    while (departedPeers.size > MAX_DEPARTED_PEERS) {
+      departedPeers.delete(departedPeers.keys().next().value);
+    }
+    return wasVisible;
+  }
+
+  function applyCloudRoster(nextPlayers, ts = now()) {
+    if (!Array.isArray(nextPlayers) || !nextPlayers.length) return;
+    cloudPlayers = nextPlayers;
+    cloudUpdatedAt = ts;
+    const liveIds = new Set(nextPlayers.map(p => p?.id).filter(Boolean));
+    for (const [peerId, entry] of departedPeers) {
+      if (entry.cloudLastSeenMs !== null && !liveIds.has(peerId)) {
+        departedPeers.delete(peerId);
+      }
+    }
   }
 
   function postPresence(reply = false) {
@@ -237,6 +293,7 @@ export function createMultiplayerClient({
       try { channel.close(); } catch {}
       channel = null;
     }
+    departedPeers.clear();
     if (typeof BroadcastChannel === 'undefined') return;
     try {
       channel = new BroadcastChannel(`fogsplit-room:${rId}`);
@@ -254,8 +311,7 @@ export function createMultiplayerClient({
             emitStatus();
           }
         } else if (data.type === 'leave') {
-          const peerId = sanitizePeerId(data.playerId);
-          if (peerId && localPeers.delete(peerId)) {
+          if (markPeerDeparted(data.playerId, ts)) {
             rebuildPlayers(ts);
             emitStatus();
           }
@@ -287,10 +343,7 @@ export function createMultiplayerClient({
       if (epoch !== membership || data.roomId !== roomId) return;
       storageBackend = data.storageBackend || 'cloudflare-durable-sqlite';
       cosmosEnabled = Boolean(data.cosmosEnabled);
-      if (Array.isArray(data.players) && data.players.length) {
-        cloudPlayers = data.players;
-        cloudUpdatedAt = now();
-      }
+      applyCloudRoster(data.players);
       rebuildPlayers();
       if (data.worldSave && (!lastSavedAt || (data.worldSave.updatedAt || 0) > lastSavedAt)) {
         lastSavedAt = data.worldSave.updatedAt || now();
@@ -315,6 +368,7 @@ export function createMultiplayerClient({
     cloudPlayers = [];
     cloudUpdatedAt = 0;
     localPeers.clear();
+    departedPeers.clear();
     storageBackend = 'connecting';
     connected = true;
     lastSeq = 0;
@@ -364,6 +418,7 @@ export function createMultiplayerClient({
     cloudPlayers = [];
     cloudUpdatedAt = 0;
     localPeers.clear();
+    departedPeers.clear();
     players = [{ id: identity.id, name: identity.name, device: identity.device, lastSeenMs: now() }];
     emitStatus();
   }
@@ -410,10 +465,7 @@ export function createMultiplayerClient({
       if (data.storageBackend === 'ephemeral-fallback') throw new Error('No room backend');
       storageBackend = data.storageBackend || 'cloudflare-durable-sqlite';
       cosmosEnabled = Boolean(data.cosmosEnabled);
-      if (Array.isArray(data.players) && data.players.length) {
-        cloudPlayers = data.players;
-        cloudUpdatedAt = now();
-      }
+      applyCloudRoster(data.players);
       rebuildPlayers();
       if (data.worldSave && lastSeq === 0 && !worldSave) {
         lastSavedAt = data.worldSave.updatedAt || now();
