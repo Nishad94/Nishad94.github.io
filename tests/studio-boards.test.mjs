@@ -394,7 +394,6 @@ test('REST path paginates both issues and comments across multiple pages and rej
         Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=2&sort=updated&direction=desc&page=1>; rel="prev"'
       }),
       json: async () => ([
-        { id: 2, number: 2, title: 'Issue 2 duplicate across page shift', state: 'open', labels: [{ name: 'status:ready' }], reactions: { '+1': 1 } },
         { id: 3, number: 3, title: 'Older Issue 3 on page 2', state: 'open', labels: [{ name: 'status:blocked' }], reactions: { '+1': 4 } }
       ])
     };
@@ -414,6 +413,46 @@ test('REST path paginates both issues and comments across multiple pages and rej
   assert.equal(snap.issues.find(i => i.number === 3)?.eta, 'Dec 24 from page 2 comment');
   assert.equal(requestedUrls.filter(u => u.includes('/issues?')).length, 2);
   assert.equal(requestedUrls.filter(u => u.includes('/issues/comments')).length, 2);
+
+  // Overlapping issue ID across pages (concurrent page shift) must fail strict issue scan instead of publishing understated totals
+  const shiftedFetch = async url => {
+    const pageNum = new URL(url).searchParams.get('page') || '1';
+    if (pageNum === '1') {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=2&sort=updated&direction=desc&page=2>; rel="next"'
+        }),
+        json: async () => ([
+          { id: 1, number: 1, title: 'Issue 1', state: 'open', labels: [{ name: 'status:in-progress' }], reactions: { '+1': 2 } },
+          { id: 2, number: 2, title: 'Issue 2', state: 'open', labels: [{ name: 'status:ready' }], reactions: { '+1': 1 } }
+        ])
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=2&sort=updated&direction=desc&page=1>; rel="prev"'
+      }),
+      json: async () => ([
+        { id: 2, number: 2, title: 'Issue 2 duplicate across page shift', state: 'open', labels: [{ name: 'status:ready' }], reactions: { '+1': 1 } },
+        { id: 3, number: 3, title: 'Older Issue 3 on page 2', state: 'open', labels: [{ name: 'status:blocked' }], reactions: { '+1': 4 } }
+      ])
+    };
+  };
+
+  const shiftedSnap = await fetchBoardsSnapshot({
+    env: { GH_TOKEN: 'test-token' },
+    fetchImpl: shiftedFetch,
+    execImpl: null,
+    perPage: 2,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+  assert.equal(shiftedSnap.source, 'unavailable');
+  assert.equal(shiftedSnap.summary.open_total, 0);
+  assert.match(shiftedSnap.notice, /concurrent page shift/i);
 });
 
 test('gh CLI fallback uses bounded per-page requests and aggregates multi-page issues and comments', async () => {

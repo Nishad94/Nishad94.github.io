@@ -668,6 +668,101 @@ test('REST and gh CLI mark comment enrichment partial when overlapping comment I
   assert.equal(cliSnap.issues.find(i => i.number === 73)?.eta, 'Mar 3');
 });
 
+test('strict issue scans reject overlapping issue IDs across pages (PAGE_SHIFT) and trigger fallback or unavailable on REST and gh CLI', async () => {
+  // Part A: authenticated REST issue shift throws PAGE_SHIFT and falls back to gh CLI
+  const shiftedRestFetch = async url => {
+    const pageNum = new URL(url).searchParams.get('page') || '1';
+    if (pageNum === '1') {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=2&sort=updated&direction=desc&page=2>; rel="next"'
+        }),
+        json: async () => [makeIssue(111, { upvotes: 2 }), makeIssue(112, { upvotes: 3 })]
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=2&sort=updated&direction=desc&page=1>; rel="prev"'
+      }),
+      json: async () => [makeIssue(112, { upvotes: 3 }), makeIssue(113, { upvotes: 4 })]
+    };
+  };
+
+  const restFallbackSnap = await fetchBoardsSnapshot({
+    env: { GH_TOKEN: 'synthetic-token' },
+    fetchImpl: shiftedRestFetch,
+    execImpl: async (_cmd, args) => ({
+      stdout: ghHttpResponse(
+        args.at(-1).includes('/issues/comments') ? [] : [makeIssue(111, { upvotes: 2 }), makeIssue(112, { upvotes: 3 }), makeIssue(113, { upvotes: 4 }), makeIssue(114, { upvotes: 5 })],
+        { link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?page=1>; rel="prev"' }
+      )
+    }),
+    perPage: 2,
+    maxPages: 5,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+  assert.equal(restFallbackSnap.source, 'gh-cli');
+  assert.equal(restFallbackSnap.summary.open_total, 4);
+  assert.equal(restFallbackSnap.summary.total_upvotes, 14);
+
+  // Part B: gh CLI issue shift throws PAGE_SHIFT and reports unavailable when no fallback exists
+  const shiftedCliExec = async (_cmd, args) => {
+    const route = args.at(-1);
+    const pageNum = new URL(route, 'https://api.github.com/').searchParams.get('page') || '1';
+    if (pageNum === '1') {
+      return {
+        stdout: ghHttpResponse(
+          [makeIssue(121, { upvotes: 1 }), makeIssue(122, { upvotes: 2 })],
+          { link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=2&sort=updated&direction=desc&page=2>; rel="next"' }
+        )
+      };
+    }
+    return {
+      stdout: ghHttpResponse(
+        [makeIssue(122, { upvotes: 2 }), makeIssue(123, { upvotes: 3 })],
+        { link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=2&sort=updated&direction=desc&page=1>; rel="prev"' }
+      )
+    };
+  };
+
+  const shiftedCliUnavailable = await fetchBoardsSnapshot({
+    env: {},
+    fetchImpl: null,
+    execImpl: shiftedCliExec,
+    perPage: 2,
+    maxPages: 5,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+  assert.equal(shiftedCliUnavailable.source, 'unavailable');
+  assert.equal(shiftedCliUnavailable.summary.open_total, 0);
+  assert.equal(shiftedCliUnavailable.summary.total_upvotes, 0);
+  assert.match(shiftedCliUnavailable.notice, /gh CLI: concurrent page shift/i);
+
+  // Part C: gh CLI issue shift falls back cleanly to public REST when available
+  const cliToRestFallback = await fetchBoardsSnapshot({
+    env: {},
+    execImpl: shiftedCliExec,
+    fetchImpl: async url => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?page=1>; rel="prev"'
+      }),
+      json: async () => (url.includes('/issues/comments') ? [] : [makeIssue(121, { upvotes: 1 }), makeIssue(122, { upvotes: 2 }), makeIssue(123, { upvotes: 3 }), makeIssue(124, { upvotes: 6 })])
+    }),
+    perPage: 2,
+    maxPages: 5,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+  assert.equal(cliToRestFallback.source, 'github-api');
+  assert.equal(cliToRestFallback.summary.open_total, 4);
+  assert.equal(cliToRestFallback.summary.total_upvotes, 12);
+});
+
 test('loadLocalBoardsSnapshot skips unavailable built snapshots so local Studio retries live fetch', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'studio-boards-unavailable-'));
   try {

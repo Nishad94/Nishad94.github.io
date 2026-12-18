@@ -569,6 +569,7 @@ function describeFetchError(error) {
   if (!error) return 'request failed';
   if (error.code === 'PAGINATION_LIMIT') return 'pagination limit reached';
   if (error.code === 'INVALID_NEXT_LINK') return 'invalid continuation link';
+  if (error.code === 'PAGE_SHIFT') return 'concurrent page shift';
   if (Number.isInteger(error.status) && error.status > 0) return `HTTP ${error.status}`;
   if (error.killed || error.code === 'ETIMEDOUT' || error.name === 'TimeoutError' || error.name === 'AbortError') {
     return 'request timed out';
@@ -803,9 +804,16 @@ async function fetchAllPagesFromGitHubApi(initialUrl, {
   }
 
   const { items, hasDuplicates } = deduplicateItems(collected);
-  if (allowPartial && hasDuplicates && !partial) {
-    partial = true;
-    partialReason = 'concurrent page shift';
+  if (hasDuplicates) {
+    if (!allowPartial) {
+      const err = new Error('GitHub API pagination encountered overlapping item ID across pages');
+      err.code = 'PAGE_SHIFT';
+      throw err;
+    }
+    if (!partial) {
+      partial = true;
+      partialReason = 'concurrent page shift';
+    }
   }
 
   return {
@@ -923,9 +931,16 @@ async function fetchAllPagesFromGhCli(initialRoute, {
   }
 
   const { items, hasDuplicates } = deduplicateItems(collected);
-  if (allowPartial && hasDuplicates && !partial) {
-    partial = true;
-    partialReason = 'concurrent page shift';
+  if (hasDuplicates) {
+    if (!allowPartial) {
+      const err = new Error('gh CLI pagination encountered overlapping item ID across pages');
+      err.code = 'PAGE_SHIFT';
+      throw err;
+    }
+    if (!partial) {
+      partial = true;
+      partialReason = 'concurrent page shift';
+    }
   }
 
   return {
