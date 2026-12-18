@@ -741,22 +741,234 @@ function compareUpdatedDesc(a, b) {
 
 const MAX_LINKED_PRS_PER_ISSUE = 5;
 const MAX_PR_SCAN_CHARS = 20000;
+const ISSUE_LINK_SENTINEL = ' \u001f ';
+
+const ISSUE_LINK_KEYWORD_SRC =
+  '(?:(?:closes|closed|close|fixes|fixed|fix|resolves|resolved|resolve|' +
+  'relates[ \\t]+to|related[ \\t]+to|references|refs|addresses|' +
+  'part[ \\t]+of|implements|tracks|requested[ \\t]+in)(?:[ \\t]+(?:issues?|epics?))?|' +
+  'related[ \\t]+(?:epics?|issues?))';
+
+const ISSUE_LINK_KEYWORD_RE = new RegExp(`\\b(?:${ISSUE_LINK_KEYWORD_SRC})\\b`, 'gi');
+const LINK_KEYWORD_ONLY_RE = new RegExp(`^(?:${ISSUE_LINK_KEYWORD_SRC})[ \\t]*:?$`, 'i');
+const LINK_KEYWORD_WITH_REF_RE = new RegExp(
+  `\\b(?:${ISSUE_LINK_KEYWORD_SRC})\\b[\\s\\S]*(?:#\\d{1,7}\\b|https://github\\.com/[^\\s]+/issues/\\d{1,7}\\b)`,
+  'i'
+);
+const LINK_INNER_REF_RE = /(?:https:\/\/github\.com\/[^\s)]+\/issues\/\d{1,7}(?:[?#][^\s,;)\]}]*)?|(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#\d{1,7}\b)/gi;
+const FIRST_REF_SEP_RE = /(?:[ \t]*:[ \t]*|[ \t]+)/y;
+const LIST_REF_SEP_RE = /(?:[ \t]*,[ \t]*(?:(?:and|&)[ \t]+)?|[ \t]+(?:and|&)[ \t]+|[ \t]+)/y;
+const NEGATION_BEFORE_KEYWORD_RE =
+  /(?:^|[^\w'])(?:not|no|never|without|doesn['’]t|don['’]t|didn['’]t|won['’]t|can['’]t|cannot|shouldn['’]t|wouldn['’]t|isn['’]t|aren['’]t)[ \t]+$/i;
+const SKIP_BEFORE_BARE_TITLE_REF_RE =
+  /(?:^|[^\w'])(?:pr|pull[ \t]+request)[ \t]*:?[ \t]+$|(?:^|[^\w'])(?:not|unlike|excluding|except|without)[ \t]+$/i;
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function extractReferencedIssueNumbers(text, repo = DEFAULT_REPO) {
+function inlineTokensToProse(children, sameRepoIssueUrlRe, safeRepo) {
+  let out = '';
+  let strikeDepth = 0;
+  let skipHtmlDepth = 0;
+  const list = Array.isArray(children) ? children : [];
+
+  for (let i = 0; i < list.length; i++) {
+    const token = list[i];
+    if (token.type === 's_open') {
+      strikeDepth++;
+      out += ISSUE_LINK_SENTINEL;
+      continue;
+    }
+    if (token.type === 's_close') {
+      strikeDepth = Math.max(0, strikeDepth - 1);
+      continue;
+    }
+    if (token.type === 'html_inline') {
+      const raw = token.content || '';
+      if (/^<!--/.test(raw)) {
+        out += ISSUE_LINK_SENTINEL;
+      } else if (/^<(?:code|pre|del|s|script|style)\b(?![^>]*\/\s*>)[^>]*>$/i.test(raw)) {
+        skipHtmlDepth++;
+        out += ISSUE_LINK_SENTINEL;
+      } else if (/^<\/(?:code|pre|del|s|script|style)\s*>$/i.test(raw)) {
+        skipHtmlDepth = Math.max(0, skipHtmlDepth - 1);
+      } else if (/^<br\b[^>]*\/?>$/i.test(raw)) {
+        if (strikeDepth === 0 && skipHtmlDepth === 0) out += '\n';
+      }
+      continue;
+    }
+    if (strikeDepth > 0 || skipHtmlDepth > 0) continue;
+
+    if (token.type === 'code_inline' || token.type === 'image') {
+      out += ISSUE_LINK_SENTINEL;
+      continue;
+    }
+    if (token.type === 'softbreak' || token.type === 'hardbreak') {
+      out += '\n';
+      continue;
+    }
+    if (token.type === 'link_open') {
+      const closeIdx = findMatchingClose(list, i);
+      const href = typeof token.attrGet === 'function' ? (token.attrGet('href') || '').trim() : '';
+      const hrefMatch = href ? href.match(sameRepoIssueUrlRe) : null;
+      if (hrefMatch) {
+        const canonicalUrl = `https://github.com/${safeRepo}/issues/${hrefMatch[1]}`;
+        const inner = closeIdx !== -1
+          ? inlineTokensToProse(list.slice(i + 1, closeIdx), sameRepoIssueUrlRe, safeRepo).trim()
+          : '';
+        if (inner && LINK_KEYWORD_ONLY_RE.test(inner)) {
+          out += `${inner} ${canonicalUrl}`;
+        } else if (inner && LINK_KEYWORD_WITH_REF_RE.test(inner)) {
+          out += inner.replace(LINK_INNER_REF_RE, canonicalUrl);
+        } else {
+          out += canonicalUrl;
+        }
+      } else {
+        out += ISSUE_LINK_SENTINEL;
+      }
+      if (closeIdx !== -1) i = closeIdx;
+      continue;
+    }
+    if (token.type === 'text') {
+      out += token.content;
+    }
+  }
+  return out;
+}
+
+function extractProseLinesFromTokens(tokens, sameRepoIssueUrlRe, safeRepo, lines = [], depth = 0) {
+  for (const token of tokens || []) {
+    if (token.type === 'fence' || token.type === 'code_block') {
+      lines.push(ISSUE_LINK_SENTINEL);
+      continue;
+    }
+    if (token.type === 'html_block') {
+      const content = token.content || '';
+      if (depth < 4 && content.trimStart().startsWith('<!--')) {
+        let rest = content;
+        while (/^\s*<!--/.test(rest)) {
+          rest = rest.replace(/^\s*<!--[\s\S]*?(?:-->|$)/, '');
+        }
+        const trimmedRest = rest.trim();
+        if (trimmedRest && trimmedRest !== content.trim()) {
+          extractProseLinesFromTokens(etaMarkdown.parse(trimmedRest, {}), sameRepoIssueUrlRe, safeRepo, lines, depth + 1);
+        } else {
+          lines.push(ISSUE_LINK_SENTINEL);
+        }
+      } else {
+        lines.push(ISSUE_LINK_SENTINEL);
+      }
+      continue;
+    }
+    if (token.type === 'inline') {
+      const prose = inlineTokensToProse(token.children, sameRepoIssueUrlRe, safeRepo);
+      if (prose) {
+        for (const subline of prose.split('\n')) {
+          lines.push(subline);
+        }
+      }
+    }
+  }
+  return lines;
+}
+
+function matchIssueRefAt(line, pos, stickyRefRe, allowParen = false) {
+  if (allowParen && line[pos] === '(') {
+    let innerPos = pos + 1;
+    while (innerPos < line.length && (line[innerPos] === ' ' || line[innerPos] === '\t')) innerPos++;
+    stickyRefRe.lastIndex = innerPos;
+    const match = stickyRefRe.exec(line);
+    if (!match) return null;
+    let closePos = stickyRefRe.lastIndex;
+    while (closePos < line.length && (line[closePos] === ' ' || line[closePos] === '\t')) closePos++;
+    if (line[closePos] !== ')') return null;
+    const num = Number(match[1] || match[2]);
+    return Number.isInteger(num) && num > 0 ? { num, nextPos: closePos + 1 } : null;
+  }
+  stickyRefRe.lastIndex = pos;
+  const match = stickyRefRe.exec(line);
+  if (!match) return null;
+  const num = Number(match[1] || match[2]);
+  return Number.isInteger(num) && num > 0 ? { num, nextPos: stickyRefRe.lastIndex } : null;
+}
+
+export function extractReferencedIssueNumbers(text, repo = DEFAULT_REPO, { allowBareRefs = false } = {}) {
   if (typeof text !== 'string' || !text) return [];
-  const scan = stripFencedCodeBlocks(text.slice(0, MAX_PR_SCAN_CHARS));
+  const safeRepo = typeof repo === 'string' && repo.trim() ? repo.trim() : DEFAULT_REPO;
+  const escapedRepo = escapeRegExp(safeRepo);
+  const sameRepoIssueUrlRe = new RegExp(`^https://github\\.com/${escapedRepo}/issues/(\\d{1,7})(?:[?#][^\\s]*)?$`, 'i');
+  const stickyRefRe = new RegExp(
+    `(?:https://github\\.com/${escapedRepo}/issues/(\\d{1,7})(?:[?#][^\\s,;\\)\\]}]*)?(?=$|[\\s.,;:!?\\)\\]}])|(?:${escapedRepo})?#(\\d{1,7})\\b)`,
+    'iy'
+  );
+
+  const sliced = text.slice(0, MAX_PR_SCAN_CHARS);
+  const normalizedInput = allowBareRefs ? sliced.trim() : sliced;
+  const lines = extractProseLinesFromTokens(etaMarkdown.parse(normalizedInput, {}), sameRepoIssueUrlRe, safeRepo);
   const found = new Set();
-  const shortRef = /(?:^|[^\w/&#])#(\d{1,7})\b/g;
-  const urlRef = new RegExp(`https://github\\.com/${escapeRegExp(repo)}/issues/(\\d{1,7})\\b`, 'gi');
-  for (const re of [shortRef, urlRef]) {
-    let match;
-    while ((match = re.exec(scan)) !== null) {
-      const num = Number(match[1]);
-      if (Number.isInteger(num) && num > 0) found.add(num);
+
+  for (const line of lines) {
+    if (!line || (!line.includes('#') && !/\/issues\/\d/i.test(line))) continue;
+
+    // 1. Explicit GitHub closing keywords and tracking/relation phrases.
+    const keywordRe = new RegExp(ISSUE_LINK_KEYWORD_RE.source, 'gi');
+    const negatedRanges = [];
+    let kwMatch;
+    while ((kwMatch = keywordRe.exec(line)) !== null) {
+      if (kwMatch.index > 0 && line[kwMatch.index - 1] === '-') continue;
+      const negated = NEGATION_BEFORE_KEYWORD_RE.test(line.slice(0, kwMatch.index));
+
+      FIRST_REF_SEP_RE.lastIndex = kwMatch.index + kwMatch[0].length;
+      const firstSep = FIRST_REF_SEP_RE.exec(line);
+      if (!firstSep) continue;
+
+      const firstRef = matchIssueRefAt(line, FIRST_REF_SEP_RE.lastIndex, stickyRefRe, true);
+      if (!firstRef) continue;
+
+      let pos = firstRef.nextPos;
+      const matchedNums = [firstRef.num];
+      while (pos < line.length) {
+        LIST_REF_SEP_RE.lastIndex = pos;
+        const sepMatch = LIST_REF_SEP_RE.exec(line);
+        if (!sepMatch) break;
+        const nextRef = matchIssueRefAt(line, LIST_REF_SEP_RE.lastIndex, stickyRefRe, false);
+        if (!nextRef) break;
+        matchedNums.push(nextRef.num);
+        pos = nextRef.nextPos;
+      }
+
+      if (negated) {
+        negatedRanges.push([kwMatch.index, pos]);
+      } else {
+        for (const num of matchedNums) found.add(num);
+      }
+      keywordRe.lastIndex = pos;
+    }
+
+    // 2. Explicit issue references in PR titles (e.g. "(#77)", "#74", repo#77, or full repo issue URL).
+    if (allowBareRefs) {
+      const bareShortRe = /(?:^|[^\w/&#])#(\d{1,7})\b/g;
+      const bareRepoRe = new RegExp(`(?:^|[^\\w/&#.-])${escapedRepo}#(\\d{1,7})\\b`, 'gi');
+      const bareUrlRe = new RegExp(
+        `https://github\\.com/${escapedRepo}/issues/(\\d{1,7})(?:[?#][^\\s,;\\)\\]}]*)?(?=$|[\\s.,;:!?\\)\\]}])`,
+        'gi'
+      );
+      const repoPrefixLower = `${safeRepo.toLowerCase()}#`;
+      for (const re of [bareShortRe, bareRepoRe, bareUrlRe]) {
+        let match;
+        while ((match = re.exec(line)) !== null) {
+          const refStart =
+            (re === bareShortRe && !match[0].startsWith('#')) ||
+            (re === bareRepoRe && !match[0].toLowerCase().startsWith(repoPrefixLower))
+              ? match.index + 1
+              : match.index;
+          if (negatedRanges.some(([start, end]) => refStart >= start && refStart < end)) continue;
+          if (SKIP_BEFORE_BARE_TITLE_REF_RE.test(line.slice(0, refStart))) continue;
+          const num = Number(match[1]);
+          if (Number.isInteger(num) && num > 0) found.add(num);
+        }
+      }
     }
   }
   return [...found].sort((a, b) => a - b);
@@ -785,8 +997,18 @@ export function buildLinkedPrsByIssue(pullRequests = [], repo = DEFAULT_REPO) {
   for (const raw of Array.isArray(pullRequests) ? pullRequests : []) {
     const pr = normalizePullRequest(raw, repo);
     if (!pr) continue;
-    const text = `${typeof raw.title === 'string' ? raw.title : ''}\n${typeof raw.body === 'string' ? raw.body : ''}`;
-    for (const issueNum of extractReferencedIssueNumbers(text, repo)) {
+    const issueNums = new Set();
+    if (typeof raw.title === 'string' && raw.title) {
+      for (const issueNum of extractReferencedIssueNumbers(raw.title, repo, { allowBareRefs: true })) {
+        issueNums.add(issueNum);
+      }
+    }
+    if (typeof raw.body === 'string' && raw.body) {
+      for (const issueNum of extractReferencedIssueNumbers(raw.body, repo)) {
+        issueNums.add(issueNum);
+      }
+    }
+    for (const issueNum of issueNums) {
       if (issueNum === pr.number) continue;
       const list = byIssue.get(issueNum) || [];
       if (!list.some(existing => existing.number === pr.number)) list.push(pr);

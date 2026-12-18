@@ -917,7 +917,9 @@ const REPO_BASE = 'https://github.com/Nishad94/Nishad94.github.io';
 
 test('linked PR enrichment matches closing/reference keywords, sanitizes URLs, and flags draft/uber-feature PRs', () => {
   assert.deepEqual(
-    extractReferencedIssueNumbers(`Fixes #79, closes #12 and relates to #5.\nSee ${REPO_BASE}/issues/40\n&#39; a#7 x/#8\n\`\`\`\n#99\n\`\`\``),
+    extractReferencedIssueNumbers(
+      `Fixes #79, closes #12 and relates to #5.\nRefs ${REPO_BASE}/issues/40\nSee ${REPO_BASE}/issues/41 and see #13\n&#39; a#7 x/#8\n\`\`\`\nFixes #99\n\`\`\``
+    ),
     [5, 12, 40, 79]
   );
 
@@ -951,6 +953,106 @@ test('linked PR enrichment matches closing/reference keywords, sanitizes URLs, a
   assert.deepEqual(snap.epics.find(e => e.number === 20).linked_prs.map(pr => pr.number), [81]);
   assert.deepEqual(snap.issues.find(i => i.number === 33).linked_prs, []);
   assert.deepEqual(buildBoardsSnapshot({ issues: [{ number: 1, title: 'x', state: 'open' }] }).issues[0].linked_prs, []);
+});
+
+test('PR-to-issue linking accepts explicit closing/relation syntax and titles while ignoring incidental prose #N mentions (#86)', () => {
+  // Closing keywords, multi-issue lists, optional colons, repo-qualified refs, and full repo issue URLs.
+  assert.deepEqual(
+    extractReferencedIssueNumbers([
+      'Close #1, closes: #2, closed #3',
+      'Fix #4, fixes #5, #6, and #7',
+      'Fixed (#8), resolve #9 & #10, resolves issue #11, resolved: Nishad94/Nishad94.github.io#12',
+      `Closes ${REPO_BASE}/issues/13#issuecomment-42 and [#14](${REPO_BASE}/issues/14)`,
+      `[Fixes #15](${REPO_BASE}/issues/15)`
+    ].join('\n')),
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+  );
+
+  // Tracking and relation phrases (including Markdown emphasis and space-separated Refs lists).
+  assert.deepEqual(
+    extractReferencedIssueNumbers([
+      'Relates to #21 and #22',
+      'Related to: #23',
+      '**Related epic:** #24',
+      'Related issue: #25, #26',
+      'Refs #27 #28',
+      'References: #29',
+      'Addresses #30',
+      'Part of #31',
+      'Part of epic #32',
+      'Implements #33',
+      'Tracks #34',
+      `Requested in ${REPO_BASE}/issues/35`
+    ].join('\n')),
+    [21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35]
+  );
+
+  // Incidental prose, negations, code spans, strikethrough, HTML comments, PR refs, and cross-repo links must NOT link.
+  assert.deepEqual(
+    extractReferencedIssueNumbers([
+      'Leaves terrain shaders untouched (scoped cleanly away from parallel #78).',
+      'Unlike #55, this is a follow-up from #66; see #12 and unrelated failure tracked in #46.',
+      'Fixes the 11 concrete defects from the post-merge Copilot Code Review of #66.',
+      'Fixes PR #65 review comments.',
+      'Does not close #20. Also does not fix #78 and is not related to #55.',
+      'Inline code `Fixes #91` and Fixes `#92`, plus ~~Fixes #93~~ and <!-- Fixes #94 -->.',
+      `See ${REPO_BASE}/issues/95 or Fixes [#96](https://github.com/other/repo/issues/96) or Fixes [#97](${REPO_BASE}/pull/97).`,
+      'Fixes other/repo#98.',
+      '| Fixes #74 | #99 |'
+    ].join('\n')),
+    [74]
+  );
+
+  // PR title mode extracts explicit title refs while rejecting PR #N, negated mentions, inline code, and cross-repo prefixes.
+  assert.deepEqual(
+    extractReferencedIssueNumbers('feat(fogsplit): fix `#78` review findings from PR #65 (not #99) (#77)', undefined, { allowBareRefs: true }),
+    [77]
+  );
+  assert.deepEqual(
+    extractReferencedIssueNumbers('Fix other-Nishad94/Nishad94.github.io#77 and Nishad94/Nishad94.github.io#86', undefined, { allowBareRefs: true }),
+    [86]
+  );
+
+  // Exact open-PR regression matrix from Issue #86.
+  const openPulls = [
+    {
+      number: 63,
+      html_url: `${REPO_BASE}/pull/63`,
+      title: 'Add uber-feature owner-only merge gate and Chronicle daily AI-harness skill',
+      body: 'Implements the policy requested in #61 ("Chronicle daily dev sessions").\n\nRelates to #61',
+      labels: [{ name: 'uber-feature' }]
+    },
+    {
+      number: 76,
+      html_url: `${REPO_BASE}/pull/76`,
+      title: 'feat(fogsplit): free-roam world, oddities, 3D interiors, Pune visuals & #74 review fixes',
+      body: 'Closes #74. Fixes the 11 concrete defects from the post-merge Copilot Code Review of #66, consolidated in #74. Related epic: #20 (stays open).',
+      labels: []
+    },
+    {
+      number: 83,
+      html_url: `${REPO_BASE}/pull/83`,
+      title: 'feat(fogsplit): device-tier & zoom-adaptive scale/LOD engine for Pune and shared cities (#77)',
+      body: 'Fixes #77\n\n- Leaves terrain/ground/foliage shaders untouched (scoped cleanly away from parallel #78).\n\nThis PR addresses an `uber-feature` issue (#77).',
+      labels: [{ name: 'uber-feature' }]
+    },
+    {
+      number: 84,
+      html_url: `${REPO_BASE}/pull/84`,
+      title: 'feat(fogsplit): zoom-adaptive grass/foliage detail and base resize anti-aliasing (#78)',
+      body: '## Summary\nFixes #78\n\nAdds reusable surface detail.',
+      labels: []
+    }
+  ];
+
+  const linked = buildLinkedPrsByIssue(openPulls);
+  assert.deepEqual(linked.get(61)?.map(p => p.number), [63]);
+  assert.deepEqual(linked.get(74)?.map(p => p.number), [76]);
+  assert.deepEqual(linked.get(20)?.map(p => p.number), [76]);
+  assert.equal(linked.get(66), undefined);
+  assert.deepEqual(linked.get(77)?.map(p => p.number), [83]);
+  assert.deepEqual(linked.get(78)?.map(p => p.number), [84]);
+  assert.equal(linked.get(78)?.some(p => p.is_uber_feature), false);
 });
 
 test('linked PR fetch failure falls back to empty linked_prs without breaking the snapshot', async () => {
