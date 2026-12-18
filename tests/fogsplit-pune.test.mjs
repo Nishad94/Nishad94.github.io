@@ -210,6 +210,32 @@ test('buildings: massing cells become deterministic boxes, skip landmark exclusi
   for (let i = 0; i < a.count; i++) assert.ok(a.instances[i * INSTANCE_STRIDE + 4] > 0, 'every building has height');
 });
 
+test('buildings: road clearance drops boxes on the carriageway and trims neighbours so none overlaps a street', async () => {
+  const { createRoadGap } = await import('../fogsplit/pune/buildings.js');
+  // One east-west tertiary road straight through the middle row (j=112) of a 25x25 block of massing cells.
+  const vectors = { massCellGrid: 4.3, mass: [], towers: [], q, roads: { tertiary: [pack([[430, 112.5 * 4.3], [540, 112.5 * 4.3]])] } };
+  for (let i = 100; i < 125; i++) for (let j = 100; j < 125; j++) vectors.mass.push(i, j, 60, 12, 30);
+  const roadGap = createRoadGap(vectors);
+  assert.equal(roadGap.segments, 1);
+  const free = planBuildings(vectors, { field: flatField, budget: 5000, subdivide: false });
+  const carved = planBuildings(vectors, { field: flatField, budget: 5000, subdivide: false, roadGap });
+  assert.ok(carved.carved >= 20, `row on the road should be dropped (carved ${carved.carved})`);
+  assert.equal(carved.count, free.count - carved.carved);
+  for (let o = 0; o < carved.instances.length; o += INSTANCE_STRIDE) {
+    const g = roadGap(carved.instances[o], carved.instances[o + 2]);
+    assert.ok(g >= carved.instances[o + 3] * 0.6 - 1e-6, `box ${o / INSTANCE_STRIDE} overlaps the street (gap ${g})`);
+  }
+  assert.deepEqual(planBuildings(vectors, { field: flatField, budget: 5000, subdivide: false }).count, free.count, 'no roadGap keeps the old behaviour');
+});
+
+test('people: characters share the buildings\' real scale (1.7 m person ≈ a quarter of a 7 m house, cat well below a person)', async () => {
+  const { BUILDING_EXAGGERATION } = await import('../fogsplit/pune/buildings.js');
+  const { PERSON_SCALE, CAT_SCALE } = await import('../fogsplit/pune/people-data.js');
+  const house = 7 * (14 / 19000) * BUILDING_EXAGGERATION;
+  assert.ok(PERSON_SCALE / house > 0.2 && PERSON_SCALE / house < 0.3, `person/house ${PERSON_SCALE / house}`);
+  assert.ok(CAT_SCALE < PERSON_SCALE * 0.35);
+});
+
 test('buildings: towers keep their own footprints and heights', () => {
   const vectors = { q, massCellGrid: 4.3, mass: [], towers: [[Math.round(512 * q), Math.round(512 * q), Math.round(6 * q), Math.round(5 * q), 500, 120, 'Test Tower']] };
   const t = planTowers(vectors, { field: flatField });

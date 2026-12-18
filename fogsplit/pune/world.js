@@ -155,7 +155,7 @@ function treeInstances(data, count) {
   return mesh;
 }
 
-export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, focusCamera }) {
+export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, focusCamera, streetLevel }) {
   const { field, ground, terrain, region, buildings, towers, bridges, metro, trees, quality } = prepared;
   const disposables = [];
   const track = o => { disposables.push(o); return o; };
@@ -268,7 +268,8 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
   if (camera && dom) {
     people = createPeople({
       vectors: prepared.vectors, field, camera, dom, quality, catUrl: new URL('../../sev1/assets/models/cat_calico.glb', import.meta.url).href,
-      onSelect: w => { peopleUi?.handleSelect(w); focusCamera?.(w); }
+      onSelect: w => { peopleUi?.handleSelect(w); focusCamera?.(w); },
+      onMode: on => streetLevel?.(on)
     });
     group.add(people.group);
     peopleButton?.removeAttribute('hidden');

@@ -783,29 +783,41 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   });
   let helicopter = null;
 
-  // Close-up on a person (People mode): lower the orbit/near limits only while one is selected, then restore them.
+  // Close-up on a person (People mode). Pune's people are drawn at true scale (~1.4 cm tall in world units), so the orbit/near
+  // limits are lowered to street level while People mode is on or someone is selected, then restored.
   let restoreOrbitLimits = false;
+  let streetMode = false;
+  function releaseOrbitLimits() {
+    if (controls.minDistance >= 2.1 && camera.near >= 0.15) return;
+    const dir = camera.position.clone().sub(controls.target);
+    if (dir.length() < 2.1) {
+      const horizontal = Math.hypot(dir.x, dir.z) || 1;
+      camTargetGoal.copy(controls.target);
+      camPosGoal.set(controls.target.x + dir.x / horizontal * 2.4, controls.target.y + 1.6, controls.target.z + dir.z / horizontal * 2.4);
+      restoreOrbitLimits = true; manualView = false; camTransitioning = true;
+    } else {
+      controls.minDistance = 2.1; camera.near = 0.15; camera.updateProjectionMatrix();
+    }
+  }
+  function setStreetLevel(on) {
+    streetMode = Boolean(on);
+    if (streetMode) { controls.minDistance = 0.04; return; }
+    releaseOrbitLimits();
+  }
   function focusPerson(w) {
     if (!w) {
-      if (controls.minDistance < 2.1) {
-        const dir = camera.position.clone().sub(controls.target);
-        const horizontal = Math.hypot(dir.x, dir.z) || 1;
-        camTargetGoal.copy(controls.target);
-        camPosGoal.set(controls.target.x + dir.x / horizontal * 2.4, controls.target.y + 1.6, controls.target.z + dir.z / horizontal * 2.4);
-        restoreOrbitLimits = true; manualView = false; camTransitioning = true;
-      }
+      if (!streetMode) releaseOrbitLimits();
       return;
     }
     const dir = camera.position.clone().sub(controls.target);
     dir.y = 0;
     if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
     dir.normalize();
-    const d = w.cat ? 0.32 : 0.5;
-    const y = (w.y || 0) + (w.cat ? 0.02 : 0.05);
-    controls.minDistance = 0.18;
-    camera.near = 0.02; camera.updateProjectionMatrix();
+    const d = w.cat ? 0.02 : 0.05;
+    const y = (w.y || 0) + (w.cat ? 0.002 : 0.008);
+    controls.minDistance = 0.012;
     camTargetGoal.set(w.x, y, w.z);
-    camPosGoal.set(w.x + dir.x * d, y + d * 0.5, w.z + dir.z * d);
+    camPosGoal.set(w.x + dir.x * d, y + d * 0.4, w.z + dir.z * d);
     restoreOrbitLimits = false; manualView = false; camTransitioning = true;
   }
   function applyCameraPreset(preset, instant = false) {
@@ -3367,6 +3379,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     puneScene = null;
     puneHeightAt = null;
     restoreOrbitLimits = false;
+    streetMode = false;
     controls.minDistance = 2.1;
     camera.near = 0.15;
     camera.updateProjectionMatrix();
@@ -3429,7 +3442,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       activeTerrainMat = null;
       setRain(0);
       puneHeightAt = punePrepared.field.heightAt;
-      puneScene = puneBuild.buildPuneScene({ prepared: punePrepared, group: mapGroup, anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy?.() || 4), camera, dom: renderer.domElement, focusCamera: focusPerson });
+      puneScene = puneBuild.buildPuneScene({ prepared: punePrepared, group: mapGroup, anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy?.() || 4), camera, dom: renderer.domElement, focusCamera: focusPerson, streetLevel: setStreetLevel });
     } else if (mapId === 'sf') {
       setRain(0);
       addSanFranciscoArchitecture(mapGroup);
@@ -3580,6 +3593,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   }
 
   const PUNE_TIER_RANK = { 1: 0, 2: 1, 3: 2, far: 3 };
+  // Pickup pawn height on Pune ≈ 0.03 world units (~2x a 1.7 m walker at this map's scale) vs 0.37 on the SF-tuned default.
+  const PUNE_RIDER_SCALE = 0.08;
   function puneTierVisible(tier, dist) {
     if (tier === 1 || tier === '1') return true;
     if (tier === 2 || tier === '2') return dist < 21;
@@ -3789,12 +3804,17 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     } else if (camTransitioning) {
       camera.position.lerp(camPosGoal, 0.08);
       controls.target.lerp(camTargetGoal, 0.08);
-      if (camera.position.distanceTo(camPosGoal) < 0.08) {
+      if (camera.position.distanceTo(camPosGoal) < Math.min(0.08, camPosGoal.distanceTo(camTargetGoal) * 0.05)) {
         camTransitioning = false;
         if (restoreOrbitLimits) { restoreOrbitLimits = false; controls.minDistance = 2.1; camera.near = 0.15; camera.updateProjectionMatrix(); }
       }
     }
     controls.update();
+    if (controls.minDistance < 2.1) {
+      // Street-level mode: the near plane follows the camera distance so a far view keeps its depth precision.
+      const near = THREE.MathUtils.clamp(camera.position.distanceTo(controls.target) * 0.05, 0.004, 0.15);
+      if (Math.abs(near - camera.near) > near * 0.25) { camera.near = near; camera.updateProjectionMatrix(); }
+    }
     if (manualView) {
       for (const axis of ['x', 'z']) {
         const bounded = THREE.MathUtils.clamp(controls.target[axis], -WORLD_SPAN / 2, WORLD_SPAN / 2);
@@ -4106,13 +4126,17 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     if (pedBodyMesh.instanceColor) pedBodyMesh.instanceColor.needsUpdate = true;
 
     // Update Standing Commuters & Glowing Ground Patience Halos
+    // Waiting riders are gameplay pawns sized for SF/NYC (~0.37 tall); at Pune's scale that is several houses high, so shrink the figure
+    // (the pickup ring and beacon still carry visibility) and let the map-aware crowd supply street life instead of the SF pedestrians.
+    const figK = state.mapId === 'pune' ? PUNE_RIDER_SCALE : 1;
+    pedBodyMesh.visible = pedHeadMesh.visible = state.mapId !== 'pune';
     let pCount = 0;
     const activePings = state.pings.filter(p => p.status === 'waiting' || p.status === 'batched');
     for (const p of activePings) {
       if (pCount >= MAX_PINGS) break;
-      const hop = reducedMotion ? 0 : Math.abs(Math.sin(timeSec * 4.5 + p.id)) * 0.06;
-      const pos = gridToWorld(p.x, p.y, state.mapId, 0.16 + hop);
-      const scale = p.status === 'batched' ? 1.3 : 1.1;
+      const hop = reducedMotion ? 0 : Math.abs(Math.sin(timeSec * 4.5 + p.id)) * 0.06 * figK;
+      const pos = gridToWorld(p.x, p.y, state.mapId, 0.16 * figK + hop);
+      const scale = (p.status === 'batched' ? 1.3 : 1.1) * figK;
 
       dummy.position.copy(pos);
       dummy.rotation.set(0, 0, 0);

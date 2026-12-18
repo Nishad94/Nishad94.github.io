@@ -1,8 +1,9 @@
 // People of Pune: roster (fictional AI-persona characters + the owner's labelled avatar + Toffee), the walkable street network
 // and a deterministic streaming crowd. Pure data/simulation, no THREE, so it is unit-testable and can run in any worker.
-import { GRID_SIZE, WORLD_SPAN } from './geo.js';
+import { GRID_SIZE, WORLD_SPAN, WORLD_PER_M } from './geo.js';
 import { unpackLine } from './data.js';
 import { LANDMARKS, worldOf } from './landmarks.js';
+import { BUILDING_EXAGGERATION } from './buildings.js';
 
 // Every character is FICTIONAL (inspired by everyday Pune life) except two clearly labelled entries:
 //   nishad  - an AI persona that answers from the public site profile (not the real person, no live location)
@@ -85,8 +86,11 @@ export const ROSTER = [
 ];
 
 export const ROSTER_BY_ID = Object.fromEntries(ROSTER.map(p => [p.id, p]));
-export const PERSON_SCALE = 0.05; // world units for a 1.0 tall character (diorama scale; real 1.7 m would be sub-pixel)
-export const CAT_SCALE = 0.045;
+// Realistic proportions: people share the buildings' vertical exaggeration (BUILDING_EXAGGERATION), so a 1.7 m person stands
+// next to a 7 m house at the real 1 : 4 ratio. At this true scale the crowd is only visible at street level, which is the point.
+export const PERSON_SCALE = 1.7 * WORLD_PER_M * BUILDING_EXAGGERATION; // world units for a 1.0 tall character (~0.0138)
+export const CAT_SCALE = 0.45 * WORLD_PER_M * BUILDING_EXAGGERATION;   // nose-to-tail length of a house cat
+const SPEED_K = PERSON_SCALE / 0.05; // walking speeds were tuned at the old 0.05 size; keep body-lengths-per-second unchanged
 
 // --- palettes for background pedestrians ---------------------------------------------------------------------------
 export const SKIN_TONES = ['#f0c8a0', '#d9a679', '#c68a5e', '#b17749', '#9b6340', '#8a5535', '#7a4a30'];
@@ -174,8 +178,8 @@ export function pointAt(chain, s, out = {}) {
   return out;
 }
 
-// Nearest chain/offset to a world point (used to anchor named characters to their landmark's street).
-export function nearestOnNet(net, x, z, maxR = 0.6) {
+// Nearest chain/offset to a world point (used to anchor named characters to their landmark's street). `reject(x, z)` skips points.
+export function nearestOnNet(net, x, z, maxR = 0.6, reject = null) {
   let best = null;
   const tmp = {};
   for (const id of chainsNear(net, x, z, maxR)) {
@@ -183,12 +187,26 @@ export function nearestOnNet(net, x, z, maxR = 0.6) {
     const step = Math.max(0.01, c.length / 400);
     for (let s = 0; s <= c.length; s += step) {
       pointAt(c, s, tmp);
+      if (reject && reject(tmp.x, tmp.z)) continue;
       const d = Math.hypot(tmp.x - x, tmp.z - z);
       if (!best || d < best.d) best = { id, s, d };
     }
   }
   return best;
 }
+
+// Hero-scale landmark plates (models.js) are laid over the street grid, so walkers must stay outside them or they end up buried
+// inside a plinth. Radii are world units from the landmark centre and cover each plate's footprint.
+export const HERO_CLEAR = { wada: 0.2, mall: 0.27, colony: 0.16, highstreet: 0.18, campus: 0.13, palace: 0.12, temple: 0.05, fort: 0.1 };
+export function heroZones(landmarks = LANDMARKS) {
+  return landmarks.filter(l => HERO_CLEAR[l.model]).map(l => { const w = worldOf(l); return { x: w.x, z: w.z, r: HERO_CLEAR[l.model] + 0.012 }; });
+}
+// `pad` widens every plate; spawn/anchor points use it so the pavement lane offset cannot nudge a walker back inside.
+export function insideHero(zones, x, z, pad = 0) {
+  for (const h of zones) { const dx = x - h.x, dz = z - h.z, r = h.r + pad; if (dx * dx + dz * dz < r * r) return true; }
+  return false;
+}
+const LANE_PAD = 0.008;
 
 // --- crowd ---------------------------------------------------------------------------------------------------------
 // A fixed pool of background walkers is recycled around the camera focus, so detail follows the player instead of
@@ -205,24 +223,34 @@ export function createCrowd({ net, seed = 1, pool = 300, radius = 3.2, roster = 
   });
 
   for (let i = 0; i < pool; i++) {
-    walkers.push({ id: i, person: null, cat: false, chain: -1, s: 0, dir: 1, speed: 0.03, lane: 0, height: 0.9 + rnd() * 0.22, look: lookFor(),
+    walkers.push({ id: i, person: null, cat: false, chain: -1, s: 0, dir: 1, speed: 0.03 * SPEED_K, lane: 0, height: 0.9 + rnd() * 0.22, look: lookFor(),
       x: 0, z: 0, hx: 0, hz: 1, yaw: 0, phase: rnd() * 6.28, amp: 1, state: 'walk', active: false, min: 0, max: 0 });
   }
   const tmp = {};
+  const zones = heroZones(landmarks);
   const landmarkById = Object.fromEntries(landmarks.map(l => [l.id, l]));
+  // Largest stretch of the street around s0 (within +-span) that stays outside every landmark plate.
+  const freeSpan = (chain, s0, span) => {
+    const step = 0.004;
+    let lo = s0, hi = s0;
+    while (lo - step >= Math.max(0, s0 - span)) { pointAt(chain, lo - step, tmp); if (insideHero(zones, tmp.x, tmp.z, LANE_PAD)) break; lo -= step; }
+    while (hi + step <= Math.min(chain.length, s0 + span)) { pointAt(chain, hi + step, tmp); if (insideHero(zones, tmp.x, tmp.z, LANE_PAD)) break; hi += step; }
+    return [lo, hi];
+  };
   roster.forEach((person, k) => {
     const lm = landmarkById[person.anchor];
     const w = lm ? worldOf(lm) : { x: 0, z: 0 };
-    // The cat shares the owner avatar's street so the pair is easy to find.
-    const a = nearestOnNet(net, w.x + (person.cat ? 0.015 : 0), w.z, 0.7);
+    // The cat shares the owner avatar's street so the pair is easy to find; both stand on the street beside the landmark plate.
+    const a = nearestOnNet(net, w.x + (person.cat ? 0.015 : 0), w.z, 0.9, (px, pz) => insideHero(zones, px, pz, LANE_PAD));
     const chain = a ? net.chains[a.id] : null;
-    const span = chain ? Math.min(chain.length / 2, person.cat ? 0.05 : 0.14) : 0;
+    const [lo, hi] = chain ? freeSpan(chain, a.s, person.cat ? 0.05 : 0.14) : [0, 0];
     walkers.push({
       id: pool + k, person, cat: !!person.cat, chain: a ? a.id : -1, s: a ? a.s : 0, dir: k % 2 ? 1 : -1,
-      speed: person.cat ? 0.016 : 0.018, lane: person.cat ? 0.002 : -0.003, height: person.height || 1, look: { ...person.look, flags: flagMask(person.look.flags) },
+      speed: (person.cat ? 0.016 : 0.018) * SPEED_K, lane: person.cat ? 0.002 : (k % 2 ? 0.0035 : -0.0035), height: person.height || 1, look: { ...person.look, flags: flagMask(person.look.flags) },
       x: w.x, z: w.z, hx: 0, hz: 1, yaw: 0, phase: rnd() * 6.28, amp: 1, state: 'walk', active: !!chain,
-      min: a ? Math.max(0, a.s - span) : 0, max: a ? Math.min(chain.length, a.s + span) : 0, named: true, offset: 0
+      min: lo, max: hi, named: true, offset: 0
     });
+    if (chain) place(walkers[walkers.length - 1]);
   });
 
   function respawn(w, fx, fz) {
@@ -233,11 +261,11 @@ export function createCrowd({ net, seed = 1, pool = 300, radius = 3.2, roster = 
       const c = net.chains[id];
       const s = rnd() * c.length;
       pointAt(c, s, tmp);
-      if (Math.hypot(tmp.x - fx, tmp.z - fz) > radius) continue;
+      if (Math.hypot(tmp.x - fx, tmp.z - fz) > radius || insideHero(zones, tmp.x, tmp.z, LANE_PAD)) continue;
       w.chain = id; w.s = s; w.dir = rnd() < 0.5 ? -1 : 1;
       w.min = 0; w.max = c.length;
       w.lane = (rnd() < 0.5 ? -1 : 1) * (0.0022 + rnd() * 0.0016);
-      w.speed = (0.022 + rnd() * 0.02) * speedScale;
+      w.speed = (0.022 + rnd() * 0.02) * SPEED_K * speedScale;
       w.look = lookFor();
       w.height = 0.9 + rnd() * 0.22;
       w.phase = rnd() * 6.28;
@@ -289,6 +317,8 @@ export function createCrowd({ net, seed = 1, pool = 300, radius = 3.2, roster = 
         w.phase += (step / (0.8 * (w.cat ? 0.5 : 1) * PERSON_SCALE * w.height)) * Math.PI * 2;
         if (w.s < w.min) { w.s = w.min; w.dir = 1; } else if (w.s > w.max) { w.s = w.max; w.dir = -1; }
         place(w);
+        // A background walker strolling into a landmark plate turns back instead of disappearing into the plinth.
+        if (!named && insideHero(zones, w.x, w.z)) { w.dir = -w.dir; w.s += w.dir * step * 2; place(w); }
       }
       const yawTarget = Math.atan2(w.hx, w.hz);
       let d = yawTarget - w.yaw;

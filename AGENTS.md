@@ -207,6 +207,7 @@ GitHub Pages Actions auto-rebuilds on push after manual source setup. Verify liv
 - **Time-box subagent budgets**: Give each subagent a tool-call ceiling (<=12-20 calls). Forbid open-ended polish loops; skip full suites when the orchestrator runs batched verification.
 - **Batch & target verification**: Read/edit independent files in parallel. Run fastest checks first (`npm run test:syntax` + relevant `node --test` + single Playwright spec), reserve full suite for final ship.
 - **Reuse proven commands**: Keep the ARM64 Node + x64 Wrangler deploy one-liner and Playwright offline Three.js stub fast without re-discovering paths.
+- **Browser checks use the real GPU**: for WebGL pages launch Chromium with ANGLE/D3D11 (`scripts/pune/browser.mjs`, falls back to SwiftShader; `PUNE_GL=swiftshader` forces software). On this laptop SwiftShader is ~39x slower (Pune verification 15-20 min vs 1.5-3 min). See `scripts/pune/DEVLOOP.md`.
 - **Automatic Game AI Studio observatory**: For `sev1/agent-harness/` runs, use the owner setup in README. Start `node scripts/studio-server.mjs --run-dir <private-run-dir> --plan-file <path> --snapshot-interval 20 --port 8787` in an interactive terminal at Stage 0, open `http://127.0.0.1:8787/studio/` and update `summaries.json` after each stage. Only the owner may approve sign-in. Never publish private runs, plans, custom agents or Copilot checkpoints to Pages.
 
 ## Game AI Fallback & Cross-Platform Local LLM Runbook (`/sev1/` & `/sev2/`)

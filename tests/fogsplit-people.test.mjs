@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ROSTER, ROSTER_BY_ID, createCrowd, buildWalkNet, chainsNear, pointAt, nearestOnNet, mulberry32, flagMask, FLAG_BITS } from '../fogsplit/pune/people-data.js';
+import { ROSTER, ROSTER_BY_ID, createCrowd, buildWalkNet, chainsNear, pointAt, nearestOnNet, mulberry32, flagMask, FLAG_BITS, heroZones, insideHero } from '../fogsplit/pune/people-data.js';
 import { buildMessages, boundedHistory, offlineReply, askPerson, personaSystemPrompt, MAX_HISTORY_TURNS, MAX_USER_CHARS, MAX_REPLY_CHARS } from '../fogsplit/pune/talk.js';
 import { LANDMARKS, worldOf } from '../fogsplit/pune/landmarks.js';
 import { GRID_SIZE } from '../fogsplit/pune/geo.js';
@@ -71,8 +71,22 @@ test('crowd: deterministic by seed, recycles around the focus and keeps named ch
   assert.ok(moved.every(w => Math.hypot(w.x - far.x, w.z - far.z) <= 2.5 * 1.2 + 0.05));
   for (const named of a.walkers.filter(w => w.named)) {
     const anchor = worldOf(LANDMARKS.find(l => l.id === named.person.anchor));
-    assert.ok(Math.hypot(named.x - anchor.x, named.z - anchor.z) < 0.35, `${named.person.id} stays near ${named.person.anchor}`);
+    assert.ok(Math.hypot(named.x - anchor.x, named.z - anchor.z) < 0.45, `${named.person.id} stays near ${named.person.anchor}`);
   }
+});
+
+test('crowd: nobody stands inside a landmark plate (named characters sit on the street beside it, walkers turn back at its edge)', () => {
+  const net = buildWalkNet(syntheticVectors());
+  const crowd = createCrowd({ net, seed: 5, pool: 120, radius: 2.5 });
+  const zones = heroZones();
+  const focus = worldOf(LANDMARKS.find(l => l.id === 'microsoft-yerawada'));
+  for (const w of crowd.walkers.filter(w => w.named && w.active)) assert.ok(!insideHero(zones, w.x, w.z), `${w.person.id} starts outside every plate`);
+  for (let i = 0; i < 400; i++) {
+    crowd.update(0.05, focus);
+    for (const w of crowd.walkers) if (w.active) assert.ok(!insideHero(zones, w.x, w.z), `walker ${w.id} (${w.person?.id || 'crowd'}) entered a landmark plate at step ${i}`);
+  }
+  const nishad = crowd.walkers.find(w => w.person?.id === 'nishad');
+  assert.ok(nishad.active && nishad.max > nishad.min, 'Nishad still has a street to walk');
 });
 
 test('crowd: a person in conversation stops, faces the camera and is never recycled away', () => {

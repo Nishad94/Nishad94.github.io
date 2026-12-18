@@ -137,9 +137,10 @@ export async function loadCatModel({ url, signal } = {}) {
   }
 }
 
-export function createPeople({ vectors, field, camera, dom, quality = 'medium', seed = 7, catUrl, labelLayer = document.body, onSelect, onHover }) {
+export function createPeople({ vectors, field, camera, dom, quality = 'medium', seed = 7, catUrl, labelLayer = document.body, onSelect, onHover, onMode }) {
   const pool = quality === 'high' ? 420 : quality === 'medium' ? 240 : 90;
-  const radius = quality === 'low' ? 2.2 : 3.2;
+  // True-scale people are tiny, so keep the crowd concentrated around the focus where it can be seen.
+  const radius = quality === 'high' ? 1.8 : quality === 'medium' ? 1.5 : 1.1;
   const net = buildWalkNet(vectors);
   const crowd = createCrowd({ net, seed, pool, radius });
   const { walkers } = crowd;
@@ -208,13 +209,14 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
   function update(dt, t, focus, camDist = 8) {
     uniforms.uTime.value = t;
     crowd.update(Math.min(dt, 0.1), focus);
-    // Far from the street the true-to-diorama size is sub-pixel, so figures grow gently with camera distance (capped).
-    const zoom = Math.min(2.4, Math.max(1, camDist / 7));
+    // True scale (see PERSON_SCALE) means figures are sub-pixel from the aerial view; only a gentle, capped boost keeps street-level
+    // groups readable when zoomed in a few units. Named characters are always findable through their chips.
+    const zoom = Math.min(1.5, Math.max(1, camDist / 4));
     for (let i = 0; i < total; i++) {
       const w = walkers[i];
       if (!w.active || w.cat) { mesh.setMatrixAt(i, hidden); continue; }
       w.y = groundY(w.x, w.z, w.hx, w.hz);
-      const s = PERSON_SCALE * w.height * (w.named ? 1.18 : 1) * zoom;
+      const s = PERSON_SCALE * w.height * (w.named ? 1.08 : 1) * zoom;
       w.vis = s;
       dummy.position.set(w.x, w.y, w.z);
       dummy.rotation.set(0, w.yaw, 0);
@@ -236,7 +238,7 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
       catWalker.y = groundY(catWalker.x, catWalker.z, catWalker.hx, catWalker.hz);
       catWalker.zoom = zoom;
       catHolder.scale.setScalar(zoom);
-      catHolder.position.set(catWalker.x, catWalker.y + Math.abs(Math.sin(catWalker.phase)) * 0.0015 * catWalker.amp, catWalker.z);
+      catHolder.position.set(catWalker.x, catWalker.y + Math.abs(Math.sin(catWalker.phase)) * CAT_SCALE * 0.03 * catWalker.amp, catWalker.z);
       catHolder.rotation.y = catWalker.yaw;
     }
 
@@ -337,6 +339,7 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
     peopleMode = Boolean(on);
     layer.classList.toggle('is-active', peopleMode);
     if (!peopleMode) { if (selected) select(null); hovered = null; dom.style.cursor = ''; }
+    onMode?.(peopleMode);
   }
 
   return {
@@ -344,7 +347,7 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
     get peopleMode() { return peopleMode; },
     get selected() { return selected; },
     named, update, pick, select, setPeopleMode,
-    stats: () => ({ pool, total, active: walkers.filter(w => w.active).length, named: named.length, drawCalls: 1, cat: catInfo.source, catError: catInfo.error || null, catAttached: Boolean(catHolder && catHolder.parent), chains: net.chains.length }),
+    stats: () => ({ pool, total, active: walkers.filter(w => w.active).length, named: named.length, drawCalls: 1, cat: catInfo.source, catError: catInfo.error || null, catAttached: Boolean(catHolder && catHolder.parent), catPose: catHolder ? { pos: catHolder.position.toArray().map(n => +n.toFixed(3)), scale: +catHolder.scale.x.toFixed(2), size: new THREE.Box3().setFromObject(catHolder).getSize(new THREE.Vector3()).toArray().map(n => +n.toFixed(4)), visible: catHolder.visible } : null, chains: net.chains.length }),
     dispose() {
       abort.abort();
       dom.removeEventListener('pointerdown', onDown); dom.removeEventListener('pointerup', onUp); dom.removeEventListener('pointermove', onMove);

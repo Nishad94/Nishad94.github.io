@@ -4,7 +4,7 @@ import { createLoadTracker } from './loader.js';
 import { loadManifest, loadPuneData, hasSatellite, SATELLITE_FILES } from './data.js';
 import { rasterizeGround, rasterizeWaterMask } from './ground.js';
 import { createTerrainField, sampleHeightGrid } from './terrain.js';
-import { planBuildings, planTowers, budgetForQuality } from './buildings.js';
+import { planBuildings, planTowers, budgetForQuality, createRoadGap, ARTERIAL_CLASSES } from './buildings.js';
 import { planBridges, planMetro, metroHeadingAt } from './structures.js';
 import { planTrees } from './vegetation.js';
 import { planRegionMesh } from './region.js';
@@ -67,7 +67,11 @@ export async function preparePune({ quality = 'medium', signal, onTracker } = {}
     tracker.report('buildings', COMPUTE_WEIGHT.buildings * 0.2, COMPUTE_WEIGHT.buildings);
     await nextFrame();
     const exclude = landmarkExclusions();
-    const buildings = planBuildings(vectors, { field, budget: budgetForQuality(quality), exclude, subdivide: quality !== 'low' });
+    // Cheaper tier skips the dense lane network; arterial streets still carve visible corridors through the massing.
+    const roadGap = createRoadGap(vectors, quality === 'low' ? { classes: ARTERIAL_CLASSES } : undefined);
+    tracker.report('buildings', COMPUTE_WEIGHT.buildings * 0.4, COMPUTE_WEIGHT.buildings);
+    await nextFrame();
+    const buildings = planBuildings(vectors, { field, budget: budgetForQuality(quality), exclude, subdivide: quality !== 'low', roadGap });
     tracker.report('buildings', COMPUTE_WEIGHT.buildings * 0.55, COMPUTE_WEIGHT.buildings);
     await nextFrame();
     const towers = planTowers(vectors, { field, exclude });

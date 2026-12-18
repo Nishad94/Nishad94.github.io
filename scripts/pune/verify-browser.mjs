@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { extname, join, normalize, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from '@playwright/test';
+import { launchBrowser } from './browser.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const args = process.argv.slice(2);
@@ -30,7 +30,9 @@ await new Promise(r => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}`;
 
 const report = { base, runs: [] };
-const browser = await chromium.launch({ args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+const { browser, gl: glProfile, renderer: glRenderer } = await launchBrowser();
+report.gl = { profile: glProfile, renderer: glRenderer };
+console.error(`[gl] ${glProfile}: ${glRenderer}`);
 
 async function run(name, contextOptions, query) {
   const ctx = await browser.newContext(contextOptions);
