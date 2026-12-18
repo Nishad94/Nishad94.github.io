@@ -1229,6 +1229,8 @@ window.__FOGSPLIT__ = {
   getDrawCalls: () => world.getDrawCalls(),
   getMemory: () => world.getMemory(),
   getView: () => world.getView(),
+  getScaleLodState: () => world.getScaleLodState(),
+  setCameraDistance: dist => world.setCameraDistance(dist),
   loadMap: (mapId, seed = activeSeed) => loadThenInit(mapId, seed),
   isMapReady: mapId => world.isMapReady(mapId),
   getPuneInfo: () => world.getPuneInfo(),

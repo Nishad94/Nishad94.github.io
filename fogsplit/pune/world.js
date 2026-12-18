@@ -9,6 +9,7 @@ import { SEGMENT_STRIDE } from './structures.js';
 import { TREE_STRIDE } from './vegetation.js';
 import { createPeople } from './people.js';
 import { createSurfaceDetailController } from '../surface-detail.js';
+import { computeZoomScale } from '../scale-lod.js';
 
 function facadeTextures(kind = 'modern') {
   // Seamless 4 floors x 8 bays architectural facade (full height; roofs are shaded in fragment shader with parapet AO).
@@ -407,12 +408,12 @@ function addStreetCafes(group, field, track) {
 }
 
 // Realistic 3-car silver-white Pune Metro consist with metallic violet livery stripe, warm windows, and headlights.
-function createMetroTrain(shared) {
+function createMetroTrain(shared, castShadow = true) {
   const g = new THREE.Group();
   for (const offset of [-0.036, 0, 0.036]) {
     const car = new THREE.Mesh(shared.carGeo, shared.bodyMat);
     car.position.set(offset, 0, 0);
-    car.castShadow = true;
+    car.castShadow = castShadow;
     const stripe = new THREE.Mesh(shared.stripeGeo, shared.stripeMat);
     stripe.position.set(offset, -0.0042, 0);
     const win = new THREE.Mesh(shared.winGeo, shared.winMat);
@@ -461,7 +462,7 @@ function addSahyadriMist(group, field, track) {
   return clouds;
 }
 
-export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail = null, camera, dom, focusCamera, streetLevel, asphaltNor = null }) {
+export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail = null, camera, dom, focusCamera, streetLevel, asphaltNor = null, deviceProfile = null }) {
   const { field, ground, terrain, region, buildings, towers, bridges, metro, trees, quality } = prepared;
   const disposables = [];
   const track = o => { disposables.push(o); return o; };
@@ -569,12 +570,13 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
     headMat: track(new THREE.MeshBasicMaterial({ color: '#fff6d6', toneMapped: false })),
     tailMat: track(new THREE.MeshBasicMaterial({ color: '#ff4a5a', toneMapped: false }))
   };
+  const trainCastShadow = deviceProfile ? Boolean(deviceProfile.castVehicleShadows) : true;
   for (const line of metro.lines.slice(0, 6)) {
     const cum = [0];
     for (let i = 1; i < line.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(line.pts[i][0] - line.pts[i - 1][0], line.pts[i][1] - line.pts[i - 1][1]));
     const length = cum[cum.length - 1];
     if (length < 0.6) continue;
-    const mesh = createMetroTrain(trainShared);
+    const mesh = createMetroTrain(trainShared, trainCastShadow);
     group.add(mesh);
     trains.push({ mesh, line, cum, length, speed: 0.22 + trains.length * 0.03, offset: trains.length * 0.37 });
   }
@@ -629,6 +631,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
     lastT = t;
     if (ownsDetail && Number.isFinite(camDist)) detail.update(camDist);
     people?.update(dt, t, focus || { x: 0, z: 0 }, camDist);
+    const trainScale = computeZoomScale('pune', 'train', camDist ?? 12);
     for (const tr of trains) {
       const span = tr.length * 2;
       let rawS = ((t * tr.speed + tr.offset * tr.length) % span + span) % span;
@@ -638,8 +641,9 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
       while (i < tr.cum.length - 1 && tr.cum[i] < s) i++;
       const [ax, az] = tr.line.pts[i - 1], [bx, bz] = tr.line.pts[i];
       const f = (s - tr.cum[i - 1]) / ((tr.cum[i] - tr.cum[i - 1]) || 1);
-      v.set(ax + (bx - ax) * f, tr.line.y0 + (tr.line.y1 - tr.line.y0) * (s / tr.length) + 0.017, az + (bz - az) * f);
+      v.set(ax + (bx - ax) * f, tr.line.y0 + (tr.line.y1 - tr.line.y0) * (s / tr.length) + 0.008 + 0.009 * trainScale, az + (bz - az) * f);
       tr.mesh.position.copy(v);
+      tr.mesh.scale.setScalar(trainScale);
       const dir = forward ? 1 : -1;
       tmp.set((bx - ax) * dir, 0, (bz - az) * dir);
       tr.mesh.rotation.y = Math.atan2(-tmp.z, tmp.x);
