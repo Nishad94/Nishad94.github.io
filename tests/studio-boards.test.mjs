@@ -15,6 +15,7 @@ import {
   parseNextLink,
   parsePaginatedJsonPages,
   sanitizeGitHubUrl,
+  stripFencedCodeBlocks,
   summarizeMarkdown
 } from '../scripts/studio-boards.mjs';
 import {
@@ -220,6 +221,236 @@ test('extractEta prefers newest comment with ETA, supports table and field forma
     extractEta('', 'Progress/ETA are reported on #20.\n```\nETA: fake\n```'),
     null
   );
+});
+
+test('extractEta parses whole-phrase bold/italic and bounded inline ETA phrases without false positives', () => {
+  assert.equal(extractEta('**ETA: Unknown.**', ''), 'Unknown.');
+  assert.equal(extractEta('**ETA: 2–3 hours**', ''), '2–3 hours');
+  assert.equal(extractEta('- **ETA: Unknown.**', ''), 'Unknown.');
+  assert.equal(extractEta('*ETA: 2–3 hours*', ''), '2–3 hours');
+  assert.equal(
+    extractEta('**ETA: Unknown.** Full-fidelity acceptance (#35) stays open.', ''),
+    'Unknown.'
+  );
+  assert.equal(
+    extractEta('**ETA: after `#21` bake** (trailing note)', ''),
+    'after #21 bake'
+  );
+
+  // Exact inline formats (including #20 comment #17 with an earlier inline code bar)
+  assert.equal(
+    extractEta('**Progress:** ~60% build. **ETA: Unknown.** Full-fidelity acceptance (#35) stays open.', ''),
+    'Unknown.'
+  );
+  assert.equal(
+    extractEta(
+      '**Progress:** `▓▓▓▓▓▓░░░░` ~60% build (unchanged; this is rework on #27/#30/#32, not a new feature). **ETA: Unknown.** Full-fidelity acceptance (#35) stays open.',
+      ''
+    ),
+    'Unknown.'
+  );
+  assert.equal(
+    extractEta('**Progress:** ~60% build. *ETA: 2–3 hours* Full-fidelity acceptance (#35) stays open.', ''),
+    '2–3 hours'
+  );
+
+  // Label-only bold start-of-line fields containing nested bold must stay intact
+  assert.equal(
+    extractEta('**ETA:** Next Tuesday (**pending** bake)', ''),
+    'Next Tuesday (pending bake)'
+  );
+  assert.equal(
+    extractEta('**ETA:** **Unknown.** First range after #21', ''),
+    'Unknown. First range after #21'
+  );
+
+  // Newer inline ETA comment supersedes an older stale **ETA:** comment
+  assert.equal(
+    extractEta(
+      [
+        '**Progress:** `▓▓▓▓▓▓░░░░` ~60% build. **ETA: Unknown.** Full-fidelity acceptance (#35) stays open.',
+        '**ETA:** First evidence-backed ETA range after #21/#22'
+      ],
+      '| **ETA** | Old table ETA |'
+    ),
+    'Unknown.'
+  );
+
+  const snapshot = buildBoardsSnapshot({
+    generatedAt: '2026-12-18T04:00:00Z',
+    source: 'github-api',
+    issues: [{
+      number: 20,
+      title: 'Epic: Pune world',
+      html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/20',
+      state: 'open',
+      labels: [{ name: 'epic' }, { name: 'status:in-progress' }],
+      body: '| **ETA** | Old table ETA |',
+      created_at: '2026-12-17T10:00:00Z',
+      updated_at: '2026-12-18T03:20:20Z'
+    }],
+    comments: [
+      {
+        id: 1,
+        issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/20',
+        html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/20#issuecomment-1',
+        user: { login: 'Nishad94' },
+        body: '**ETA:** Stale 5-hour-old range',
+        created_at: '2026-12-17T22:00:00Z',
+        updated_at: '2026-12-17T22:00:00Z'
+      },
+      {
+        id: 17,
+        issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/20',
+        html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/20#issuecomment-17',
+        user: { login: 'Nishad94' },
+        body: '**Progress:** `▓▓▓▓▓▓░░░░` ~60% build. **ETA: Unknown.** Full-fidelity acceptance (#35) stays open.',
+        created_at: '2026-12-18T03:20:20Z',
+        updated_at: '2026-12-18T03:20:20Z'
+      }
+    ]
+  });
+  assert.equal(snapshot.epics[0].eta, 'Unknown.');
+
+  // Negative / false-positive guards
+  for (const nonEta of [
+    'META: foo',
+    'BETA: bar',
+    'THETA: baz',
+    '**META: foo**',
+    '**BETA: bar**',
+    '*THETA: baz*',
+    'Progress/ETA are reported on #20.',
+    '**ETA** parser fixed for #67.',
+    'Use `**ETA: Unknown.**` or `ETA: fake` in status updates.',
+    '<!-- **ETA: hidden** -->',
+    '```\n**ETA: fake**\n```',
+    '~~~\nETA: fake\n~~~',
+    'Inline prose mentioning ETA: not a structured field'
+  ]) {
+    assert.equal(extractEta(nonEta, ''), null, `expected null for: ${nonEta}`);
+  }
+});
+
+test('extractEta handles CommonMark line-aware fences and multiline inline code spans', () => {
+  // Inline tilde runs and line-start inline triple-backtick spans must not drop real ETAs
+  assert.equal(
+    extractEta('Use `~~~` fences. **ETA: real** See `~~~` syntax.', ''),
+    'real'
+  );
+  assert.equal(
+    extractEta('Use ~~~ in prose. **ETA: real** More ~~~ text.', ''),
+    'real'
+  );
+  assert.equal(
+    extractEta('```foo``` **ETA: real**', ''),
+    'real'
+  );
+
+  // Unclosed fenced blocks must mask through EOF and never override a real fallback ETA
+  assert.equal(extractEta('```md\n**ETA: fake**\n', '**ETA:** Real fallback'), 'Real fallback');
+  assert.equal(extractEta('~~~\n**ETA: fake**', ''), null);
+
+  // Inline/invalid closing markers inside fenced blocks must not end the block early
+  assert.equal(extractEta('~~~\nExample ~~~ inline\n**ETA: fake**\n~~~', ''), null);
+  assert.equal(extractEta('~~~\n~~~ not a close\n**ETA: fake**\n~~~', ''), null);
+  assert.equal(extractEta('~~~~\n~~~\n**ETA: fake**\n~~~~', ''), null);
+  assert.equal(extractEta('~~~\n```\n**ETA: fake**\n~~~', ''), null);
+  assert.equal(
+    extractEta('~~~\nExample ~~~ inline\n**ETA: fake**\n~~~\n**ETA: real**', ''),
+    'real'
+  );
+
+  // Multiline inline code spans must not leak fake ETAs or override an older real ETA
+  assert.equal(
+    extractEta(['Use `**ETA: fake**\nexample` in updates.', '**ETA:** Older real ETA'], ''),
+    'Older real ETA'
+  );
+  assert.equal(
+    extractEta(['Use `**ETA: fake**\r\nexample` in updates.', '**ETA:** Older real ETA'], ''),
+    'Older real ETA'
+  );
+
+  // Multiline code span with leading spaces on closing line preserves 1:1 slice offsets for a real ETA on that line
+  assert.equal(
+    extractEta('Use `\n  **ETA: fake**\n  ` **ETA: Real**', ''),
+    'Real'
+  );
+
+  // Unmatched backtick in an earlier paragraph must not mask a real ETA after a blank line
+  assert.equal(
+    extractEta('Typo `unclosed\n\n**ETA: Real**\n\nAnother `typo', ''),
+    'Real'
+  );
+
+  // Container fences (blockquotes and list items) must be ignored by both extractEta and stripFencedCodeBlocks
+  const quotedFence = '> ~~~md\n> **ETA: example only**\n> ~~~\n\n**ETA: Friday**';
+  assert.equal(extractEta(quotedFence, ''), 'Friday');
+  assert.ok(!stripFencedCodeBlocks(quotedFence).includes('example only'));
+
+  const listIndentedFence = '- item\n  ~~~md\n  **ETA: example only**\n  ~~~\n\n**ETA: Saturday**';
+  assert.equal(extractEta(listIndentedFence, ''), 'Saturday');
+  assert.ok(!stripFencedCodeBlocks(listIndentedFence).includes('example only'));
+
+  const orderedListFence = '1. item\n   ```md\n   **ETA: list indented**\n   ```\n\n**ETA: Sunday**';
+  assert.equal(extractEta(orderedListFence, ''), 'Sunday');
+
+  // Escaped opening backticks must not open a code span and mask a visible ETA
+  assert.equal(
+    extractEta('Literal \\` marker. **ETA: real** plus `build`', ''),
+    'real'
+  );
+  assert.equal(
+    extractEta('Literal \\\\`**ETA: fake**` **ETA: real**', ''),
+    'real'
+  );
+
+  // HTML comments must not leak fences/backticks into visible Markdown, while code-span comment text stays literal
+  assert.equal(extractEta('<!--\n~~~\n-->\n**ETA: visible**', ''), 'visible');
+  assert.equal(extractEta('<!-- ` --> **ETA: visible** <!-- ` -->', ''), 'visible');
+  assert.equal(extractEta('Text <!-- ` --> **ETA: visible** <!-- ` -->', ''), 'visible');
+  assert.equal(extractEta('Use `<!--` **ETA: visible**', ''), 'visible');
+  assert.equal(extractEta('<!-- ` --> `<!--` **ETA: visible** <!-- ` -->', ''), 'visible');
+  assert.equal(extractEta('<!-- unclosed\n**ETA: hidden**', ''), null);
+
+  // Full GFM table rows, nested emphasis boundaries, escaped emphasis, strikethrough, and mid-word emphasis
+  assert.equal(
+    extractEta('***ETA: Unknown.** Full-fidelity acceptance stays open.*', ''),
+    'Unknown.'
+  );
+  assert.equal(
+    extractEta('**_ETA: Unknown._ Trailing note.**', ''),
+    'Unknown.'
+  );
+  assert.equal(
+    extractEta('***ETA: 2–3 hours***', ''),
+    '2–3 hours'
+  );
+  assert.equal(
+    extractEta('***ETA:** Unknown*', ''),
+    'Unknown'
+  );
+  assert.equal(
+    extractEta('***ETA**: Unknown*', ''),
+    'Unknown'
+  );
+  // Deeply nested non-ETA emphasis (34+ nested emphasis tokens) must complete in linear time without exponential blowup
+  const deepNested = '*_'.repeat(25) + 'no eta inside deeply nested emphasis' + '_*'.repeat(25);
+  const startMs = performance.now();
+  assert.equal(extractEta(deepNested, ''), null);
+  assert.equal(extractEta(`${deepNested} **ETA: Friday**`, ''), 'Friday');
+  assert.ok(performance.now() - startMs < 500, 'deeply nested emphasis must finish in O(N) time');
+  assert.equal(
+    extractEta('| Field | Value |\n| --- | --- |\n| **ETA** | **Unknown.** First range after #21 |', ''),
+    'Unknown. First range after #21'
+  );
+  assert.equal(
+    extractEta('| Field | Value |\n| --- | --- |\n| `ETA` | fake |', ''),
+    null
+  );
+  assert.equal(extractEta('\\*\\*ETA: escaped\\*\\*', ''), null);
+  assert.equal(extractEta('foo**ETA: bar**', ''), null);
+  assert.equal(extractEta('~~**ETA: struck**~~', ''), null);
 });
 
 test('URL sanitization and markdown summarization block XSS and unsafe protocols', () => {
