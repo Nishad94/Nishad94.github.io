@@ -577,7 +577,7 @@ function normalizeTransportOption(transport, maxConcurrency = 1) {
 }
 
 function isKeylessGatewayProvider(provider) {
-  return /\b(?:qwen|self-hosted|local studio llm proxy)\b/i.test(String(provider || ''));
+  return /\b(?:qwen|self-hosted|local studio(?:\s+llm)?\s+proxy)\b/i.test(String(provider || ''));
 }
 
 function isByokOrCopilotProvider(provider) {
@@ -1089,8 +1089,8 @@ export async function runOrchestration({
   let keylessFallbackActivated = false;
   let rateLimitState = null;
 
-  const activateKeylessFallbackBudget = () => {
-    if (explicitUncapped) return;
+  const activateKeylessFallbackBudget = (targetPlan = null) => {
+    if (explicitUncapped) return false;
     effectiveTransport = 'keyless';
     effectiveConcurrency = 1;
     keylessFallbackActivated = true;
@@ -1099,6 +1099,12 @@ export async function runOrchestration({
       keylessRequestsUsed++;
       routerRanWithoutByokProvider = false;
     }
+    if (targetPlan) {
+      targetPlan.transport = effectiveTransport;
+      targetPlan.requestBudget = requestBudget;
+      targetPlan.budgetAdjusted = true;
+    }
+    return true;
   };
 
   // Stage 1: Route prompt -> validated DAG plan
@@ -1154,7 +1160,15 @@ export async function runOrchestration({
       } else {
         if (!routerCounted) {
           requestsUsed++;
-          if (effectiveTransport === 'keyless') keylessRequestsUsed++;
+          routerCounted = true;
+          if (effectiveTransport === 'keyless') {
+            keylessRequestsUsed++;
+          } else if (isKeylessGatewayProvider(err?.provider)) {
+            keylessRequestsUsed++;
+            activateKeylessFallbackBudget();
+          } else if (!isByokOrCopilotProvider(err?.provider)) {
+            routerRanWithoutByokProvider = true;
+          }
         }
         const rl = extractRateLimitInfo(err);
         if (rl) rateLimitState = rl;
@@ -1274,10 +1288,10 @@ export async function runOrchestration({
           maxMessageChars,
           maxUserChars
         });
+        const countedKeylessBeforeCall = effectiveTransport === 'keyless';
+        requestsUsed++;
+        if (countedKeylessBeforeCall) keylessRequestsUsed++;
         try {
-          const countedKeylessBeforeCall = effectiveTransport === 'keyless';
-          requestsUsed++;
-          if (countedKeylessBeforeCall) keylessRequestsUsed++;
           const resp = await invokeLlm({
             kind: 'step',
             step,
@@ -1288,19 +1302,26 @@ export async function runOrchestration({
           });
           text = String(resp?.text ?? resp ?? '').trim();
           provider = resp?.provider || 'Studio LLM';
-          if (!text) throw new Error('Empty specialist reply');
+          if (!text) {
+            const emptyErr = new Error('Empty specialist reply');
+            if (resp?.provider) emptyErr.provider = resp.provider;
+            throw emptyErr;
+          }
           lastProvider = provider;
           if (!countedKeylessBeforeCall && isKeylessGatewayProvider(provider)) {
             keylessRequestsUsed++;
             if (effectiveTransport !== 'keyless') {
-              activateKeylessFallbackBudget();
-              plan.transport = effectiveTransport;
-              plan.requestBudget = requestBudget;
-              plan.budgetAdjusted = true;
+              activateKeylessFallbackBudget(plan);
             }
           }
         } catch (err) {
           if (err?.name === 'AbortError') throw err;
+          if (!countedKeylessBeforeCall && isKeylessGatewayProvider(err?.provider)) {
+            keylessRequestsUsed++;
+            if (effectiveTransport !== 'keyless') {
+              activateKeylessFallbackBudget(plan);
+            }
+          }
           const rl = extractRateLimitInfo(err);
           const partialText = typeof err?.partialText === 'string' ? err.partialText.trim() : '';
           offline = true;

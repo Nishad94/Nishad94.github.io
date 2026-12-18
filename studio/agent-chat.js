@@ -305,22 +305,31 @@ async function readSseOrJson(resp, onDelta, providerLabel = 'AI gateway') {
       if (buffer.trim()) consumeLines(buffer.split(/\r?\n/));
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
+      if (!err.provider) err.provider = providerLabel;
       if (full.length > 0 && !err.nonRetryable) {
         err.nonRetryable = true;
         err.partialText = full;
-        if (!err.provider) err.provider = providerLabel;
       }
       throw err;
     }
 
     const clean = full.trim();
-    if (!clean) throw new Error('Empty SSE reply');
+    if (!clean) {
+      const err = new Error('Empty SSE reply');
+      err.provider = providerLabel;
+      err.nonRetryable = true;
+      throw err;
+    }
     return clean;
   }
 
   const json = await resp.json();
   const text = String(json?.content || json?.reply || json?.choices?.[0]?.message?.content || '').trim();
-  if (!text) throw new Error('Empty JSON reply');
+  if (!text) {
+    const err = new Error('Empty JSON reply');
+    err.provider = providerLabel;
+    throw err;
+  }
   onDelta?.(text);
   return text;
 }
@@ -406,6 +415,7 @@ export async function sendRawStudioMessages({
   onDelta
 }) {
   const errors = [];
+  let lastKeylessProvider = null;
 
   // 1. If user explicitly supplied a BYOK OpenAI key, honor it first
   const byokKey = getSavedByokKey();
@@ -428,6 +438,7 @@ export async function sendRawStudioMessages({
   } catch (err) {
     if (err?.name === 'AbortError') throw err;
     errors.push(err.message);
+    if (err?.provider) lastKeylessProvider = err.provider;
     if (isRateLimitError(err)) throw buildRateLimitError(err, errors);
     if (err?.nonRetryable) throw err;
   }
@@ -440,6 +451,7 @@ export async function sendRawStudioMessages({
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
       errors.push(err.message);
+      if (err?.provider) lastKeylessProvider = err.provider;
       if (isRateLimitError(err)) throw buildRateLimitError(err, errors);
       if (err?.nonRetryable) throw err;
     }
@@ -447,6 +459,7 @@ export async function sendRawStudioMessages({
 
   const fallbackErr = new Error(`No live AI backend responded (${errors.join(' | ')}). Start your local Qwen inference service or set an optional BYOK OpenAI key in the Agent Hub header.`);
   fallbackErr.errors = errors;
+  if (lastKeylessProvider) fallbackErr.provider = lastKeylessProvider;
   throw fallbackErr;
 }
 

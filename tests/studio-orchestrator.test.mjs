@@ -1412,3 +1412,178 @@ test('PR #75 review round 2 (3/3): runOrchestration preserves err.partialText af
     globalThis.fetch = originalFetch;
   }
 });
+
+test('PR #75 review round 3 (r4973361375): BYOK failing over to gateway SSE errors activates 5-request keyless cap and counts admitted gateway calls exactly once', async () => {
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+  const originalFetch = globalThis.fetch;
+  const originalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store = new Map();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: k => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: k => store.delete(k)
+    }
+  });
+
+  try {
+    setSavedByokKey('sk-test-failing-byok-key');
+
+    // Case A: Router BYOK fails -> fallback self-hosted gateway admits SSE stream then emits upstream_timeout
+    // Must activate keyless 5-request cap immediately and count the admitted router gateway call exactly once
+    // (1 router timeout + 3 specialists + 1 synth = 5 gateway calls total; Critic Gate dropped, never 6 calls)
+    let routerCaseGatewayCalls = 0;
+    globalThis.fetch = async url => {
+      if (String(url).includes('api.openai.com')) {
+        return new Response(JSON.stringify({ error: { message: 'OpenAI upstream 500' } }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      routerCaseGatewayCalls++;
+      if (routerCaseGatewayCalls === 1) {
+        return new Response(
+          'data: {"delta":"{\\"mode\\":"}\n\n' +
+          'data: {"error":"upstream_timeout"}\n\n',
+          { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } }
+        );
+      }
+      return Response.json({ content: `Gateway reply #${routerCaseGatewayCalls}` });
+    };
+
+    const routerFallbackRes = await runOrchestration({
+      prompt: 'Design viral gameplay videos for TikTok, Instagram Reels, and LinkedIn',
+      agents: agentCat.agents,
+      skills: skillCat.skills,
+      criticGate: true,
+      maxConcurrency: 3,
+      transport: 'byok',
+      invokeLlm: async ({ messages, onDelta }) => sendRawStudioMessages({ messages, onDelta })
+    });
+
+    assert.equal(routerFallbackRes.transport, 'keyless');
+    assert.equal(routerFallbackRes.requestBudget, 5);
+    assert.equal(routerCaseGatewayCalls, 5, `expected exactly 5 gateway calls (1 router SSE timeout + 3 specialists + 1 synth), got ${routerCaseGatewayCalls}`);
+    assert.equal(routerFallbackRes.requestsUsed, 5);
+    assert.equal(routerFallbackRes.plan.specialistIds.length, 3, 'all 3 specialists must remain intact when router gateway call is counted once');
+    assert.equal(routerFallbackRes.plan.criticAgent, null, 'Critic Gate must be dropped to stay within 5 gateway calls');
+    assert.match(routerFallbackRes.finalText, /Gateway reply #5/);
+
+    // Case B: Router succeeded on BYOK, then all 3 Wave-1 steps fail BYOK and hit gateway SSE upstream_timeout/upstream_incomplete
+    // Every admitted gateway SSE failure must activate the 5-request keyless cap and count exactly once
+    // (3 Wave-1 gateway SSE failures + 1 critic + 1 synth = 5 gateway calls total; partial text preserved)
+    let byokRouterStepGatewayCalls = 0;
+    globalThis.fetch = async url => {
+      if (String(url).includes('api.openai.com')) {
+        return new Response(JSON.stringify({ error: { message: 'OpenAI 502' } }), {
+          status: 502,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      byokRouterStepGatewayCalls++;
+      if (byokRouterStepGatewayCalls <= 3) {
+        return new Response(
+          `data: {"delta":"PARTIAL_W1_${byokRouterStepGatewayCalls}: Manhattan skyline sweep."}\n\n` +
+          'data: {"error":"upstream_timeout"}\n\n',
+          { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } }
+        );
+      }
+      return Response.json({ content: `Gateway post-W1 reply #${byokRouterStepGatewayCalls}` });
+    };
+
+    const byokRouterThenStepErrors = await runOrchestration({
+      prompt: 'Launch FOGSPLIT across TikTok, Instagram, and Reddit',
+      agents: agentCat.agents,
+      skills: skillCat.skills,
+      criticGate: true,
+      maxConcurrency: 3,
+      transport: 'byok',
+      invokeLlm: async ({ kind, messages, onDelta }) => {
+        if (kind === 'route') {
+          return {
+            text: JSON.stringify({
+              mode: 'parallel',
+              skills: [],
+              steps: [
+                { id: 's1', agent: 'social-tiktok', task: 'TikTok hook', depends_on: [] },
+                { id: 's2', agent: 'social-instagram', task: 'Reels cut', depends_on: [] },
+                { id: 's3', agent: 'social-reddit', task: 'Reddit post', depends_on: [] }
+              ]
+            }),
+            provider: 'OpenAI gpt-4o-mini (BYOK)'
+          };
+        }
+        return sendRawStudioMessages({ messages, onDelta });
+      }
+    });
+
+    assert.equal(byokRouterThenStepErrors.transport, 'keyless');
+    assert.equal(byokRouterThenStepErrors.requestBudget, 5);
+    assert.equal(byokRouterStepGatewayCalls, 5, '3 Wave-1 admitted gateway SSE timeouts + 1 critic + 1 synth = exactly 5 gateway calls');
+    assert.equal(byokRouterThenStepErrors.outputs.filter(o => o.partial).length, 3, 'all 3 Wave-1 partial replies preserved');
+    assert.match(byokRouterThenStepErrors.finalText, /Gateway post-W1 reply #5/);
+
+    // Case C: Untagged router + Wave-1 s1 gateway SSE upstream_timeout with partial text -> 1 router + 3 Wave-1 + 1 synth = 5 (critic skipped, never 6)
+    let caseCGatewayCalls = 0;
+    globalThis.fetch = async url => {
+      if (String(url).includes('api.openai.com')) {
+        return new Response(JSON.stringify({ error: { message: 'OpenAI 502' } }), {
+          status: 502,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      caseCGatewayCalls++;
+      if (caseCGatewayCalls === 1) {
+        return new Response(
+          'data: {"delta":"PARTIAL_STEP_SSE: Skyline to Ferris wheel loop."}\n\n' +
+          'data: {"error":"upstream_timeout"}\n\n',
+          { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } }
+        );
+      }
+      return Response.json({ content: `CaseC gateway #${caseCGatewayCalls}` });
+    };
+
+    const caseC = await runOrchestration({
+      prompt: 'Launch FOGSPLIT across TikTok, Instagram, and Reddit',
+      agents: agentCat.agents,
+      skills: skillCat.skills,
+      criticGate: true,
+      maxConcurrency: 3,
+      transport: 'byok',
+      invokeLlm: async ({ kind, messages, onDelta }) => {
+        if (kind === 'route') {
+          return {
+            text: JSON.stringify({
+              mode: 'parallel',
+              skills: [],
+              steps: [
+                { id: 's1', agent: 'social-tiktok', task: 'TikTok hook', depends_on: [] },
+                { id: 's2', agent: 'social-instagram', task: 'Reels cut', depends_on: [] },
+                { id: 's3', agent: 'social-reddit', task: 'Reddit post', depends_on: [] }
+              ]
+            })
+          };
+        }
+        return sendRawStudioMessages({ messages, onDelta });
+      }
+    });
+
+    assert.equal(caseC.transport, 'keyless');
+    assert.equal(caseC.requestBudget, 5);
+    assert.equal(caseCGatewayCalls, 4, '1 untagged router + 3 Wave-1 gateway calls (including 1 SSE timeout) + 1 synth = 5 total (4 fetch calls), critic skipped');
+    const cS1 = caseC.outputs.find(o => o.stepId === 's1');
+    assert.equal(cS1.partial, true);
+    assert.equal(cS1.errorCode, 'upstream_timeout');
+    assert.match(cS1.text, /PARTIAL_STEP_SSE: Skyline to Ferris wheel loop\./);
+    assert.equal(caseC.outputs.find(o => o.stepId === 'critic')?.budgetDeferred, true, 'Critic Gate must be skipped to stay within 5-request keyless cap');
+    assert.match(caseC.finalText, /CaseC gateway #4/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalStorageDescriptor) {
+      Object.defineProperty(globalThis, 'localStorage', originalStorageDescriptor);
+    } else {
+      delete globalThis.localStorage;
+    }
+  }
+});
