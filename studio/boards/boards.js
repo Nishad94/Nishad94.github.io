@@ -52,7 +52,9 @@ export function formatRelativeTime(isoString, nowMs = Date.now()) {
 export const MAX_QUERY_LENGTH = 200;
 
 export function normalizeBoardQuery(raw) {
-  return String(raw ?? '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, MAX_QUERY_LENGTH);
+  const sliced = String(raw ?? '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, MAX_QUERY_LENGTH);
+  const last = sliced.charCodeAt(sliced.length - 1);
+  return last >= 0xD800 && last <= 0xDBFF ? sliced.slice(0, -1) : sliced;
 }
 
 export function filterIssues(issues, { status = 'all', area = 'all', query = '' } = {}) {

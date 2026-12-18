@@ -568,6 +568,29 @@ test('overlong search queries clamp consistently across input normalization, fil
 
   const html = await readFile(new URL('../studio/boards/index.html', import.meta.url), 'utf8');
   assert.match(html, /id="board-search"[^>]*maxlength="200"/);
+
+  // Surrogate-pair boundary: 199 ASCII chars + 👍 (UTF-16 length 201) must drop the split high surrogate instead of turning into U+FFFD.
+  const emojiPrefix = 'a'.repeat(MAX_QUERY_LENGTH - 1);
+  const emojiBoundaryQuery = `${emojiPrefix}👍`;
+  assert.equal(normalizeBoardQuery(emojiBoundaryQuery), emojiPrefix);
+  assert.equal(normalizeBoardQuery(`${'a'.repeat(MAX_QUERY_LENGTH - 2)}👍`), `${'a'.repeat(MAX_QUERY_LENGTH - 2)}👍`);
+
+  const emojiIssues = [
+    { number: 30, title: emojiBoundaryQuery, status: 'ready', area_labels: ['pune'], labels: [], assignees: [] }
+  ];
+  const emojiSerialized = serializeBoardViewParams({ ...DEFAULT_VIEW, query: emojiBoundaryQuery });
+  const emojiParsed = parseBoardViewParams(`?q=${encodeURIComponent(emojiBoundaryQuery)}`);
+  const emojiRoundTripped = parseBoardViewParams(emojiSerialized);
+
+  assert.equal(emojiParsed.query, emojiPrefix);
+  assert.equal(emojiRoundTripped.query, emojiPrefix);
+  assert.ok(!emojiRoundTripped.query.includes('\uFFFD'));
+  assert.ok(!emojiSerialized.includes('%EF%BF%BD'));
+  assert.deepEqual(
+    filterIssues(emojiIssues, { query: emojiBoundaryQuery }).map(i => i.number),
+    filterIssues(emojiIssues, emojiRoundTripped).map(i => i.number)
+  );
+  assert.deepEqual(filterIssues(emojiIssues, emojiRoundTripped).map(i => i.number), [30]);
 });
 
 test('sortIssues orders by priority, upvotes, and recency with stable tie-breaks', () => {
