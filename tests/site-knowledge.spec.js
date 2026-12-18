@@ -44,7 +44,7 @@ test('separate laptop chat keeps public web search on the shared Worker', async 
     });
     return route.fulfill({ json: { content, finish_reason: 'stop' } });
   });
-  await page.route('https://nishad-ai-proxy.nishad-dawkhar94.workers.dev/search', route => {
+  await page.route('https://nishad-ai-proxy.nishad-ai.workers.dev/search', route => {
     searches++;
     return route.fulfill({ json: {
       schema: 'nishad.web-search.v1',

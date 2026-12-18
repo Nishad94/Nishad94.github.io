@@ -64,10 +64,10 @@ async function stubExternal(page) {
   await page.route('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/**', route =>
     route.fulfill({ contentType: 'application/javascript', body: TINY_ADDON_STUB })
   );
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/tts', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/tts', route =>
     route.fulfill({ status: 204, body: '' })
   );
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/presence', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/presence', route =>
     route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({ livePlayers: 3, totalViews: 142, persistent: true })
@@ -99,7 +99,7 @@ test('homepage Game link opens FOGSPLIT, all three games stay reachable, and int
 
 test('Soundcheck at Monsoon Lake: opening cutscene, Mission 1 ₹100 Chai rewind/win, live AI, Notebook & Pet heal', async ({ page }) => {
   await stubExternal(page);
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/chat', async route => {
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/chat', async route => {
     const body = route.request().postDataJSON();
     expect(body.specialistId).toBe('leela');
     expect(body.personaId).toBe('musician');

@@ -32,7 +32,7 @@ test('game meta and zones match the lakeside world contract', () => {
     title: 'Soundcheck at Monsoon Lake',
     subtitle: 'A Playable Systems Mystery at Dusk',
     route: '/sev1/',
-    defaultWorkersAiEndpoint: 'https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/chat'
+    defaultWorkersAiEndpoint: 'https://nishad-sev1-ai.nishad-ai.workers.dev/chat'
   });
   assert.deepEqual(Object.keys(ZONES), ['bazaar', 'pontoon', 'north_gate', 'control_tent']);
   assert.deepEqual(ZONES.bazaar, {

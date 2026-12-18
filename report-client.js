@@ -1,4 +1,4 @@
-export const REPORT_ENDPOINT = 'https://nishad-ai-proxy.nishad-dawkhar94.workers.dev';
+export const REPORT_ENDPOINT = 'https://nishad-ai-proxy.nishad-ai.workers.dev';
 
 export async function requestReport(url, messages, { signal, onStage = () => {}, fetchImpl = fetch } = {}) {
   try {

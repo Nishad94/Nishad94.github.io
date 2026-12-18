@@ -786,7 +786,7 @@ const PRESENCE_ENDPOINT = (() => {
     return localStorage.getItem('nishad_sev1_presence_url') ||
       GAME_META.defaultWorkersAiEndpoint.replace(/\/chat$/, '/presence');
   } catch (_) {
-    return 'https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/presence';
+    return 'https://nishad-sev1-ai.nishad-ai.workers.dev/presence';
   }
 })();
 const tabSessionId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
