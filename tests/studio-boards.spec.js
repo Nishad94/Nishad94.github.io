@@ -446,3 +446,55 @@ test('unavailable snapshot never rewrites a shared deep-link', async ({ page }) 
   await page.locator('#board-sort').selectOption('updated');
   expect(new URL(page.url()).search).toBe('?area=pune&sort=upvotes');
 });
+
+test('clamps overlong (>200 char) search input so live filtering, copied link, and reload stay consistent', async ({ page }) => {
+  const errors = [];
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  page.on('pageerror', err => errors.push(String(err)));
+  await page.addInitScript(() => {
+    window.__copied = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: text => { window.__copied.push(text); return Promise.resolve(); } }
+    });
+  });
+
+  const prefix200 = `pune-long-search-${'x'.repeat(200 - 'pune-long-search-'.length)}`;
+  const overlongQuery = `${prefix200}-extra-suffix-not-in-issue`;
+  const snapshot = structuredClone(SYNTHETIC_SNAPSHOT);
+  snapshot.issues[1].latest_update.summary = `Matches prefix: ${prefix200}`;
+
+  await page.route('**/studio/data/boards.json', route => route.fulfill({ json: snapshot }));
+  await page.goto('/studio/boards/');
+
+  const search = page.locator('#board-search');
+  await expect(search).toHaveAttribute('maxlength', '200');
+
+  // Interactive fill respects the 200-char ceiling.
+  await search.fill(overlongQuery);
+  await expect(search).toHaveValue(prefix200);
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="25"]')).toHaveCount(1);
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe(prefix200);
+
+  // Programmatic input bypassing HTML maxlength is also clamped in JS so live results never diverge.
+  await search.evaluate((el, text) => {
+    el.value = text;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }, overlongQuery);
+  await expect(search).toHaveValue(prefix200);
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="25"]')).toHaveCount(1);
+
+  await page.locator('#copy-view-link-btn').click();
+  await expect(page.locator('#copy-link-status')).toHaveText('View link copied ✓');
+  const [copiedUrl] = await page.evaluate(() => window.__copied);
+  expect(new URL(copiedUrl).searchParams.get('q')).toBe(prefix200);
+
+  // Reloading the copied link renders the exact same clamped search and matching issue.
+  await page.goto(copiedUrl);
+  await expect(search).toHaveValue(prefix200);
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="25"]')).toHaveCount(1);
+  expect(errors).toEqual([]);
+});

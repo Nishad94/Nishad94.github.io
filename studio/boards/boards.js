@@ -49,8 +49,14 @@ export function formatRelativeTime(isoString, nowMs = Date.now()) {
   return new Date(ts).toISOString().slice(0, 10);
 }
 
+export const MAX_QUERY_LENGTH = 200;
+
+export function normalizeBoardQuery(raw) {
+  return String(raw ?? '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, MAX_QUERY_LENGTH);
+}
+
 export function filterIssues(issues, { status = 'all', area = 'all', query = '' } = {}) {
-  const needle = String(query || '').trim().toLowerCase();
+  const needle = normalizeBoardQuery(query).trim().toLowerCase();
   const normalizedArea = String(area || 'all').toLowerCase();
   const normalizedStatus = String(status || 'all').toLowerCase();
 
@@ -81,7 +87,6 @@ export const SORT_OPTIONS = [
 ];
 export const DEFAULT_VIEW = Object.freeze({ status: 'all', area: 'all', query: '', sort: 'priority' });
 const SORT_IDS = new Set(SORT_OPTIONS.map(opt => opt.id));
-const MAX_QUERY_LENGTH = 200;
 
 function readParams(raw) {
   const text = String(raw || '').replace(/^[?#]/, '');
@@ -108,7 +113,7 @@ export function parseBoardViewParams(search = '', hash = '', { areas = [] } = {}
   }
 
   const query = pick('q');
-  if (typeof query === 'string') view.query = query.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, MAX_QUERY_LENGTH);
+  if (typeof query === 'string') view.query = normalizeBoardQuery(query);
 
   const sort = String(pick('sort') ?? '').trim().toLowerCase();
   if (SORT_IDS.has(sort)) view.sort = sort;
@@ -120,8 +125,8 @@ export function serializeBoardViewParams(view = {}) {
   const params = new URLSearchParams();
   if (view.status && view.status !== DEFAULT_VIEW.status) params.set('status', view.status);
   if (view.area && view.area !== DEFAULT_VIEW.area) params.set('area', view.area);
-  const query = String(view.query || '').trim();
-  if (query) params.set('q', query.slice(0, MAX_QUERY_LENGTH));
+  const query = normalizeBoardQuery(view.query).trim();
+  if (query) params.set('q', query);
   if (view.sort && view.sort !== DEFAULT_VIEW.sort && SORT_IDS.has(view.sort)) params.set('sort', view.sort);
   const text = params.toString();
   return text ? `?${text}` : '';
@@ -686,9 +691,12 @@ export function renderBoardsApp(snapshot, root = document) {
   }
 
   if (searchInput) {
-    searchInput.value = state.query;
+    searchInput.maxLength = MAX_QUERY_LENGTH;
+    searchInput.value = normalizeBoardQuery(state.query);
     searchInput.addEventListener('input', event => {
-      state.query = event.target.value || '';
+      const nextQuery = normalizeBoardQuery(event.target.value);
+      if (event.target.value !== nextQuery) event.target.value = nextQuery;
+      state.query = nextQuery;
       if (clearBtn) {
         clearBtn.hidden = state.status === 'all' && state.area === 'all' && !state.query.trim();
       }

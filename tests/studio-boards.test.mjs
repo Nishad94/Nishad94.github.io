@@ -23,10 +23,12 @@ import {
 } from '../scripts/studio-server.mjs';
 import {
   DEFAULT_VIEW,
+  MAX_QUERY_LENGTH,
   filterIssues,
   formatRelativeTime,
   groupIssuesByStatus,
   isSafeGitHubUrl,
+  normalizeBoardQuery,
   parseBoardViewParams,
   serializeBoardViewParams,
   sortIssues
@@ -539,6 +541,33 @@ test('serializeBoardViewParams omits defaults and round-trips through parse', ()
   assert.equal(text, '?status=needs-review&area=pune&q=p0+%26+more&sort=updated');
   assert.deepEqual(parseBoardViewParams(text, '', { areas: ['pune'] }), view);
   assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, sort: 'bogus', query: '   ' }), '');
+});
+
+test('overlong search queries clamp consistently across input normalization, filtering, and URL round-trips', async () => {
+  assert.equal(MAX_QUERY_LENGTH, 200);
+  const matchingPrefix = `pune-deep-link-${'a'.repeat(MAX_QUERY_LENGTH - 'pune-deep-link-'.length)}`;
+  assert.equal(matchingPrefix.length, MAX_QUERY_LENGTH);
+  const overlongQuery = `${matchingPrefix}-unmatched-suffix`;
+
+  assert.equal(normalizeBoardQuery(overlongQuery), matchingPrefix);
+  assert.equal(normalizeBoardQuery(`abc\u0000\u001f\u007fdef`), 'abcdef');
+
+  const issues = [
+    { number: 20, title: `Epic ${matchingPrefix}`, status: 'in-progress', area_labels: ['pune'], labels: [], assignees: [] },
+    { number: 25, title: 'Other unrelated ticket', status: 'ready', area_labels: ['studio'], labels: [], assignees: [] }
+  ];
+
+  const liveMatches = filterIssues(issues, { query: overlongQuery });
+  const serialized = serializeBoardViewParams({ ...DEFAULT_VIEW, query: overlongQuery });
+  const restored = parseBoardViewParams(serialized);
+  const restoredMatches = filterIssues(issues, restored);
+
+  assert.equal(restored.query, matchingPrefix);
+  assert.deepEqual(liveMatches.map(i => i.number), [20]);
+  assert.deepEqual(restoredMatches.map(i => i.number), liveMatches.map(i => i.number));
+
+  const html = await readFile(new URL('../studio/boards/index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="board-search"[^>]*maxlength="200"/);
 });
 
 test('sortIssues orders by priority, upvotes, and recency with stable tie-breaks', () => {
