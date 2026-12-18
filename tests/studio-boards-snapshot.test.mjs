@@ -297,6 +297,7 @@ test('gh CLI uses bounded per-page requests, follows cursor Link routes, preserv
   // Part A: bounded per-page requests with per-page timeout/buffer + partial comment timeout preservation
   const calls = [];
   const partialExec = async (cmd, args, opts) => {
+    if (args.at(-1).includes('/pulls')) return { stdout: ghHttpResponse([]) };
     calls.push({ cmd, args, opts });
     const route = args.at(-1);
     const parsedRoute = new URL(route, 'https://api.github.com/');
@@ -441,6 +442,7 @@ test('gh CLI uses bounded per-page requests, follows cursor Link routes, preserv
   const untrustedCommentRoutes = [];
   const untrustedCommentExec = async (_cmd, args) => {
     const route = args.at(-1);
+    if (route.includes('/pulls')) return { stdout: ghHttpResponse([]) };
     untrustedCommentRoutes.push(route);
     if (route.includes('/issues/comments')) {
       return {
@@ -521,6 +523,7 @@ test('REST rejects advertised-but-invalid rel="next" on issues (with fallback) a
   // Part C: REST comments with untrusted rel="next" preserves collected comments and marks comments_partial: true
   const requestedCommentUrls = [];
   const untrustedRestCommentFetch = async url => {
+    if (url.includes('/pulls')) return { ok: true, status: 200, headers: new Headers(), json: async () => [] };
     requestedCommentUrls.push(url);
     if (url.includes('/issues/comments')) {
       return {
