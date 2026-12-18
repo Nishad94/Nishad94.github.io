@@ -713,8 +713,15 @@ const LOCAL_BOARDS_REDIRECTS = new Map([
   ['/fogsplit', '/fogsplit/']
 ]);
 
+function createProxyAbortError() {
+  const err = new Error('Proxy request aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
 export async function proxyAgentChat(messages, {
   fetchImpl = fetch,
+  signal,
   targets = [
     { url: 'http://127.0.0.1:8082/v1/chat/completions', headers: { 'Content-Type': 'application/json' }, payload: { messages, stream: true, temperature: 0.7 } },
     { url: 'http://127.0.0.1:8095/chat', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } },
@@ -722,12 +729,18 @@ export async function proxyAgentChat(messages, {
   ]
 } = {}) {
   for (const t of targets) {
+    if (signal?.aborted) throw createProxyAbortError();
     try {
       const resp = await fetchImpl(t.url, {
         method: 'POST',
         headers: t.headers,
-        body: JSON.stringify(t.payload)
+        body: JSON.stringify(t.payload),
+        ...(signal ? { signal } : {})
       });
+      if (signal?.aborted) {
+        await resp.body?.cancel?.().catch(() => {});
+        throw createProxyAbortError();
+      }
       if (resp.ok && resp.body) {
         return {
           status: 200,
@@ -737,6 +750,7 @@ export async function proxyAgentChat(messages, {
       }
       if (resp.status === 429) {
         const rawBody = await resp.text().catch(() => '');
+        if (signal?.aborted) throw createProxyAbortError();
         const retryAfter = resp.headers.get('retry-after');
         const contentType = rawBody
           ? (resp.headers.get('content-type') || 'application/json; charset=utf-8')
@@ -749,7 +763,10 @@ export async function proxyAgentChat(messages, {
         };
       }
       await resp.body?.cancel?.().catch(() => {});
-    } catch {
+    } catch (err) {
+      if (signal?.aborted || err?.name === 'AbortError') {
+        throw err?.name === 'AbortError' ? err : createProxyAbortError();
+      }
       // Try next target
     }
   }
@@ -758,6 +775,82 @@ export async function proxyAgentChat(messages, {
     contentType: 'application/json; charset=utf-8',
     textBody: JSON.stringify({ error: 'Local loopback LLM (8082/8095) is not running.' })
   };
+}
+
+export async function handleAgentChatProxy(req, res, {
+  readJson = readJsonBody,
+  proxy = proxyAgentChat,
+  ownerSignal
+} = {}) {
+  const closed = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) closed.abort();
+  };
+  res.on('close', onClose);
+  const signal = ownerSignal ? AbortSignal.any([ownerSignal, closed.signal]) : closed.signal;
+
+  try {
+    const body = await readJson(req, 128 * 1024);
+    if (signal.aborted) return;
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    if (!messages.length) throw new Error('messages array required');
+
+    const proxied = await proxy(messages, { signal });
+    if (signal.aborted) {
+      await proxied.body?.cancel?.().catch(() => {});
+      return;
+    }
+    if (proxied.status !== 200) {
+      const headers = {
+        'Content-Type': proxied.contentType,
+        'Cache-Control': 'no-store'
+      };
+      if (proxied.retryAfter) {
+        headers['Retry-After'] = proxied.retryAfter;
+        headers['Access-Control-Expose-Headers'] = 'Retry-After';
+      }
+      res.writeHead(proxied.status, headers);
+      res.end(proxied.textBody);
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': proxied.contentType,
+      'Cache-Control': 'no-cache, no-transform'
+    });
+    if (typeof proxied.body?.getReader === 'function') {
+      const reader = proxied.body.getReader();
+      const onAbort = () => {
+        reader.cancel().catch(() => {});
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done || signal.aborted || res.destroyed) break;
+          res.write(value);
+        }
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+        reader.releaseLock();
+      }
+    } else {
+      for await (const chunk of proxied.body) {
+        if (signal.aborted || res.destroyed) break;
+        res.write(chunk);
+      }
+    }
+    if (!signal.aborted && !res.destroyed) res.end();
+  } catch (err) {
+    if (signal.aborted || err?.name === 'AbortError' || res.destroyed || res.writableEnded) {
+      if (!res.destroyed && !res.writableEnded) res.destroy();
+      return;
+    }
+    if (res.headersSent) return res.destroy();
+    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: err.message }));
+  } finally {
+    res.off('close', onClose);
+  }
 }
 
 export function resolveLocalStudioAsset(pathname) {
@@ -1128,38 +1221,7 @@ async function main() {
     }
 
     if (pathname === '/api/agent-chat' && req.method === 'POST') {
-      try {
-        const body = await readJsonBody(req, 128 * 1024);
-        const messages = Array.isArray(body.messages) ? body.messages : [];
-        if (!messages.length) throw new Error('messages array required');
-
-        const proxied = await proxyAgentChat(messages);
-        if (proxied.status !== 200) {
-          const headers = {
-            'Content-Type': proxied.contentType,
-            'Cache-Control': 'no-store'
-          };
-          if (proxied.retryAfter) {
-            headers['Retry-After'] = proxied.retryAfter;
-            headers['Access-Control-Expose-Headers'] = 'Retry-After';
-          }
-          res.writeHead(proxied.status, headers);
-          res.end(proxied.textBody);
-          return;
-        }
-        res.writeHead(200, {
-          'Content-Type': proxied.contentType,
-          'Cache-Control': 'no-cache, no-transform'
-        });
-        for await (const chunk of proxied.body) {
-          res.write(chunk);
-        }
-        res.end();
-      } catch (err) {
-        if (res.headersSent) return res.destroy();
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: err.message }));
-      }
+      await handleAgentChatProxy(req, res, { readJson: readJsonBody, proxy: proxyAgentChat, ownerSignal });
       return;
     }
 

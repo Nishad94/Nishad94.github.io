@@ -6,15 +6,14 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   buildAgentSystemPrompt,
+  buildCopilotOrchestrationSystemPrompt,
   COPILOT_MAX_CONTEXT_CHARS,
   COPILOT_MAX_PROMPT_CHARS,
   COPILOT_MAX_SKILLS,
   COPILOT_MAX_SYSTEM_CHARS,
   COPILOT_ORCHESTRATION_SCOPES,
   COPILOT_ORCHESTRATION_THREAD_PREFIX,
-  formatSkillInstructions,
   getCopilotOrchestrationThreadKey,
-  getOrchestrationRoleInstruction,
   ORCHESTRATION_ROLES
 } from '../studio/agent-chat.js';
 
@@ -244,14 +243,12 @@ export function createCopilotBridge(directory, run = runCopilot) {
         return respond(400, { error: 'Enter up to 4,000 characters and a short Studio context.' });
       }
 
-      const baseSpecialist = buildAgentSystemPrompt(agent, { includeContext: false });
       const specialist = orchestration
-        ? [
-            baseSpecialist,
-            formatSkillInstructions(orchestration.matchedSkills),
-            getOrchestrationRoleInstruction(orchestration.role)
-          ].filter(Boolean).join('\n\n')
-        : baseSpecialist;
+        ? buildCopilotOrchestrationSystemPrompt(agent, {
+            matchedSkills: orchestration.matchedSkills,
+            role: orchestration.role
+          })
+        : buildAgentSystemPrompt(agent, { includeContext: false });
 
       if (specialist.length > COPILOT_MAX_SYSTEM_CHARS) {
         return respond(400, { error: 'Selected skill instructions exceed the Copilot bridge limit.' });
@@ -276,7 +273,11 @@ export function createCopilotBridge(directory, run = runCopilot) {
           }
         } : {}),
         context,
-        history: thread.slice(-8).map(({ role, content }) => ({ role, content: content.slice(0, 2400) })),
+        // Auto orchestration prompts already embed bounded visible conversation history;
+        // avoid replaying invisible prior step checkpoints across reloads.
+        history: orchestration
+          ? []
+          : thread.slice(-8).map(({ role, content }) => ({ role, content: content.slice(0, 2400) })),
         message: user.content
       };
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store, no-transform' });

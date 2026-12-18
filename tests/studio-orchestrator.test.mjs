@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { collectAgentCatalog, collectSkillCatalog, parseSkillMarkdown, proxyAgentChat } from '../scripts/studio-server.mjs';
+import { collectAgentCatalog, collectSkillCatalog, parseSkillMarkdown, proxyAgentChat, handleAgentChatProxy } from '../scripts/studio-server.mjs';
 import { createCopilotBridge } from '../scripts/studio-copilot.mjs';
 import {
   sendRawStudioMessages,
@@ -14,7 +14,8 @@ import {
   isRateLimitError,
   setSavedByokKey,
   COPILOT_MAX_PROMPT_CHARS,
-  COPILOT_MAX_CONTEXT_CHARS
+  COPILOT_MAX_CONTEXT_CHARS,
+  COPILOT_MAX_SYSTEM_CHARS
 } from '../studio/agent-chat.js';
 import { handle as handleAiProxy } from '../worker/ai-proxy.js';
 import {
@@ -1900,4 +1901,333 @@ test('Issue #71 (Finding 6): DEFAULT_MAX_SPECIALISTS is shared (3) and studio/ap
   const appSource = await readFile(new URL('../studio/app.js', import.meta.url), 'utf8');
   assert.doesNotMatch(appSource, /overrideAgentIds\s*=\s*\[\.\.\.base,\s*aid\]\.slice\(0,\s*4\)/);
   assert.match(appSource, /DEFAULT_MAX_SPECIALISTS/);
+});
+
+test('PR #81 review 2 (r4974055733): queued Qwen fallbacks reject immediately with the same 429 error instead of draining to the gateway', async t => {
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+
+  // 1. Direct unit check on createSerialLimiter({ failFastOnError: isRateLimitError })
+  const limiter = createSerialLimiter({ failFastOnError: isRateLimitError });
+  let releaseFirst;
+  let notifyFirstStarted;
+  const firstStarted = new Promise(resolve => { notifyFirstStarted = resolve; });
+  let queuedRan = 0;
+  const p1 = limiter(() => new Promise((_, reject) => {
+    releaseFirst = () => {
+      const err = new Error('Self-hosted gateway HTTP 429 (queue_full)');
+      err.status = 429;
+      err.code = 'queue_full';
+      err.retryAfter = 15;
+      reject(err);
+    };
+    notifyFirstStarted();
+  }));
+  const p2 = limiter(() => { queuedRan++; return Promise.resolve('should-not-run-2'); });
+  const p3 = limiter(() => { queuedRan++; return Promise.resolve('should-not-run-3'); });
+  await firstStarted;
+  releaseFirst();
+  const [r1, r2, r3] = await Promise.allSettled([p1, p2, p3]);
+  assert.equal(r1.status, 'rejected');
+  assert.equal(r2.status, 'rejected');
+  assert.equal(r3.status, 'rejected');
+  assert.equal(r2.reason, r1.reason, 'queued waiter 2 must reject with the same rate-limit error');
+  assert.equal(r3.reason, r1.reason, 'queued waiter 3 must reject with the same rate-limit error');
+  assert.equal(queuedRan, 0, 'queued waiters must never execute after a 429 failure');
+  assert.equal(await limiter(() => Promise.resolve('recovered')), 'recovered', 'future requests must still run after the limiter settles');
+
+  // 2. End-to-end 3-specialist BYOK wave failing over to Qwen where the first Qwen call returns HTTP 429
+  const originalFetch = globalThis.fetch;
+  const originalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store = new Map();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: k => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: k => store.delete(k)
+    }
+  });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (originalStorageDescriptor) {
+      Object.defineProperty(globalThis, 'localStorage', originalStorageDescriptor);
+    } else {
+      delete globalThis.localStorage;
+    }
+  });
+
+  setSavedByokKey('sk-test-byok-429-failfast');
+  let openAiCalls = 0;
+  let qwenCalls = 0;
+  let localProxyCalls = 0;
+  globalThis.fetch = async url => {
+    const u = String(url);
+    if (u.includes('api.openai.com')) {
+      openAiCalls++;
+      return new Response(JSON.stringify({ error: { message: 'OpenAI 502' } }), {
+        status: 502,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (u.includes('/api/agent-chat')) {
+      localProxyCalls++;
+      return Response.json({ content: 'should not hit local proxy after 429' });
+    }
+    qwenCalls++;
+    await new Promise(r => setTimeout(r, 25));
+    return new Response(JSON.stringify({ error: 'queue_full', retry_after: 15 }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': '15' }
+    });
+  };
+
+  const result = await runOrchestration({
+    prompt: 'Launch FOGSPLIT across TikTok, Instagram, and Reddit',
+    agents: agentCat.agents,
+    skills: skillCat.skills,
+    criticGate: true,
+    maxConcurrency: 3,
+    transport: 'byok',
+    forcedAgentIds: ['social-tiktok', 'social-instagram', 'social-reddit'],
+    invokeLlm: async ({ messages, signal, onDelta }) => sendRawStudioMessages({
+      messages,
+      liveMode: true,
+      liveOrigin: 'http://127.0.0.1:8787',
+      signal,
+      onDelta
+    })
+  });
+
+  assert.equal(openAiCalls, 3, 'all 3 parallel BYOK specialists attempt OpenAI');
+  assert.equal(qwenCalls, 1, `expected exactly 1 Qwen fallback call before failing fast on 429, got ${qwenCalls}`);
+  assert.equal(localProxyCalls, 0, '429 from Qwen must not fall through to local studio proxy');
+  assert.equal(result.rateLimited, true);
+  assert.equal(result.rateLimit.code, 'queue_full');
+  assert.equal(result.rateLimit.retryAfter, 15);
+});
+
+test('PR #81 review 3 (r4974055795): local /api/agent-chat proxy propagates client disconnect to upstream fetch and stops failover on abort', async t => {
+  // 1. proxyAgentChat stops failover immediately on AbortSignal and passes signal to fetchImpl
+  const attempted = [];
+  const ac = new AbortController();
+  let seenSignal = null;
+  await assert.rejects(
+    () => proxyAgentChat([{ role: 'user', content: 'hello' }], {
+      signal: ac.signal,
+      fetchImpl: (url, init) => {
+        attempted.push(url);
+        seenSignal = init.signal;
+        return new Promise((_, reject) => {
+          init.signal.addEventListener('abort', () => {
+            const err = new Error('aborted');
+            err.name = 'AbortError';
+            reject(err);
+          }, { once: true });
+          setTimeout(() => ac.abort(), 10);
+        });
+      }
+    }),
+    err => err?.name === 'AbortError'
+  );
+  assert.equal(attempted.length, 1, 'proxyAgentChat must not fail over to remaining targets after abort');
+  assert.equal(seenSignal?.aborted, true, 'upstream fetch must receive aborted signal');
+
+  // 2. Real HTTP server: client disconnect while awaiting upstream headers cancels upstream fetch with zero failover
+  let headerMode = 'slow-headers';
+  let upstreamSignals = [];
+  let upstreamUrls = [];
+  let upstreamStreamCancelled = false;
+  let notifyUpstreamStarted;
+  let upstreamStartedPromise = new Promise(resolve => { notifyUpstreamStarted = resolve; });
+
+  const server = createServer((req, res) => handleAgentChatProxy(req, res, {
+    proxy: (messages, opts) => proxyAgentChat(messages, {
+      ...opts,
+      fetchImpl: (url, init) => {
+        upstreamUrls.push(url);
+        upstreamSignals.push(init.signal);
+        if (headerMode === 'slow-headers') {
+          notifyUpstreamStarted();
+          return new Promise((_, reject) => {
+            init.signal.addEventListener('abort', () => {
+              const err = new Error('upstream cancelled');
+              err.name = 'AbortError';
+              reject(err);
+            }, { once: true });
+          });
+        }
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('data: {"delta":"chunk-1"}\n\n'));
+            init.signal.addEventListener('abort', () => {
+              upstreamStreamCancelled = true;
+              try { controller.close(); } catch { /* already closed */ }
+            }, { once: true });
+          },
+          cancel() {
+            upstreamStreamCancelled = true;
+          }
+        });
+        notifyUpstreamStarted();
+        return Promise.resolve(new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' }
+        }));
+      }
+    })
+  }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}/api/agent-chat`;
+
+  const clientAc1 = new AbortController();
+  const req1 = fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'abort before headers' }] }),
+    signal: clientAc1.signal
+  });
+  await upstreamStartedPromise;
+  clientAc1.abort();
+  await assert.rejects(req1, err => err?.name === 'AbortError');
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(upstreamUrls.length, 1, 'server proxy must not fail over after client disconnect');
+  assert.equal(upstreamSignals[0]?.aborted, true, 'response close must abort upstream fetch signal');
+
+  // 3. Real HTTP server: client disconnect mid-SSE stream cancels upstream ReadableStream & signal
+  headerMode = 'sse-stream';
+  upstreamSignals = [];
+  upstreamUrls = [];
+  upstreamStreamCancelled = false;
+  upstreamStartedPromise = new Promise(resolve => { notifyUpstreamStarted = resolve; });
+
+  const clientAc2 = new AbortController();
+  const resp2 = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'abort mid stream' }] }),
+    signal: clientAc2.signal
+  });
+  assert.equal(resp2.status, 200);
+  const reader = resp2.body.getReader();
+  const firstChunk = await reader.read();
+  assert.match(new TextDecoder().decode(firstChunk.value), /chunk-1/);
+  clientAc2.abort();
+  await reader.cancel().catch(() => {});
+  await new Promise(r => setTimeout(r, 40));
+  assert.equal(upstreamUrls.length, 1);
+  assert.equal(upstreamSignals[0]?.aborted, true, 'mid-stream disconnect must abort upstream signal');
+  assert.equal(upstreamStreamCancelled, true, 'mid-stream disconnect must cancel upstream ReadableStream');
+});
+
+test('PR #81 review 4 (r4974055835): Copilot preflight aligns with COPILOT_MAX_SYSTEM_CHARS (24,000) so 21,000-char skills succeed on Copilot and still fail on 20,000-char gateway', async t => {
+  const [agentCat] = await Promise.all([collectAgentCatalog()]);
+  const producer = agentCat.agents.find(a => a.id === 'producer') || agentCat.agents[0];
+  assert.equal(DEFAULT_GATEWAY_MAX_MESSAGE_CHARS, 20000);
+  assert.equal(COPILOT_MAX_SYSTEM_CHARS, 24000);
+
+  const skill21k = {
+    id: 'skill-21k',
+    name: 'skill-21k',
+    path: '.github/skills/skill-21k/SKILL.md',
+    description: '21,000-char valid Copilot skill',
+    body: 'K'.repeat(20950) + 'TAIL_21K_MARKER'
+  };
+  const skill24k = {
+    id: 'skill-24k',
+    name: 'skill-24k',
+    path: '.github/skills/skill-24k/SKILL.md',
+    description: '24,000-char skill exceeding Copilot bridge ceiling',
+    body: 'Z'.repeat(23950) + 'TAIL_24K_MARKER'
+  };
+
+  // Gateway transport (20,000-char ceiling) still rejects the 21,000-char skill
+  assert.throws(
+    () => buildOrchestratedStepMessages({
+      step: { id: 's1', role: 'specialist', agent: producer.id, task: 'Run' },
+      agent: producer,
+      matchedSkills: [skill21k],
+      userPrompt: 'Execute with 21k skill',
+      transport: 'keyless'
+    }),
+    OrchestratorPlanError
+  );
+
+  // Copilot transport (24,000-char ceiling) accepts the 21,000-char skill end-to-end through preflight AND createCopilotBridge
+  const copilotMsgs = buildOrchestratedStepMessages({
+    step: { id: 's1', role: 'specialist', agent: producer.id, task: 'Run' },
+    agent: producer,
+    matchedSkills: [skill21k],
+    userPrompt: 'Execute with 21k skill',
+    transport: 'copilot'
+  });
+  assert.ok(copilotMsgs[0].content.length > DEFAULT_GATEWAY_MAX_MESSAGE_CHARS);
+  assert.ok(copilotMsgs[0].content.length <= COPILOT_MAX_SYSTEM_CHARS);
+  assert.ok(copilotMsgs[0].content.includes('TAIL_21K_MARKER'));
+
+  // Over-24,000-char system prompt is rejected consistently by Copilot preflight before invoking LLM
+  let overLimitInvocations = 0;
+  await assert.rejects(
+    () => runOrchestration({
+      prompt: 'Run with oversized 24k skill',
+      agents: [producer],
+      skills: [skill24k],
+      criticGate: false,
+      transport: 'copilot',
+      forcedAgentIds: [producer.id],
+      forcedSkillIds: ['skill-24k'],
+      invokeLlm: async () => {
+        overLimitInvocations++;
+        return { text: 'should not run', provider: 'GitHub Copilot' };
+      }
+    }),
+    OrchestratorPlanError
+  );
+  assert.equal(overLimitInvocations, 0);
+
+  // End-to-end through createCopilotBridge with the 21,000-char skill
+  const dir = await mkdtemp(join(tmpdir(), 'studio-copilot-21k-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let bridgeSystemLen = 0;
+  const handle = createCopilotBridge(dir, async (input, _signal, emit) => {
+    bridgeSystemLen = input.specialist.length;
+    assert.ok(input.specialist.includes('TAIL_21K_MARKER'));
+    emit('21k OK');
+    return '21k OK';
+  });
+  const server = createServer((req, res) => handle(req, res, {
+    ownerSignal: new AbortController().signal,
+    agents: [producer],
+    skills: [skill21k],
+    readJson: async () => JSON.parse(Buffer.concat(await Array.fromAsync(req)))
+  }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, init) => originalFetch(
+    typeof input === 'string' && input.startsWith('/') ? `${baseUrl}${input}` : input,
+    init
+  );
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const orchRes = await runOrchestration({
+    prompt: 'Execute with 21k skill',
+    agents: [producer],
+    skills: [skill21k],
+    criticGate: false,
+    transport: 'copilot',
+    forcedAgentIds: [producer.id],
+    forcedSkillIds: ['skill-21k'],
+    invokeLlm: async ({ step, agent, skillIds = [], messages, signal, onDelta }) => sendCopilotPrompt({
+      agent,
+      prompt: messages.find(m => m.role === 'user')?.content || 'Execute with 21k skill',
+      orchestration: { scope: 'auto', role: step.role, skillIds },
+      signal,
+      onDelta
+    })
+  });
+
+  assert.equal(orchRes.finalText, '21k OK');
+  assert.equal(bridgeSystemLen, copilotMsgs[0].content.length, 'Copilot preflight and bridge must compute identical system prompt lengths');
 });

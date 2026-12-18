@@ -46,6 +46,14 @@ export function formatSkillInstructions(matchedSkills = []) {
   ).join('\n\n');
 }
 
+export function buildCopilotOrchestrationSystemPrompt(agent, { matchedSkills = [], role = 'specialist' } = {}) {
+  return [
+    buildAgentSystemPrompt(agent, { includeContext: false }),
+    formatSkillInstructions(matchedSkills),
+    getOrchestrationRoleInstruction(role)
+  ].filter(Boolean).join('\n\n');
+}
+
 export function getCopilotOrchestrationThreadKey({ scope = 'auto', agentId, role = 'specialist' }) {
   return `${COPILOT_ORCHESTRATION_THREAD_PREFIX}${scope}:${agentId}:${role}`;
 }
@@ -82,9 +90,18 @@ function createAbortError() {
   return err;
 }
 
-export function createSerialLimiter() {
+export function createSerialLimiter({ failFastOnError = null } = {}) {
   let active = false;
   const queue = [];
+
+  const rejectQueued = err => {
+    const pending = queue.splice(0, queue.length);
+    for (const queued of pending) {
+      if (queued.cancelled) continue;
+      queued.cleanup();
+      queued.reject(queued.signal?.aborted ? createAbortError() : err);
+    }
+  };
 
   const drain = () => {
     if (active) return;
@@ -100,7 +117,17 @@ export function createSerialLimiter() {
       active = true;
       Promise.resolve()
         .then(next.fn)
-        .then(next.resolve, next.reject)
+        .then(
+          value => {
+            next.resolve(value);
+          },
+          err => {
+            if (typeof failFastOnError === 'function' && failFastOnError(err)) {
+              rejectQueued(err);
+            }
+            next.reject(err);
+          }
+        )
         .finally(() => {
           active = false;
           drain();
@@ -138,7 +165,8 @@ export function createSerialLimiter() {
 }
 
 // Single-slot Qwen gateway limiter shared across direct chats and BYOK fallback waves.
-const runQwenSerialized = createSerialLimiter();
+// Rejects queued waiters immediately when the active Qwen request hits HTTP 429 / rate limit.
+const runQwenSerialized = createSerialLimiter({ failFastOnError: err => isRateLimitError(err) });
 
 export function getSavedByokKey() {
   try {

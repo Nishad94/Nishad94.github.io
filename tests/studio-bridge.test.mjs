@@ -112,7 +112,7 @@ test('Copilot bridge forwards validated orchestration roles & server skills, iso
     }
   ];
 
-  const handle = createCopilotBridge(dir, run);
+  let handle = createCopilotBridge(dir, run);
   const server = createServer((req, res) => handle(req, res, {
     ownerSignal: new AbortController().signal,
     agents,
@@ -164,20 +164,39 @@ test('Copilot bridge forwards validated orchestration roles & server skills, iso
   assert.equal(synthRes.status, 200);
   assert.match(seenInputs.at(-1).specialist, /ORCHESTRATION ROLE: Final Synthesizer\./);
 
-  // 3. Second orchestrated turn for signals sees ONLY its prior orchestration checkpoint, never direct chat
+  // 3. Second orchestrated turn skips checkpoint replay (history stays empty even after reload),
+  //    while direct-agent chats retain checkpoint replay without mixing orchestrated turns.
   assert.equal((await post({
     agentId: 'signals',
     prompt: 'Orchestrated task 2',
     orchestration: { scope: 'auto', role: 'specialist', skillIds: [] }
   })).status, 200);
-  assert.deepEqual(seenInputs.at(-1).history.map(m => m.content), [
-    'Orchestrated task 1',
-    'Reply(specialist:issue-tracking): Orchestrated task 1'
-  ]);
+  assert.deepEqual(seenInputs.at(-1).history, [], 'orchestration turns must not replay invisible backend checkpoints');
+
+  // Simulate server/page reload with persisted checkpoints on disk
+  handle = createCopilotBridge(dir, run);
+  assert.equal((await post({
+    agentId: 'signals',
+    prompt: 'Orchestrated task 3 after reload',
+    orchestration: { scope: 'auto', role: 'specialist', skillIds: [] }
+  })).status, 200);
+  assert.deepEqual(seenInputs.at(-1).history, [], 'orchestration turns must stay stateless wrt backend checkpoints after reload');
+
+  assert.equal((await post({ agentId: 'signals', prompt: 'Direct follow-up' })).status, 200);
+  assert.deepEqual(
+    seenInputs.at(-1).history.map(m => m.content),
+    ['Direct hello', 'Reply(direct): Direct hello'],
+    'direct-agent chats must retain checkpoint replay and exclude orchestrated turns'
+  );
 
   // 4. Checkpoints on disk keep direct and orchestrated threads completely separate
   const beforeClear = (await (await fetch(url)).json()).threads;
-  assert.deepEqual(beforeClear.signals.map(m => m.content), ['Direct hello', 'Reply(direct): Direct hello']);
+  assert.deepEqual(beforeClear.signals.map(m => m.content), [
+    'Direct hello',
+    'Reply(direct): Direct hello',
+    'Direct follow-up',
+    'Reply(direct): Direct follow-up'
+  ]);
   assert.ok(Array.isArray(beforeClear['orchestration:auto:signals:specialist']));
   assert.ok(Array.isArray(beforeClear['orchestration:auto:growth-strategist:critic']));
   assert.ok(Array.isArray(beforeClear['orchestration:auto:synthesizer:synthesizer']));
@@ -229,7 +248,12 @@ test('Copilot bridge forwards validated orchestration roles & server skills, iso
 
   const afterOrchClear = (await (await fetch(url)).json()).threads;
   assert.deepEqual(Object.keys(afterOrchClear), ['signals']);
-  assert.deepEqual(afterOrchClear.signals.map(m => m.content), ['Direct hello', 'Reply(direct): Direct hello']);
+  assert.deepEqual(afterOrchClear.signals.map(m => m.content), [
+    'Direct hello',
+    'Reply(direct): Direct hello',
+    'Direct follow-up',
+    'Reply(direct): Direct follow-up'
+  ]);
 
   // Next orchestrated turn starts with clean history after clearing
   assert.equal((await post({

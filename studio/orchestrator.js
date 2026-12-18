@@ -7,7 +7,9 @@
 // 5. Phase 2 Prompt-to-Graph compiler for the 4-layer Node Factory DAG
 
 import {
+  buildCopilotOrchestrationSystemPrompt,
   COPILOT_MAX_PROMPT_CHARS,
+  COPILOT_MAX_SYSTEM_CHARS,
   formatSkillInstructions,
   getOrchestrationRoleInstruction
 } from './agent-chat.js';
@@ -640,7 +642,7 @@ export function buildOrchestratedStepMessages({
   );
   const effectiveMaxMessageChars = normalizeBudgetLimit(
     maxMessageChars,
-    DEFAULT_GATEWAY_MAX_MESSAGE_CHARS
+    effectiveTransport === 'copilot' ? COPILOT_MAX_SYSTEM_CHARS : DEFAULT_GATEWAY_MAX_MESSAGE_CHARS
   );
   const effectiveMaxRequestBytes = normalizeBudgetLimit(
     maxRequestBytes,
@@ -655,14 +657,21 @@ export function buildOrchestratedStepMessages({
   const roleInstruction = getOrchestrationRoleInstruction(step.role);
 
   let includeContext = Boolean(studioContextText);
-  const buildSystemContent = () => [
-    identityLine,
-    lensLine,
-    personaBody,
-    skillBlock,
-    includeContext ? studioContextText : '',
-    roleInstruction
-  ].filter(Boolean).join('\n\n');
+  const buildSystemContent = () => (
+    effectiveTransport === 'copilot'
+      ? [
+          buildCopilotOrchestrationSystemPrompt(agent, { matchedSkills, role: step.role }),
+          includeContext ? studioContextText : ''
+        ].filter(Boolean).join('\n\n')
+      : [
+          identityLine,
+          lensLine,
+          personaBody,
+          skillBlock,
+          includeContext ? studioContextText : '',
+          roleInstruction
+        ].filter(Boolean).join('\n\n')
+  );
 
   let promptText = String(userPrompt || '').trim();
   let taskText = String(step.task || '').trim();
