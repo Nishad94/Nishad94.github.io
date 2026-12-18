@@ -668,7 +668,7 @@ export function parseSkillMarkdown(md, { slug = 'skill' } = {}) {
     title,
     description,
     path: `.github/skills/${id}/SKILL.md`,
-    body: body.slice(0, 4500)
+    body
   };
 }
 
@@ -712,6 +712,53 @@ const LOCAL_BOARDS_REDIRECTS = new Map([
   ['/studio/boards', '/studio/boards/'],
   ['/fogsplit', '/fogsplit/']
 ]);
+
+export async function proxyAgentChat(messages, {
+  fetchImpl = fetch,
+  targets = [
+    { url: 'http://127.0.0.1:8082/v1/chat/completions', headers: { 'Content-Type': 'application/json' }, payload: { messages, stream: true, temperature: 0.7 } },
+    { url: 'http://127.0.0.1:8095/chat', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } },
+    { url: 'https://nishad-ai-laptop.nishad-dawkhar94.workers.dev', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } }
+  ]
+} = {}) {
+  for (const t of targets) {
+    try {
+      const resp = await fetchImpl(t.url, {
+        method: 'POST',
+        headers: t.headers,
+        body: JSON.stringify(t.payload)
+      });
+      if (resp.ok && resp.body) {
+        return {
+          status: 200,
+          contentType: resp.headers.get('content-type') || 'text/event-stream; charset=utf-8',
+          body: resp.body
+        };
+      }
+      if (resp.status === 429) {
+        const rawBody = await resp.text().catch(() => '');
+        const retryAfter = resp.headers.get('retry-after');
+        const contentType = rawBody
+          ? (resp.headers.get('content-type') || 'application/json; charset=utf-8')
+          : 'application/json; charset=utf-8';
+        return {
+          status: 429,
+          contentType,
+          retryAfter,
+          textBody: rawBody || JSON.stringify({ error: 'rate_limited' })
+        };
+      }
+      await resp.body?.cancel?.().catch(() => {});
+    } catch {
+      // Try next target
+    }
+  }
+  return {
+    status: 503,
+    contentType: 'application/json; charset=utf-8',
+    textBody: JSON.stringify({ error: 'Local loopback LLM (8082/8095) is not running.' })
+  };
+}
 
 export function resolveLocalStudioAsset(pathname) {
   if (typeof pathname !== 'string') return null;
@@ -1069,38 +1116,25 @@ async function main() {
         const messages = Array.isArray(body.messages) ? body.messages : [];
         if (!messages.length) throw new Error('messages array required');
 
-        // Try local loopback llama-server (8082), local gateway (8095), and public Qwen gateway
-        const targets = [
-          { url: 'http://127.0.0.1:8082/v1/chat/completions', headers: { 'Content-Type': 'application/json' }, payload: { messages, stream: true, temperature: 0.7 } },
-          { url: 'http://127.0.0.1:8095/chat', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } },
-          { url: 'https://nishad-ai-laptop.nishad-dawkhar94.workers.dev', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } }
-        ];
-        let upstream = null;
-        for (const t of targets) {
-          try {
-            const resp = await fetch(t.url, {
-              method: 'POST',
-              headers: t.headers,
-              body: JSON.stringify(t.payload)
-            });
-            if (resp.ok && resp.body) {
-              upstream = resp;
-              break;
-            }
-          } catch {
-            // Try next target
+        const proxied = await proxyAgentChat(messages);
+        if (proxied.status !== 200) {
+          const headers = {
+            'Content-Type': proxied.contentType,
+            'Cache-Control': 'no-store'
+          };
+          if (proxied.retryAfter) {
+            headers['Retry-After'] = proxied.retryAfter;
+            headers['Access-Control-Expose-Headers'] = 'Retry-After';
           }
-        }
-        if (!upstream) {
-          res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ error: 'Local loopback LLM (8082/8095) is not running.' }));
+          res.writeHead(proxied.status, headers);
+          res.end(proxied.textBody);
           return;
         }
         res.writeHead(200, {
-          'Content-Type': upstream.headers.get('content-type') || 'text/event-stream; charset=utf-8',
+          'Content-Type': proxied.contentType,
           'Cache-Control': 'no-cache, no-transform'
         });
-        for await (const chunk of upstream.body) {
+        for await (const chunk of proxied.body) {
           res.write(chunk);
         }
         res.end();

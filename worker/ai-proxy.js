@@ -64,7 +64,10 @@ export async function handle(request, env, upstreamFetch = fetch) {
   const origins = (env.ALLOWED_ORIGIN || 'https://nishad.ai').split(',').map(value => value.trim());
   const allowed = Boolean(origin) && origins.includes(origin);
   const cors = {
-    ...(allowed ? { 'Access-Control-Allow-Origin': origin } : {}),
+    ...(allowed ? {
+      'Access-Control-Allow-Origin': origin,
+      'Access-Control-Expose-Headers': 'Retry-After'
+    } : {}),
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
     'Access-Control-Max-Age': '86400',
