@@ -17,6 +17,129 @@ async function getInferenceChatEndpoint() {
 const BYOK_KEY_STORAGE = 'nishad_studio_byok_openai_key';
 const BYOK_MODEL = 'gpt-4o-mini';
 
+export const ORCHESTRATION_ROLES = Object.freeze(['specialist', 'critic', 'synthesizer']);
+export const COPILOT_ORCHESTRATION_SCOPES = Object.freeze(['auto']);
+export const COPILOT_ORCHESTRATION_THREAD_PREFIX = 'orchestration:';
+export const COPILOT_MAX_PROMPT_CHARS = 4000;
+export const COPILOT_MAX_CONTEXT_CHARS = 2000;
+export const COPILOT_MAX_SYSTEM_CHARS = 24000;
+export const COPILOT_MAX_SKILLS = 5;
+
+const ORCHESTRATION_ROLE_INSTRUCTIONS = Object.freeze({
+  specialist: 'ORCHESTRATION ROLE: Specialist Contributor. Stay strictly in your lane, be concrete and concise (4-8 sharp bullets or a tight shot-list/spec), and never fabricate live data or claim actions you did not execute.',
+  critic: 'ORCHESTRATION ROLE: 1-Pass Critic Gate. Review upstream specialist drafts critically. Output concise bullets: (1) Verdict (PASS or PASS WITH REPAIRS), (2) Sharpest Objection / Blind Spot, (3) Concrete Repair to fold into the final plan.',
+  synthesizer: 'ORCHESTRATION ROLE: Final Synthesizer. Merge the upstream specialist contributions and critic repairs into ONE cohesive, scannable, concrete execution plan for the Creative Director. Avoid repetition; preserve the best platform/technical specifics and any loaded skill checklists.'
+});
+
+export function getOrchestrationRoleInstruction(role) {
+  if (typeof role === 'string' && Object.hasOwn(ORCHESTRATION_ROLE_INSTRUCTIONS, role)) {
+    return ORCHESTRATION_ROLE_INSTRUCTIONS[role];
+  }
+  return ORCHESTRATION_ROLE_INSTRUCTIONS.specialist;
+}
+
+export function formatSkillInstructions(matchedSkills = []) {
+  const list = Array.isArray(matchedSkills) ? matchedSkills : [];
+  if (!list.length) return '';
+  return list.map(sk =>
+    `[Loaded Repo Skill: ${sk.name} (${sk.path})]\n${String(sk.body || sk.description || '').trim()}`
+  ).join('\n\n');
+}
+
+export function getCopilotOrchestrationThreadKey({ scope = 'auto', agentId, role = 'specialist' }) {
+  return `${COPILOT_ORCHESTRATION_THREAD_PREFIX}${scope}:${agentId}:${role}`;
+}
+
+function sliceSafeChars(text, maxLen) {
+  const str = String(text || '');
+  const limit = Math.max(0, Math.floor(maxLen));
+  if (str.length <= limit) return str;
+  let end = limit;
+  if (end > 0) {
+    const code = str.charCodeAt(end - 1);
+    if (code >= 0xD800 && code <= 0xDBFF) end -= 1;
+  }
+  return str.slice(0, Math.max(0, end));
+}
+
+export function boundCopilotText(text, maxChars) {
+  const str = String(text || '');
+  const limit = Math.max(0, Math.floor(Number(maxChars) || 0));
+  if (!limit) return '';
+  if (str.length <= limit) return str;
+  const suffix = '\n…[compacted]';
+  if (limit <= suffix.length) return sliceSafeChars(str, limit).trimEnd();
+  const innerLimit = limit - suffix.length;
+  const slice = sliceSafeChars(str, innerLimit);
+  const lastBreak = Math.max(slice.lastIndexOf('\n'), slice.lastIndexOf('. '));
+  const body = (lastBreak > innerLimit * 0.55 ? slice.slice(0, lastBreak + 1) : slice).trimEnd();
+  return `${body}${suffix}`;
+}
+
+function createAbortError() {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+export function createSerialLimiter() {
+  let active = false;
+  const queue = [];
+
+  const drain = () => {
+    if (active) return;
+    while (queue.length > 0) {
+      const next = queue.shift();
+      if (next.cancelled) continue;
+      if (next.signal?.aborted) {
+        next.cleanup();
+        next.reject(createAbortError());
+        continue;
+      }
+      next.cleanup();
+      active = true;
+      Promise.resolve()
+        .then(next.fn)
+        .then(next.resolve, next.reject)
+        .finally(() => {
+          active = false;
+          drain();
+        });
+      return;
+    }
+  };
+
+  return function runSerialized(fn, signal) {
+    if (signal?.aborted) return Promise.reject(createAbortError());
+    return new Promise((resolve, reject) => {
+      const entry = {
+        fn,
+        signal,
+        resolve,
+        reject,
+        cancelled: false,
+        cleanup: () => {}
+      };
+      if (signal) {
+        const onAbort = () => {
+          entry.cancelled = true;
+          const idx = queue.indexOf(entry);
+          if (idx !== -1) queue.splice(idx, 1);
+          entry.cleanup();
+          reject(createAbortError());
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        entry.cleanup = () => signal.removeEventListener('abort', onAbort);
+      }
+      queue.push(entry);
+      drain();
+    });
+  };
+}
+
+// Single-slot Qwen gateway limiter shared across direct chats and BYOK fallback waves.
+const runQwenSerialized = createSerialLimiter();
+
 export function getSavedByokKey() {
   try {
     return localStorage.getItem(BYOK_KEY_STORAGE) || '';
@@ -80,10 +203,24 @@ export function buildAgentSystemPrompt(agent, options = {}) {
   return parts.join('\n\n');
 }
 
-export async function sendCopilotPrompt({ agent, prompt, signal, onDelta, ...options }) {
+export async function sendCopilotPrompt({ agent, prompt, orchestration = null, signal, onDelta, ...options }) {
+  const boundedPrompt = boundCopilotText(String(prompt || '').trim(), COPILOT_MAX_PROMPT_CHARS);
+  const boundedContext = boundCopilotText(studioContext(options), COPILOT_MAX_CONTEXT_CHARS);
+  const payload = {
+    agentId: agent.id,
+    prompt: boundedPrompt,
+    context: boundedContext
+  };
+  if (orchestration && typeof orchestration === 'object') {
+    payload.orchestration = {
+      scope: orchestration.scope || 'auto',
+      role: orchestration.role || 'specialist',
+      skillIds: Array.isArray(orchestration.skillIds) ? orchestration.skillIds : []
+    };
+  }
   const response = await fetch('/api/copilot', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
-    body: JSON.stringify({ agentId: agent.id, prompt, context: studioContext(options) })
+    body: JSON.stringify(payload)
   });
   if (!response.ok) throw new Error(`Copilot (${response.status}): ${await response.text()}`);
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -106,6 +243,20 @@ export async function sendCopilotPrompt({ agent, prompt, signal, onDelta, ...opt
     }
   }
   throw new Error('Copilot disconnected before confirming a saved reply.');
+}
+
+export async function clearCopilotThread({ agentId = null, scope = null, signal } = {}) {
+  const payload = scope
+    ? { clear: true, orchestration: { scope }, ...(agentId ? { agentId } : {}) }
+    : { agentId, clear: true };
+  const res = await fetch('/api/copilot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) throw new Error(`Cannot clear Copilot thread (${res.status}).`);
+  return res.json();
 }
 
 const RATE_LIMIT_CODES = new Set([
@@ -337,28 +488,32 @@ async function readSseOrJson(resp, onDelta, providerLabel = 'AI gateway') {
 async function callSelfHostedGateway(messages, { signal, onDelta }) {
   const endpoint = await getInferenceChatEndpoint();
   if (!endpoint) throw new Error('Self-hosted gateway unconfigured');
-  const resp = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'omit',
-    cache: 'no-store',
-    body: JSON.stringify({ mode: 'chat', messages }),
-    signal
-  });
-  if (!resp.ok) throw await createHttpError('Self-hosted gateway', resp);
-  return readSseOrJson(resp, onDelta, 'Self-hosted gateway');
+  return runQwenSerialized(async () => {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'omit',
+      cache: 'no-store',
+      body: JSON.stringify({ mode: 'chat', messages }),
+      signal
+    });
+    if (!resp.ok) throw await createHttpError('Self-hosted gateway', resp);
+    return readSseOrJson(resp, onDelta, 'Self-hosted gateway');
+  }, signal);
 }
 
 async function callLocalStudioProxy(liveOrigin, messages, { signal, onDelta }) {
-  const resp = await fetch(`${liveOrigin}/api/agent-chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    cache: 'no-store',
-    body: JSON.stringify({ messages }),
-    signal
-  });
-  if (!resp.ok) throw await createHttpError('Local studio proxy', resp);
-  return readSseOrJson(resp, onDelta, 'Local studio proxy');
+  return runQwenSerialized(async () => {
+    const resp = await fetch(`${liveOrigin}/api/agent-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ messages }),
+      signal
+    });
+    if (!resp.ok) throw await createHttpError('Local studio proxy', resp);
+    return readSseOrJson(resp, onDelta, 'Local studio proxy');
+  }, signal);
 }
 
 async function callOpenAiByok(apiKey, messages, { signal, onDelta }) {

@@ -71,13 +71,30 @@ test('Studio Auto Orchestrator routes prompts across skills and agents, supports
   const tiktokCall = chatRequests.find(sys => sys.includes('social-tiktok'));
   expect(tiktokCall).toContain('[Loaded Repo Skill: issue-tracking');
 
-  // Test interactive team chip override + re-run
+  // Test interactive team chip override + 3-specialist cap (Finding 6) + re-run
+  await expect(page.locator('#orch-add-agent-select')).toBeEnabled();
+  await expect(page.locator('.orch-cap-note')).toHaveCount(0);
   await page.locator('#orch-add-agent-select').selectOption('social-linkedin');
+  await expect(page.locator('.orch-chip:not(.is-skill)')).toHaveCount(3);
+  await expect(page.locator('#orch-add-agent-select')).toBeDisabled();
+  await expect(page.locator('.orch-cap-note')).toBeVisible();
+  await expect(page.locator('.orch-cap-note')).toContainText(/remove an existing specialist/i);
+
+  // Removing a specialist re-enables the add selector so the user can swap up to 3 specialists
+  await page.locator('[data-orch-remove-agent="social-reddit"]').click();
+  await expect(page.locator('.orch-chip:not(.is-skill)')).toHaveCount(2);
+  await expect(page.locator('#orch-add-agent-select')).toBeEnabled();
+  await expect(page.locator('.orch-cap-note')).toHaveCount(0);
+  await page.locator('#orch-add-agent-select').selectOption('social-twitter');
+  await expect(page.locator('.orch-chip:not(.is-skill)')).toHaveCount(3);
+  await expect(page.locator('#orch-add-agent-select')).toBeDisabled();
+
   await page.locator('#btn-orch-rerun').click();
   await expect(page.locator('.orch-trace').last()).toContainText('Custom Team Override', { timeout: 15000 });
   await expect(page.locator('.orch-trace').last()).toContainText('social-linkedin');
+  await expect(page.locator('.orch-trace').last()).toContainText('social-twitter');
 
-  // Phase 2: Switch to Node Factory and test Prompt-to-Graph Auto-Wirer
+  // Phase 2: Switch to Node Factory and test Prompt-to-Graph Auto-Wirer + stale metadata invalidation (Finding 4)
   await page.locator('.view-tab[data-view="factory"]').click();
   await expect(page.locator('#factory-prompt-input')).toBeVisible();
   await page.locator('#factory-prompt-input').fill('Build a Pune monsoon UPI civic world with easy onboarding and TikTok viral hooks');
@@ -90,4 +107,99 @@ test('Studio Auto Orchestrator routes prompts across skills and agents, supports
   // Non-biddable Super-Admin Sentinel remains locked
   await expect(page.locator('.node-card[data-factory-node="cr-sentinel"]')).not.toHaveClass(/active/);
   await expect(page.locator('.factory-output-grid')).toContainText('Prompt-Compiled');
+
+  // Manually toggling a node invalidates lastAutoWire immediately and removes Prompt-Compiled on re-execute
+  await page.locator('.node-card[data-factory-node="sb-monsoon"]').click();
+  await expect(page.locator('.factory-autowire-trace')).toHaveCount(0);
+  await expect(page.locator('.node-card.auto-wired')).toHaveCount(0);
+  await page.locator('#btn-run-dag').click();
+  await expect(page.locator('.factory-output-grid')).not.toContainText('Prompt-Compiled');
+  await expect(page.locator('.factory-output-grid')).not.toContainText('Creative Prompt:');
+  await expect(page.locator('.factory-output-grid')).not.toContainText('Matched Catalog Specialists:');
+});
+
+test('Studio Auto Orchestrator Copilot mode forwards roles/skills and clears only orchestration scope', async ({ page }) => {
+  const head = 'c'.repeat(40);
+  await page.addInitScript(() => {
+    window.EventSource = class MockEventSource {
+      addEventListener() {}
+      close() {}
+    };
+  });
+  await page.route('**/api/session', route => route.fulfill({
+    json: { authenticated: true, role: 'super_admin', copilot: true, gpu: false, expiresAt: Date.now() + 600000 }
+  }));
+  await page.route('**/api/live', route => route.fulfill({
+    json: { schema: 'sev1.studio-snapshot.v1', run_id: 'copilot-test', mode: 'lean', stages: [], stats: {}, ideas: [], activity_feed: [] }
+  }));
+  await page.route('**/api/plan', route => route.fulfill({
+    json: { schema: 'sev1.studio-plan-stream.v1', generated_at: new Date().toISOString(), snapshot_interval_sec: 20, plan_title: 'Test Plan', todos: [], snapshots: [], git: { changed_files: [] } }
+  }));
+  await page.route('**/api/agents', async route => {
+    const resp = await page.request.get('/studio/data/agents-catalog.json');
+    await route.fulfill({ status: 200, contentType: 'application/json', body: await resp.text() });
+  });
+  await page.route('**/api/skills', async route => {
+    const resp = await page.request.get('/studio/data/skills-catalog.json');
+    await route.fulfill({ status: 200, contentType: 'application/json', body: await resp.text() });
+  });
+  await page.route('**/studio/data/releases.json*', route =>
+    route.fulfill({ json: { head, subject: 'Copilot Orchestration Test', releases: [{ ts: Date.now() - 60000 }] } }));
+  await page.route(INFERENCE_METRICS_ENDPOINT, route => route.fulfill({ json: metricsFixture() }));
+
+  const copilotPosts = [];
+  await page.route('**/api/copilot', async route => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({
+        json: {
+          threads: {
+            'social-tiktok': [
+              { role: 'user', content: 'Direct TikTok message', ts: Date.now() - 2000 },
+              { role: 'assistant', content: 'Direct TikTok reply', provider: 'GitHub Copilot', ts: Date.now() - 1000 }
+            ]
+          }
+        }
+      });
+    }
+    const body = route.request().postDataJSON();
+    copilotPosts.push(body);
+    if (body.clear === true) {
+      return route.fulfill({ json: { cleared: true, scope: body.orchestration?.scope || null, removed: 4 } });
+    }
+    const reply = `Copilot [${body.orchestration?.role || 'direct'}] (${(body.orchestration?.skillIds || []).join(',')})`;
+    return route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream; charset=utf-8',
+      body: `data: ${JSON.stringify({ delta: reply })}\n\ndata: ${JSON.stringify({ done: true, reply })}\n\n`
+    });
+  });
+
+  await page.goto('/studio/');
+  await expect(page.locator('#studio-workspace')).toBeVisible({ timeout: 20000 });
+  await page.locator('#agent-provider').selectOption('copilot');
+  await expect(page.locator('#agent-provider')).toHaveValue('copilot');
+
+  await page.locator('#agent-prompt-input').fill('Create viral gameplay videos for TikTok and Reddit and track the epic issue');
+  await page.locator('#btn-send-agent-prompt').click();
+  await expect(page.locator('#agent-chat-messages')).toContainText('Copilot [synthesizer] (issue-tracking)', { timeout: 15000 });
+
+  const turnPosts = copilotPosts.filter(p => !p.clear);
+  expect(turnPosts.length).toBeGreaterThanOrEqual(4);
+  for (const post of turnPosts) {
+    expect(post.prompt.length).toBeLessThanOrEqual(4000);
+    expect(post.orchestration?.scope).toBe('auto');
+    expect(post.orchestration?.skillIds).toContain('issue-tracking');
+  }
+  expect(turnPosts.some(p => p.orchestration?.role === 'specialist')).toBe(true);
+  expect(turnPosts.some(p => p.orchestration?.role === 'critic')).toBe(true);
+  expect(turnPosts.some(p => p.orchestration?.role === 'synthesizer')).toBe(true);
+
+  // Clear Auto Orchestrator thread -> must call /api/copilot with orchestration scope 'auto' and preserve direct chat
+  await page.locator('#btn-clear-agent-thread').click();
+  await expect.poll(() => copilotPosts.some(p => p.clear === true && p.orchestration?.scope === 'auto')).toBe(true);
+  await expect(page.locator('#agent-chat-messages')).toContainText('Auto Orchestrator Active');
+
+  // Direct social-tiktok thread remains untouched in the UI
+  await page.locator('#agent-chat-selector').selectOption('social-tiktok');
+  await expect(page.locator('#agent-chat-messages')).toContainText('Direct TikTok reply');
 });

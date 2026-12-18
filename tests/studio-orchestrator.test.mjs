@@ -1,7 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { collectAgentCatalog, collectSkillCatalog, parseSkillMarkdown, proxyAgentChat } from '../scripts/studio-server.mjs';
-import { sendRawStudioMessages, isRateLimitError, setSavedByokKey } from '../studio/agent-chat.js';
+import { createCopilotBridge } from '../scripts/studio-copilot.mjs';
+import {
+  sendRawStudioMessages,
+  sendCopilotPrompt,
+  clearCopilotThread,
+  createSerialLimiter,
+  isRateLimitError,
+  setSavedByokKey,
+  COPILOT_MAX_PROMPT_CHARS,
+  COPILOT_MAX_CONTEXT_CHARS
+} from '../studio/agent-chat.js';
 import { handle as handleAiProxy } from '../worker/ai-proxy.js';
 import {
   AUTO_AGENT_ID,
@@ -10,12 +24,14 @@ import {
   DEFAULT_GATEWAY_MAX_REQUEST_BYTES,
   DEFAULT_GATEWAY_MAX_REQUESTS,
   DEFAULT_KEYLESS_MAX_REQUESTS,
+  DEFAULT_MAX_SPECIALISTS,
   DEFAULT_SERIAL_MAX_REQUESTS,
   OrchestratorPlanError,
   buildCompactCatalogManifest,
   buildRouterMessages,
   boundConversationHistory,
   buildOrchestratedStepMessages,
+  doesAutoWireMatchActiveGraph,
   measureGatewayPayloadBytes,
   utf8ByteLength,
   scheduleWaves,
@@ -1685,4 +1701,203 @@ test('PR #75 review round 4 (r4973427117): oversized skills throw OrchestratorPl
   assert.ok(validMsgs[0].content.includes(issueSkill.body), 'complete issue-tracking skill body must remain 100% intact');
   assert.ok(validMsgs[0].content.includes('ORCHESTRATION ROLE: Final Synthesizer.'), 'ORCHESTRATION ROLE must remain 100% intact');
   assert.ok(measureGatewayPayloadBytes(validMsgs) <= DEFAULT_GATEWAY_MAX_REQUEST_BYTES);
+});
+
+test('Issue #71 (Findings 1-3): end-to-end Copilot orchestration forwards roles & skills, stays within 4000/2000-char limits, and clears only orchestration scope', async t => {
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+  const dir = await mkdtemp(join(tmpdir(), 'studio-issue71-copilot-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const bridgeInputs = [];
+  const handle = createCopilotBridge(dir, async (input, signal, emit) => {
+    bridgeInputs.push(structuredClone(input));
+    const reply = `Copilot ${input.orchestration?.role || 'direct'} output ` + 'X'.repeat(1300);
+    emit(reply);
+    return reply;
+  });
+
+  const server = createServer((req, res) => handle(req, res, {
+    ownerSignal: new AbortController().signal,
+    agents: agentCat.agents,
+    skills: skillCat.skills,
+    readJson: async () => JSON.parse(Buffer.concat(await Array.fromAsync(req)))
+  }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    const url = typeof input === 'string' && input.startsWith('/') ? `${baseUrl}${input}` : input;
+    return originalFetch(url, init);
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  // Pre-seed a direct chat on social-tiktok so we verify zero cross-contamination
+  const tiktokAgent = agentCat.agents.find(a => a.id === 'social-tiktok');
+  await sendCopilotPrompt({ agent: tiktokAgent, prompt: 'Direct TikTok chat turn' });
+
+  // 4,000-char composer input + 3 specialists + Critic Gate + Synthesizer + issue-tracking skill + >2,000-char Studio context
+  const maxPrompt = 'Plan a viral TikTok, Instagram Reels, and Reddit launch epic with GitHub issue tracking. ' + 'Brief detail. '.repeat(300);
+  const fourKPrompt = maxPrompt.slice(0, 4000);
+  assert.equal(fourKPrompt.length, 4000);
+  const oversizedFactoryNames = Array.from({ length: 120 }, (_, i) => `Custom Super Long Node Factory Module #${i + 1}`);
+
+  const result = await runOrchestration({
+    prompt: fourKPrompt,
+    agents: agentCat.agents,
+    skills: skillCat.skills,
+    criticGate: true,
+    maxConcurrency: 1,
+    transport: 'copilot',
+    forcedAgentIds: ['social-tiktok', 'social-instagram', 'social-reddit'],
+    forcedSkillIds: ['issue-tracking'],
+    invokeLlm: async ({ kind, step, agent, skillIds = [], messages, signal, onDelta }) => {
+      assert.notEqual(kind, 'route');
+      const userMsg = messages.find(m => m.role === 'user')?.content || fourKPrompt;
+      assert.ok(userMsg.length <= COPILOT_MAX_PROMPT_CHARS, `step ${step.id} userMsg exceeded 4000: ${userMsg.length}`);
+      return sendCopilotPrompt({
+        agent,
+        prompt: userMsg,
+        orchestration: { scope: 'auto', role: step.role, skillIds },
+        includeContext: true,
+        factoryActiveNames: oversizedFactoryNames,
+        signal,
+        onDelta
+      });
+    }
+  });
+
+  // Every step must succeed via Copilot (zero HTTP 400, zero offline fallback)
+  assert.equal(result.outputs.length, 5, 'expected 3 specialists + critic + synthesizer');
+  assert.ok(result.outputs.every(o => !o.offline && o.provider === 'GitHub Copilot'), 'no step should fall back to offline draft');
+
+  // Verify the 5 orchestrated bridge inputs received canonical roles, full issue-tracking skill, and bounded prompt/context
+  const orchInputs = bridgeInputs.slice(1);
+  assert.equal(orchInputs.length, 5);
+  for (const inp of orchInputs) {
+    assert.ok(inp.message.length <= COPILOT_MAX_PROMPT_CHARS);
+    assert.ok(inp.context.length <= COPILOT_MAX_CONTEXT_CHARS);
+    assert.match(inp.specialist, /\[Loaded Repo Skill: issue-tracking/);
+    assert.match(inp.specialist, /Status Update Comment Template/);
+  }
+  assert.ok(orchInputs.some(i => i.orchestration.role === 'critic' && i.specialist.includes('ORCHESTRATION ROLE: 1-Pass Critic Gate.')));
+  assert.ok(orchInputs.some(i => i.orchestration.role === 'synthesizer' && i.specialist.includes('ORCHESTRATION ROLE: Final Synthesizer.')));
+
+  // Verify clearCopilotThread({ scope: 'auto' }) clears all 5 orchestration checkpoints while preserving direct chat
+  const before = (await (await originalFetch(`${baseUrl}/api/copilot`)).json()).threads;
+  assert.equal(before['social-tiktok'].length, 2, 'direct social-tiktok thread must stay untouched by orchestration');
+  assert.ok(Object.keys(before).filter(k => k.startsWith('orchestration:auto:')).length === 5);
+
+  const cleared = await clearCopilotThread({ scope: 'auto' });
+  assert.equal(cleared.cleared, true);
+  assert.equal(cleared.removed, 5);
+
+  const after = (await (await originalFetch(`${baseUrl}/api/copilot`)).json()).threads;
+  assert.deepEqual(Object.keys(after), ['social-tiktok']);
+});
+
+test('Issue #71 (Finding 4): doesAutoWireMatchActiveGraph invalidates stale lastAutoWire whenever active node set diverges', () => {
+  const autoWire = {
+    prompt: 'Pune monsoon UPI civic world',
+    nodeIds: ['sb-monsoon', 'sim-microgrid', 'st-story-creative', 'cr-g7'],
+    skills: ['issue-tracking'],
+    specialistIds: ['social-tiktok']
+  };
+  assert.equal(doesAutoWireMatchActiveGraph(autoWire, new Set(['cr-g7', 'st-story-creative', 'sim-microgrid', 'sb-monsoon'])), true);
+  assert.equal(doesAutoWireMatchActiveGraph(autoWire, new Set(['sb-monsoon', 'sim-microgrid', 'st-story-creative'])), false, 'removing a node must invalidate');
+  assert.equal(doesAutoWireMatchActiveGraph(autoWire, new Set([...autoWire.nodeIds, 'sim-stock'])), false, 'adding a node must invalidate');
+  assert.equal(doesAutoWireMatchActiveGraph(autoWire, new Set(['sb-manhattan', 'sim-microgrid', 'st-story-creative', 'cr-g7'])), false, 'swapping a node must invalidate');
+  assert.equal(doesAutoWireMatchActiveGraph(null, new Set(autoWire.nodeIds)), false);
+});
+
+test('Issue #71 (Finding 5): BYOK fallback to Qwen serializes concurrent requests to concurrency 1 while healthy BYOK stays parallel and queued aborts cancel cleanly', async t => {
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+  const originalFetch = globalThis.fetch;
+  const originalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store = new Map();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: k => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: k => store.delete(k)
+    }
+  });
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (originalStorageDescriptor) {
+      Object.defineProperty(globalThis, 'localStorage', originalStorageDescriptor);
+    } else {
+      delete globalThis.localStorage;
+    }
+  });
+
+  setSavedByokKey('sk-test-byok-concurrency');
+
+  // 1. Failing BYOK falling back to Qwen during a 3-specialist parallel wave MUST serialize Qwen calls (maxInFlight === 1)
+  let qwenInFlight = 0;
+  let qwenMaxInFlight = 0;
+  let qwenTotal = 0;
+  let openAiInFlight = 0;
+  let openAiMaxInFlight = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('api.openai.com')) {
+      openAiInFlight++;
+      openAiMaxInFlight = Math.max(openAiMaxInFlight, openAiInFlight);
+      await new Promise(r => setTimeout(r, 15));
+      openAiInFlight--;
+      return new Response(JSON.stringify({ error: { message: 'OpenAI 502' } }), {
+        status: 502,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    qwenInFlight++;
+    qwenMaxInFlight = Math.max(qwenMaxInFlight, qwenInFlight);
+    qwenTotal++;
+    const idx = qwenTotal;
+    await new Promise(r => setTimeout(r, 25));
+    qwenInFlight--;
+    return Response.json({ content: `Serialized Qwen reply #${idx}` });
+  };
+
+  const fallbackRes = await runOrchestration({
+    prompt: 'Launch FOGSPLIT across TikTok, Instagram, and Reddit',
+    agents: agentCat.agents,
+    skills: skillCat.skills,
+    criticGate: false,
+    maxConcurrency: 3,
+    transport: 'byok',
+    forcedAgentIds: ['social-tiktok', 'social-instagram', 'social-reddit'],
+    invokeLlm: async ({ messages, signal, onDelta }) => sendRawStudioMessages({ messages, signal, onDelta })
+  });
+
+  assert.equal(openAiMaxInFlight, 3, 'BYOK OpenAI attempts should still run concurrently');
+  assert.equal(qwenMaxInFlight, 1, `Qwen fallback path must never exceed 1 concurrent request, observed ${qwenMaxInFlight}`);
+  assert.equal(qwenTotal, 4, '3 specialists + 1 synthesizer serialized cleanly through Qwen');
+  assert.match(fallbackRes.finalText, /Serialized Qwen reply #4/);
+
+  // 2. Queued fallback requests abort immediately without ever hitting Qwen when their AbortSignal fires
+  const limiter = createSerialLimiter();
+  let releaseFirst;
+  let secondCalled = false;
+  const firstPromise = limiter(() => new Promise(resolve => { releaseFirst = () => resolve('first-done'); }));
+  const ac = new AbortController();
+  const secondPromise = limiter(() => {
+    secondCalled = true;
+    return Promise.resolve('should-not-run');
+  }, ac.signal);
+  ac.abort();
+  await assert.rejects(secondPromise, err => err?.name === 'AbortError');
+  releaseFirst();
+  assert.equal(await firstPromise, 'first-done');
+  assert.equal(secondCalled, false, 'aborted queued waiter must never execute');
+});
+
+test('Issue #71 (Finding 6): DEFAULT_MAX_SPECIALISTS is shared (3) and studio/app.js enforces it without .slice(0, 4)', async () => {
+  assert.equal(DEFAULT_MAX_SPECIALISTS, 3);
+  const { readFile } = await import('node:fs/promises');
+  const appSource = await readFile(new URL('../studio/app.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(appSource, /overrideAgentIds\s*=\s*\[\.\.\.base,\s*aid\]\.slice\(0,\s*4\)/);
+  assert.match(appSource, /DEFAULT_MAX_SPECIALISTS/);
 });

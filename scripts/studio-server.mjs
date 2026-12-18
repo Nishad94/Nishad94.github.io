@@ -893,6 +893,16 @@ async function main() {
   let planHistory = [];
   let latestPlanPayload = null;
   let latestAgentsCatalog = null;
+  let latestSkillsCatalog = null;
+
+  async function refreshSkillsCatalog() {
+    try {
+      latestSkillsCatalog = await collectSkillCatalog();
+    } catch (err) {
+      console.error('Skills catalog refresh error:', err.message);
+    }
+    return latestSkillsCatalog || { schema: 'sev1.studio-skills.v1', count: 0, skills: [] };
+  }
 
   async function refreshAndBroadcastAgents() {
     try {
@@ -997,6 +1007,7 @@ async function main() {
   await broadcastIfChanged(true);
   await broadcastPlanSnapshot('startup');
   await refreshAndBroadcastAgents();
+  await refreshSkillsCatalog();
 
   const getLocalBoardsSnapshot = createLocalBoardsCache();
 
@@ -1036,7 +1047,13 @@ async function main() {
       }
       if (pathname === '/api/copilot') {
         if (!copilotChat) return res.writeHead(503).end('Copilot disabled');
-        return copilotChat(req, res, { readJson: readJsonBody, agents: latestAgentsCatalog.agents, ownerSignal });
+        const skillsCatalog = req.method === 'POST' ? await refreshSkillsCatalog() : (latestSkillsCatalog || await refreshSkillsCatalog());
+        return copilotChat(req, res, {
+          readJson: readJsonBody,
+          agents: latestAgentsCatalog.agents,
+          skills: skillsCatalog.skills,
+          ownerSignal
+        });
       }
     }
 
@@ -1062,7 +1079,7 @@ async function main() {
     }
 
     if (pathname === '/api/skills' && req.method === 'GET') {
-      const skillsCatalog = await collectSkillCatalog();
+      const skillsCatalog = await refreshSkillsCatalog();
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(skillsCatalog));
       return;

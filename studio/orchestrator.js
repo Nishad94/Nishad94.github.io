@@ -6,13 +6,20 @@
 // 4. Optional bounded 1-pass Critic Gate + final Synthesizer
 // 5. Phase 2 Prompt-to-Graph compiler for the 4-layer Node Factory DAG
 
+import {
+  COPILOT_MAX_PROMPT_CHARS,
+  formatSkillInstructions,
+  getOrchestrationRoleInstruction
+} from './agent-chat.js';
+
 export const AUTO_AGENT_ID = '__auto__';
+export const DEFAULT_MAX_SPECIALISTS = 3;
 export const DEFAULT_KEYLESS_MAX_REQUESTS = 4;
 export const DEFAULT_SERIAL_MAX_REQUESTS = 5;
 export const DEFAULT_GATEWAY_MAX_REQUESTS = 5;
 export const DEFAULT_GATEWAY_MAX_REQUEST_BYTES = 32768;
 export const DEFAULT_GATEWAY_MAX_MESSAGE_CHARS = 20000;
-export const COPILOT_MAX_USER_CHARS = 4000;
+export const COPILOT_MAX_USER_CHARS = COPILOT_MAX_PROMPT_CHARS;
 
 const UTF8_ENCODER = new TextEncoder();
 const VALID_TRANSPORTS = new Set(['keyless', 'byok', 'copilot']);
@@ -273,7 +280,7 @@ function decorateWithCriticAndSynthesis(specialistSteps, agentMap, { criticGate 
  * Validates and normalizes an LLM-produced routing JSON plan against the live allowlist.
  */
 export function validateRoutingPlan(raw, agents = [], skills = [], {
-  maxSpecialists = 3,
+  maxSpecialists = DEFAULT_MAX_SPECIALISTS,
   criticGate = true,
   prompt = '',
   routerSource = 'llm'
@@ -367,7 +374,7 @@ export function validateRoutingPlan(raw, agents = [], skills = [], {
  * Runs in <2ms in browser/Node with zero network calls when LLM routing is offline or rate-limited.
  */
 export function fallbackRoutePrompt(prompt, agents = [], skills = [], {
-  maxSpecialists = 3,
+  maxSpecialists = DEFAULT_MAX_SPECIALISTS,
   criticGate = true,
   forcedAgentIds = null,
   forcedSkillIds = null
@@ -633,7 +640,7 @@ export function buildOrchestratedStepMessages({
   );
   const effectiveMaxMessageChars = normalizeBudgetLimit(
     maxMessageChars,
-    effectiveTransport === 'copilot' ? null : DEFAULT_GATEWAY_MAX_MESSAGE_CHARS
+    DEFAULT_GATEWAY_MAX_MESSAGE_CHARS
   );
   const effectiveMaxRequestBytes = normalizeBudgetLimit(
     maxRequestBytes,
@@ -644,20 +651,8 @@ export function buildOrchestratedStepMessages({
   const lensLine = agent.lens ? `Lens: ${agent.lens}` : '';
   const personaBody = String(agent.systemPrompt || agent.mission || 'Respond concretely in your specialist voice.').trim();
 
-  const skillBlock = matchedSkills.length
-    ? matchedSkills.map(sk =>
-        `[Loaded Repo Skill: ${sk.name} (${sk.path})]\n${String(sk.body || sk.description || '').trim()}`
-      ).join('\n\n')
-    : '';
-
-  let roleInstruction;
-  if (step.role === 'critic') {
-    roleInstruction = 'ORCHESTRATION ROLE: 1-Pass Critic Gate. Review upstream specialist drafts critically. Output concise bullets: (1) Verdict (PASS or PASS WITH REPAIRS), (2) Sharpest Objection / Blind Spot, (3) Concrete Repair to fold into the final plan.';
-  } else if (step.role === 'synthesizer') {
-    roleInstruction = 'ORCHESTRATION ROLE: Final Synthesizer. Merge the upstream specialist contributions and critic repairs into ONE cohesive, scannable, concrete execution plan for the Creative Director. Avoid repetition; preserve the best platform/technical specifics and any loaded skill checklists.';
-  } else {
-    roleInstruction = 'ORCHESTRATION ROLE: Specialist Contributor. Stay strictly in your lane, be concrete and concise (4-8 sharp bullets or a tight shot-list/spec), and never fabricate live data or claim actions you did not execute.';
-  }
+  const skillBlock = formatSkillInstructions(matchedSkills);
+  const roleInstruction = getOrchestrationRoleInstruction(step.role);
 
   let includeContext = Boolean(studioContextText);
   const buildSystemContent = () => [
@@ -1053,7 +1048,7 @@ export async function runOrchestration({
   skills = [],
   history = [],
   criticGate = true,
-  maxSpecialists = 3,
+  maxSpecialists = DEFAULT_MAX_SPECIALISTS,
   maxConcurrency = 1,
   transport,
   maxRequests,
@@ -1322,6 +1317,8 @@ export async function runOrchestration({
             kind: 'step',
             step,
             agent,
+            skillIds: [...plan.skills],
+            matchedSkills,
             messages,
             signal,
             onDelta: partial => onEvent?.({ type: 'step_delta', step, agent, text: partial })
@@ -1570,7 +1567,7 @@ export function compilePromptToFactoryGraph(prompt, factoryLayers = [], agents =
 } = {}) {
   const cleanPrompt = String(prompt || '').trim();
   const promptTokens = tokenize(cleanPrompt);
-  const plan = fallbackRoutePrompt(cleanPrompt, agents, skills, { maxSpecialists: 3, criticGate });
+  const plan = fallbackRoutePrompt(cleanPrompt, agents, skills, { maxSpecialists: DEFAULT_MAX_SPECIALISTS, criticGate });
 
   const matchedNodeIds = new Set();
   const omittedNodeIds = [];
@@ -1641,4 +1638,15 @@ export function compilePromptToFactoryGraph(prompt, factoryLayers = [], agents =
     criticAgent: plan.criticAgent,
     rationale: `Auto-wired ${matchedNodeIds.size} DAG nodes across L1–L4 + specialists (${plan.specialistIds.join(', ')})${plan.skills.length ? ` · skills: ${plan.skills.join(', ')}` : ''}.`
   };
+}
+
+export function doesAutoWireMatchActiveGraph(lastAutoWire, activeIds) {
+  if (!lastAutoWire || !Array.isArray(lastAutoWire.nodeIds)) return false;
+  const compiledSet = new Set(lastAutoWire.nodeIds);
+  const activeSet = activeIds instanceof Set ? activeIds : new Set(activeIds || []);
+  if (compiledSet.size !== activeSet.size) return false;
+  for (const id of compiledSet) {
+    if (!activeSet.has(id)) return false;
+  }
+  return true;
 }
