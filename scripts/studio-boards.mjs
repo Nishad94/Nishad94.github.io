@@ -548,7 +548,66 @@ export function buildBoardsSnapshot({
   };
 }
 
-async function fetchJsonFromGitHubApi(url, { fetchImpl, token = '', timeoutMs = 8000 }) {
+const DEFAULT_PER_PAGE = 100;
+const DEFAULT_MAX_PAGES = 20;
+
+export function parseNextLink(linkHeader) {
+  if (typeof linkHeader !== 'string' || !linkHeader.trim()) return null;
+  for (const segment of linkHeader.split(',')) {
+    const match = segment.match(/<([^>]+)>\s*;\s*rel=["']?next["']?/i);
+    if (!match) continue;
+    try {
+      const parsed = new URL(match[1].trim());
+      if (parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'api.github.com' && !parsed.username && !parsed.password) {
+        return parsed.toString();
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function parsePaginatedJsonPages(raw) {
+  const parsed = JSON.parse(raw);
+  if (!Array.isArray(parsed)) throw new Error('Unexpected paginated JSON payload');
+  if (parsed.length === 0) return [];
+  if (parsed.every(entry => Array.isArray(entry))) return parsed.flat();
+  return parsed;
+}
+
+function deduplicateItems(items) {
+  const seen = new Set();
+  const result = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const key = item.id != null ? `id:${item.id}` : (item.number != null ? `num:${item.number}` : null);
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    result.push(item);
+  }
+  return result;
+}
+
+function getHeader(headers, name) {
+  if (!headers) return '';
+  if (typeof headers.get === 'function') return headers.get(name) || '';
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target) return String(value || '');
+  }
+  return '';
+}
+
+async function fetchAllPagesFromGitHubApi(initialUrl, {
+  fetchImpl,
+  token = '',
+  timeoutMs = 8000,
+  perPage = DEFAULT_PER_PAGE,
+  maxPages = DEFAULT_MAX_PAGES
+}) {
   const headers = {
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
@@ -556,58 +615,76 @@ async function fetchJsonFromGitHubApi(url, { fetchImpl, token = '', timeoutMs = 
   };
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const response = await fetchImpl(url, {
-    method: 'GET',
-    headers,
-    signal: AbortSignal.timeout(timeoutMs)
-  });
-  if (!response.ok) {
-    const err = new Error(`GitHub API HTTP ${response.status}`);
-    err.status = response.status;
-    throw err;
+  const collected = [];
+  let nextUrl = initialUrl;
+  let page = 1;
+
+  while (nextUrl && page <= maxPages) {
+    const response = await fetchImpl(nextUrl, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!response.ok) {
+      const err = new Error(`GitHub API HTTP ${response.status}`);
+      err.status = response.status;
+      throw err;
+    }
+    const payload = await response.json();
+    if (!Array.isArray(payload)) throw new Error('Unexpected GitHub API array payload');
+    collected.push(...payload);
+
+    const linkHeader = getHeader(response.headers, 'link');
+    if (linkHeader) {
+      nextUrl = parseNextLink(linkHeader);
+    } else if (payload.length >= perPage) {
+      const urlObj = new URL(initialUrl);
+      urlObj.searchParams.set('page', String(page + 1));
+      nextUrl = urlObj.toString();
+    } else {
+      nextUrl = null;
+    }
+    page++;
   }
-  return response.json();
+
+  return deduplicateItems(collected);
 }
 
-async function fetchViaRestApi({ repo, fetchImpl, token = '', timeoutMs = 8000 }) {
+async function fetchViaRestApi({ repo, fetchImpl, token = '', timeoutMs = 8000, perPage = DEFAULT_PER_PAGE, maxPages = DEFAULT_MAX_PAGES }) {
   const base = `https://api.github.com/repos/${repo}`;
-  const issuesUrl = `${base}/issues?state=open&per_page=100&sort=updated&direction=desc`;
-  const commentsUrl = `${base}/issues/comments?sort=created&direction=desc&per_page=100`;
+  const issuesUrl = `${base}/issues?state=open&per_page=${perPage}&sort=updated&direction=desc`;
+  const commentsUrl = `${base}/issues/comments?sort=created&direction=desc&per_page=${perPage}`;
 
-  const issues = await fetchJsonFromGitHubApi(issuesUrl, { fetchImpl, token, timeoutMs });
-  if (!Array.isArray(issues)) throw new Error('Unexpected GitHub issues payload');
+  const issues = await fetchAllPagesFromGitHubApi(issuesUrl, { fetchImpl, token, timeoutMs, perPage, maxPages });
 
   let comments = [];
   try {
-    const fetchedComments = await fetchJsonFromGitHubApi(commentsUrl, { fetchImpl, token, timeoutMs });
-    if (Array.isArray(fetchedComments)) comments = fetchedComments;
+    comments = await fetchAllPagesFromGitHubApi(commentsUrl, { fetchImpl, token, timeoutMs, perPage, maxPages });
   } catch {
     // Comments enrich cards with latest updates; keep issues snapshot even if comments fail.
   }
   return { issues, comments };
 }
 
-async function fetchViaGhCli({ repo, execImpl, timeoutMs = 8000 }) {
-  const issuesRoute = `repos/${repo}/issues?state=open&per_page=100&sort=updated&direction=desc`;
-  const commentsRoute = `repos/${repo}/issues/comments?sort=created&direction=desc&per_page=100`;
+async function fetchViaGhCli({ repo, execImpl, timeoutMs = 8000, perPage = DEFAULT_PER_PAGE }) {
+  const issuesRoute = `repos/${repo}/issues?state=open&per_page=${perPage}&sort=updated&direction=desc`;
+  const commentsRoute = `repos/${repo}/issues/comments?sort=created&direction=desc&per_page=${perPage}`;
 
   const { stdout: issuesOut } = await execImpl(
     'gh',
-    ['api', '--hostname', 'github.com', issuesRoute],
-    { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' }
+    ['api', '--hostname', 'github.com', '--paginate', '--slurp', issuesRoute],
+    { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }
   );
-  const issues = JSON.parse(issuesOut);
-  if (!Array.isArray(issues)) throw new Error('Unexpected gh api issues payload');
+  const issues = deduplicateItems(parsePaginatedJsonPages(issuesOut));
 
   let comments = [];
   try {
     const { stdout: commentsOut } = await execImpl(
       'gh',
-      ['api', '--hostname', 'github.com', commentsRoute],
-      { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' }
+      ['api', '--hostname', 'github.com', '--paginate', '--slurp', commentsRoute],
+      { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }
     );
-    const parsed = JSON.parse(commentsOut);
-    if (Array.isArray(parsed)) comments = parsed;
+    comments = deduplicateItems(parsePaginatedJsonPages(commentsOut));
   } catch {
     // Non-fatal: continue with issues metadata.
   }
@@ -620,6 +697,8 @@ export async function fetchBoardsSnapshot({
   execImpl = execFileAsync,
   env = process.env,
   timeoutMs = 8000,
+  perPage = DEFAULT_PER_PAGE,
+  maxPages = DEFAULT_MAX_PAGES,
   now = () => new Date().toISOString()
 } = {}) {
   const generatedAt = now();
@@ -636,7 +715,7 @@ export async function fetchBoardsSnapshot({
 
   if (token && typeof fetchImpl === 'function') {
     try {
-      const { issues, comments } = await fetchViaRestApi({ repo, fetchImpl, token, timeoutMs });
+      const { issues, comments } = await fetchViaRestApi({ repo, fetchImpl, token, timeoutMs, perPage, maxPages });
       return buildBoardsSnapshot({ issues, comments, repo, source: 'github-api', generatedAt });
     } catch (error) {
       errors.push(`authenticated API: ${error.status ? `HTTP ${error.status}` : error.name || 'request failed'}`);
@@ -645,7 +724,7 @@ export async function fetchBoardsSnapshot({
 
   if (typeof execImpl === 'function') {
     try {
-      const { issues, comments } = await fetchViaGhCli({ repo, execImpl, timeoutMs });
+      const { issues, comments } = await fetchViaGhCli({ repo, execImpl, timeoutMs, perPage });
       return buildBoardsSnapshot({ issues, comments, repo, source: 'gh-cli', generatedAt });
     } catch (error) {
       errors.push(`gh CLI: ${error.code || error.name || 'unavailable'}`);
@@ -654,7 +733,7 @@ export async function fetchBoardsSnapshot({
 
   if (typeof fetchImpl === 'function') {
     try {
-      const { issues, comments } = await fetchViaRestApi({ repo, fetchImpl, token: '', timeoutMs });
+      const { issues, comments } = await fetchViaRestApi({ repo, fetchImpl, token: '', timeoutMs, perPage, maxPages });
       return buildBoardsSnapshot({ issues, comments, repo, source: 'github-api', generatedAt });
     } catch (error) {
       errors.push(`public API: ${error.status ? `HTTP ${error.status}` : error.name || 'request failed'}`);

@@ -420,7 +420,22 @@ export function renderBoardsApp(snapshot, root = document) {
   const emptyContainer = root.getElementById('board-empty');
   const resultsSummary = root.getElementById('results-summary');
 
-  function renderFilterControls() {
+  const statusButtons = new Map();
+  const areaButtons = new Map();
+
+  function syncFilterControls() {
+    for (const [id, btn] of statusButtons) {
+      btn.setAttribute('aria-pressed', String(state.status === id));
+    }
+    for (const [area, btn] of areaButtons) {
+      btn.setAttribute('aria-pressed', String(state.area === area));
+    }
+    if (clearBtn) {
+      clearBtn.hidden = state.status === 'all' && state.area === 'all' && !state.query.trim();
+    }
+  }
+
+  function initFilterControls() {
     if (statusContainer) {
       const options = [
         { id: 'all', label: `All (${issues.length})` },
@@ -436,9 +451,10 @@ export function renderBoardsApp(snapshot, root = document) {
         });
         btn.addEventListener('click', () => {
           state.status = opt.id;
-          renderFilterControls();
+          syncFilterControls();
           renderColumns();
         });
+        statusButtons.set(opt.id, btn);
         return btn;
       }));
     }
@@ -455,16 +471,15 @@ export function renderBoardsApp(snapshot, root = document) {
         });
         btn.addEventListener('click', () => {
           state.area = area;
-          renderFilterControls();
+          syncFilterControls();
           renderColumns();
         });
+        areaButtons.set(area, btn);
         return btn;
       }));
     }
 
-    if (clearBtn) {
-      clearBtn.hidden = state.status === 'all' && state.area === 'all' && !state.query.trim();
-    }
+    syncFilterControls();
   }
 
   function renderColumns() {
@@ -551,12 +566,12 @@ export function renderBoardsApp(snapshot, root = document) {
       state.area = 'all';
       state.query = '';
       if (searchInput) searchInput.value = '';
-      renderFilterControls();
+      syncFilterControls();
       renderColumns();
     });
   }
 
-  renderFilterControls();
+  initFilterControls();
   renderColumns();
 }
 

@@ -292,9 +292,39 @@ test('renders /studio/boards/ cleanly from synthetic snapshot with filters, epic
   await page.locator('#clear-filters-btn').click();
   await expect(page.locator('#results-summary')).toContainText('Showing 5 of 5');
 
-  // Mobile responsive check (no horizontal overflow)
-  await page.setViewportSize({ width: 375, height: 800 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  // Keyboard focus preservation across status and area filter selections
+  const readyBtn = page.locator('[data-status-filter="ready"]');
+  await readyBtn.focus();
+  await page.keyboard.press('Enter');
+  await expect(readyBtn).toHaveAttribute('aria-pressed', 'true');
+  expect(await readyBtn.evaluate(el => document.activeElement === el)).toBe(true);
+
+  const puneBtn = page.locator('[data-area-filter="pune"]');
+  await puneBtn.focus();
+  await page.keyboard.press('Space');
+  await expect(puneBtn).toHaveAttribute('aria-pressed', 'true');
+  expect(await puneBtn.evaluate(el => document.activeElement === el)).toBe(true);
+
+  // Mobile 320px single-column card width check (no clipped overflow when status filter is active)
+  await page.setViewportSize({ width: 320, height: 800 });
+  await expect(page.locator('#board-columns')).toHaveClass(/single-column/);
+  const overflowCheck = await page.evaluate(() => {
+    const cards = [...document.querySelectorAll('.issue-card')].map(card => {
+      const rect = card.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, width: rect.width };
+    });
+    return {
+      innerWidth: window.innerWidth,
+      scrollWidth: document.documentElement.scrollWidth,
+      cards
+    };
+  });
+  expect(overflowCheck.scrollWidth).toBeLessThanOrEqual(overflowCheck.innerWidth);
+  expect(overflowCheck.cards.length).toBeGreaterThan(0);
+  for (const rect of overflowCheck.cards) {
+    expect(rect.left).toBeGreaterThanOrEqual(0);
+    expect(rect.right).toBeLessThanOrEqual(overflowCheck.innerWidth);
+  }
 
   expect(errors).toEqual([]);
 });

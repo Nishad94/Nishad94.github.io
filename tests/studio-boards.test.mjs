@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   SCHEMA_VERSION,
   STATUS_COLUMNS,
@@ -10,9 +12,15 @@ import {
   extractEta,
   fetchBoardsSnapshot,
   parseChecklistSubIssues,
+  parseNextLink,
+  parsePaginatedJsonPages,
   sanitizeGitHubUrl,
   summarizeMarkdown
 } from '../scripts/studio-boards.mjs';
+import {
+  loadLocalBoardsSnapshot,
+  resolveLocalStudioAsset
+} from '../scripts/studio-server.mjs';
 import {
   filterIssues,
   formatRelativeTime,
@@ -316,4 +324,187 @@ test('client board helpers filter, group, format time, and enforce read-only DOM
   assert.ok(!/\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(clientSource), 'client JS must not use unsafe HTML sinks');
   assert.ok(!/api\.github\.com/i.test(clientSource), 'client JS must not call GitHub API directly');
   assert.ok(!/method\s*:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/i.test(clientSource), 'client JS must be strictly read-only');
+});
+
+test('REST path paginates both issues and comments across multiple pages and rejects untrusted Link hosts', async () => {
+  assert.equal(
+    parseNextLink('<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?page=2>; rel="next", <https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?page=3>; rel="last"'),
+    'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?page=2'
+  );
+  assert.equal(parseNextLink('<https://evil.example/issues?page=2>; rel="next"'), null);
+
+  const requestedUrls = [];
+  const fetchImpl = async url => {
+    requestedUrls.push(url);
+    const pageNum = new URL(url).searchParams.get('page') || '1';
+    if (url.includes('/issues/comments')) {
+      if (pageNum === '1') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({
+            Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=created&direction=desc&per_page=2&page=2>; rel="next"'
+          }),
+          json: async () => ([
+            {
+              id: 201,
+              issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/1',
+              html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/1#issuecomment-201',
+              user: { login: 'Nishad94' },
+              body: 'Page 1 comment',
+              updated_at: '2026-12-18T02:00:00Z'
+            }
+          ])
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ([
+          {
+            id: 202,
+            issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/3',
+            html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/3#issuecomment-202',
+            user: { login: 'Nishad94' },
+            body: '**ETA:** Dec 24 from page 2 comment',
+            updated_at: '2026-12-18T01:00:00Z'
+          }
+        ])
+      };
+    }
+
+    if (pageNum === '1') {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=2&sort=updated&direction=desc&page=2>; rel="next"'
+        }),
+        json: async () => ([
+          { id: 1, number: 1, title: 'Issue 1', state: 'open', labels: [{ name: 'status:in-progress' }], reactions: { '+1': 2 } },
+          { id: 2, number: 2, title: 'Issue 2', state: 'open', labels: [{ name: 'status:ready' }], reactions: { '+1': 1 } }
+        ])
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=2&sort=updated&direction=desc&page=1>; rel="prev"'
+      }),
+      json: async () => ([
+        { id: 2, number: 2, title: 'Issue 2 duplicate across page shift', state: 'open', labels: [{ name: 'status:ready' }], reactions: { '+1': 1 } },
+        { id: 3, number: 3, title: 'Older Issue 3 on page 2', state: 'open', labels: [{ name: 'status:blocked' }], reactions: { '+1': 4 } }
+      ])
+    };
+  };
+
+  const snap = await fetchBoardsSnapshot({
+    env: { GH_TOKEN: 'test-token' },
+    fetchImpl,
+    execImpl: null,
+    perPage: 2,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+
+  assert.equal(snap.source, 'github-api');
+  assert.equal(snap.summary.open_total, 3);
+  assert.equal(snap.summary.total_upvotes, 7);
+  assert.equal(snap.issues.find(i => i.number === 3)?.eta, 'Dec 24 from page 2 comment');
+  assert.equal(requestedUrls.filter(u => u.includes('/issues?')).length, 2);
+  assert.equal(requestedUrls.filter(u => u.includes('/issues/comments')).length, 2);
+});
+
+test('gh CLI fallback uses --paginate --slurp and aggregates multi-page issues and comments', async () => {
+  assert.deepEqual(parsePaginatedJsonPages('[[1,2],[3]]'), [1, 2, 3]);
+  assert.deepEqual(parsePaginatedJsonPages('[1,2]'), [1, 2]);
+
+  const calls = [];
+  const execImpl = async (cmd, args) => {
+    calls.push({ cmd, args });
+    const route = args.at(-1);
+    if (route.includes('/issues/comments')) {
+      return {
+        stdout: JSON.stringify([
+          [{ id: 10, issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/101', body: 'First page comment', updated_at: '2026-12-18T01:00:00Z' }],
+          [{ id: 11, issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/102', body: '**ETA:** Jan 2 from CLI page 2', updated_at: '2026-12-18T02:00:00Z' }]
+        ])
+      };
+    }
+    return {
+      stdout: JSON.stringify([
+        [{ id: 101, number: 101, title: 'CLI Page 1 Issue', state: 'open', labels: [{ name: 'status:ready' }] }],
+        [{ id: 102, number: 102, title: 'CLI Page 2 Issue', state: 'open', labels: [{ name: 'status:in-progress' }] }]
+      ])
+    };
+  };
+
+  const snap = await fetchBoardsSnapshot({
+    env: {},
+    fetchImpl: null,
+    execImpl,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+
+  assert.equal(snap.source, 'gh-cli');
+  assert.equal(snap.summary.open_total, 2);
+  assert.equal(snap.issues.find(i => i.number === 102)?.eta, 'Jan 2 from CLI page 2');
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.equal(call.cmd, 'gh');
+    assert.ok(call.args.includes('--paginate'), 'must pass --paginate');
+    assert.ok(call.args.includes('--slurp'), 'must pass --slurp');
+  }
+});
+
+test('local Studio server narrowly allows /studio/boards/ assets and public snapshot without exposing private studio/data/', async () => {
+  assert.deepEqual(resolveLocalStudioAsset('/studio/boards'), { redirect: '/studio/boards/' });
+  assert.deepEqual(resolveLocalStudioAsset('/studio/boards/'), { asset: '/studio/boards/index.html' });
+  assert.deepEqual(resolveLocalStudioAsset('/studio/boards/index.html'), { asset: '/studio/boards/index.html' });
+  assert.deepEqual(resolveLocalStudioAsset('/studio/boards/boards.js'), { asset: '/studio/boards/boards.js' });
+  assert.deepEqual(resolveLocalStudioAsset('/studio/boards/boards.css'), { asset: '/studio/boards/boards.css' });
+  assert.deepEqual(resolveLocalStudioAsset('/studio/data/boards.json'), { boardsSnapshot: true });
+
+  for (const blocked of [
+    '/studio/data/plan-stream.json',
+    '/studio/data/run-snapshot.json',
+    '/studio/data/agents-catalog.json',
+    '/studio/boards/../data/plan-stream.json',
+    '/studio/boards/secret.json',
+    '/studio/boards/sub/index.html'
+  ]) {
+    assert.equal(resolveLocalStudioAsset(blocked), null, `expected 404 for ${blocked}`);
+  }
+
+  const dir = await mkdtemp(join(tmpdir(), 'studio-boards-local-'));
+  try {
+    // Private studio/data/boards.json must NEVER be read; only _site/studio/data/boards.json or fetchSnapshot.
+    await mkdir(join(dir, 'studio', 'data'), { recursive: true });
+    await writeFile(join(dir, 'studio', 'data', 'boards.json'), JSON.stringify({ schema: SCHEMA_VERSION, source: 'private-leak' }));
+
+    let fetched = 0;
+    const fallbackSnap = await loadLocalBoardsSnapshot({
+      repoRoot: dir,
+      fetchSnapshot: async () => {
+        fetched++;
+        return buildUnavailableSnapshot({ reason: 'synthetic-fallback' });
+      }
+    });
+    assert.equal(fetched, 1);
+    assert.equal(fallbackSnap.source, 'unavailable');
+
+    await mkdir(join(dir, '_site', 'studio', 'data'), { recursive: true });
+    const builtSnap = buildBoardsSnapshot({ issues: [{ number: 34, title: 'Built public snapshot', state: 'open', labels: [] }] });
+    await writeFile(join(dir, '_site', 'studio', 'data', 'boards.json'), JSON.stringify(builtSnap));
+
+    const loaded = await loadLocalBoardsSnapshot({
+      repoRoot: dir,
+      fetchSnapshot: async () => { throw new Error('should use built public artifact'); }
+    });
+    assert.equal(loaded.summary.open_total, 1);
+    assert.equal(loaded.issues[0].title, 'Built public snapshot');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
