@@ -3,9 +3,9 @@
 
 export const DETAIL_TIERS = Object.freeze({
   low: Object.freeze({
-    detailTexSize: 256,
+    detailTexSize: 512,
     maxDpr: 1.75,
-    anisotropy: 4,
+    anisotropy: 8,
     msaaSamples: 2,
     crownDetail: 'low',
     withTrunks: true
@@ -112,7 +112,7 @@ export function resolveDeviceDetailBudget({
 }
 
 // Smooth zoom-distance LOD cascade weights + continuous logarithmic zoom octave.
-// Fades cleanly to 0 at city-wide scale (d >= 22) to prevent distant shimmer, and continuously shifts detail octaves as camera zooms in.
+// Fades cleanly to 0 at city-wide scale (d >= 22) to prevent distant shimmer, and crossfades fixed foliage octaves without sliding.
 export function computeZoomLodWeights(cameraDist, { distanceScale = 1 } = {}) {
   const safeScale = Number.isFinite(distanceScale) && distanceScale > 0 ? distanceScale : 1;
   const d = Number.isFinite(cameraDist) && cameraDist >= 0 ? cameraDist / safeScale : 24;
@@ -121,10 +121,10 @@ export function computeZoomLodWeights(cameraDist, { distanceScale = 1 } = {}) {
   const micro = 1 - smoothstep(1.05, 5.8, d);
   const foliageMid = 1 - smoothstep(2.8, 16.5, d);
   const foliageMicro = 1 - smoothstep(0.9, 6.2, d);
+  const foliageClose = 1 - smoothstep(0.12, 1.8, d);
   const detailScale = 1 - smoothstep(2.8, 22.0, d);
   const clampedFreq = Math.max(1, Math.min(512, 16.0 / Math.max(d, 0.015)));
   const zoomOctave = Math.log2(clampedFreq);
-  const foliageZoomBoost = 1 + (1 - smoothstep(0.06, 1.4, d)) * 1.15;
   return {
     cameraDist: d,
     macro,
@@ -132,9 +132,9 @@ export function computeZoomLodWeights(cameraDist, { distanceScale = 1 } = {}) {
     micro,
     foliageMid,
     foliageMicro,
+    foliageClose,
     detailScale,
-    zoomOctave,
-    foliageZoomBoost
+    zoomOctave
   };
 }
 
@@ -481,11 +481,76 @@ export function planFoliageCrownGeometryData(detail = 'medium') {
   };
 }
 
+// Pure JS mirrors of the DPR-invariant normal perturbation and inverse-transpose normal transform (unit-tested in Node).
+export function transformNormalMat3(cols, normal) {
+  const [c0, c1, c2] = cols;
+  const sq0 = Math.max(c0[0] * c0[0] + c0[1] * c0[1] + c0[2] * c0[2], 1e-12);
+  const sq1 = Math.max(c1[0] * c1[0] + c1[1] * c1[1] + c1[2] * c1[2], 1e-12);
+  const sq2 = Math.max(c2[0] * c2[0] + c2[1] * c2[1] + c2[2] * c2[2], 1e-12);
+  const nx = normal[0] / sq0;
+  const ny = normal[1] / sq1;
+  const nz = normal[2] / sq2;
+  const ox = c0[0] * nx + c1[0] * ny + c2[0] * nz;
+  const oy = c0[1] * nx + c1[1] * ny + c2[1] * nz;
+  const oz = c0[2] * nx + c1[2] * ny + c2[2] * nz;
+  const len = Math.hypot(ox, oy, oz) || 1;
+  return [ox / len, oy / len, oz / len];
+}
+
+export function perturbSurfaceNormal({ sx, sy, surfNorm, dhx, dhy, worldHeightScale, frontFacing = true }) {
+  const lenSx = Math.hypot(sx[0], sx[1], sx[2]);
+  const lenSy = Math.hypot(sy[0], sy[1], sy[2]);
+  const px = Math.max(lenSx, lenSy);
+  const safePx = Math.max(px, 1e-7);
+  const sxN = [sx[0] / safePx, sx[1] / safePx, sx[2] / safePx];
+  const syN = [sy[0] / safePx, sy[1] / safePx, sy[2] / safePx];
+  const dhxW = (dhx / safePx) * worldHeightScale;
+  const dhyW = (dhy / safePx) * worldHeightScale;
+  const cross = (a, b) => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0]
+  ];
+  const r1 = cross(syN, surfNorm);
+  const r2 = cross(surfNorm, sxN);
+  const det = sxN[0] * r1[0] + sxN[1] * r1[1] + sxN[2] * r1[2];
+  const absDet = Math.abs(det);
+  const signedDet = det * (frontFacing ? 1 : -1);
+  const detSign = signedDet < 0 ? -1 : 1;
+  const grad = [
+    detSign * (dhxW * r1[0] + dhyW * r2[0]),
+    detSign * (dhxW * r1[1] + dhyW * r2[1]),
+    detSign * (dhxW * r1[2] + dhyW * r2[2])
+  ];
+  const cand = [
+    absDet * surfNorm[0] - grad[0],
+    absDet * surfNorm[1] - grad[1],
+    absDet * surfNorm[2] - grad[2]
+  ];
+  const candLen = Math.hypot(cand[0], cand[1], cand[2]);
+  const valid = px >= 1e-7 && absDet >= 1e-5 && worldHeightScale >= 1e-7 && candLen >= 1e-7 ? 1 : 0;
+  const pert = [cand[0] / Math.max(candLen, 1e-7), cand[1] / Math.max(candLen, 1e-7), cand[2] / Math.max(candLen, 1e-7)];
+  const out = [
+    surfNorm[0] + (pert[0] - surfNorm[0]) * valid,
+    surfNorm[1] + (pert[1] - surfNorm[1]) * valid,
+    surfNorm[2] + (pert[2] - surfNorm[2]) * valid
+  ];
+  const outLen = Math.hypot(out[0], out[1], out[2]) || 1;
+  return [out[0] / outLen, out[1] / outLen, out[2] / outLen];
+}
+
 // --- Reusable GLSL shader injections (Three.js 0.170.0 MeshStandardMaterial) ---
 
-// Branchless screen-space derivative normal perturbation so dFdx/dFdy always execute in uniform control flow.
+// Inverse-transpose normal transform matching Three.js's squared-column scale compensation for non-uniform scale.
+const GLSL_TRANSFORM_NORMAL = `
+vec3 sdTransformNormalMat3( mat3 m, vec3 n ) {
+  vec3 sq = max( vec3( dot( m[ 0 ], m[ 0 ] ), dot( m[ 1 ], m[ 1 ] ), dot( m[ 2 ], m[ 2 ] ) ), vec3( 1e-12 ) );
+  return m * ( n / sq );
+}`;
+
+// Branchless, DPR-invariant screen-space derivative normal perturbation (normalizes both surfPos and height derivatives by safePx).
 const GLSL_PERTURB_NORMAL = `
-vec3 sdPerturbNormal( vec3 surfPos, vec3 surfNorm, float heightVal, float strength ) {
+vec3 sdPerturbNormal( vec3 surfPos, vec3 surfNorm, float heightVal, float worldHeightScale ) {
   vec3 sx = dFdx( surfPos );
   vec3 sy = dFdy( surfPos );
   float dhx = dFdx( heightVal );
@@ -494,17 +559,19 @@ vec3 sdPerturbNormal( vec3 surfPos, vec3 surfNorm, float heightVal, float streng
   float safePx = max( px, 1e-7 );
   vec3 sxN = sx / safePx;
   vec3 syN = sy / safePx;
+  float dhxW = ( dhx / safePx ) * worldHeightScale;
+  float dhyW = ( dhy / safePx ) * worldHeightScale;
   vec3 r1 = cross( syN, surfNorm );
   vec3 r2 = cross( surfNorm, sxN );
   float det = dot( sxN, r1 );
   float absDet = abs( det );
   float signedDet = det * ( float( gl_FrontFacing ) * 2.0 - 1.0 );
   float detSign = signedDet < 0.0 ? -1.0 : 1.0;
-  vec3 grad = detSign * ( ( dhx * strength ) * r1 + ( dhy * strength ) * r2 );
+  vec3 grad = detSign * ( dhxW * r1 + dhyW * r2 );
   vec3 candidate = absDet * surfNorm - grad;
   float candLen = length( candidate );
   vec3 perturbed = candidate / max( candLen, 1e-7 );
-  float valid = step( 1e-7, px ) * step( 1e-5, absDet ) * step( 0.001, strength ) * step( 1e-7, candLen );
+  float valid = step( 1e-7, px ) * step( 1e-5, absDet ) * step( 1e-7, worldHeightScale ) * step( 1e-7, candLen );
   return normalize( mix( surfNorm, perturbed, valid ) );
 }`;
 
@@ -530,16 +597,17 @@ export function buildGroundDetailShader(shader, sharedUniforms, options = {}) {
       '#include <common>',
       `#include <common>
 varying vec3 vSdWorldPos;
-varying vec3 vSdWorldNormal;`
+varying vec3 vSdWorldNormal;
+${GLSL_TRANSFORM_NORMAL}`
     )
     .replace(
       '#include <beginnormal_vertex>',
       `#include <beginnormal_vertex>
 vec3 sdWorldNorm = objectNormal;
 #ifdef USE_INSTANCING
-  sdWorldNorm = mat3( instanceMatrix ) * sdWorldNorm;
+  sdWorldNorm = sdTransformNormalMat3( mat3( instanceMatrix ), sdWorldNorm );
 #endif
-vSdWorldNormal = normalize( mat3( modelMatrix ) * sdWorldNorm );`
+vSdWorldNormal = normalize( sdTransformNormalMat3( mat3( modelMatrix ), sdWorldNorm ) );`
     )
     .replace(
       '#include <begin_vertex>',
@@ -617,7 +685,7 @@ float sdBumpAmt = 0.0;
   // Continuous C1-seamless logarithmic zoom-octave cascade:
   // Uniform-only branch keeps texture2D strictly inside uniform control flow across shorelines.
   float sdFootprint = max( length( fwidth( sdCoord ) ), 1e-6 );
-  if ( uSdZoomWeights.w > 0.003 ) {
+  if ( uSdZoomWeights.w > 0.0 ) {
     float sdZoomEnv = uSdZoomWeights.w;
     float oct0 = floor( uSdZoomOctave );
     float blend = smoothstep( 0.0, 1.0, fract( uSdZoomOctave ) );
@@ -655,7 +723,9 @@ float sdBumpAmt = 0.0;
 
     sdMicroHeight = 0.5 + hMix;
     float wVis = min( 1.0, ( w0 + w1 + w2 ) * 1.25 );
-    sdBumpAmt = uSdGroundParams.w * sdDryLand * ( 0.42 + sdVegMask * 0.68 + sdSlopeMix * 0.65 ) * wVis;
+    // Physical world-space bump height scaled to dominant octave wavelength (DPR-invariant & C1 smooth)
+    float sdWorldLambda = 1.0 / max( exp2( uSdZoomOctave + 1.0 ) * sdScale, 1e-4 );
+    sdBumpAmt = uSdGroundParams.w * 0.22 * sdWorldLambda * sdDryLand * ( 0.42 + sdVegMask * 0.68 + sdSlopeMix * 0.65 ) * wVis;
     sdRoughDelta = -grassSignal * grassAmp * 0.16 + ( 0.5 - sdMicroHeight ) * 0.10 * sdDryLand;
   }
 }`
@@ -695,17 +765,22 @@ export function buildFoliageDetailShader(shader, sharedUniforms, options = {}) {
 varying vec3 vSdLocalPos;
 varying vec3 vSdLocalNormal;
 varying vec3 vSdWorldNormal;
-varying float vSdInstSeed;`
+varying float vSdInstSeed;
+varying float vSdCrownScale;
+${GLSL_TRANSFORM_NORMAL}`
     )
     .replace(
       '#include <beginnormal_vertex>',
       `#include <beginnormal_vertex>
 vSdLocalNormal = normalize( objectNormal );
 vec3 sdFolNorm = objectNormal;
+mat3 sdCrownWorldMat = mat3( modelMatrix );
 #ifdef USE_INSTANCING
-  sdFolNorm = mat3( instanceMatrix ) * sdFolNorm;
+  sdFolNorm = sdTransformNormalMat3( mat3( instanceMatrix ), sdFolNorm );
+  sdCrownWorldMat = sdCrownWorldMat * mat3( instanceMatrix );
 #endif
-vSdWorldNormal = normalize( mat3( modelMatrix ) * sdFolNorm );`
+vSdWorldNormal = normalize( sdTransformNormalMat3( mat3( modelMatrix ), sdFolNorm ) );
+vSdCrownScale = ( length( sdCrownWorldMat[ 0 ] ) + length( sdCrownWorldMat[ 1 ] ) + length( sdCrownWorldMat[ 2 ] ) ) / 3.0;`
     )
     .replace(
       '#include <begin_vertex>',
@@ -730,6 +805,7 @@ varying vec3 vSdLocalPos;
 varying vec3 vSdLocalNormal;
 varying vec3 vSdWorldNormal;
 varying float vSdInstSeed;
+varying float vSdCrownScale;
 ${GLSL_PERTURB_NORMAL}
 vec4 sdSampleLeafTriplanar( vec3 p, vec3 blend, float freq ) {
   vec4 tx = texture2D( uSdLeafMap, p.yz * freq );
@@ -751,39 +827,49 @@ float sdLeafBump = 0.0;
   vec3 sdP = vSdLocalPos + vec3( vSdInstSeed * 1.73, vSdInstSeed * 0.91, vSdInstSeed * 2.17 );
 
   float sdLocalPx = max( length( fwidth( vSdLocalPos ) ), 1e-5 );
-  float zoomBoost = max( 1.0, uSdFoliageWeights.w );
-  float fA = 0.92 * uSdFoliageParams.x * zoomBoost;
-  float fB = 2.45 * uSdFoliageParams.x * zoomBoost;
+  // Fixed sampling frequencies across 3 crossfaded detail octaves so leaves never slide across crowns during zoom
+  float fA = 0.95 * uSdFoliageParams.x;
+  float fB = 2.35 * uSdFoliageParams.x;
+  float fC = 5.20 * uSdFoliageParams.x;
 
   // Hardware mipmaps handle sub-pixel filtering; shader fade only guards extreme distant crowns
-  float wA = uSdFoliageWeights.x * ( 1.0 - smoothstep( 0.42, 0.98, fA * sdLocalPx ) );
+  float wC = uSdFoliageWeights.z * ( 1.0 - smoothstep( 0.34, 0.86, fC * sdLocalPx ) );
+  float wA = uSdFoliageWeights.x * ( 1.0 - 0.38 * wC ) * ( 1.0 - smoothstep( 0.42, 0.98, fA * sdLocalPx ) );
   float wB = uSdFoliageWeights.y * ( 1.0 - smoothstep( 0.38, 0.92, fB * sdLocalPx ) );
 
   // Sunlit crown gradient + cool shaded canopy underside
   float crownSun = smoothstep( -0.28, 0.85, vSdWorldNormal.y );
   diffuseColor.rgb *= mix( vec3( 0.78, 0.86, 0.86 ), vec3( 1.16, 1.14, 0.94 ), crownSun );
 
-  // Uniform-only branch keeps all triplanar texture2D calls in uniform control flow
-  if ( uSdFoliageWeights.x + uSdFoliageWeights.y > 0.002 ) {
+  // Uniform-only branches keep all triplanar texture2D calls in strictly uniform control flow
+  if ( uSdFoliageWeights.x + uSdFoliageWeights.y + uSdFoliageWeights.z > 0.0 ) {
     vec4 sA = sdSampleLeafTriplanar( sdP, sdBlend, fA );
     vec4 sB = sdSampleLeafTriplanar( sdP + vec3( 0.41, 0.23, 0.67 ), sdBlend, fB );
-    float wSum = wA + wB;
+    vec4 sC = vec4( 0.5 );
+    if ( uSdFoliageWeights.z > 0.0 ) {
+      sC = sdSampleLeafTriplanar( sdP + vec3( 0.79, 0.53, 0.19 ), sdBlend, fC );
+    }
+    float wSum = wA + wB + wC;
 
-    float leafTone = ( sA.r - 0.5 ) * 0.88 * wA + ( sB.r - 0.5 ) * 0.74 * wB;
-    float gap = mix( 1.0, 0.46 + sA.g * 0.66, wA ) * mix( 1.0, 0.64 + sB.g * 0.48, wB * 0.9 );
-    float hueWarm = ( sA.b - 0.5 ) * 0.78 * wA + ( sB.b - 0.5 ) * 0.62 * wB;
+    float leafTone = ( sA.r - 0.5 ) * 0.86 * wA + ( sB.r - 0.5 ) * 0.72 * wB + ( sC.r - 0.5 ) * 0.68 * wC;
+    float gap = mix( 1.0, 0.48 + sA.g * 0.64, wA )
+              * mix( 1.0, 0.66 + sB.g * 0.46, wB * 0.9 )
+              * mix( 1.0, 0.72 + sC.g * 0.38, wC * 0.85 );
+    float hueWarm = ( sA.b - 0.5 ) * 0.76 * wA + ( sB.b - 0.5 ) * 0.60 * wB + ( sC.b - 0.5 ) * 0.54 * wC;
 
     float contrast = uSdFoliageParams.y;
     vec3 leafMod = vec3(
-      1.0 + leafTone * 0.78 * contrast + hueWarm * 0.42,
-      1.0 + leafTone * 0.90 * contrast + hueWarm * 0.18,
-      1.0 + leafTone * 0.44 * contrast - hueWarm * 0.28
+      1.0 + leafTone * 0.76 * contrast + hueWarm * 0.40,
+      1.0 + leafTone * 0.88 * contrast + hueWarm * 0.18,
+      1.0 + leafTone * 0.44 * contrast - hueWarm * 0.26
     );
     diffuseColor.rgb = max( vec3( 0.004 ), diffuseColor.rgb * clamp( leafMod, 0.42, 1.72 ) * gap );
     diffuseColor.rgb += vec3( 0.08, 0.11, 0.01 ) * crownSun * max( 0.0, leafTone ) * uSdFoliageParams.w * min( 1.0, wSum );
 
-    sdLeafHeight = 0.5 + ( sA.a - 0.5 ) * 0.62 * wA + ( sB.a - 0.5 ) * 0.68 * wB;
-    sdLeafBump = uSdFoliageParams.z * min( 1.0, wSum * 0.92 );
+    sdLeafHeight = 0.5 + ( sA.a - 0.5 ) * 0.58 * wA + ( sB.a - 0.5 ) * 0.64 * wB + ( sC.a - 0.5 ) * 0.62 * wC;
+    float activeFreq = ( wA * fA + wB * fB + wC * fC ) / max( wSum, 1e-4 );
+    // Physical world-space leaf relief height scaled by crown radius and active leaf wavelength (DPR-invariant)
+    sdLeafBump = uSdFoliageParams.z * min( 1.0, wSum * 0.92 ) * 0.36 * vSdCrownScale / max( activeFreq, 0.5 );
     sdLeafRoughDelta = -leafTone * 0.24 * contrast + ( 1.0 - gap ) * 0.14;
   }
 }`
@@ -866,16 +952,23 @@ export function syncRendererResolution({
   const w = Math.max(1, Math.round(width || 1));
   const h = Math.max(1, Math.round(height || 1));
   const pixelRatio = computeEffectivePixelRatio({ dpr, maxDpr, width: w, height: h, maxPixels });
+  const backingWidth = Math.max(1, Math.floor(w * pixelRatio));
+  const backingHeight = Math.max(1, Math.floor(h * pixelRatio));
   renderer?.setPixelRatio?.(pixelRatio);
   renderer?.setSize?.(w, h, false);
-  composer?.setPixelRatio?.(pixelRatio);
-  composer?.setSize?.(w, h);
-  bloomPass?.setSize?.(w, h);
+  // EffectComposer.setSize() already sizes every pass (including bloomPass) in DPR-scaled backing pixels;
+  // only size bloomPass directly (in backing pixels) when used standalone without a composer.
+  if (composer) {
+    composer.setPixelRatio?.(pixelRatio);
+    composer.setSize?.(w, h);
+  } else {
+    bloomPass?.setSize?.(backingWidth, backingHeight);
+  }
   if (camera) {
     camera.aspect = w / h;
     camera.updateProjectionMatrix?.();
   }
-  return { width: w, height: h, pixelRatio };
+  return { width: w, height: h, backingWidth, backingHeight, pixelRatio };
 }
 
 export function createFoliageCrownGeometry({ THREE, detail = 'medium' }) {
@@ -942,7 +1035,7 @@ export function createSurfaceDetailController({
   let disposed = false;
 
   const groundZoomVec = new THREE.Vector4(lastWeights.macro, lastWeights.mid, lastWeights.micro, lastWeights.detailScale);
-  const foliageZoomVec = new THREE.Vector4(lastWeights.foliageMid, lastWeights.foliageMicro, lastWeights.detailScale, lastWeights.foliageZoomBoost);
+  const foliageZoomVec = new THREE.Vector4(lastWeights.foliageMid, lastWeights.foliageMicro, lastWeights.foliageClose, lastWeights.detailScale);
   const groundZoomOctaveUniform = { value: lastWeights.zoomOctave };
   const grassMapUniform = { value: null };
   const leafMapUniform = { value: null };
@@ -1155,7 +1248,7 @@ export function createSurfaceDetailController({
     lastWeights = w;
     groundZoomVec.set(w.macro, w.mid, w.micro, w.detailScale);
     groundZoomOctaveUniform.value = w.zoomOctave;
-    foliageZoomVec.set(w.foliageMid, w.foliageMicro, w.detailScale, w.foliageZoomBoost);
+    foliageZoomVec.set(w.foliageMid, w.foliageMicro, w.foliageClose, w.detailScale);
     return w;
   }
 

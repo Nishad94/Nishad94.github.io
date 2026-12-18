@@ -10,6 +10,8 @@ import {
   resolveDeviceDetailBudget,
   computeZoomLodWeights,
   computeOctaveCascadeWeights,
+  transformNormalMat3,
+  perturbSurfaceNormal,
   paintSeamlessGrassDetail,
   paintSeamlessLeafDetail,
   planFoliageCrownGeometryData,
@@ -135,6 +137,7 @@ test('zoom LOD weights: fade cleanly to zero at city-wide overview and sharpen m
   assert.equal(far.micro, 0);
   assert.equal(far.foliageMid, 0);
   assert.equal(far.foliageMicro, 0);
+  assert.equal(far.foliageClose, 0);
   assert.equal(far.detailScale, 0);
 
   const midAir = computeZoomLodWeights(12);
@@ -145,10 +148,12 @@ test('zoom LOD weights: fade cleanly to zero at city-wide overview and sharpen m
   assert.ok(midAir.macro > 0.5 && midAir.micro === 0, 'mid-aerial wakes macro meadow variation without micro noise');
   assert.ok(district.mid > 0.9 && district.foliageMid > 0.9, 'district zoom (~Pune Junction) enables strong grass tuft & leaf detail');
   assert.ok(closeOrbit.micro > 0.7 && closeOrbit.foliageMicro > 0.7, 'close orbit activates fine grass blades & leaf micro-relief');
-  assert.ok(street.micro === 1 && street.foliageMicro === 1 && street.detailScale === 1, 'street-level zoom holds full micro detail');
+  assert.ok(street.micro === 1 && street.foliageMicro === 1 && street.foliageClose === 1 && street.detailScale === 1, 'street-level zoom holds full micro detail');
   assert.ok(street.zoomOctave > closeOrbit.zoomOctave && closeOrbit.zoomOctave > district.zoomOctave && district.zoomOctave > far.zoomOctave,
     'continuous zoomOctave climbs smoothly across aerial -> district -> close orbit -> street level');
-  assert.ok(street.foliageZoomBoost > 1.8 && district.foliageZoomBoost === 1, 'street-level zoom boosts leaf frequency without over-tiling district views');
+  assert.equal(district.foliageClose, 0, 'close-up foliage octave stays off outside d < 1.8');
+  assert.equal(closeOrbit.foliageClose, 0, 'close-up foliage octave stays off at d = 2.1');
+  assert.ok(computeZoomLodWeights(0.8).foliageClose > 0.5 && street.foliageClose === 1, 'close-up foliage octave crossfades in smoothly without sliding frequencies');
 
   // Monotonic non-increasing overall detail envelope & micro cascades with increasing distance
   const distances = [0.05, 0.5, 1.5, 2.5, 4.0, 8.0, 14.0, 22.0, 30.0];
@@ -159,6 +164,7 @@ test('zoom LOD weights: fade cleanly to zero at city-wide overview and sharpen m
     assert.ok(curr.micro <= prev.micro + 1e-12, `micro must not rise from d=${distances[i - 1]} to ${distances[i]}`);
     assert.ok(curr.foliageMid <= prev.foliageMid + 1e-12);
     assert.ok(curr.foliageMicro <= prev.foliageMicro + 1e-12);
+    assert.ok(curr.foliageClose <= prev.foliageClose + 1e-12);
   }
 
   // Non-finite / negative distance guards
@@ -239,17 +245,60 @@ test('device budgets, anisotropy clamping, and DPR resize cap protect mobile and
   assert.ok(2561 * 1440 * nearHundredth * nearHundredth <= 3840 * 2160, `capped DPR ${nearHundredth} must not round upward past budget`);
 
   const low = resolveDeviceDetailBudget({ quality: 'low', maxAnisotropy: 16, maxSamples: 8, isWebGL2: true });
+  const lowCapped = resolveDeviceDetailBudget({ quality: 'low', maxAnisotropy: 4, maxSamples: 8, isWebGL2: true });
   const high = resolveDeviceDetailBudget({ quality: 'high', maxAnisotropy: 16, maxSamples: 8, isWebGL2: true });
   const gl1 = resolveDeviceDetailBudget({ quality: 'high', maxAnisotropy: 4, maxSamples: 8, isWebGL2: false });
 
+  // Mobile/low tier cuts canopy geometry & MSAA while preserving full 512px detail texture sharpness and 8x anisotropy
+  assert.equal(low.detailTexSize, 512);
   assert.equal(low.detailTexSize, DETAIL_TIERS.low.detailTexSize);
-  assert.equal(low.anisotropy, 4);
+  assert.equal(low.anisotropy, 8, 'low tier preserves 8x anisotropy when hardware supports it');
+  assert.equal(low.crownDetail, 'low', 'low tier saves mobile GPU budget via lighter crown geometry');
   assert.equal(low.msaaSamples, 2);
+  assert.equal(lowCapped.anisotropy, 4, 'low tier still clamps to hardware max anisotropy');
   assert.equal(high.detailTexSize, DETAIL_TIERS.high.detailTexSize);
   assert.equal(high.anisotropy, 16);
   assert.equal(high.msaaSamples, 4);
   assert.equal(gl1.anisotropy, 4, 'clamped to hardware max anisotropy');
   assert.equal(gl1.msaaSamples, 0, 'WebGL1 disables MSAA render target samples');
+});
+
+test('normal perturbation is DPR-invariant and non-uniform instance scale uses inverse-transpose normals', () => {
+  // DPR invariance: halving or scaling pixel footprint scales sx, sy, dhx, dhy identically -> identical perturbed normal
+  const surfNorm = [0, 1, 0];
+  const worldGradX = 28.0;
+  const worldGradZ = -14.0;
+  const worldHeightScale = 0.012;
+  const atDpr = dpr => {
+    const px = 0.002 / dpr;
+    return perturbSurfaceNormal({
+      sx: [px, 0, 0],
+      sy: [0, 0, px],
+      surfNorm,
+      dhx: worldGradX * px,
+      dhy: worldGradZ * px,
+      worldHeightScale
+    });
+  };
+  const n1 = atDpr(1);
+  const n15 = atDpr(1.5);
+  const n2 = atDpr(2);
+  const n075 = atDpr(0.75);
+  assert.ok(Math.abs(n1[0]) > 0.15, 'perturbed normal shows real relief tilt');
+  for (const other of [n15, n2, n075]) {
+    for (let c = 0; c < 3; c++) {
+      assert.ok(Math.abs(other[c] - n1[c]) < 1e-12, `normal component ${c} must stay invariant across DPR: ${other[c]} vs ${n1[c]}`);
+    }
+  }
+
+  // Non-uniform crown scale (sx=0.02, sy=0.06, sz=0.02): inverse-transpose tilts normal flatter (n_y / 3), opposite of raw M*n (n_y * 3)
+  const diagCols = [[0.02, 0, 0], [0, 0.06, 0], [0, 0, 0.02]];
+  const localN = [Math.SQRT1_2, Math.SQRT1_2, 0];
+  const transformed = transformNormalMat3(diagCols, localN);
+  const expectedLen = Math.hypot(localN[0] / 0.02, localN[1] / 0.06);
+  const expected = [(localN[0] / 0.02) / expectedLen, (localN[1] / 0.06) / expectedLen, 0];
+  assert.ok(Math.abs(transformed[0] - expected[0]) < 1e-12 && Math.abs(transformed[1] - expected[1]) < 1e-12);
+  assert.ok(transformed[1] < localN[1], 'tall stretched crown must flatten normal Y (matching Three.js inverse-transpose)');
 });
 
 test('procedural seamless grass and leaf detail maps are deterministic, varied, and toroidally continuous', () => {
@@ -334,7 +383,7 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
   assert.equal(rt.opts.samples, 4);
   assert.equal(rt.opts.type, THREE.HalfFloatType);
 
-  // Resize across display DPR changes updates renderer, composer, bloom, and camera cleanly
+  // Resize across display DPR changes updates renderer & composer cleanly; composer owns bloomPass sizing (no CSS-pixel overwrite)
   const r1 = ctrl.syncViewport({ composer, bloomPass, camera, width: 1440, height: 900, dpr: 1 });
   const r2 = ctrl.syncViewport({ composer, bloomPass, camera, width: 1280, height: 720, dpr: 2.5 });
   const r3 = ctrl.syncViewport({ composer, bloomPass, camera, width: 1920, height: 1080, dpr: 2.5 });
@@ -343,7 +392,14 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
   assert.equal(r3.pixelRatio, 2, '1080p viewport caps DPR at 2.0 (exact 4K backing buffer)');
   assert.deepEqual(calls.compDpr, [1, 2.5, 2]);
   assert.deepEqual(calls.compSize, [[1440, 900], [1280, 720], [1920, 1080]]);
+  assert.deepEqual(calls.bloomSize, [], 'must not overwrite composer DPR-scaled bloomPass size with CSS pixels');
   assert.equal(calls.proj, 3);
+
+  // Standalone bloomPass (without composer) receives exact DPR-scaled backing pixels (including >4K capped to DPR 0.75)
+  const standaloneBloom = [];
+  syncRendererResolution({ renderer, bloomPass: { setSize: (w, h) => standaloneBloom.push([w, h]) }, camera, width: 1440, height: 900, dpr: 2, maxDpr: 2 });
+  syncRendererResolution({ renderer, bloomPass: { setSize: (w, h) => standaloneBloom.push([w, h]) }, camera, width: 5120, height: 2880, dpr: 1, maxDpr: 2 });
+  assert.deepEqual(standaloneBloom, [[2880, 1800], [3840, 2160]]);
 
   // Texture helper applies trilinear mipmapping + hardware-clamped anisotropy, and skips needsUpdate on unloaded async textures
   const asyncTex = { repeat: { set(x, y) { this.x = x; this.y = y; } } };
@@ -377,10 +433,12 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
     assert.ok(gShader.uniforms.uSdDetailMap.value, 'ground detail texture bound');
     assert.match(gShader.fragmentShader, /fwidth\( sdCoord \)/, 'Nyquist fwidth anti-aliasing injected');
     assert.match(gShader.fragmentShader, /sdPerturbNormal/, 'scale-invariant normal relief injected');
-    // GLSL ES safety regressions: ascending smoothstep edges, uniform texture/derivative control flow, wet-roughness preservation
+    // GLSL ES safety regressions: ascending smoothstep edges, uniform texture/derivative control flow, DPR-invariant derivatives, wet-roughness preservation
     assert.doesNotMatch(gShader.fragmentShader, /smoothstep\(\s*-0\.01\s*,\s*-0\.045/, 'water mask smoothstep edges must be ascending');
     assert.match(gShader.fragmentShader, /1\.0 - smoothstep\(\s*-0\.045,\s*-0\.01,\s*vSdWorldPos\.y\s*\)/);
-    assert.match(gShader.fragmentShader, /if \(\s*uSdZoomWeights\.w > 0\.003\s*\)/, 'ground texture2D gated strictly on uniform');
+    assert.match(gShader.fragmentShader, /if \(\s*uSdZoomWeights\.w > 0\.0\s*\)/, 'ground texture2D gated strictly on uniform');
+    assert.match(gShader.fragmentShader, /\(\s*dhx \/ safePx\s*\)/, 'height derivative normalized by safePx for DPR invariance');
+    assert.match(gShader.fragmentShader, /\(\s*dhy \/ safePx\s*\)/, 'height derivative normalized by safePx for DPR invariance');
     assert.doesNotMatch(gShader.fragmentShader, /if \(\s*sdBumpAmt >/, 'sdPerturbNormal called unconditionally');
     assert.doesNotMatch(gShader.fragmentShader, /if \(\s*px < 1e-7[\s\S]*?return surfNorm/, 'sdPerturbNormal has no early return before derivatives');
     assert.match(gShader.fragmentShader, /min\(\s*roughnessFactor,\s*0\.22\s*\)/, 'preserves wet base roughness below 0.22');
@@ -394,8 +452,10 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
     const fShader = sampleMeshStandardShader();
     foliage.crownMesh.material.onBeforeCompile(fShader, renderer);
     assert.ok(fShader.uniforms.uSdLeafMap.value, 'leaf detail texture bound');
+    assert.match(fShader.vertexShader, /sdTransformNormalMat3\(\s*mat3\(\s*instanceMatrix\s*\)/, 'inverse-transpose normal transform for non-uniform crown scale');
     assert.match(fShader.fragmentShader, /sdSampleLeafTriplanar/, 'triplanar foliage sampling injected');
-    assert.match(fShader.fragmentShader, /if \(\s*uSdFoliageWeights\.x \+ uSdFoliageWeights\.y > 0\.002\s*\)/, 'foliage texture2D gated strictly on uniforms');
+    assert.match(fShader.fragmentShader, /if \(\s*uSdFoliageWeights\.x \+ uSdFoliageWeights\.y \+ uSdFoliageWeights\.z > 0\.0\s*\)/, 'foliage texture2D gated strictly on uniforms');
+    assert.doesNotMatch(fShader.fragmentShader, /zoomBoost/, 'foliage sampling frequencies are strictly fixed (no sliding zoomBoost)');
     assert.doesNotMatch(fShader.fragmentShader, /wA > 0\.002 \?/, 'no per-pixel ternary around triplanar texture2D');
     assert.doesNotMatch(fShader.fragmentShader, /if \(\s*sdLeafBump >/, 'foliage sdPerturbNormal called unconditionally');
 
@@ -404,6 +464,9 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
     assert.ok(gShader.uniforms.uSdZoomWeights.value.z > 0.7);
     assert.ok(gShader.uniforms.uSdZoomOctave.value > 2.5);
     assert.ok(fShader.uniforms.uSdFoliageWeights.value.y > 0.65);
+    assert.equal(fShader.uniforms.uSdFoliageWeights.value.z, 0);
+    ctrl.update(0.1);
+    assert.equal(fShader.uniforms.uSdFoliageWeights.value.z, 1, 'street-level zoom enables fixed-frequency close-up foliage octave');
 
     // Simulate map switch teardown
     groundMat.dispose();
