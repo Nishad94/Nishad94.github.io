@@ -54,12 +54,140 @@
 .map-landmark.pune-label[data-tier="far"] { font-style: italic; opacity: 0.8; }
 .map-landmark.pune-label[hidden] { display: none; }
 
-/* Fidelity legend (Measured / Photo-derived / Artistic). */
-.pune-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 11.5px; color: #cfe0f7; }
+/* Fidelity legend (Measured / Derived / Artistic) & Guide trigger row. */
+#help-modal .card { max-height: min(90dvh, 760px); overflow-y: auto; }
+.pune-legend-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px 14px; margin-top: 10px; padding-top: 12px;
+  border-top: 1px solid rgba(148, 178, 218, 0.18);
+}
+.pune-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 11.5px; color: #cfe0f7; flex: 1 1 320px; }
 .pune-legend b { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
 .pune-legend .measured b { background: #4ade80; }
-.pune-legend .photo b { background: #60a5fa; }
+.pune-legend .photo b, .pune-legend .derived b { background: #60a5fa; }
 .pune-legend .artistic b { background: #f5b942; }
+.pune-credits-trigger { flex: none; white-space: nowrap; }
+
+/* In-game Pune Data Credits & Fidelity Legend modal. */
+.pune-credits-backdrop { z-index: 65; }
+.pune-credits-card {
+  width: min(740px, 100%); max-height: min(88dvh, 800px); padding: 0;
+  display: flex; flex-direction: column; overflow: hidden;
+  user-select: text; -webkit-user-select: text;
+}
+.pune-credits-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 20px 24px 14px; border-bottom: 1px solid var(--border, rgba(148, 178, 218, 0.2));
+}
+.pune-credits-title-wrap { min-width: 0; }
+.pune-credits-head h2 { margin: 4px 0 0; font-size: 1.38rem; line-height: 1.2; }
+.pune-credits-close { flex: none; }
+.pune-credits-body {
+  padding: 16px 24px 18px; overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: 16px; min-height: 0;
+}
+.pune-credits-intro { margin: 0; font-size: 0.86rem; line-height: 1.45; color: var(--text-soft, #9cb0cc); }
+.pune-credits-section-title {
+  margin: 0 0 10px; font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.72rem; letter-spacing: 0.09em; text-transform: uppercase;
+  color: var(--mint, #22e3b8);
+}
+.pune-credits-legend {
+  padding: 13px 15px; border-radius: 14px;
+  background: rgba(255, 255, 255, 0.035); border: 1px solid var(--border, rgba(148, 178, 218, 0.2));
+}
+.pune-fidelity-list { margin: 0; display: grid; gap: 9px; }
+.pune-fidelity-row {
+  display: grid; grid-template-columns: minmax(175px, auto) minmax(0, 1fr);
+  align-items: baseline; gap: 4px 12px;
+}
+.pune-fidelity-row dt { margin: 0; }
+.pune-fidelity-row dd { margin: 0; font-size: 0.8rem; line-height: 1.4; color: var(--text-soft, #9cb0cc); }
+.pune-fidelity-badge {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px;
+  border-radius: 999px; font-size: 0.72rem; font-weight: 700; line-height: 1.25;
+  white-space: nowrap; border: 1px solid rgba(148, 178, 218, 0.25);
+  background: rgba(255, 255, 255, 0.06); color: #eaf2ff;
+}
+.pune-fidelity-badge b { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.pune-fidelity-badge[data-fidelity="measured"] {
+  border-color: rgba(74, 222, 128, 0.45); background: rgba(74, 222, 128, 0.12); color: #bbf7d0;
+}
+.pune-fidelity-badge[data-fidelity="measured"] b { background: #4ade80; }
+.pune-fidelity-badge[data-fidelity="derived"] {
+  border-color: rgba(96, 165, 250, 0.48); background: rgba(96, 165, 250, 0.14); color: #bfdbfe;
+}
+.pune-fidelity-badge[data-fidelity="derived"] b { background: #60a5fa; }
+.pune-fidelity-badge[data-fidelity="artistic"] {
+  border-color: rgba(245, 185, 66, 0.48); background: rgba(245, 185, 66, 0.14); color: #fde68a;
+}
+.pune-fidelity-badge[data-fidelity="artistic"] b { background: #f5b942; }
+
+.pune-credits-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.pune-credit-item {
+  padding: 13px 15px; border-radius: 13px; display: flex; flex-direction: column; gap: 6px;
+  background: rgba(255, 255, 255, 0.035); border: 1px solid var(--border, rgba(148, 178, 218, 0.2));
+  border-left-width: 3px; overflow-wrap: anywhere;
+}
+.pune-credit-item[data-fidelity="measured"] { border-left-color: #4ade80; }
+.pune-credit-item[data-fidelity="derived"] { border-left-color: #60a5fa; }
+.pune-credit-item[data-fidelity="artistic"] { border-left-color: #f5b942; }
+.pune-credit-top {
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 12px;
+}
+.pune-credit-link, .pune-credit-name {
+  font-weight: 700; font-size: 0.92rem; line-height: 1.35; color: var(--text, #f3f7ff);
+  min-width: 0; flex: 1 1 240px;
+}
+.pune-credit-link { color: #7dd3fc; text-decoration: underline; text-underline-offset: 3px; }
+.pune-credit-link:hover { color: var(--mint, #22e3b8); }
+.pune-credit-link:focus-visible, .pune-credits-close:focus-visible, .pune-credits-done:focus-visible, .pune-credits-trigger:focus-visible {
+  outline: 2px solid var(--mint, #22e3b8); outline-offset: 2px;
+}
+.pune-credit-meta, .pune-credit-covers {
+  margin: 0; font-size: 0.8rem; line-height: 1.45; color: #dbe7f8;
+}
+.pune-credit-files {
+  margin: 0; font-size: 0.8rem; line-height: 1.45; color: #dbe7f8;
+  display: flex; flex-wrap: wrap; gap: 5px 6px; align-items: center;
+}
+.pune-credit-label {
+  font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.71rem;
+  font-weight: 700; color: var(--text-soft, #9cb0cc); text-transform: uppercase; letter-spacing: 0.04em;
+  margin-right: 6px;
+}
+.pune-credit-files .pune-credit-label { margin-right: 0; }
+.pune-credit-license { color: var(--gold, #f7c948); font-weight: 600; }
+.pune-credit-file-list { display: inline-flex; flex-wrap: wrap; gap: 5px; }
+.pune-credit-file {
+  font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.72rem;
+  padding: 2px 7px; border-radius: 6px; color: #c7d9f2;
+  background: rgba(15, 26, 44, 0.85); border: 1px solid rgba(148, 178, 218, 0.22);
+}
+.pune-credit-note {
+  margin: 2px 0 0; font-size: 0.77rem; line-height: 1.42; color: var(--text-soft, #9cb0cc);
+}
+.pune-credits-foot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 24px 16px; border-top: 1px solid var(--border, rgba(148, 178, 218, 0.2));
+  background: rgba(6, 12, 22, 0.5);
+}
+.pune-credits-register { font-size: 0.75rem; color: var(--text-soft, #9cb0cc); }
+.pune-credits-register code {
+  font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.73rem; color: var(--mint, #22e3b8);
+}
+
+@media (max-width: 640px) {
+  .pune-credits-backdrop { padding: 10px; }
+  .pune-credits-card { max-height: 90dvh; border-radius: 16px; }
+  .pune-credits-head { padding: 15px 16px 12px; }
+  .pune-credits-head h2 { font-size: 1.15rem; }
+  .pune-credits-body { padding: 13px 16px 15px; gap: 13px; }
+  .pune-fidelity-row { grid-template-columns: 1fr; gap: 4px; }
+  .pune-credit-item { padding: 11px 12px; }
+  .pune-credits-foot { padding: 11px 16px 14px; }
+  .pune-credits-done, .pune-credits-trigger { width: 100%; text-align: center; }
+}
 
 /* People mode: name chips, selection chrome and the Talk panel. */
 #btn-people[hidden] { display: none; }

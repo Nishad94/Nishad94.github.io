@@ -50,6 +50,7 @@ Use `window.history` (a local `history` variable shadows the global). Tests must
 | `spotify-callback.html` | Same-origin one-shot OAuth callback; cleans URL before importing code. |
 | `spotify-privacy.html` | User-facing data flow, storage, disconnect, and policy prerequisites. |
 | `assets/spotify-logo-white.svg` | Unmodified official Spotify attribution logo. |
+| `fogsplit/`, `fogsplit/pune/` | FOGSPLIT 3D living-city worlds (San Francisco, New York City, Stadium Arena, Pune). `fogsplit/pune/credits.js` is the Pune open-data licence & fidelity register (`PUNE_CREDITS`, `FIDELITY_LABELS`), rendered verbatim by `fogsplit/pune/credits-ui.js`. |
 | `tests/`, `playwright.config.js`, `package.json` | Build/test tooling; no Node code or dependency is shipped to the browser. |
 
 ## How the AI works
@@ -253,6 +254,25 @@ triaging issues, or reporting progress in the `nishad.ai` software factory:
 - **Reuse proven commands**: Keep the ARM64 Node + x64 Wrangler deploy one-liner and Playwright offline Three.js stub fast without re-discovering paths.
 - **Browser checks use the real GPU**: for WebGL pages launch Chromium with ANGLE/D3D11 (`scripts/dev/gl-browser.mjs`, generic page check `scripts/dev/verify-page.mjs`; falls back to SwiftShader; `DEV_GL=swiftshader` forces software). On this laptop SwiftShader is ~39x slower (Pune verification 15-20 min vs 1.5-3 min). Follow `sev1/agent-harness/DEV_LOOP.md`; Pune chronicle in `scripts/pune/DEVLOOP.md`.
 - **Automatic Game AI Studio observatory**: For `sev1/agent-harness/` runs, use the owner setup in README. Start `node scripts/studio-server.mjs --run-dir <private-run-dir> --plan-file <path> --snapshot-interval 20 --port 8787` in an interactive terminal at Stage 0, open `http://127.0.0.1:8787/studio/` and update `summaries.json` after each stage. Only the owner may approve sign-in. Never publish private runs, plans, custom agents or Copilot checkpoints to Pages.
+
+### FOGSPLIT Worlds & Pune Data Credits (`/fogsplit/`)
+
+FOGSPLIT ships four playable 3D maps: **San Francisco** (default free-roam +
+Golden Gate Bridge interior), **New York City** (weekday Q subway + rainy
+skyline), **Stadium Arena**, and **Pune** (`/fogsplit/#map=pune`, real-world
+open-data core + Sahyadri frontier + Shaniwar Wada interior + AI street locals).
+
+- **Single source of truth for Pune attribution:** `fogsplit/pune/credits.js`
+  exports `PUNE_CREDITS` and `FIDELITY_LABELS` (`measured` = Measured open data,
+  `derived` = Derived from open data, `artistic` = Artistic approximation).
+- **In-game Credits UI:** `fogsplit/pune/credits-ui.js` (wired from
+  `fogsplit/calm-hud.js`) renders `PUNE_CREDITS` and `FIDELITY_LABELS` verbatim
+  with validated `https://` links (`rel="noopener noreferrer"`). Reachable from
+  **? Guide → Data Credits & Licenses**, **⋯ More → Data Credits**, and the
+  `Ctrl/⌘+K` command palette.
+- **Manifest parity:** `tests/fogsplit-pune.test.mjs` verifies every baked file
+  in `fogsplit/pune/data/manifest.json` maps to a complete `PUNE_CREDITS` entry;
+  update `credits.js` whenever adding or replacing baked Pune data.
 
 ## Game AI Fallback & Cross-Platform Local LLM Runbook (`/sev1/` & `/sev2/`)
 

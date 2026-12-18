@@ -566,7 +566,12 @@ custom roles and history are stored outside Pages under `%LOCALAPPDATA%\.nishad-
 Use Clear Thread to remove a conversation. Restart the server after a reboot;
 an interrupted request is not automatically rerun.
 
-### FOGSPLIT: party, Q train and remote play
+### FOGSPLIT: worlds, party, Q train and remote play
+
+FOGSPLIT (`/fogsplit/`) includes four 3D worlds: **San Francisco** (default, with
+the Golden Gate Bridge interior), **New York City** (rainy skyline + weekday Q
+subway), **Stadium Arena** (in `⋯ More`), and **Pune** (`/fogsplit/#map=pune`,
+with the Shaniwar Wada interior and AI street locals).
 
 Slide one finger to explore and pinch to zoom. Tap to slice. **Room · Save**
 opens party chat when a ping is sent or received. Rooms are shared by ID, not
@@ -580,19 +585,24 @@ People and agents queue in order at a fixed **3 FOG** sandbox fare. Play the
 conductor and rhythm challenges aboard. Chat with fictional riders to influence
 their event sponsorship and stock decisions. The queue and train are never sold.
 
-**Pune** (Maps → Pune Monsoon Crossings, or `/fogsplit/#map=pune`) is built from
+**Pune** (`Pune` city pill, or `/fogsplit/#map=pune`) is built from
 open data: OpenStreetMap streets, bridges, rivers, parks and the Pune Metro
-viaduct (ODbL), SRTM-derived terrain, and real Sentinel-2 imagery (14 Nov 2025,
-Copernicus data) under the city and across the Sahyadri frontier (Mulshi,
-Pawna, Bhimashankar, Junnar). Landmark models, the crowd and clutter are
-artistic approximations and are labelled as such in-game. A byte-weighted
-loading bar shows an ETA range, or "estimating" when it cannot know. Press **P**
-for People mode: tap anyone to talk to them. Everyone on the street is a
-fictional character played by AI; "Nishad (AI persona)" answers only from public
-site facts and Toffee is the cat. Rebuild the data with `node scripts/pune/dem.mjs`,
-`osm-bake.mjs`, `imagery.mjs`, `bake-sim.mjs` and `make-manifest.mjs`; see
-`fogsplit/pune/credits.js` for the source register and licences. Quality tiers
-adapt to the device and can be forced with `#pune=low|medium|high`.
+viaduct (ODbL 1.0), SRTM/AWS Terrarium terrain, and real Copernicus Sentinel-2
+L2A imagery (14 Nov 2025) under the city and across the Sahyadri frontier
+(Mulshi, Pawna, Bhimashankar, Junnar). Building heights without level tags are
+computed via documented heuristics (`Derived from open data`), while landmark
+models, the 1732 Shaniwar Wada reconstruction, crowd and clutter are labelled
+`Artistic approximation`. Open the in-game **Data Credits & Fidelity Legend**
+modal from **? Guide → Data Credits & Licenses**, **⋯ More → Data Credits**, or
+the `Ctrl/⌘+K` command palette — it renders `fogsplit/pune/credits.js`
+(`PUNE_CREDITS` and `FIDELITY_LABELS`) verbatim (reused CC0 3D models are also
+documented in `sev1/ASSETS-LICENSE.md`). A byte-weighted loading bar shows an
+ETA range, or "estimating" when it cannot know. Press **P** for People mode:
+tap anyone to talk to them. Everyone on the street is a fictional character
+played by AI; "Nishad (AI persona)" answers only from public site facts and
+Toffee is the cat. Rebuild the data with `node scripts/pune/dem.mjs`,
+`osm-bake.mjs`, `imagery.mjs`, `bake-sim.mjs` and `make-manifest.mjs`. Quality
+tiers adapt to the device and can be forced with `#pune=low|medium|high`.
 
 **Remote Play** streams a separate browser running FOGSPLIT on a GPU host.
 It does not install Unreal or require a local GPU capable of WebGL. The JSON
