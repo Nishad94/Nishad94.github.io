@@ -256,9 +256,136 @@ test('map load: custom retry callback preserves flyGatewaySafe/enterInteriorSafe
   assert.equal(harness.state.visible, false);
 });
 
-test('app.js wires custom retry callbacks for cross-city flyGatewaySafe and enterInteriorSafe', () => {
+test('map load: prepareMap rejection aborts controller signal so sibling Promise.all fetches cancel before releasing activeAbort', async () => {
+  const harness = createOverlayHarness();
+  const errors = [];
+  let siblingSignal = null;
+  let siblingAbortedAtFailure = false;
+  let siblingAbortEvents = 0;
+
+  const loader = createMapLoadController({
+    isMapReady: id => id !== 'pune',
+    prepareMap: async (_id, { signal }) => {
+      siblingSignal = signal;
+      signal.addEventListener('abort', () => { siblingAbortEvents++; });
+      // Simulate Promise.all rejecting on first failed fetch while sibling fetches still hold `signal`.
+      throw new Error('height-core.png: HTTP 500');
+    },
+    loadOverlayModules: async () => ({ createLoadingOverlay: harness.createLoadingOverlay, IDLE_SNAPSHOT, failedSnapshot }),
+    onError: err => {
+      siblingAbortedAtFailure = Boolean(siblingSignal?.aborted);
+      errors.push(err);
+    },
+    setTimer: () => 1,
+    clearTimer: () => {}
+  });
+
+  const ok = await loader.loadThenInit('pune', 'seed-sibling');
+  assert.equal(ok, false);
+  assert.equal(siblingSignal?.aborted, true, 'controller signal must be aborted on prepareMap failure');
+  assert.equal(siblingAbortedAtFailure, true, 'sibling signal must already be aborted when failure settles');
+  assert.equal(siblingAbortEvents, 1, 'abort event fires exactly once for sibling fetches');
+  assert.equal(loader.getActiveAbort(), null, 'activeAbort released after aborting controller');
+  assert.equal(harness.state.visible, true, 'failed overlay stays visible for Retry');
+  assert.equal(harness.state.updates.at(-1)?.reason, 'failed');
+  assert.equal(errors.length, 1);
+});
+
+test('map load: runForSave cancels pending/failed Pune loads for ready or current-map saves and hides failed overlay on ready retry', async () => {
+  const prepGate = deferred();
+  const harness = createOverlayHarness();
+  const readyCalls = [];
+  const applied = [];
+  const errors = [];
+  let currentMapId = 'sf';
+  let puneReady = false;
+  let observedSignal = null;
+  let failOnce = false;
+
+  const validMaps = new Set(['sf', 'nyc', 'pune', 'stadium']);
+  const loader = createMapLoadController({
+    isMapReady: id => id !== 'pune' || puneReady,
+    prepareMap: async (_id, { signal }) => {
+      observedSignal = signal;
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('Pune manifest: HTTP 503');
+      }
+      return prepGate.promise;
+    },
+    loadOverlayModules: async () => ({ createLoadingOverlay: harness.createLoadingOverlay, IDLE_SNAPSHOT, failedSnapshot }),
+    onReady: (mapId, seed) => {
+      currentMapId = mapId;
+      readyCalls.push([mapId, seed]);
+    },
+    onError: err => errors.push(err),
+    setTimer: () => 1,
+    clearTimer: () => {}
+  });
+
+  const hydrate = save => loader.runForSave({
+    mapId: save.mapId,
+    seed: save.seed,
+    getCurrentMapId: () => currentMapId,
+    isValidMap: id => validMaps.has(id),
+    onSwitchReady: (mapId, seed) => {
+      currentMapId = mapId;
+      readyCalls.push([mapId, seed]);
+    },
+    onApply: () => applied.push(save.label)
+  });
+
+  // 1) In-flight Pune save is cancelled when a newer current-map ('sf') save hydrates; later completion cannot overwrite it.
+  const stalePuneSave = hydrate({ mapId: 'pune', seed: 's1', label: 'stale-pune' });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(harness.state.visible, true);
+  assert.equal(observedSignal?.aborted, false);
+
+  const sfSaveOk = await hydrate({ mapId: 'sf', seed: 's2', label: 'newer-sf' });
+  assert.equal(sfSaveOk, true);
+  assert.equal(observedSignal?.aborted, true, 'current-map save must abort prior Pune load');
+  assert.equal(harness.state.visible, false, 'current-map save must hide stale loading overlay');
+  assert.deepEqual(applied, ['newer-sf']);
+
+  prepGate.resolve();
+  assert.equal(await stalePuneSave, false);
+  assert.equal(currentMapId, 'sf');
+  assert.deepEqual(applied, ['newer-sf'], 'cancelled Pune save must never hydrate over newer save');
+
+  // 2) Failed Pune save Retry is cancelled and hidden when a ready different-map ('nyc') save hydrates.
+  failOnce = true;
+  const failedPuneSave = await hydrate({ mapId: 'pune', seed: 's3', label: 'failed-pune' });
+  assert.equal(failedPuneSave, false);
+  assert.equal(harness.state.visible, true);
+  assert.equal(errors.length, 1);
+
+  const nycSaveOk = await hydrate({ mapId: 'nyc', seed: 's4', label: 'ready-nyc' });
+  assert.equal(nycSaveOk, true);
+  assert.equal(currentMapId, 'nyc');
+  assert.equal(harness.state.visible, false, 'ready-map save must hide failed Pune overlay');
+  assert.deepEqual(applied, ['newer-sf', 'ready-nyc']);
+  // Even if stale Retry handler is invoked after cancellation, it must be a no-op.
+  await harness.state.onRetry?.();
+  assert.equal(currentMapId, 'nyc');
+  assert.deepEqual(applied, ['newer-sf', 'ready-nyc']);
+
+  // 3) Retry on a failed Pune save after Pune becomes already-prepared hides the failed overlay and hydrates cleanly.
+  failOnce = true;
+  assert.equal(await hydrate({ mapId: 'pune', seed: 's5', label: 'retry-ready-pune' }), false);
+  assert.equal(harness.state.visible, true);
+  puneReady = true;
+  const retryOk = await harness.state.onRetry();
+  assert.equal(retryOk, true);
+  assert.equal(currentMapId, 'pune');
+  assert.equal(harness.state.visible, false, 'Retry into an already-prepared map must hide the failed overlay');
+  assert.deepEqual(applied, ['newer-sf', 'ready-nyc', 'retry-ready-pune']);
+});
+
+test('app.js wires custom retry callbacks for cross-city flyGatewaySafe, enterInteriorSafe, and hydrateWorldSave', () => {
   const src = readFileSync(new URL('../fogsplit/app.js', import.meta.url), 'utf8');
   assert.match(src, /createMapLoadController\(/, 'app.js must delegate map loading to createMapLoadController');
   assert.match(src, /flyGatewaySafe\(connectorId,\s*opts\)[\s\S]{0,220}retry:\s*\(\)\s*=>\s*flyGatewaySafe\(connectorId,\s*opts\)/);
   assert.match(src, /enterInteriorSafe\(interiorId,\s*opts\)[\s\S]{0,260}retry:\s*\(\)\s*=>\s*enterInteriorSafe\(interiorId,\s*opts\)/);
+  assert.match(src, /function hydrateWorldSave\([\s\S]{0,180}mapLoader\.runForSave\(/, 'hydrateWorldSave must route through mapLoader.runForSave');
 });

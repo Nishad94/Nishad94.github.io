@@ -729,6 +729,7 @@ function lake(m, ctx) {
       baseY: baseBottomY,
       minX: -crestT * 0.32,
       thickness: footT + crestT * 0.32,
+      repeatY: m.damConcrete.map?.repeat?.y || 1,
       Vector2: THREE.Vector2
     })
   });

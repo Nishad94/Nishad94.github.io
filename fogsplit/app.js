@@ -754,36 +754,38 @@ function evolveCityWithPrompt(promptText, { actor = 'Human Director', broadcast 
 
 function hydrateWorldSave(save, sourceLabel) {
   if (!save || typeof save !== 'object') return;
-  if (save.mapId && MAPS[save.mapId] && save.mapId !== selectedMapId) {
-    if (!world.isMapReady(save.mapId)) {
-      loadThenInit(save.mapId, save.seed || activeSeed, {
-        retry: () => hydrateWorldSave(save, sourceLabel)
-      }).then(ok => { if (ok) hydrateWorldSave(save, sourceLabel); });
-      return;
-    }
-    selectedMapId = save.mapId;
-    initShift(selectedMapId, save.seed || activeSeed, false);
-  }
-  if (Array.isArray(save.prompts)) {
-    for (const p of save.prompts) {
-      const key = `${p.actor || 'Saved'}:${p.prompt}`;
-      if (!p.prompt || appliedSavedPrompts.has(key)) continue;
-      appliedSavedPrompts.add(key);
-      const mutation = applyPromptToEvolution(cityEvo, p.prompt, { actor: p.actor || 'Saved World' });
-      world.applyCityMutation?.(mutation);
-    }
-    renderEvolutionDrawer();
-  }
-  if (save.stocks && ledger?.market?.stocks) {
-    for (const [k, vals] of Object.entries(save.stocks)) {
-      if (ledger.market.stocks[k] && typeof vals?.sharePrice === 'number') {
-        ledger.market.stocks[k].sharePrice = vals.sharePrice;
+  mapLoader.runForSave({
+    mapId: save.mapId,
+    seed: save.seed || activeSeed,
+    getCurrentMapId: () => selectedMapId,
+    isValidMap: id => Boolean(MAPS[id]),
+    onSwitchReady: (mapId, seed) => {
+      selectedMapId = mapId;
+      initShift(selectedMapId, seed, false);
+    },
+    onApply: () => {
+      if (Array.isArray(save.prompts)) {
+        for (const p of save.prompts) {
+          const key = `${p.actor || 'Saved'}:${p.prompt}`;
+          if (!p.prompt || appliedSavedPrompts.has(key)) continue;
+          appliedSavedPrompts.add(key);
+          const mutation = applyPromptToEvolution(cityEvo, p.prompt, { actor: p.actor || 'Saved World' });
+          world.applyCityMutation?.(mutation);
+        }
+        renderEvolutionDrawer();
       }
+      if (save.stocks && ledger?.market?.stocks) {
+        for (const [k, vals] of Object.entries(save.stocks)) {
+          if (ledger.market.stocks[k] && typeof vals?.sharePrice === 'number') {
+            ledger.market.stocks[k].sharePrice = vals.sharePrice;
+          }
+        }
+      }
+      const saveStatus = document.getElementById('mp-save-status');
+      if (saveStatus) saveStatus.textContent = `Loaded (${sourceLabel})`;
+      renderEconomyDesk();
     }
-  }
-  const saveStatus = document.getElementById('mp-save-status');
-  if (saveStatus) saveStatus.textContent = `Loaded (${sourceLabel})`;
-  renderEconomyDesk();
+  });
 }
 
 const party = document.getElementById('party-chat');

@@ -6,6 +6,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { PERSON_SCALE, CAT_SCALE, createCrowd, buildWalkNet, backgroundPersona } from './people-data.js';
 import { MAX_REMOTE_PLAYERS, HUMAN_BADGE, HUMAN_RING_COLOR, createRemotePlayerTracker, isHumanWalker } from './remote-players.js';
+import { disposeGroupResources } from './dispose.js';
 
 const FLAG = { skirt: 1, tunic: 2, bag: 4, cap: 8, shawl: 16, topi: 32, apron: 64 };
 
@@ -300,7 +301,7 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
   const catWalker = walkers.find(w => w.cat);
   const abort = new AbortController();
   loadCatModel({ url: catUrl, signal: abort.signal }).then(res => {
-    if (abort.signal.aborted) return;
+    if (abort.signal.aborted) { disposeGroupResources(res.object); return; }
     catHolder = res.object; catInfo = { source: res.source, error: res.error };
     group.add(catHolder);
   });
@@ -559,10 +560,13 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
       for (const el of remoteChips.values()) el.remove();
       remoteChips.clear();
       remoteTracker.clear();
-      layer.remove(); geo.dispose(); mat.dispose(); ringGeo.dispose();
+      layer.remove();
+      mesh.dispose();
+      humanAuraMesh.dispose();
+      geo.dispose(); mat.dispose(); ringGeo.dispose();
       auraGeo.dispose(); auraTex?.dispose(); auraMat.dispose();
       selRing.material.dispose(); hoverRing.material.dispose();
-      catHolder?.traverse(o => { o.geometry?.dispose?.(); const m = o.material; if (m) for (const mm of Array.isArray(m) ? m : [m]) { mm.map?.dispose?.(); mm.dispose?.(); } });
+      if (catHolder) disposeGroupResources(catHolder);
       group.removeFromParent();
     }
   };

@@ -861,11 +861,25 @@ test('dam extrusion UVGenerator maps extrusion Z -> U and height Y -> V without 
   assert.ok(Math.abs(capUvs[1].x - 1) < 1e-9 && Math.abs(capUvs[1].y - 0) < 1e-9);
   assert.ok(Math.abs(capUvs[2].x - 0) < 1e-9 && Math.abs(capUvs[2].y - 1) < 1e-9);
 
-  // Verify models.js wires UVGenerator on wallGeo without rotating the shared dam masonry textures
+  // Compensate for shared masonry texture vertical repeat (repeat.y = 1.5) so sampled V = uv.y * repeatY spans 0..1 once
+  const repeatY = 1.5;
+  const compGen = createDamWallUVGenerator({ length, height, baseY, minX, thickness: footX - minX, repeatY });
+  const compUp = compGen.generateSideWallUV(null, upstreamVerts, 0, 1, 2, 3);
+  const compDown = compGen.generateSideWallUV(null, downstreamVerts, 0, 1, 2, 3);
+  const compCap = compGen.generateTopUV(null, [minX, baseY, 0, footX, baseY, 0, minX, topY, 0], 0, 1, 2);
+  assert.ok(Math.abs(compUp[0].y * repeatY - 0) < 1e-9, 'upstream base samples V=0 (waterline dampness)');
+  assert.ok(Math.abs(compUp[1].y * repeatY - 1) < 1e-9, 'upstream crest samples V=1 (no 2/3 wrap-around)');
+  assert.ok(Math.abs(compDown[0].y * repeatY - 0) < 1e-9, 'downstream base samples V=0');
+  assert.ok(Math.abs(compDown[2].y * repeatY - 1) < 1e-9, 'downstream crest samples V=1');
+  assert.ok(Math.abs(compCap[2].y * repeatY - 1) < 1e-9, 'end-cap crest samples V=1');
+  assert.ok(Math.abs(compUp[2].x - 1) < 1e-9, 'horizontal U span remains 0..1 for repeat.x tiling');
+
+  // Verify models.js wires UVGenerator with repeatY compensation without rotating or altering the shared masonry textures
   const modelsSrc = readFileSync(new URL('../fogsplit/pune/models.js', import.meta.url), 'utf8');
-  assert.match(modelsSrc, /new THREE\.ExtrudeGeometry\(profile,\s*\{[\s\S]{0,220}UVGenerator:\s*createDamWallUVGenerator\(/);
+  assert.match(modelsSrc, /new THREE\.ExtrudeGeometry\(profile,\s*\{[\s\S]{0,280}UVGenerator:\s*createDamWallUVGenerator\([\s\S]{0,220}repeatY:\s*m\.damConcrete\.map\?\.repeat\?\.y\s*\|\|\s*1/);
   const texFn = modelsSrc.slice(modelsSrc.indexOf('function createDamMasonryTextures'), modelsSrc.indexOf('function makeMats'));
   assert.doesNotMatch(texFn, /\.rotation\s*=/, 'shared dam masonry texture must not be rotated (would break box meshes)');
+  assert.match(texFn, /t\.repeat\.set\(3,\s*1\.5\)/, 'shared masonry texture repeat stays unchanged for box meshes');
 });
 
 test('Pune teardown disposes InstancedMesh GPU instance buffers alongside geometries, materials, and owned maps', () => {
