@@ -679,13 +679,50 @@ export async function loadLocalBoardsSnapshot({
   repoRoot = REPO_ROOT,
   fetchSnapshot = fetchBoardsSnapshot
 } = {}) {
-  // Only read the built public Pages artifact under _site/; never read private studio/data/ files.
+  // Only read usable built public Pages artifacts under _site/; skip unavailable snapshots so local Studio retries live fetch.
   const builtPath = path.join(repoRoot, '_site', 'studio', 'data', 'boards.json');
   const built = await safeReadJson(builtPath);
-  if (built && built.schema === 'nishad.studio-boards.v1') {
+  if (built && built.schema === 'nishad.studio-boards.v1' && built.source && built.source !== 'unavailable') {
     return built;
   }
   return fetchSnapshot();
+}
+
+export function createLocalBoardsCache({
+  loadSnapshot = loadLocalBoardsSnapshot,
+  ttlMs = 60000,
+  now = () => Date.now()
+} = {}) {
+  let cached = null;
+  let cachedAt = 0;
+  let inFlight = null;
+
+  return async function getCachedLocalBoardsSnapshot() {
+    if (cached && now() - cachedAt < ttlMs) {
+      return cached;
+    }
+    if (!inFlight) {
+      let pending;
+      try {
+        pending = Promise.resolve(loadSnapshot());
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      inFlight = pending.then(
+        snapshot => {
+          cached = snapshot;
+          cachedAt = now();
+          inFlight = null;
+          return snapshot;
+        },
+        error => {
+          inFlight = null;
+          throw error;
+        }
+      );
+    }
+    return inFlight;
+  };
 }
 
 async function main() {
@@ -860,8 +897,7 @@ async function main() {
   await broadcastPlanSnapshot('startup');
   await refreshAndBroadcastAgents();
 
-  let cachedLocalBoards = null;
-  let cachedLocalBoardsAt = 0;
+  const getLocalBoardsSnapshot = createLocalBoardsCache();
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1078,15 +1114,12 @@ async function main() {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         return res.writeHead(405).end('Method Not Allowed');
       }
-      if (!cachedLocalBoards || Date.now() - cachedLocalBoardsAt > 60000) {
-        cachedLocalBoards = await loadLocalBoardsSnapshot();
-        cachedLocalBoardsAt = Date.now();
-      }
+      const snapshot = await getLocalBoardsSnapshot();
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store'
       });
-      res.end(req.method === 'HEAD' ? '' : JSON.stringify(cachedLocalBoards));
+      res.end(req.method === 'HEAD' ? '' : JSON.stringify(snapshot));
       return;
     }
     try {

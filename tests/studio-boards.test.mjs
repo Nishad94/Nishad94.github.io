@@ -416,7 +416,7 @@ test('REST path paginates both issues and comments across multiple pages and rej
   assert.equal(requestedUrls.filter(u => u.includes('/issues/comments')).length, 2);
 });
 
-test('gh CLI fallback uses --paginate --slurp and aggregates multi-page issues and comments', async () => {
+test('gh CLI fallback uses bounded per-page requests and aggregates multi-page issues and comments', async () => {
   assert.deepEqual(parsePaginatedJsonPages('[[1,2],[3]]'), [1, 2, 3]);
   assert.deepEqual(parsePaginatedJsonPages('[1,2]'), [1, 2]);
 
@@ -424,19 +424,44 @@ test('gh CLI fallback uses --paginate --slurp and aggregates multi-page issues a
   const execImpl = async (cmd, args) => {
     calls.push({ cmd, args });
     const route = args.at(-1);
+    const pageNum = new URL(route, 'https://api.github.com/').searchParams.get('page') || '1';
     if (route.includes('/issues/comments')) {
+      if (pageNum === '1') {
+        return {
+          stdout: [
+            'HTTP/2.0 200 OK',
+            'Link: <https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=created&direction=desc&per_page=1&page=2>; rel="next"',
+            '',
+            JSON.stringify([{ id: 10, issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/101', body: 'First page comment', updated_at: '2026-12-18T01:00:00Z' }])
+          ].join('\r\n')
+        };
+      }
       return {
-        stdout: JSON.stringify([
-          [{ id: 10, issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/101', body: 'First page comment', updated_at: '2026-12-18T01:00:00Z' }],
-          [{ id: 11, issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/102', body: '**ETA:** Jan 2 from CLI page 2', updated_at: '2026-12-18T02:00:00Z' }]
-        ])
+        stdout: [
+          'HTTP/2.0 200 OK',
+          'Link: <https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=created&direction=desc&per_page=1&page=1>; rel="prev"',
+          '',
+          JSON.stringify([{ id: 11, issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/102', body: '**ETA:** Jan 2 from CLI page 2', updated_at: '2026-12-18T02:00:00Z' }])
+        ].join('\r\n')
+      };
+    }
+    if (pageNum === '1') {
+      return {
+        stdout: [
+          'HTTP/2.0 200 OK',
+          'Link: <https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=1&sort=updated&direction=desc&page=2>; rel="next"',
+          '',
+          JSON.stringify([{ id: 101, number: 101, title: 'CLI Page 1 Issue', state: 'open', labels: [{ name: 'status:ready' }] }])
+        ].join('\r\n')
       };
     }
     return {
-      stdout: JSON.stringify([
-        [{ id: 101, number: 101, title: 'CLI Page 1 Issue', state: 'open', labels: [{ name: 'status:ready' }] }],
-        [{ id: 102, number: 102, title: 'CLI Page 2 Issue', state: 'open', labels: [{ name: 'status:in-progress' }] }]
-      ])
+      stdout: [
+        'HTTP/2.0 200 OK',
+        'Link: <https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=1&sort=updated&direction=desc&page=1>; rel="prev"',
+        '',
+        JSON.stringify([{ id: 102, number: 102, title: 'CLI Page 2 Issue', state: 'open', labels: [{ name: 'status:in-progress' }] }])
+      ].join('\r\n')
     };
   };
 
@@ -444,17 +469,19 @@ test('gh CLI fallback uses --paginate --slurp and aggregates multi-page issues a
     env: {},
     fetchImpl: null,
     execImpl,
+    perPage: 1,
     now: () => '2026-12-18T03:00:00Z'
   });
 
   assert.equal(snap.source, 'gh-cli');
   assert.equal(snap.summary.open_total, 2);
   assert.equal(snap.issues.find(i => i.number === 102)?.eta, 'Jan 2 from CLI page 2');
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 4);
   for (const call of calls) {
     assert.equal(call.cmd, 'gh');
-    assert.ok(call.args.includes('--paginate'), 'must pass --paginate');
-    assert.ok(call.args.includes('--slurp'), 'must pass --slurp');
+    assert.ok(call.args.includes('--include'), 'must pass --include for per-page Link headers');
+    assert.ok(!call.args.includes('--paginate'), 'must not pass unbounded --paginate');
+    assert.ok(!call.args.includes('--slurp'), 'must not pass --slurp');
   }
 });
 
