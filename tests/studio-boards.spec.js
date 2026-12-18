@@ -842,3 +842,83 @@ test('Priority quick-filter pills (P0-P3) filter cards with live counts, URL dee
   expect(widths.scroll).toBeLessThanOrEqual(widths.inner);
   expect(errors).toEqual([]);
 });
+
+test('Epic quick-filter pills and Spotlight action filter epic + sub-issues, deep-link via ?epic=, and reset with Clear filters', async ({ page }) => {
+  const errors = [];
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  page.on('pageerror', err => errors.push(String(err)));
+
+  await page.addInitScript(() => {
+    window.__copied = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: text => { window.__copied.push(text); return Promise.resolve(); } }
+    });
+  });
+
+  await page.route('**/studio/data/boards.json', route => route.fulfill({ json: SYNTHETIC_SNAPSHOT }));
+  await page.goto('/studio/boards/');
+
+  const allEpics = page.locator('[data-epic-filter="all"]');
+  const epic20 = page.locator('[data-epic-filter="20"]');
+  const focusBtn = page.locator('[data-epic-focus="20"]');
+
+  await expect(allEpics).toHaveText('All Epics');
+  await expect(allEpics).toHaveAttribute('aria-pressed', 'true');
+  await expect(epic20).toHaveText('#20 Pune world for FOGSPLIT (4)');
+  await expect(epic20).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#results-summary')).toContainText('Showing 5 of 5');
+
+  // Keyboard activation of the epic pill keeps the epic + its 3 sub-issues
+  await epic20.focus();
+  await page.keyboard.press('Enter');
+  await expect(epic20).toHaveAttribute('aria-pressed', 'true');
+  await expect(allEpics).toHaveAttribute('aria-pressed', 'false');
+  await expect(focusBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#results-summary')).toContainText('Showing 4 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="99"]')).toHaveCount(0);
+  for (const n of ['20', '25', '34', '35']) {
+    await expect(page.locator(`.issue-card[data-issue-number="${n}"]`)).toBeVisible();
+  }
+  await expect(page.locator('#clear-filters-btn')).toBeVisible();
+  await expect.poll(() => new URL(page.url()).search).toBe('?epic=20');
+
+  // Clicking the active pill toggles the epic filter off
+  await epic20.click();
+  await expect(allEpics).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#results-summary')).toContainText('Showing 5 of 5');
+  await expect.poll(() => new URL(page.url()).search).toBe('');
+
+  // Epic Spotlight action composes with status and persists through Copy view link
+  await focusBtn.click();
+  await expect(epic20).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('[data-status-filter="blocked"]').click();
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="35"]')).toBeVisible();
+  await page.locator('#copy-view-link-btn').click();
+  await expect(page.locator('#copy-link-status')).toHaveText('View link copied ✓');
+  const [copiedUrl] = await page.evaluate(() => window.__copied);
+  expect(new URL(copiedUrl).search).toBe('?status=blocked&epic=20');
+
+  // Hash deep-link restores; invalid/unknown epic numbers are ignored
+  await page.goto('/studio/boards/#epic=20');
+  await expect(epic20).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#results-summary')).toContainText('Showing 4 of 5');
+
+  await page.goto('/studio/boards/?epic=999');
+  await expect(allEpics).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#results-summary')).toContainText('Showing 5 of 5');
+  await expect.poll(() => new URL(page.url()).search).toBe('');
+
+  // Clear filters resets the epic filter and URL
+  await page.goto('/studio/boards/?epic=20&priority=p1');
+  await expect(page.locator('#results-summary')).toContainText('Showing 2 of 5');
+  await page.locator('#clear-filters-btn').click();
+  await expect(allEpics).toHaveAttribute('aria-pressed', 'true');
+  await expect(focusBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#results-summary')).toContainText('Showing 5 of 5');
+  await expect(page.locator('#clear-filters-btn')).toBeHidden();
+  await expect.poll(() => new URL(page.url()).search).toBe('');
+
+  expect(errors).toEqual([]);
+});
