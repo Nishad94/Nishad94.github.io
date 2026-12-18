@@ -376,29 +376,170 @@ test('gh CLI uses bounded per-page requests, follows cursor Link routes, preserv
   assert.equal(limitedSnap.summary.open_total, 0);
   assert.match(limitedSnap.notice, /pagination limit reached/i);
 
-  // Part C: untrusted rel="next" host is ignored by gh CLI pagination
-  const untrustedRoutes = [];
-  const untrustedExec = async (_cmd, args) => {
+  // Part C: advertised-but-rejected rel="next" rejects strict issue scans (without requesting the rejected URL) and falls back cleanly
+  const untrustedIssueRoutes = [];
+  const untrustedIssueExec = async (_cmd, args) => {
     const route = args.at(-1);
-    untrustedRoutes.push(route);
+    untrustedIssueRoutes.push(route);
     return {
       stdout: ghHttpResponse(
-        route.includes('/comments') ? [] : [makeIssue(91)],
+        [makeIssue(91, { upvotes: 4 })],
         { link: '<https://evil.example/repos/Nishad94/Nishad94.github.io/issues?page=2>; rel="next"' }
       )
     };
   };
-  const safeSnap = await fetchBoardsSnapshot({
+  const rejectedGhSnap = await fetchBoardsSnapshot({
     env: {},
     fetchImpl: null,
-    execImpl: untrustedExec,
+    execImpl: untrustedIssueExec,
     perPage: 1,
     maxPages: 5,
     now: () => '2026-12-18T03:00:00Z'
   });
-  assert.equal(safeSnap.source, 'gh-cli');
-  assert.equal(untrustedRoutes.length, 2);
-  assert.ok(untrustedRoutes.every(r => !r.includes('evil.example')));
+  assert.equal(rejectedGhSnap.source, 'unavailable');
+  assert.equal(rejectedGhSnap.summary.open_total, 0);
+  assert.match(rejectedGhSnap.notice, /invalid continuation link/i);
+  assert.equal(untrustedIssueRoutes.length, 1, 'must never request rejected rel="next" URL');
+  assert.ok(untrustedIssueRoutes.every(r => !r.includes('evil.example')));
+
+  // Part D: gh CLI falls back to public REST when gh CLI issue scan gets a rejected rel="next"
+  const ghToRestFallback = await fetchBoardsSnapshot({
+    env: {},
+    execImpl: untrustedIssueExec,
+    fetchImpl: async url => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      json: async () => (url.includes('/issues/comments') ? [] : [makeIssue(92, { upvotes: 7 })])
+    }),
+    perPage: 5,
+    maxPages: 5,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+  assert.equal(ghToRestFallback.source, 'github-api');
+  assert.equal(ghToRestFallback.summary.open_total, 1);
+  assert.equal(ghToRestFallback.issues[0].number, 92);
+
+  // Part E: gh CLI comment scan with rejected rel="next" preserves collected comments and marks comments_partial: true
+  const untrustedCommentRoutes = [];
+  const untrustedCommentExec = async (_cmd, args) => {
+    const route = args.at(-1);
+    untrustedCommentRoutes.push(route);
+    if (route.includes('/issues/comments')) {
+      return {
+        stdout: ghHttpResponse(
+          [makeComment(801, 93, '**ETA:** Jan 9 from gh page 1')],
+          { link: '<https://evil.example/repos/Nishad94/Nishad94.github.io/issues/comments?page=2>; rel="next"' }
+        )
+      };
+    }
+    return {
+      stdout: ghHttpResponse(
+        [makeIssue(93, { upvotes: 2 })],
+        { link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?page=1>; rel="prev"' }
+      )
+    };
+  };
+  const partialGhLinkSnap = await fetchBoardsSnapshot({
+    env: {},
+    fetchImpl: null,
+    execImpl: untrustedCommentExec,
+    perPage: 1,
+    maxPages: 5,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+  assert.equal(partialGhLinkSnap.source, 'gh-cli');
+  assert.equal(partialGhLinkSnap.summary.open_total, 1);
+  assert.equal(partialGhLinkSnap.comments_partial, true);
+  assert.equal(partialGhLinkSnap.issues[0].eta, 'Jan 9 from gh page 1');
+  assert.match(partialGhLinkSnap.notice, /invalid continuation link after 1 page/i);
+  assert.equal(untrustedCommentRoutes.length, 2);
+  assert.ok(untrustedCommentRoutes.every(r => !r.includes('evil.example')));
+});
+
+test('REST rejects advertised-but-invalid rel="next" on issues (with fallback) and marks comments partial without requesting rejected URL', async () => {
+  // Part A: REST issues with untrusted rel="next" fails strict scan and never fetches rejected URL
+  const requestedIssueUrls = [];
+  const untrustedRestIssueFetch = async url => {
+    requestedIssueUrls.push(url);
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        Link: '<https://evil.example/repos/Nishad94/Nishad94.github.io/issues?page=2>; rel="next"'
+      }),
+      json: async () => [makeIssue(95, { upvotes: 3 })]
+    };
+  };
+
+  const rejectedRestSnap = await fetchBoardsSnapshot({
+    env: {},
+    fetchImpl: untrustedRestIssueFetch,
+    execImpl: null,
+    perPage: 1,
+    maxPages: 5,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+  assert.equal(rejectedRestSnap.source, 'unavailable');
+  assert.equal(rejectedRestSnap.summary.open_total, 0);
+  assert.match(rejectedRestSnap.notice, /invalid continuation link/i);
+  assert.equal(requestedIssueUrls.length, 1);
+  assert.ok(requestedIssueUrls.every(u => !u.includes('evil.example')));
+
+  // Part B: authenticated REST with untrusted rel="next" falls back to gh CLI
+  const restToGhFallback = await fetchBoardsSnapshot({
+    env: { GH_TOKEN: 'synthetic-token' },
+    fetchImpl: untrustedRestIssueFetch,
+    execImpl: async (_cmd, args) => ({
+      stdout: ghHttpResponse(args.at(-1).includes('/issues/comments') ? [] : [makeIssue(96, { upvotes: 5 })])
+    }),
+    perPage: 5,
+    maxPages: 5,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+  assert.equal(restToGhFallback.source, 'gh-cli');
+  assert.equal(restToGhFallback.summary.open_total, 1);
+  assert.equal(restToGhFallback.issues[0].number, 96);
+
+  // Part C: REST comments with untrusted rel="next" preserves collected comments and marks comments_partial: true
+  const requestedCommentUrls = [];
+  const untrustedRestCommentFetch = async url => {
+    requestedCommentUrls.push(url);
+    if (url.includes('/issues/comments')) {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          Link: '<https://evil.example/repos/Nishad94/Nishad94.github.io/issues/comments?page=2>; rel="next"'
+        }),
+        json: async () => [makeComment(802, 97, '**ETA:** Jan 12 from REST page 1')]
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?page=1>; rel="prev"'
+      }),
+      json: async () => [makeIssue(97, { upvotes: 8 })]
+    };
+  };
+
+  const partialRestLinkSnap = await fetchBoardsSnapshot({
+    env: { GH_TOKEN: 'synthetic-token' },
+    fetchImpl: untrustedRestCommentFetch,
+    execImpl: null,
+    perPage: 1,
+    maxPages: 5,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+  assert.equal(partialRestLinkSnap.source, 'github-api');
+  assert.equal(partialRestLinkSnap.summary.open_total, 1);
+  assert.equal(partialRestLinkSnap.comments_partial, true);
+  assert.equal(partialRestLinkSnap.issues[0].eta, 'Jan 12 from REST page 1');
+  assert.match(partialRestLinkSnap.notice, /invalid continuation link after 1 page/i);
+  assert.equal(requestedCommentUrls.length, 2);
+  assert.ok(requestedCommentUrls.every(u => !u.includes('evil.example')));
 });
 
 test('loadLocalBoardsSnapshot skips unavailable built snapshots so local Studio retries live fetch', async () => {

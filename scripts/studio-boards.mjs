@@ -568,6 +568,7 @@ function normalizeMaxPages(maxPages) {
 function describeFetchError(error) {
   if (!error) return 'request failed';
   if (error.code === 'PAGINATION_LIMIT') return 'pagination limit reached';
+  if (error.code === 'INVALID_NEXT_LINK') return 'invalid continuation link';
   if (Number.isInteger(error.status) && error.status > 0) return `HTTP ${error.status}`;
   if (error.killed || error.code === 'ETIMEDOUT' || error.name === 'TimeoutError' || error.name === 'AbortError') {
     return 'request timed out';
@@ -588,21 +589,31 @@ function buildPartialCommentsNotice({ partialReason, pagesFetched }) {
   return `Comment enrichment is partial (${detail}); recent comment updates or ETAs may be missing.`;
 }
 
-export function parseNextLink(linkHeader) {
-  if (typeof linkHeader !== 'string' || !linkHeader.trim()) return null;
-  for (const segment of linkHeader.split(',')) {
-    const match = segment.match(/<([^>]+)>\s*;\s*rel=["']?next["']?/i);
-    if (!match) continue;
+function resolveNextLink(linkHeader) {
+  if (typeof linkHeader !== 'string' || !linkHeader.trim()) {
+    return { status: 'none', url: null };
+  }
+  for (const segment of linkHeader.split(/,\s*(?=<)/)) {
+    const relMatch = segment.match(/<([^>]*)>\s*;(.*)$/);
+    if (!relMatch) continue;
+    const hasNextRel = /(?:^|;)\s*rel\s*=\s*(?:"(?:[^"]*\s)?next(?:\s[^"]*)?"|'(?:[^']*\s)?next(?:\s[^']*)?'|next(?=\s*;|\s*$))/i.test(relMatch[2]);
+    if (!hasNextRel) continue;
     try {
-      const parsed = new URL(match[1].trim());
+      const parsed = new URL(relMatch[1].trim());
       if (parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'api.github.com' && !parsed.username && !parsed.password) {
-        return parsed.toString();
+        return { status: 'ok', url: parsed.toString() };
       }
+      return { status: 'invalid', url: null };
     } catch {
-      return null;
+      return { status: 'invalid', url: null };
     }
   }
-  return null;
+  return { status: 'none', url: null };
+}
+
+export function parseNextLink(linkHeader) {
+  const resolved = resolveNextLink(linkHeader);
+  return resolved.status === 'ok' ? resolved.url : null;
 }
 
 export function parsePaginatedJsonPages(raw) {
@@ -713,6 +724,7 @@ async function fetchAllPagesFromGitHubApi(initialUrl, {
   const collected = [];
   let nextUrl = initialUrl;
   let page = 1;
+  let pagesFetched = 0;
   let partial = false;
   let partialReason = null;
 
@@ -740,10 +752,23 @@ async function fetchAllPagesFromGitHubApi(initialUrl, {
     }
 
     collected.push(...payload);
+    pagesFetched++;
 
     const linkHeader = getHeader(response.headers, 'link');
     if (linkHeader) {
-      nextUrl = parseNextLink(linkHeader);
+      const nextLink = resolveNextLink(linkHeader);
+      if (nextLink.status === 'invalid') {
+        if (!allowPartial) {
+          const err = new Error('GitHub API returned an invalid rel="next" continuation URL');
+          err.code = 'INVALID_NEXT_LINK';
+          throw err;
+        }
+        partial = true;
+        partialReason = 'invalid continuation link';
+        nextUrl = null;
+        break;
+      }
+      nextUrl = nextLink.url;
     } else if (payload.length >= safePerPage) {
       const urlObj = new URL(initialUrl);
       urlObj.searchParams.set('page', String(page + 1));
@@ -768,7 +793,7 @@ async function fetchAllPagesFromGitHubApi(initialUrl, {
     items: deduplicateItems(collected),
     partial,
     partialReason,
-    pagesFetched: page - 1
+    pagesFetched
   };
 }
 
@@ -806,6 +831,7 @@ async function fetchAllPagesFromGhCli(initialRoute, {
   const collected = [];
   let nextRoute = initialRoute;
   let page = 1;
+  let pagesFetched = 0;
   let partial = false;
   let partialReason = null;
 
@@ -827,10 +853,38 @@ async function fetchAllPagesFromGhCli(initialRoute, {
     }
 
     collected.push(...payload);
+    pagesFetched++;
 
     if (linkHeader) {
-      const nextUrl = parseNextLink(linkHeader);
-      nextRoute = nextUrl ? toGhApiRoute(nextUrl) : null;
+      const nextLink = resolveNextLink(linkHeader);
+      if (nextLink.status === 'invalid') {
+        if (!allowPartial) {
+          const err = new Error('gh CLI returned an invalid rel="next" continuation URL');
+          err.code = 'INVALID_NEXT_LINK';
+          throw err;
+        }
+        partial = true;
+        partialReason = 'invalid continuation link';
+        nextRoute = null;
+        break;
+      }
+      if (nextLink.status === 'ok') {
+        const route = toGhApiRoute(nextLink.url);
+        if (!route) {
+          if (!allowPartial) {
+            const err = new Error('gh CLI returned an invalid rel="next" continuation route');
+            err.code = 'INVALID_NEXT_LINK';
+            throw err;
+          }
+          partial = true;
+          partialReason = 'invalid continuation link';
+          nextRoute = null;
+          break;
+        }
+        nextRoute = route;
+      } else {
+        nextRoute = null;
+      }
     } else if (payload.length >= safePerPage) {
       nextRoute = buildNextGhPageRoute(initialRoute, page + 1);
     } else {
@@ -853,7 +907,7 @@ async function fetchAllPagesFromGhCli(initialRoute, {
     items: deduplicateItems(collected),
     partial,
     partialReason,
-    pagesFetched: page - 1
+    pagesFetched
   };
 }
 
