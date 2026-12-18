@@ -75,17 +75,26 @@ async function stubExternal(page) {
   );
 }
 
-test('homepage navbar links to /sev1/ and internal markdown docs stay out of _site', async ({ page, request }) => {
+test('homepage Game link opens FOGSPLIT, all three games stay reachable, and internal markdown docs stay out of _site', async ({ page, request }) => {
   await page.goto('/');
   const gameLink = page.locator('nav.tabs a.tab-game');
   await expect(gameLink).toBeVisible();
-  await expect(gameLink).toHaveAttribute('href', '/sev1/');
+  await expect(gameLink).toHaveAttribute('href', '/fogsplit/');
+  await expect(gameLink).toHaveAttribute('aria-label', 'Game');
+  await expect(gameLink).not.toHaveAttribute('data-view', /./);
+
+  // SEV-1 and SEV-2 remain linked from the shipped-games card and the sitemap.
+  const shipped = page.locator('.pro-card', { hasText: 'shipped games' });
+  for (const href of ['/fogsplit/', '/sev1/', '/sev2/']) {
+    await expect(shipped.locator(`a[href="${href}"]`)).toHaveCount(1);
+    expect((await request.get(href)).status(), href).toBe(200);
+  }
 
   expect((await request.get('/sev1/DESIGN.md')).status()).toBe(404);
   expect((await request.get('/sev1/ASSETS-LICENSE.md')).status()).toBe(404);
 
   const sitemap = await (await request.get('/sitemap.xml')).text();
-  expect(sitemap).toContain('/sev1/');
+  for (const path of ['/fogsplit/', '/sev1/', '/sev2/']) expect(sitemap).toContain(path);
 });
 
 test('Soundcheck at Monsoon Lake: opening cutscene, Mission 1 ₹100 Chai rewind/win, live AI, Notebook & Pet heal', async ({ page }) => {
