@@ -1731,7 +1731,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
     if (!el) return;
     const view = el.closest('[data-view]')?.dataset.view;
     if (view) showView(view);
-    if (el.matches('.view') || el.id === 'home') window.scrollTo({ top: 0 });
+    if (el.matches('.view') || el.id === 'home') window.scrollTo({ top: 0, behavior: 'instant' });
     else el.scrollIntoView({ behavior: 'smooth', block: options.block || 'start' });
     if (view === 'shell' && options.focus !== false) input.focus({ preventScroll: true });
   }
