@@ -33,11 +33,10 @@ export const BLOCKED_TOKENS = [
   { label: 'owner surname', length: 7, digest: '6cb3bd4c534f6e941dbe60c32f012ea01020127310c5256c2cf1b6da0ffc7808' }
 ];
 
-// The owner chose to keep the Cloudflare account subdomain for now. Delete this
-// entry after renaming the account subdomain so any remaining use fails.
-export const DEFERRED_WORKERS_SUBDOMAINS = [
-  '23d81df7cbe29e64dfc2eb9b2bf687e2bc3bf2c2a6a5a0725e3636279c6970fb'
-];
+// Cloudflare account subdomains that are temporarily tolerated (as SHA-256 digests)
+// while a rename is rolled out. Keep this empty so any use of a private
+// workers.dev subdomain fails the build.
+export const DEFERRED_WORKERS_SUBDOMAINS = [];
 
 const LINKEDIN_PROFILE = /(?:linkedin\.com\/(?:in|pub)\/|lnkd\.in\/)/gi;
 const EMAIL = /[a-z0-9._%+-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi;

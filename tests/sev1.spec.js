@@ -64,10 +64,10 @@ async function stubExternal(page) {
   await page.route('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/**', route =>
     route.fulfill({ contentType: 'application/javascript', body: TINY_ADDON_STUB })
   );
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/tts', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/tts', route =>
     route.fulfill({ status: 204, body: '' })
   );
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/presence', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/presence', route =>
     route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({ livePlayers: 3, totalViews: 142, persistent: true })
@@ -75,22 +75,31 @@ async function stubExternal(page) {
   );
 }
 
-test('homepage navbar links to /sev1/ and internal markdown docs stay out of _site', async ({ page, request }) => {
+test('homepage Game link opens FOGSPLIT, all three games stay reachable, and internal markdown docs stay out of _site', async ({ page, request }) => {
   await page.goto('/');
   const gameLink = page.locator('nav.tabs a.tab-game');
   await expect(gameLink).toBeVisible();
-  await expect(gameLink).toHaveAttribute('href', '/sev1/');
+  await expect(gameLink).toHaveAttribute('href', '/fogsplit/');
+  await expect(gameLink).toHaveAttribute('aria-label', 'Game');
+  await expect(gameLink).not.toHaveAttribute('data-view', /./);
+
+  // SEV-1 and SEV-2 remain linked from the shipped-games card and the sitemap.
+  const shipped = page.locator('.pro-card', { hasText: 'shipped games' });
+  for (const href of ['/fogsplit/', '/sev1/', '/sev2/']) {
+    await expect(shipped.locator(`a[href="${href}"]`)).toHaveCount(1);
+    expect((await request.get(href)).status(), href).toBe(200);
+  }
 
   expect((await request.get('/sev1/DESIGN.md')).status()).toBe(404);
   expect((await request.get('/sev1/ASSETS-LICENSE.md')).status()).toBe(404);
 
   const sitemap = await (await request.get('/sitemap.xml')).text();
-  expect(sitemap).toContain('/sev1/');
+  for (const path of ['/fogsplit/', '/sev1/', '/sev2/']) expect(sitemap).toContain(path);
 });
 
 test('Soundcheck at Monsoon Lake: opening cutscene, Mission 1 ₹100 Chai rewind/win, live AI, Notebook & Pet heal', async ({ page }) => {
   await stubExternal(page);
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/chat', async route => {
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/chat', async route => {
     const body = route.request().postDataJSON();
     expect(body.specialistId).toBe('leela');
     expect(body.personaId).toBe('musician');

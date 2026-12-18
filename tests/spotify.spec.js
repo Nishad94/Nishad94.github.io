@@ -874,7 +874,7 @@ for (const outcome of ['ok', 'visitor_limit', 'global_limit', 'down']) {
 
       test('smoke page shares production consent, validation and HTML renderer', async ({ page }) => {
         let calls = 0;
-        await page.route('https://nishad-ai-proxy.nishad-dawkhar94.workers.dev/', route => {
+        await page.route('https://nishad-ai-proxy.nishad-ai.workers.dev/', route => {
           calls++;
           const body = route.request().postDataJSON();
           expect(Object.keys(body)).toEqual(['messages']);

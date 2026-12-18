@@ -223,6 +223,28 @@ Read `inference\README.md` for detailed routing, report policy, publication,
 rollback and runtime constraints. Publishing the static site is a separate
 GitHub Pages release; installing the model is not a deployment.
 
+## 3D Graphical Fidelity Standard & Visual-Critic Loop (`/fogsplit/`, `/sev1/`, `/sev2/`)
+
+Every 3D world, shader, landmark, and terrain change must meet a **modern AAA
+WebGL2 visual bar** (not 1990s/low-poly primitives) before any PR is opened:
+
+- **Water bodies:** Derive reservoir/lake shapes from the real DEM heightfield
+  (upstream valley flood-fill) rather than coarse guessed shapes; use analytical
+  multi-directional wave/Simplex capillary normals (never separable `sin*cos` or
+  blocky finite-difference grid noise), Beer-Lambert depth absorption, Schlick
+  Fresnel reflections, and alpha-feathered shorelines.
+- **Terrain & escarpments:** Inject distance-independent world-space PBR cliff
+  stratification, canopy micro-normal relief, gentle DEM spike smoothing, and
+  height-based valley aerial perspective so satellite textures never stretch
+  blurry over spiky low-poly pyramids.
+- **Structures & atmosphere:** Use procedural PBR albedo/bump/roughness textures,
+  shaped architectural profiles (`ExtrudeGeometry` gravity dams, carved stone
+  gateways), animated translucent water-cascade shaders, and noise-faded mist
+  with zero visible plane edges.
+- **Visual-first GPU iteration:** Run real-GPU captures early, inspect actual
+  screenshots critically against modern AAA reference quality, and iterate in
+  parallel until every viewpoint looks crisp, natural, and handcrafted.
+
 ## Software factory backlog & issue tracking
 
 All repository actions—especially starting new features, triaging issues, and

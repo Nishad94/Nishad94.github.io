@@ -130,9 +130,14 @@ contains the surname (salted-hash match, not stored in plaintext), a LinkedIn
 profile link, or a consumer/corporate email, and `tests/privacy-guard.test.mjs`
 scans every tracked file. Hashes are obfuscation, not secrecy; set the
 `PRIVACY_GUARD_EXTRA_TOKENS` env var (comma-separated) or a CI secret for extra
-private tokens. The Cloudflare `workers.dev` account subdomain currently
-contains the owner's name and is tolerated only through the deferred-hash entry
-in the guard; remove that entry after renaming the account subdomain. Don't add
+private tokens. The Cloudflare `workers.dev` account subdomain is now neutral
+(`nishad-ai`); the guard fails on any name-bearing subdomain, so never reuse the
+old one. Commit identity is enforced too: this checkout sets a repo-local
+noreply `user.name`/`user.email` (otherwise Git for Windows auto-detects the
+account's full name), and `scripts/check-commit-identity.mjs` fails PR commits
+made after the cutover unless author and committer use a GitHub noreply address.
+If it fails, re-author with `git rebase -r --exec "git commit --amend --no-edit --reset-author" origin/master`
+after setting the noreply identity. Squash-only merges keep `master` clean. Don't add
 other people's private data.
 
 ## Terminal commands
@@ -319,7 +324,7 @@ Python 3.12 Web Worker, 4 locked security gates, Chaos Labs, and Staff AI review
    `{ mode: 'chat', messages }`) with zero daily quota cap.
 3. **Debugging checklist:** If in-game AI text boxes stop replying, first probe
    `POST /sev2/chat` on `nishad-sev1-ai` (check for Cloudflare `4006` neuron cap),
-   then verify `https://nishad-ai-laptop.nishad-dawkhar94.workers.dev/metrics`
+   then verify `https://nishad-ai-laptop.nishad-ai.workers.dev/metrics`
    shows both `Python gateway` and `Model API` `up: true`.
 
 ### Starting / Recovering the Local LLM (Windows OR macOS)

@@ -2,7 +2,7 @@
 // Backed by Cloudflare Durable Object SQLite (/fogsplit/room, optional Azure Cosmos DB mirror)
 // with instant BroadcastChannel + localStorage fallback for local & offline sessions.
 
-const DEFAULT_ROOM_ENDPOINT = 'https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/fogsplit/room';
+const DEFAULT_ROOM_ENDPOINT = 'https://nishad-sev1-ai.nishad-ai.workers.dev/fogsplit/room';
 const WORLD_SAVE_PREFIX = 'nishad_fogsplit_world_save_v1:';
 export const BROADCAST_PEER_TTL_MS = 35_000;
 const MAX_DEPARTED_PEERS = 64;

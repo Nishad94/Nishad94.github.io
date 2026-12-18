@@ -298,7 +298,7 @@ async function run(name, contextOptions, query) {
   }
 
   // People mode: select the owner AI persona, talk to it (gateway mocked, no real model call), then Toffee.
-  await page.route('https://nishad-ai-laptop.nishad-dawkhar94.workers.dev/**', route => route.fulfill({
+  await page.route('https://nishad-ai-laptop.nishad-ai.workers.dev/**', route => route.fulfill({
     status: 200, headers: { 'access-control-allow-origin': '*' }, contentType: 'text/event-stream',
     body: 'data: {"delta":"Hi, I am an AI persona of Nishad. "}\n\ndata: {"delta":"Welcome to Pune!"}\n\ndata: [DONE]\n\n'
   }));

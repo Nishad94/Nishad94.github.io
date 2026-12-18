@@ -382,12 +382,30 @@ async function enterInteriorSafe(interiorId, opts) {
   return world.enterInterior(interiorId, opts);
 }
 
+async function flyGatewaySafe(connectorId, opts) {
+  if (selectedMapId !== 'pune') {
+    const ok = await loadThenInit('pune', activeSeed);
+    if (!ok) return { ok: false, reason: 'cancelled' };
+  }
+  hideWhisper();
+  world.ensureMapBuilt('pune');
+  const res = world.flyGateway(connectorId, opts);
+  if (res?.ok) {
+    showCaption(res.reducedMotion
+      ? `🌄 ${res.name} (Reduced Motion Overlook)`
+      : `🌄 Gateway Flyover: ${res.name} (Drag to orbit)`);
+  }
+  return res;
+}
+
 function updateMapButtons() {
   document.querySelectorAll('.map-option').forEach(btn => {
     const active = btn.dataset.map === selectedMapId;
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-selected', String(active));
   });
+  const gwBtn = document.getElementById('btn-gateway-flyover');
+  if (gwBtn) gwBtn.hidden = selectedMapId !== 'pune';
 }
 
 function updateHud() {
@@ -1266,6 +1284,10 @@ window.__FOGSPLIT__ = {
   focusNextOddity: () => world.focusNextOddity(),
   auditGeometry: () => world.auditGeometry(),
   flyToLandmark: (id, dist, instant) => world.flyToLandmark(id, dist, instant),
+  flyGateway: (id, opts) => flyGatewaySafe(id, opts),
+  startGatewayFlyover: (id, opts) => flyGatewaySafe(id, opts),
+  stopGatewayFlyover: () => world.stopGatewayFlyover(),
+  getGatewayFlyoverState: () => world.getGatewayFlyoverState(),
   getTrain: () => subway.getTrip(),
   start: () => { running = true; },
   command: cmd => simState && applyCommand(simState, cmd)

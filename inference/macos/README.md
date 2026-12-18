@@ -201,7 +201,7 @@ successful deployment:
 
 ```sh
 curl --fail -H 'Origin: https://nishad.ai' \
-  https://nishad-ai-proxy.nishad-dawkhar94.workers.dev/metrics
+  https://nishad-ai-proxy.nishad-ai.workers.dev/metrics
 ```
 
 Then test one synthetic terminal request through `https://nishad.ai/#shell`.

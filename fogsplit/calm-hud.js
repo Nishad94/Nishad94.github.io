@@ -1,13 +1,35 @@
 // Calm HUD: the dock keeps four everyday buttons; everything else lives in a "More" menu and a Ctrl/⌘+K command palette.
 // Every original button keeps its id and handler (the menu only changes where it sits), so no game logic moves.
 import { attachCreditsUi } from './pune/credits-ui.js';
+import { CONTRAST_CONNECTORS } from './pune/connectors.js';
 
 const creditsUi = attachCreditsUi();
 const dock = document.querySelector('.hud-dock');
 const moreBtn = document.getElementById('btn-more');
 const moreMenu = document.getElementById('dock-more');
 if (dock && moreBtn && moreMenu) {
+  // Pune-only Sahyadri Gateway Flyover trigger inside "More" menu (cycles through the 3 Contrast Connectors).
+  let gatewayBtn = document.getElementById('btn-gateway-flyover');
+  if (!gatewayBtn) {
+    gatewayBtn = document.createElement('button');
+    gatewayBtn.type = 'button';
+    gatewayBtn.id = 'btn-gateway-flyover';
+    gatewayBtn.className = 'util-btn';
+    gatewayBtn.textContent = '🌄 Gateway Flyover';
+    gatewayBtn.title = 'Fly from Pune across a Sahyadri Ghat Gateway to the Western Ghats reservoirs';
+    gatewayBtn.hidden = window.__FOGSPLIT__?.getState?.()?.mapId !== 'pune';
+    gatewayBtn.addEventListener('click', () => window.__FOGSPLIT__?.flyGateway?.());
+    const creditsBtn = document.getElementById('btn-credits');
+    if (creditsBtn && creditsBtn.parentElement === moreMenu) moreMenu.insertBefore(gatewayBtn, creditsBtn);
+    else moreMenu.appendChild(gatewayBtn);
+  }
+
+  const syncGatewayVisibility = () => {
+    const isPune = window.__FOGSPLIT__?.getState?.()?.mapId === 'pune';
+    gatewayBtn.hidden = !isPune;
+  };
   const setOpen = open => {
+    if (open) syncGatewayVisibility();
     moreMenu.hidden = !open;
     moreBtn.setAttribute('aria-expanded', String(open));
     if (open) moreMenu.querySelector('button:not([hidden])')?.focus();
@@ -24,7 +46,7 @@ if (dock && moreBtn && moreMenu) {
   palette.hidden = true;
   palette.innerHTML = `
     <div class="cmd-card" role="dialog" aria-modal="true" aria-label="Command palette">
-      <input type="text" class="cmd-input" placeholder="Type a command… (map, camera, credits, sound, room, economy)" aria-label="Command" autocomplete="off" spellcheck="false">
+      <input type="text" class="cmd-input" placeholder="Type a command… (map, camera, gateway, credits, sound, room, economy)" aria-label="Command" autocomplete="off" spellcheck="false">
       <ul class="cmd-list" role="listbox" aria-label="Commands"></ul>
       <p class="cmd-hint">↑↓ choose · Enter run · Esc close</p>
     </div>`;
@@ -35,13 +57,21 @@ if (dock && moreBtn && moreMenu) {
 
   const label = btn => (btn.textContent || btn.title || btn.id).trim().replace(/\s+/g, ' ');
   function collect() {
+    syncGatewayVisibility();
     const out = [];
     for (const btn of dock.querySelectorAll('.util-btn[id]')) {
-      if (btn.id === 'btn-more' || btn.id === 'btn-credits' || btn.hidden) continue;
+      if (btn.id === 'btn-more' || btn.id === 'btn-credits' || btn.id === 'btn-gateway-flyover' || btn.hidden) continue;
       out.push({ text: label(btn), hint: btn.title || '', run: () => btn.click() });
     }
     for (const [id, name] of [['sf', 'San Francisco'], ['pune', 'Pune'], ['nyc', 'Rainy NYC'], ['stadium', 'Stadium Arena']]) {
       out.push({ text: `Switch city: ${name}`, hint: 'Loads the city (Pune shows a progress bar)', run: () => window.__FOGSPLIT__?.loadMap?.(id) });
+    }
+    for (const conn of CONTRAST_CONNECTORS) {
+      out.push({
+        text: `🌄 Gateway Flyover: ${conn.name}`,
+        hint: `Sahyadri Contrast Connector · ${conn.from.biome} → ${conn.to.biome}`,
+        run: () => window.__FOGSPLIT__?.flyGateway?.(conn.id)
+      });
     }
     out.push({ text: 'Explore Shaniwar Wada Interior (Peshwai & Maratha history)', hint: 'Swoop into Shaniwar Wada', run: () => window.__FOGSPLIT__?.enterInterior?.('shaniwar-wada') });
     out.push({ text: 'Explore Golden Gate Bridge Interior (1937 Observatory)', hint: 'Swoop into Golden Gate Bridge', run: () => window.__FOGSPLIT__?.enterInterior?.('golden-gate-bridge') });

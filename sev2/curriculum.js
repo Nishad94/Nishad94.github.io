@@ -14,7 +14,7 @@ export const WORLD_META = {
   id: 'sev2_clearinghouse',
   title: 'Triple Point',
   subtitle: 'Three cities. One ledger. FinTech Senior SWE Simulator',
-  defaultAiBase: 'https://nishad-sev1-ai.nishad-dawkhar94.workers.dev',
+  defaultAiBase: 'https://nishad-sev1-ai.nishad-ai.workers.dev',
   estimatedHours: '4–5 hours',
   targetCompany: 'Triple Point Exchange (fictional)',
   targetRole: 'Senior Backend Engineer — Payments, Ledger & Trading',

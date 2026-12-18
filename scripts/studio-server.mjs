@@ -727,7 +727,7 @@ export async function proxyAgentChat(messages, {
   targets = [
     { url: 'http://127.0.0.1:8082/v1/chat/completions', headers: { 'Content-Type': 'application/json' }, payload: { messages, stream: true, temperature: 0.7 } },
     { url: 'http://127.0.0.1:8095/chat', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } },
-    { url: 'https://nishad-ai-laptop.nishad-dawkhar94.workers.dev', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } }
+    { url: 'https://nishad-ai-laptop.nishad-ai.workers.dev', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } }
   ]
 } = {}) {
   for (const t of targets) {
