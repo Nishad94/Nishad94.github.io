@@ -35,6 +35,9 @@ test('summarizeCatalog counts agents by category, largest first', () => {
     total: 4, categories: [{ name: 'review', count: 2 }, { name: 'craft', count: 1 }, { name: 'other', count: 1 }]
   });
   assert.equal(summarizeCatalog({ count: 44 }), null);
+  assert.equal(summarizeCatalog({ agents: [null] }), null);
+  assert.equal(summarizeCatalog({ agents: ['bad'] }), null);
+  assert.equal(summarizeCatalog({ agents: [[]] }), null);
 });
 
 test('summarizeMetrics keeps missing values null instead of zero', () => {

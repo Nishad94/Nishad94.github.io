@@ -78,7 +78,8 @@ export function summarizeCatalog(data) {
   if (!data || !Array.isArray(data.agents)) return null;
   const counts = new Map();
   for (const agent of data.agents) {
-    const category = typeof agent?.category === 'string' && agent.category ? agent.category : 'other';
+    if (!agent || typeof agent !== 'object' || Array.isArray(agent)) return null;
+    const category = typeof agent.category === 'string' && agent.category ? agent.category : 'other';
     counts.set(category, (counts.get(category) || 0) + 1);
   }
   const categories = [...counts].map(([name, count]) => ({ name, count }))

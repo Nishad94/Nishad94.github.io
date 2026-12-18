@@ -63,11 +63,19 @@ const AGENT_TEMPLATES = {
   }
 };
 
+function isValidAgentEntry(entry) {
+  return Boolean(
+    entry && typeof entry === 'object' && !Array.isArray(entry)
+    && typeof entry.id === 'string' && entry.id.trim().length > 0
+    && typeof entry.name === 'string' && entry.name.trim().length > 0
+  );
+}
+
 function loadLocalCustomAgents() {
   try {
     const raw = localStorage.getItem(CUSTOM_AGENTS_STORAGE);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? parsed.filter(isValidAgentEntry) : [];
   } catch {
     return [];
   }
@@ -1372,8 +1380,11 @@ function syncCustomAgentsIntoFactory(agents) {
 function syncMergedAgentCatalog() {
   const hub = state.agentsHub;
   const byId = new Map();
-  for (const a of hub.serverAgents) byId.set(a.id, a);
+  for (const a of hub.serverAgents) {
+    if (isValidAgentEntry(a)) byId.set(a.id, a);
+  }
   for (const a of hub.localCustomAgents) {
+    if (!isValidAgentEntry(a)) continue;
     if (!byId.has(a.id) || !byId.get(a.id).builtIn) {
       byId.set(a.id, { ...a, builtIn: false });
     }
@@ -1383,7 +1394,7 @@ function syncMergedAgentCatalog() {
     const ca = a.builtIn ? (order[a.category] ?? 9) : -1;
     const cb = b.builtIn ? (order[b.category] ?? 9) : -1;
     if (ca !== cb) return ca - cb;
-    return a.name.localeCompare(b.name);
+    return String(a.name || '').localeCompare(String(b.name || ''));
   });
   syncCustomAgentsIntoFactory(hub.catalog);
   if (!hub.catalog.some(a => a.id === hub.selectedId) && hub.catalog.length) {
@@ -2844,7 +2855,7 @@ function applySnapshot(snapshot, isLive) {
 }
 
 function applyAgentsCatalog(payload) {
-  if (!payload || !Array.isArray(payload.agents)) return false;
+  if (!payload || !Array.isArray(payload.agents) || !payload.agents.every(isValidAgentEntry)) return false;
   state.agentsHub.serverAgents = payload.agents;
   state.agentsHub.catalogError = null;
   syncMergedAgentCatalog();
