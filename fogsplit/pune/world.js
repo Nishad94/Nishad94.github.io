@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { WORLD_SPAN, FRONTIER_IMAGE_BBOX, worldToLonLat, lonLatToWorld } from './geo.js';
 import { LANDMARKS, ZONES, worldOf } from './landmarks.js';
 import { buildLandmarkModels } from './models.js';
+import { createRenderedTerrainSampler } from './region.js';
+import { planContrastConnectors, planGatewayFlyover, syncWaterAtmosphereUniforms } from './connectors.js';
 import { INSTANCE_STRIDE } from './buildings.js';
 import { SEGMENT_STRIDE } from './structures.js';
 import { TREE_STRIDE } from './vegetation.js';
@@ -244,15 +246,136 @@ function createRadialGlowTexture(innerRgba, midRgba, outerRgba, size = 128) {
   const c = document.createElement('canvas');
   c.width = c.height = size;
   const g = c.getContext('2d');
-  const rad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  const rad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size * 0.46);
   rad.addColorStop(0, innerRgba);
-  rad.addColorStop(0.45, midRgba);
+  rad.addColorStop(0.42, midRgba);
+  rad.addColorStop(0.78, outerRgba);
   rad.addColorStop(1, outerRgba);
   g.fillStyle = rad;
   g.fillRect(0, 0, size, size);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
+}
+
+// Distance-independent world-space PBR enhancement for the Sahyadri frontier mountains:
+// - Horizontal Deccan Traps volcanic basalt cliff stratification & fractured micro-crag relief on steep slopes
+//   (eliminating stretched blurry satellite textures on cliff walls).
+// - Multi-scale monsoon forest canopy micro-shading & slope relief across all viewing distances.
+// - Height-based Deccan twilight valley haze + warm sunset raking rim-light along western Sahyadri crests.
+function enhanceSahyadriFrontierMaterial(mat) {
+  const prevCompile = mat.onBeforeCompile;
+  const prevKey = mat.customProgramCacheKey;
+  mat.onBeforeCompile = (shader, renderer) => {
+    prevCompile?.(shader, renderer);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>
+attribute vec4 aConnectorTint;
+varying vec3 vSahyadriPos;
+varying vec3 vSahyadriNorm;
+varying vec4 vConnectorTint;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+  vSahyadriPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+  vSahyadriNorm = normalize(mat3(modelMatrix) * objectNormal);
+  vConnectorTint = aConnectorTint;`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying vec3 vSahyadriPos;
+varying vec3 vSahyadriNorm;
+varying vec4 vConnectorTint;
+
+float sahHash(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.23);
+  return fract(p.x * p.y);
+}
+float sahNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(sahHash(i), sahHash(i + vec2(1.0, 0.0)), u.x),
+    mix(sahHash(i + vec2(0.0, 1.0)), sahHash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+float sahFbm(vec2 p) {
+  float v = 0.0, a = 0.5;
+  mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+  for (int i = 0; i < 4; i++) {
+    v += a * sahNoise(p);
+    p = rot * p * 2.06;
+    a *= 0.5;
+  }
+  return v;
+}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+  {
+    if (vConnectorTint.a > 0.001) {
+      vec3 connLin = pow(max(vConnectorTint.rgb, vec3(0.0)), vec3(2.2));
+      diffuseColor.rgb = mix(diffuseColor.rgb, connLin, clamp(vConnectorTint.a, 0.0, 0.42));
+    }
+    vec3 wn = normalize(vSahyadriNorm);
+    float slope = 1.0 - clamp(wn.y, 0.0, 1.0);
+    vec2 wxz = vSahyadriPos.xz;
+
+    // 1) Multi-scale organic canopy & ridge micro-relief (active at EVERY camera distance, linear space)
+    float canopyMacro = sahFbm(wxz * 2.6);
+    float canopyMicro = sahFbm(wxz * 13.5);
+    float microGrain = sahNoise(wxz * 46.0);
+    float vegMask = smoothstep(-0.01, 0.06, diffuseColor.g - diffuseColor.r * 0.92) * (1.0 - smoothstep(0.36, 0.66, slope));
+    float canopyShade = mix(0.76, 1.22, canopyMicro * 0.7 + microGrain * 0.3);
+    diffuseColor.rgb *= mix(1.0, canopyShade, 0.42 + vegMask * 0.44);
+    // Richer deep Western Ghats monsoon emerald depth in forested hollows (linear color values)
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.018, 0.056, 0.022), vegMask * (1.0 - canopyMacro) * 0.38);
+
+    // 2) Deccan Traps volcanic basalt cliff stratification strictly on sheer slopes (true linear space dark basalt + wet moss ledges)
+    float cliffMask = smoothstep(0.34, 0.66, slope);
+    if (cliffMask > 0.005) {
+      float strataWarp = sahFbm(wxz * 3.2) * 0.46;
+      float strataBand = 0.5 + 0.5 * sin((vSahyadriPos.y + strataWarp) * 32.0);
+      float strataFine = 0.5 + 0.5 * sin((vSahyadriPos.y * 2.4 - strataWarp) * 64.0);
+      float crag = sahFbm(wxz * 15.0 + vec2(vSahyadriPos.y * 8.5, -vSahyadriPos.y * 6.5));
+      // Authentic dark weathered Deccan basalt (linear space: ~0.03..0.11, never chalky white)
+      vec3 basaltDark = vec3(0.026, 0.024, 0.022);
+      vec3 basaltWarm = vec3(0.088, 0.072, 0.054);
+      vec3 mossLedge = vec3(0.022, 0.064, 0.024);
+      vec3 rockCol = mix(basaltDark, basaltWarm, strataBand * 0.56 + crag * 0.44);
+      rockCol *= 0.78 + 0.40 * strataFine;
+      // Monsoon fern/moss clinging to horizontal volcanic trap ledges
+      rockCol = mix(rockCol, mossLedge, smoothstep(0.56, 0.88, strataBand) * smoothstep(0.28, 0.72, canopyMacro) * 0.62);
+      // Preserve warm organic Sentinel-2 color harmony while replacing blurry stretched cliff pixels
+      diffuseColor.rgb = mix(diffuseColor.rgb, rockCol, cliffMask * 0.72);
+    }
+
+    // 3) Subtle golden-hour raking rim-light on elevated western Sahyadri ridges + cool linear valley aerial haze
+    float sunFace = max(dot(wn, normalize(vec3(-0.62, 0.34, -0.71))), 0.0);
+    float ridgeLift = smoothstep(0.75, 2.5, vSahyadriPos.y);
+    diffuseColor.rgb += vec3(0.085, 0.046, 0.018) * sunFace * ridgeLift * 0.34;
+    float camD = length(cameraPosition - vSahyadriPos);
+    float valleyHaze = (1.0 - smoothstep(0.25, 1.45, vSahyadriPos.y)) * smoothstep(6.0, 32.0, camD) * 0.24;
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.045, 0.072, 0.115), valleyHaze);
+  }`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+  {
+    vec2 wxzN = vSahyadriPos.xz;
+    float nEps = 0.055;
+    float hC = sahFbm(wxzN * 14.0 + vec2(vSahyadriPos.y * 5.0, 0.0));
+    float hX = sahFbm((wxzN + vec2(nEps, 0.0)) * 14.0 + vec2(vSahyadriPos.y * 5.0, 0.0));
+    float hZ = sahFbm((wxzN + vec2(0.0, nEps)) * 14.0 + vec2(vSahyadriPos.y * 5.0, 0.0));
+    float sSlopeN = 1.0 - clamp(normalize(vSahyadriNorm).y, 0.0, 1.0);
+    float bumpAmt = mix(0.22, 0.58, smoothstep(0.22, 0.62, sSlopeN));
+    vec3 wPerturb = vec3((hC - hX) * bumpAmt, 0.0, (hC - hZ) * bumpAmt);
+    normal = normalize(normal + (viewMatrix * vec4(wPerturb, 0.0)).xyz);
+  }`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+  {
+    float sSlope = 1.0 - clamp(normalize(vSahyadriNorm).y, 0.0, 1.0);
+    roughnessFactor = mix(roughnessFactor, 0.95, smoothstep(0.25, 0.6, sSlope) * 0.6);
+  }`);
+  };
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey() : 'frontier'}-sahyadri-pbr-v2`;
+  return mat;
 }
 
 // ~120 warm golden sodium streetlamps across Pune's signature landmark corridors (3 instanced draw calls).
@@ -443,10 +566,10 @@ function addSahyadriMist(group, field, track) {
   const geo = track(new THREE.PlaneGeometry(1, 1));
   geo.rotateX(-Math.PI / 2);
   const anchors = [
-    { lon: 73.53, lat: 18.92, sx: 8.5, sz: 4.8, lift: 0.72, op: 0.19, drift: 0.14 },
-    { lon: 73.50, lat: 18.70, sx: 7.4, sz: 4.2, lift: 0.62, op: 0.17, drift: 0.11 },
-    { lon: 73.58, lat: 19.08, sx: 9.0, sz: 5.0, lift: 0.85, op: 0.18, drift: 0.16 },
-    { lon: 73.68, lat: 18.39, sx: 6.4, sz: 3.6, lift: 0.56, op: 0.16, drift: 0.09 }
+    { lon: 73.53, lat: 18.92, sx: 8.5, sz: 4.8, lift: 0.72, op: 0.11, drift: 0.14 },
+    { lon: 73.50, lat: 18.70, sx: 7.4, sz: 4.2, lift: 0.62, op: 0.10, drift: 0.11 },
+    { lon: 73.58, lat: 19.08, sx: 9.0, sz: 5.0, lift: 0.85, op: 0.11, drift: 0.16 },
+    { lon: 73.68, lat: 18.39, sx: 6.4, sz: 3.6, lift: 0.56, op: 0.10, drift: 0.09 }
   ];
   const clouds = [];
   for (let i = 0; i < anchors.length; i++) {
@@ -460,6 +583,181 @@ function addSahyadriMist(group, field, track) {
     clouds.push({ mesh, baseX: w.x, baseZ: w.z, drift: a.drift, phase: i * 1.7 });
   }
   return clouds;
+}
+
+// Contrast Connectors (#29): subtle Ghat Gateway basalt threshold arches, warm urban-edge twilight marker lamps,
+// misty monsoon-green Sahyadri forest groves, and gradient corridor sightlines marking where Pune meets the Ghats.
+function buildContrastConnectors(group, field, track, detail, quality) {
+  const plans = planContrastConnectors(field);
+  const root = new THREE.Group();
+  root.name = 'pune-contrast-connectors';
+
+  const basaltMat = track(new THREE.MeshStandardMaterial({ color: '#4f4a45', roughness: 0.88, metalness: 0.06 }));
+  const sandstoneMat = track(new THREE.MeshStandardMaterial({ color: '#bfa17d', roughness: 0.78, metalness: 0.06 }));
+  const urbanLampMat = track(new THREE.MeshBasicMaterial({ color: '#ffcf78', toneMapped: false }));
+  const ghatCrystalMat = track(new THREE.MeshBasicMaterial({ color: '#56f5cc', toneMapped: false }));
+  const urbanHaloTex = track(createRadialGlowTexture('rgba(255,194,96,0.72)', 'rgba(255,168,72,0.26)', 'rgba(255,150,60,0)'));
+  const ghatHaloTex = track(createRadialGlowTexture('rgba(86,245,204,0.68)', 'rgba(34,210,168,0.24)', 'rgba(20,180,145,0)'));
+  const mistTex = track(createRadialGlowTexture('rgba(220,236,232,0.58)', 'rgba(196,222,216,0.22)', 'rgba(190,215,210,0)', 256));
+
+  const urbanHaloMat = track(new THREE.MeshBasicMaterial({ map: urbanHaloTex, transparent: true, opacity: 0.44, blending: THREE.AdditiveBlending, depthWrite: false }));
+  const ghatHaloMat = track(new THREE.MeshBasicMaterial({ map: ghatHaloTex, transparent: true, opacity: 0.48, blending: THREE.AdditiveBlending, depthWrite: false }));
+
+  const plinthGeo = track(new THREE.BoxGeometry(0.088, 0.045, 0.088));
+  const pillarGeo = track(new THREE.BoxGeometry(0.056, 0.21, 0.056));
+  const corbelGeo = track(new THREE.BoxGeometry(0.068, 0.024, 0.092));
+  const lintelGeo = track(new THREE.BoxGeometry(0.062, 0.036, 0.40));
+  const corniceGeo = track(new THREE.BoxGeometry(0.082, 0.016, 0.45));
+  const domeGeo = track(new THREE.SphereGeometry(0.026, 10, 7, 0, Math.PI * 2, 0, Math.PI / 2));
+  const finialGeo = track(new THREE.CylinderGeometry(0.0018, 0.005, 0.022, 6));
+  const brassMat = track(new THREE.MeshStandardMaterial({ color: '#cfa146', roughness: 0.34, metalness: 0.78 }));
+  const urbanOrbGeo = track(new THREE.SphereGeometry(0.014, 8, 6));
+  const ghatStarGeo = track(new THREE.OctahedronGeometry(0.028, 0));
+  const haloPlaneGeo = track(new THREE.PlaneGeometry(0.42, 0.42));
+  haloPlaneGeo.rotateX(-Math.PI / 2);
+  const mistGeo = track(new THREE.PlaneGeometry(1, 1));
+  mistGeo.rotateX(-Math.PI / 2);
+
+  const pulseBeacons = [];
+  const mistClouds = [];
+  const allUrbanMarkers = [];
+  const allGroves = [];
+
+  for (const conn of plans) {
+    // 1) Maratha Basalt & Sandstone Ghat Darwaza gateway portal + dual-biome threshold beacons
+    const gateGroup = new THREE.Group();
+    gateGroup.name = `ghat-gateway-${conn.id}`;
+    gateGroup.position.set(conn.gateway.x, conn.gateway.y, conn.gateway.z);
+    gateGroup.rotation.y = conn.gateway.heading;
+
+    for (const sz of [-0.165, 0.165]) {
+      const plinth = new THREE.Mesh(plinthGeo, basaltMat);
+      plinth.position.set(0, 0.022, sz);
+      const pillar = new THREE.Mesh(pillarGeo, basaltMat);
+      pillar.position.set(0, 0.135, sz);
+      const corbel = new THREE.Mesh(corbelGeo, sandstoneMat);
+      corbel.position.set(0, 0.232, sz * 0.86);
+      const turret = new THREE.Mesh(domeGeo, sandstoneMat);
+      turret.position.set(0, 0.285, sz);
+      const finial = new THREE.Mesh(finialGeo, brassMat);
+      finial.position.set(0, 0.318, sz);
+      gateGroup.add(plinth, pillar, corbel, turret, finial);
+    }
+    const lintel = new THREE.Mesh(lintelGeo, sandstoneMat);
+    lintel.position.set(0, 0.252, 0);
+    const cornice = new THREE.Mesh(corniceGeo, basaltMat);
+    cornice.position.set(0, 0.278, 0);
+    gateGroup.add(lintel, cornice);
+
+    // Urban-side warm amber lantern alcoves (-X) vs Frontier-side Sahyadri mint waypoint prism (+X)
+    const urbanOrb = new THREE.Mesh(urbanOrbGeo, urbanLampMat);
+    urbanOrb.position.set(-0.044, 0.215, -0.165);
+    const urbanOrbR = new THREE.Mesh(urbanOrbGeo, urbanLampMat);
+    urbanOrbR.position.set(-0.044, 0.215, 0.165);
+    const ghatStar = new THREE.Mesh(ghatStarGeo, ghatCrystalMat);
+    ghatStar.position.set(0.05, 0.345, 0);
+    const urbanHalo = new THREE.Mesh(haloPlaneGeo, urbanHaloMat);
+    urbanHalo.position.set(-0.16, 0.022, 0);
+    const ghatHalo = new THREE.Mesh(haloPlaneGeo, ghatHaloMat);
+    ghatHalo.position.set(0.18, 0.022, 0);
+    gateGroup.add(urbanOrb, urbanOrbR, ghatStar, urbanHalo, ghatHalo);
+    root.add(gateGroup);
+    pulseBeacons.push({ mesh: ghatStar, baseY: 0.345, phase: pulseBeacons.length * 1.9 });
+
+    // 2) Subtle terrain-hugging gradient sightline ribbon (warm urban amber -> monsoon Sahyadri mint)
+    const linePts = new Float32Array(conn.path.length * 3);
+    const lineCols = new Float32Array(conn.path.length * 3);
+    const cFrom = new THREE.Color(conn.from.accent);
+    const cTo = new THREE.Color(conn.to.accent);
+    const cMix = new THREE.Color();
+    for (let i = 0; i < conn.path.length; i++) {
+      const pt = conn.path[i];
+      linePts[i * 3] = pt.x;
+      linePts[i * 3 + 1] = pt.y;
+      linePts[i * 3 + 2] = pt.z;
+      cMix.copy(cFrom).lerp(cTo, pt.t);
+      lineCols[i * 3] = cMix.r;
+      lineCols[i * 3 + 1] = cMix.g;
+      lineCols[i * 3 + 2] = cMix.b;
+    }
+    const lineGeo = track(new THREE.BufferGeometry());
+    lineGeo.setAttribute('position', new THREE.BufferAttribute(linePts, 3));
+    lineGeo.setAttribute('color', new THREE.BufferAttribute(lineCols, 3));
+    const lineMat = track(new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false
+    }));
+    const line = new THREE.Line(lineGeo, lineMat);
+    line.name = `connector-line-${conn.id}`;
+    root.add(line);
+
+    for (const m of conn.urbanMarkers) allUrbanMarkers.push(m);
+    const groveLimit = quality === 'low' ? 18 : quality === 'medium' ? 30 : conn.ghatGroves.length;
+    for (let i = 0; i < Math.min(groveLimit, conn.ghatGroves.length); i++) allGroves.push(conn.ghatGroves[i]);
+
+    for (const mc of conn.ghatMist) {
+      const mat = track(new THREE.MeshBasicMaterial({ map: mistTex, transparent: true, opacity: mc.opacity * 0.58, depthWrite: false, side: THREE.DoubleSide }));
+      const mesh = new THREE.Mesh(mistGeo, mat);
+      mesh.scale.set(mc.sx, 1, mc.sz);
+      mesh.position.set(mc.x, mc.y, mc.z);
+      root.add(mesh);
+      mistClouds.push({ mesh, baseX: mc.x, baseZ: mc.z, drift: 0.11, phase: mc.phase });
+    }
+  }
+
+  // 3) Instanced urban-edge approach marker lamps (2 draw calls total across all 3 connectors)
+  if (allUrbanMarkers.length) {
+    const poleGeo = track(new THREE.CylinderGeometry(0.005, 0.008, 0.11, 6));
+    const poleMat = track(new THREE.MeshStandardMaterial({ color: '#333942', roughness: 0.6, metalness: 0.55 }));
+    const bulbGeo = track(new THREE.SphereGeometry(0.015, 7, 6));
+    const poles = new THREE.InstancedMesh(poleGeo, poleMat, allUrbanMarkers.length);
+    const bulbs = new THREE.InstancedMesh(bulbGeo, urbanLampMat, allUrbanMarkers.length);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < allUrbanMarkers.length; i++) {
+      const um = allUrbanMarkers[i];
+      dummy.position.set(um.x, um.y + 0.055, um.z);
+      dummy.scale.setScalar(1);
+      dummy.updateMatrix();
+      poles.setMatrixAt(i, dummy.matrix);
+      dummy.position.set(um.x, um.y + 0.118, um.z);
+      dummy.updateMatrix();
+      bulbs.setMatrixAt(i, dummy.matrix);
+    }
+    poles.instanceMatrix.needsUpdate = bulbs.instanceMatrix.needsUpdate = true;
+    poles.computeBoundingSphere(); bulbs.computeBoundingSphere();
+    root.add(poles, bulbs);
+  }
+
+  // 4) Organic multi-lobe Sahyadri monsoon-green forest clusters via shared surface-detail foliage (no blocky cones)
+  if (allGroves.length) {
+    const groveData = new Float32Array(allGroves.length * TREE_STRIDE);
+    for (let i = 0; i < allGroves.length; i++) {
+      const g = allGroves[i];
+      const o = i * TREE_STRIDE;
+      groveData[o] = g.x;
+      groveData[o + 1] = g.y;
+      groveData[o + 2] = g.z;
+      groveData[o + 3] = g.radius;
+      groveData[o + 4] = g.height;
+      groveData[o + 5] = g.tint;
+    }
+    const foliage = track(detail.createFoliageInstancedGroup({
+      data: groveData,
+      count: allGroves.length,
+      stride: TREE_STRIDE,
+      greens: ['#194626', '#21572f', '#2a6636', '#163f22', '#316f3c'],
+      blossoms: ['#2c6c3b', '#387a42'],
+      blossomThreshold: 0.96,
+      barks: ['#38281c', '#453123', '#2f2219'],
+      quality
+    }));
+    root.add(foliage.group);
+  }
+
+  group.add(root);
+  return { plans, pulseBeacons, mistClouds };
 }
 
 export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail = null, camera, dom, focusCamera, streetLevel, asphaltNor = null, deviceProfile = null }) {
@@ -494,6 +792,9 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
   const rGeo = track(new THREE.BufferGeometry());
   rGeo.setAttribute('position', new THREE.BufferAttribute(region.positions, 3));
   rGeo.setAttribute('color', new THREE.BufferAttribute(region.colors, 3));
+  if (region.connectorTint) {
+    rGeo.setAttribute('aConnectorTint', new THREE.BufferAttribute(region.connectorTint, 4));
+  }
   rGeo.setIndex(new THREE.BufferAttribute(region.indices, 1));
   let frontierMat;
   const sat = prepared.satellite;
@@ -515,15 +816,15 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
       uv[i * 2 + 1] = Math.min(1, Math.max(0, (lat - south) / (north - south)));
     }
     rGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    frontierMat = track(detail.enhanceGroundMaterial(
-      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.94, metalness: 0, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }),
+    frontierMat = track(enhanceSahyadriFrontierMaterial(detail.enhanceGroundMaterial(
+      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.92, metalness: 0.02, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }),
       { baseScale: 0.45, grassStrength: 1.05, grainStrength: 0.36, slopeRelief: 0.9, bumpStrength: 0.65 }
-    ));
+    )));
   } else {
-    frontierMat = track(detail.enhanceGroundMaterial(
-      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }),
+    frontierMat = track(enhanceSahyadriFrontierMaterial(detail.enhanceGroundMaterial(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.02, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }),
       { baseScale: 0.45, grassStrength: 1.05, grainStrength: 0.36, slopeRelief: 0.9, bumpStrength: 0.65 }
-    ));
+    )));
   }
   rGeo.computeVertexNormals();
   const frontier = new THREE.Mesh(rGeo, frontierMat);
@@ -591,14 +892,19 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
   addStreetlamps(group, field, track);
   addStreetCafes(group, field, track);
 
-  // --- landmarks ---
-  const landmarks = buildLandmarkModels({ landmarks: LANDMARKS, worldOf, heightAt: field.heightAt, headingAt: prepared.headingAt });
+  // --- landmarks & sculpted frontier reservoirs (sampled on the exact rendered region triangles so ground never pokes through water) ---
+  const renderedHeightAt = createRenderedTerrainSampler({ field, region });
+  const landmarks = buildLandmarkModels({ landmarks: LANDMARKS, worldOf, heightAt: renderedHeightAt, headingAt: prepared.headingAt });
   group.add(landmarks.group);
+  const reservoirWaterMats = landmarks.waterMaterials || [];
   const flutterFlags = [];
   landmarks.group.traverse(o => { if (o.userData?.flutter) flutterFlags.push(o); });
 
+  // --- Sahyadri Contrast Connectors & Ghat Gateways ---
+  const connectorVisuals = buildContrastConnectors(group, renderedHeightAt, track, detail, quality);
+
   // --- soft drifting Sahyadri mist ---
-  const mistClouds = addSahyadriMist(group, field, track);
+  const mistClouds = [...addSahyadriMist(group, field, track), ...connectorVisuals.mistClouds];
 
   const labels = [
     ...ZONES.filter(z => z.id !== 'frontier').map(z => ({ id: `zone-${z.id}`, name: z.label, tier: 1, lon: z.lon, lat: z.lat, kind: 'zone' })),
@@ -607,7 +913,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
     const w = worldOf(l);
     const raise = l.tier === 'far' ? 0.5 : 0.28;
     return { ...l, x: w.x, z: w.z, y: field.heightAt(w.x, w.z) + raise };
-  });
+  }).concat(connectorVisuals.plans.map(c => c.label));
 
   const v = new THREE.Vector3(), tmp = new THREE.Vector3();
 
@@ -638,7 +944,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
   }
 
   let lastT = null;
-  function animate(t, focus, camDist) {
+  function animate(t, focus, camDist, reducedMotion = false, env = null) {
     const dt = lastT == null ? 0.016 : Math.min(0.1, Math.max(0, t - lastT));
     lastT = t;
     if (ownsDetail && Number.isFinite(camDist)) detail.update(camDist);
@@ -660,12 +966,38 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
       tmp.set((bx - ax) * dir, 0, (bz - az) * dir);
       tr.mesh.rotation.y = Math.atan2(-tmp.z, tmp.x);
     }
-    for (const flag of flutterFlags) {
-      flag.rotation.y = 0.25 + Math.sin(t * 4.2) * 0.18 + Math.sin(t * 7.5) * 0.06;
+    const waterTime = reducedMotion ? 0 : t;
+    for (const wm of reservoirWaterMats) {
+      if (wm.uniforms?.uTime) wm.uniforms.uTime.value = waterTime;
     }
-    for (const mc of mistClouds) {
-      mc.mesh.position.x = mc.baseX + Math.sin(t * mc.drift + mc.phase) * 0.45;
-      mc.mesh.position.z = mc.baseZ + Math.cos(t * mc.drift * 0.7 + mc.phase) * 0.28;
+    if (env) syncWaterAtmosphereUniforms(reservoirWaterMats, env);
+    if (!reducedMotion) {
+      for (const flag of flutterFlags) {
+        flag.rotation.y = 0.25 + Math.sin(t * 4.2) * 0.18 + Math.sin(t * 7.5) * 0.06;
+      }
+      for (const b of connectorVisuals.pulseBeacons) {
+        b.mesh.rotation.y = t * 0.9 + b.phase;
+        b.mesh.position.y = b.baseY + Math.sin(t * 2.1 + b.phase) * 0.018;
+      }
+      for (const mc of mistClouds) {
+        mc.mesh.position.x = mc.baseX + Math.sin(t * mc.drift + mc.phase) * 0.45;
+        mc.mesh.position.z = mc.baseZ + Math.cos(t * mc.drift * 0.7 + mc.phase) * 0.28;
+      }
+    }
+  }
+
+  function exitPeopleMode() {
+    if (peopleUi) {
+      peopleUi.setMode(false);
+      peopleUi.close();
+    } else if (people) {
+      people.setPeopleMode(false);
+      people.select(null);
+      if (peopleButton) {
+        peopleButton.setAttribute('aria-pressed', 'false');
+        peopleButton.classList.remove('is-on');
+      }
+      if (typeof document !== 'undefined') document.body.classList.remove('people-mode');
     }
   }
 
@@ -673,18 +1005,35 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
     heightAt: field.heightAt,
     labels,
     landmarks: landmarks.placed,
+    reservoirs: landmarks.reservoirs || [],
+    connectors: connectorVisuals.plans,
+    planGatewayTour(connectorId) { return planGatewayFlyover(connectorId, renderedHeightAt); },
+    exitPeopleMode,
     animate,
     get people() { return people; },
     setRemotePlayers(players, selfId, opts) { people?.setRemotePlayers?.(players, selfId, opts); },
     reportRemotePlayerPosition(playerId, pos) { people?.reportRemotePlayerPosition?.(playerId, pos); },
     // A getter so late-loading parts (Toffee's GLB) show up in getPuneInfo() instead of a build-time snapshot.
-    get stats() { return { buildings: buildings.count, towers: towers.count, bridges: bridges.segmentCount, trees: trees.count, trains: trains.length, regionTriangles: region.indices.length / 3, ...(people ? { people: people.stats() } : {}) }; },
+    get stats() {
+      return {
+        buildings: buildings.count,
+        towers: towers.count,
+        bridges: bridges.segmentCount,
+        trees: trees.count,
+        trains: trains.length,
+        reservoirs: (landmarks.reservoirs || []).length,
+        connectors: connectorVisuals.plans.length,
+        regionTriangles: region.indices.length / 3,
+        ...(people ? { people: people.stats() } : {})
+      };
+    },
     dispose() {
       disposed = true;
       peopleUi?.dispose(); peopleUi = null;
       people?.dispose(); people = null;
       peopleButton?.setAttribute('hidden', '');
       disposeGroupResources(group, asphaltNor);
+      for (const wm of reservoirWaterMats) wm.dispose?.();
       for (const d of disposables) d.dispose?.();
     }
   };
@@ -706,6 +1055,7 @@ function disposeGroupResources(group, externalNormalMap) {
       free(mm.emissiveMap);
       free(mm.alphaMap);
       free(mm.normalMap);
+      free(mm.bumpMap);
       free(mm);
     }
   });

@@ -26,6 +26,7 @@ import {
 import { detectDeviceProfile, createScaleLodManager } from './scale-lod.js';
 import { createOdditiesManager } from './oddities.js';
 import { createInteriorExplorer } from './interiors.js';
+import { CONTRAST_CONNECTORS, sampleGatewayFlyover, blendGatewayIntroPose, getFrontierWorldBounds } from './pune/connectors.js';
 
 const WORLD_SPAN = 14; // Generous real-scale peninsula span [-7..+7]
 const MAX_DRIVERS = 48;
@@ -829,7 +830,12 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   const camPosGoal = new THREE.Vector3(11.5, 15.8, 12.8);
   let camTransitioning = false;
   let manualView = false;
+  let gatewayTour = null; // active Pune Sahyadri Gateway Flyover tour
+  let gatewayCycleIdx = 0;
+  const puneFrontierBounds = getFrontierWorldBounds();
+  function stopGatewayTour() { gatewayTour = null; }
   controls.addEventListener('start', () => {
+    stopGatewayTour();
     manualView = true;
     camTransitioning = false;
   });
@@ -861,6 +867,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       if (!streetMode) releaseOrbitLimits();
       return;
     }
+    stopGatewayTour();
     const dir = camera.position.clone().sub(controls.target);
     dir.y = 0;
     if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
@@ -874,6 +881,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     restoreOrbitLimits = false; manualView = true; camTransitioning = true;
   }
   function applyCameraPreset(preset, instant = false) {
+    stopGatewayTour();
     manualView = false;
     cameraPreset = preset;
     if (preset === 'skyline') {
@@ -1858,6 +1866,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
 
   function focusWorldPoint({ x, y, z, dist = 2.6, instant = false } = {}) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+    stopGatewayTour();
     const d = Math.max(dist, controls.minDistance);
     const dir = camera.position.clone().sub(controls.target);
     dir.y = 0;
@@ -1947,6 +1956,9 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     dom: renderer.domElement,
     audio,
     onEnter(interior) {
+      const hadGatewayTour = Boolean(gatewayTour);
+      stopGatewayTour();
+      if (hadGatewayTour) manualView = true;
       const people = puneScene?.people;
       const hadPeopleMode = Boolean(people?.peopleMode);
       savedOuterView = {
@@ -3879,8 +3891,69 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     };
   }
 
-  function buildMapGeometry(mapId) {
+  function startGatewayTour(connectorId, { instantProgress = null } = {}) {
+    if (currentMapId !== 'pune' || !puneScene?.planGatewayTour) {
+      return { ok: false, reason: 'not-pune' };
+    }
     if (interiors.isActive()) interiors.exit();
+    oddities.clearSelection();
+    // Cleanly exit People mode, update #btn-people / people-ui, and close any open Talk panel before resetting orbit limits.
+    puneScene.exitPeopleMode?.();
+    let targetId = connectorId;
+    if (targetId) {
+      const idx = CONTRAST_CONNECTORS.findIndex(c => c.id === targetId);
+      if (idx >= 0) gatewayCycleIdx = (idx + 1) % CONTRAST_CONNECTORS.length;
+    } else {
+      targetId = CONTRAST_CONNECTORS[gatewayCycleIdx % CONTRAST_CONNECTORS.length].id;
+      gatewayCycleIdx = (gatewayCycleIdx + 1) % CONTRAST_CONNECTORS.length;
+    }
+    const tour = puneScene.planGatewayTour(targetId);
+    streetMode = false;
+    restoreOrbitLimits = false;
+    controls.minDistance = 2.1;
+    camera.near = 0.15;
+    camera.updateProjectionMatrix();
+    camTransitioning = false;
+
+    if (typeof instantProgress === 'number' && Number.isFinite(instantProgress)) {
+      const sample = sampleGatewayFlyover(tour, instantProgress);
+      camera.position.set(sample.position[0], sample.position[1], sample.position[2]);
+      controls.target.set(sample.target[0], sample.target[1], sample.target[2]);
+      controls.update();
+      stopGatewayTour();
+      manualView = true;
+      scaleLod.update(camera.position.distanceTo(controls.target), performance.now(), true);
+      return { ok: true, id: tour.connectorId, name: tour.name, shortName: tour.shortName, phase: sample.phase, progress: sample.progress, instant: true, reducedMotion };
+    }
+
+    if (reducedMotion) {
+      const rm = tour.reducedMotionView;
+      camera.position.set(rm.position[0], rm.position[1], rm.position[2]);
+      controls.target.set(rm.target[0], rm.target[1], rm.target[2]);
+      controls.update();
+      stopGatewayTour();
+      manualView = true;
+      scaleLod.update(camera.position.distanceTo(controls.target), performance.now(), true);
+      return { ok: true, id: tour.connectorId, name: tour.name, shortName: tour.shortName, phase: 'gateway', progress: 1, reducedMotion: true };
+    }
+
+    manualView = false;
+    gatewayTour = {
+      tour,
+      elapsedSec: 0,
+      durationSec: tour.durationSec,
+      phase: 'urban',
+      startPos: camera.position.clone(),
+      startTarget: controls.target.clone()
+    };
+    return { ok: true, id: tour.connectorId, name: tour.name, shortName: tour.shortName, durationSec: tour.durationSec, reducedMotion: false };
+  }
+
+  function buildMapGeometry(mapId) {
+    const cancelledGatewayTour = Boolean(gatewayTour);
+    stopGatewayTour();
+    if (interiors.isActive()) interiors.exit();
+    const wasOutsideCore = Math.abs(controls.target.x) > WORLD_SPAN / 2 || Math.abs(controls.target.z) > WORLD_SPAN / 2;
     // Pune's disposer walks mapGroup for texture maps, so it must run before disposeGroup() clears the group's children.
     puneScene?.dispose();
     puneScene = null;
@@ -3892,6 +3965,9 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     camera.near = 0.15;
     camera.updateProjectionMatrix();
     currentMapId = mapId;
+    if (cancelledGatewayTour || (wasOutsideCore && mapId !== 'pune')) {
+      applyCameraPreset(cameraPreset, true);
+    }
     resetEvolution();
     ferryBoat = null;
     cargoShip = null;
@@ -4007,19 +4083,29 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     if (isPune && puneScene) {
       for (const l of puneScene.labels) {
         const isWadaPortal = l.id === 'shaniwar-wada';
-        const el = document.createElement(isWadaPortal ? 'button' : 'div');
-        if (isWadaPortal) el.type = 'button';
-        el.className = `map-landmark pune-label${isWadaPortal ? ' is-portal' : ''}`;
+        const isGateway = l.kind === 'gateway' && Boolean(l.connectorId);
+        const el = document.createElement(isWadaPortal || isGateway ? 'button' : 'div');
+        if (isWadaPortal || isGateway) el.type = 'button';
+        el.className = `map-landmark pune-label${isWadaPortal ? ' is-portal' : isGateway ? ' is-gateway' : ''}`;
         el.textContent = isWadaPortal ? '🏰 Shaniwar Wada · Enter' : l.name;
         el.dataset.wx = String(l.x);
         el.dataset.wy = String(l.y);
         el.dataset.wz = String(l.z);
         el.dataset.tier = String(l.tier);
         el.dataset.w = String(Math.round(el.textContent.length * 6.8 + 24));
-        if (l.blurb) el.title = isWadaPortal ? `${l.blurb} Click to explore the Peshwai & Maratha history interior.` : l.blurb;
+        if (l.blurb) {
+          el.title = isWadaPortal
+            ? `${l.blurb} Click to explore the Peshwai & Maratha history interior.`
+            : isGateway
+              ? `${l.blurb} Click to fly this Sahyadri Gateway.`
+              : l.blurb;
+        }
         if (isWadaPortal) {
           el.addEventListener('pointerdown', e => e.stopPropagation());
           el.addEventListener('click', e => { e.stopPropagation(); interiors.enter('shaniwar-wada'); });
+        } else if (isGateway) {
+          el.addEventListener('pointerdown', e => e.stopPropagation());
+          el.addEventListener('click', e => { e.stopPropagation(); startGatewayTour(l.connectorId); });
         }
         overlayLayer.appendChild(el);
         landmarkEls.push(el);
@@ -4144,21 +4230,22 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   }
 
   const PUNE_TIER_RANK = { 1: 0, 2: 1, 3: 2, far: 3 };
-  function puneTierVisible(tier, dist) {
+  function puneTierVisible(tier, dist, inFrontier = false) {
     if (tier === 1 || tier === '1') return true;
     if (tier === 2 || tier === '2') return dist < 21;
     if (tier === 3 || tier === '3') return dist < 9;
-    return dist > 9; // 'far' frontier labels only when zoomed out / skyline
+    return dist > 9 || inFrontier; // 'far' frontier & gateway labels stay visible when zoomed out or exploring the Sahyadri
   }
 
   // Tiered + greedy-declutter label placement so the map stays calm: higher tiers claim screen space first.
   function syncPuneLabels() {
     const dist = controls.getDistance();
+    const inFrontier = Boolean(gatewayTour) || Math.abs(controls.target.x) > WORLD_SPAN * 0.48 || Math.abs(controls.target.z) > WORLD_SPAN * 0.48;
     const rect = renderer.domElement.getBoundingClientRect();
     const placed = [];
     const ordered = [...landmarkEls].sort((a, b) => (PUNE_TIER_RANK[a.dataset.tier] ?? 4) - (PUNE_TIER_RANK[b.dataset.tier] ?? 4));
     for (const el of ordered) {
-      let show = puneTierVisible(el.dataset.tier, dist);
+      let show = puneTierVisible(el.dataset.tier, dist, inFrontier);
       let scr = null;
       if (show) {
         scr = projectToScreen(new THREE.Vector3(Number(el.dataset.wx), Number(el.dataset.wy), Number(el.dataset.wz)));
@@ -4330,8 +4417,37 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       return;
     }
 
-    // Smooth Succession Helicopter Orbit Flyover when cameraPreset === 'flyover'
-    if (cameraPreset === 'flyover' && !manualView && !restoreOrbitLimits && !reducedMotion) {
+    // Smooth Pune Sahyadri Gateway Flyover across a Contrast Connector (cancelled immediately on user drag/preset)
+    if (gatewayTour && state.mapId === 'pune') {
+      if (reducedMotion) {
+        const rm = gatewayTour.tour.reducedMotionView;
+        camera.position.set(rm.position[0], rm.position[1], rm.position[2]);
+        controls.target.set(rm.target[0], rm.target[1], rm.target[2]);
+        stopGatewayTour();
+        manualView = true;
+      } else {
+        gatewayTour.elapsedSec += frameDt;
+        const p = Math.min(1, gatewayTour.elapsedSec / gatewayTour.durationSec);
+        const sample = sampleGatewayFlyover(gatewayTour.tour, p);
+        gatewayTour.phase = sample.phase;
+        const blended = blendGatewayIntroPose(
+          [gatewayTour.startPos.x, gatewayTour.startPos.y, gatewayTour.startPos.z],
+          [gatewayTour.startTarget.x, gatewayTour.startTarget.y, gatewayTour.startTarget.z],
+          sample.position,
+          sample.target,
+          gatewayTour.elapsedSec,
+          gatewayTour.tour.heightAt
+        );
+        camera.position.set(blended.position[0], blended.position[1], blended.position[2]);
+        controls.target.set(blended.target[0], blended.target[1], blended.target[2]);
+        if (p >= 1) {
+          stopGatewayTour();
+          manualView = true;
+        }
+      }
+      camTransitioning = false;
+    } else if (cameraPreset === 'flyover' && !manualView && !restoreOrbitLimits && !reducedMotion) {
+      // Smooth Succession Helicopter Orbit Flyover when cameraPreset === 'flyover'
       const ang = timeSec * 0.14;
       camera.position.set(Math.cos(ang) * 11.2, 4.4 + Math.sin(timeSec * 0.25) * 0.6, Math.sin(ang) * 11.2);
       controls.target.set(state.mapId === 'nyc' ? -2.0 : 0.2, 1.5, state.mapId === 'nyc' ? 0.6 : -0.2);
@@ -4345,12 +4461,23 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       }
     }
     controls.update();
+    skyDome.position.set(camera.position.x, 0, camera.position.z);
     const camDist = camera.position.distanceTo(controls.target);
     surfaceDetail.update(camDist);
     const frameNowMs = performance.now();
     scaleLod.update(camDist, frameNowMs);
     const cityProfile = scaleLod.getCityProfile();
-    if (puneScene && state.mapId === 'pune') puneScene.animate(timeSec, controls.target, camDist);
+    if (puneScene && state.mapId === 'pune') {
+      puneScene.animate(timeSec, controls.target, camDist, reducedMotion, {
+        zenith: skyMat.uniforms.uZenith.value,
+        midSky: skyMat.uniforms.uMidSky.value,
+        horizon: skyMat.uniforms.uHorizon.value,
+        sunDir: waterMat.uniforms.uSunDir.value,
+        sunColor: sun.color,
+        fogColor: scene.fog.color,
+        fogDensity: scene.fog.density
+      });
+    }
     oddities.update(frameDt, timeSec, controls.target, camDist, reducedMotion);
     if (controls.minDistance < 2.1) {
       // Street-level mode: the near plane follows the camera distance so a far view keeps its depth precision.
@@ -4358,11 +4485,16 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       if (Math.abs(near - camera.near) > near * 0.25) { camera.near = near; camera.updateProjectionMatrix(); }
     }
     if (manualView) {
-      for (const axis of ['x', 'z']) {
-        const bounded = THREE.MathUtils.clamp(controls.target[axis], -WORLD_SPAN / 2, WORLD_SPAN / 2);
-        camera.position[axis] += bounded - controls.target[axis];
-        controls.target[axis] = bounded;
-      }
+      const minX = state.mapId === 'pune' ? puneFrontierBounds.minX : -WORLD_SPAN / 2;
+      const maxX = state.mapId === 'pune' ? puneFrontierBounds.maxX : WORLD_SPAN / 2;
+      const minZ = state.mapId === 'pune' ? puneFrontierBounds.minZ : -WORLD_SPAN / 2;
+      const maxZ = state.mapId === 'pune' ? puneFrontierBounds.maxZ : WORLD_SPAN / 2;
+      const bx = THREE.MathUtils.clamp(controls.target.x, minX, maxX);
+      const bz = THREE.MathUtils.clamp(controls.target.z, minZ, maxZ);
+      camera.position.x += bx - controls.target.x;
+      camera.position.z += bz - controls.target.z;
+      controls.target.x = bx;
+      controls.target.z = bz;
     }
     if (subwayRoute) {
       subwayRoute.visible = showTransit || !!trip;
@@ -4768,9 +4900,29 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       return currentMapId === mapId;
     },
     getPuneInfo() { return puneScene ? { quality: punePrepared?.quality, ...puneScene.stats } : null; },
+    flyGateway(id, opts) { return startGatewayTour(id, opts); },
+    startGatewayFlyover(id, opts) { return startGatewayTour(id, opts); },
+    stopGatewayFlyover() {
+      if (gatewayTour) {
+        stopGatewayTour();
+        manualView = true;
+        camTransitioning = false;
+      }
+    },
+    getGatewayFlyoverState() {
+      return {
+        active: Boolean(gatewayTour),
+        connectorId: gatewayTour?.tour.connectorId || null,
+        name: gatewayTour?.tour.name || null,
+        phase: gatewayTour?.phase || null,
+        progress: gatewayTour ? Math.min(1, gatewayTour.elapsedSec / gatewayTour.durationSec) : 0,
+        connectors: CONTRAST_CONNECTORS.map(c => ({ id: c.id, name: c.name, shortName: c.shortName }))
+      };
+    },
     flyToLandmark(id, dist = 2.6, instant = false) {
       const l = puneScene?.labels.find(x => x.id === id);
       if (!l) return false;
+      stopGatewayTour();
       const dir = camera.position.clone().sub(controls.target);
       dir.y = 0;
       if (dir.lengthSq() < 1e-6) dir.set(0.6, 0, 0.8);
@@ -4883,6 +5035,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     getView() { return { center: controls.target.toArray(), distance: controls.getDistance(), minDistance: controls.minDistance }; },
     getScaleLodState() { return scaleLod.snapshot(); },
     setCameraDistance(dist) {
+      stopGatewayTour();
       const targetDist = Math.max(controls.minDistance, Math.min(controls.maxDistance, Number(dist) || 12));
       const dir = camera.position.clone().sub(controls.target);
       if (dir.lengthSq() < 1e-6) dir.set(0.55, 0.72, 0.55);
