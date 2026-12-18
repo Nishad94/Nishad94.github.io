@@ -88,7 +88,9 @@ async function run(name, contextOptions, query) {
   await shot('01b-sf-oddity');
   await page.evaluate(() => document.querySelector('.oddity-close')?.click());
 
-  // Regressions #3 & #4: instant interior entry must save the outer city pose AND mark outer chrome inert/hidden/non-clickable.
+  // Regressions #3, #4 & drawer hiding: instant interior entry must save the outer city pose AND hide/disable outer chrome + open drawers.
+  await page.evaluate(() => document.getElementById('btn-evolve-city')?.click());
+  await page.waitForTimeout(200);
   const viewBeforeGgb = await page.evaluate(() => window.__FOGSPLIT__.getView());
   await page.evaluate(() => window.__FOGSPLIT__.enterInterior('golden-gate-bridge', { instant: true }));
   await page.waitForTimeout(1200);
@@ -96,21 +98,27 @@ async function run(name, contextOptions, query) {
     const hudTop = document.querySelector('.hud-top');
     const hudDock = document.querySelector('.hud-dock');
     const overlay = document.getElementById('overlay-layer');
+    const evolve = document.getElementById('evolve-drawer');
     const pill = document.querySelector('.city-pill');
     const portal = document.querySelector('.map-landmark.is-portal');
     return {
       topInert: Boolean(hudTop?.inert),
       dockInert: Boolean(hudDock?.inert),
       overlayInert: Boolean(overlay?.inert),
+      drawerInert: Boolean(evolve?.inert),
       topVis: hudTop ? getComputedStyle(hudTop).visibility : null,
+      drawerVis: evolve ? getComputedStyle(evolve).visibility : null,
+      drawerPe: evolve ? getComputedStyle(evolve).pointerEvents : null,
       pillPe: pill ? getComputedStyle(pill).pointerEvents : null,
       portalPe: portal ? getComputedStyle(portal).pointerEvents : null
     };
   });
   if (!result.interiorChrome.topInert || !result.interiorChrome.dockInert || !result.interiorChrome.overlayInert ||
-      result.interiorChrome.topVis !== 'hidden' || result.interiorChrome.pillPe !== 'none' ||
+      !result.interiorChrome.drawerInert || result.interiorChrome.topVis !== 'hidden' ||
+      result.interiorChrome.drawerVis !== 'hidden' || result.interiorChrome.drawerPe !== 'none' ||
+      result.interiorChrome.pillPe !== 'none' ||
       (result.interiorChrome.portalPe && result.interiorChrome.portalPe !== 'none')) {
-    fail(`outer city chrome remained interactive inside interior: ${JSON.stringify(result.interiorChrome)}`);
+    fail(`outer city chrome or drawer remained visible/interactive inside interior: ${JSON.stringify(result.interiorChrome)}`);
   }
   await page.evaluate(() => window.__FOGSPLIT__.selectInteriorPlaque('cable-spinning', { instant: true }));
   await page.waitForTimeout(900);
@@ -119,6 +127,7 @@ async function run(name, contextOptions, query) {
   await shot('01c-ggb-interior');
   await page.evaluate(() => window.__FOGSPLIT__.exitInterior());
   await page.waitForTimeout(800);
+  await page.evaluate(() => document.getElementById('btn-close-evolve')?.click());
   const viewAfterGgb = await page.evaluate(() => window.__FOGSPLIT__.getView());
   const poseDrift = Math.hypot(...viewAfterGgb.center.map((v, i) => v - viewBeforeGgb.center[i]));
   result.instantPoseRestore = { before: viewBeforeGgb.center.map(n => +n.toFixed(3)), after: viewAfterGgb.center.map(n => +n.toFixed(3)), drift: +poseDrift.toFixed(3) };
@@ -227,6 +236,20 @@ async function run(name, contextOptions, query) {
   }
   await page.click('#btn-people');
   await page.waitForTimeout(600);
+
+  // Edge-case regression: tapping a pedestrian WITHOUT People mode -> entering Shaniwar Wada -> returning must restore minDistance >= 2.1.
+  await page.evaluate(() => window.__FOGSPLIT__.selectBackgroundPerson({ enableMode: false }));
+  await page.waitForTimeout(1600);
+  const directTapBefore = await page.evaluate(() => window.__FOGSPLIT__.getView());
+  await page.evaluate(() => window.__FOGSPLIT__.enterInterior('shaniwar-wada', { instant: true }));
+  await page.waitForTimeout(600);
+  await page.evaluate(() => window.__FOGSPLIT__.exitInterior());
+  await page.waitForTimeout(3500);
+  const directTapAfter = await page.evaluate(() => window.__FOGSPLIT__.getView());
+  result.directTapInteriorRestore = { beforeMin: directTapBefore.minDistance, afterMin: directTapAfter.minDistance, afterDist: +directTapAfter.distance.toFixed(2) };
+  if (!(directTapBefore.minDistance < 0.1 && directTapAfter.minDistance >= 2.1)) {
+    fail(`direct walker tap -> interior -> exit did not restore orbit limits: ${JSON.stringify(result.directTapInteriorRestore)}`);
+  }
 
   // Pune Live Oddities + Regression #5: clicking Talk to Toffee must close the Field Note first so Talk is unobstructed on mobile.
   await page.evaluate(() => window.__FOGSPLIT__.triggerOddity('pune-cat-toffee'));

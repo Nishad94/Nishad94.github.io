@@ -154,4 +154,15 @@ test('interiors-data stays pure (no THREE/DOM) and interiors.js implements full 
   const onEnterPos = enterFn.indexOf('onEnter?.(');
   const applyCamPos = enterFn.indexOf('applyCameraGoal(');
   assert.ok(onEnterPos > 0 && applyCamPos > onEnterPos, 'onEnter must run before applyCameraGoal so instant entry saves the outer city camera');
+
+  // Every outer chrome container made inert in world.js must also be visually hidden in calm-hud.css during interior visits.
+  const worldSrc = readFileSync(new URL('../fogsplit/world.js', import.meta.url), 'utf8');
+  const cssSrc = readFileSync(new URL('../fogsplit/calm-hud.css', import.meta.url), 'utf8');
+  const selMatch = worldSrc.match(/OUTER_CHROME_SELECTORS\s*=\s*'([^']+)'/);
+  assert.ok(selMatch, 'OUTER_CHROME_SELECTORS must exist in world.js');
+  for (const rawSel of selMatch[1].split(',').map(s => s.trim())) {
+    const cssSel = rawSel === '#whisper-bar' ? '.whisper-bar' : rawSel === '#overlay-layer' ? '.overlay-layer' : rawSel;
+    assert.ok(cssSrc.includes(`body.interior-active ${cssSel}`), `calm-hud.css must hide ${cssSel} under body.interior-active`);
+  }
+  assert.match(worldSrc, /if\s*\(!streetMode && !people\?\.peopleMode && !people\?\.selected\)\s*\{\s*releaseOrbitLimits\(\);/, 'onExit must restore orbit limits when neither People mode nor selection is active');
 });

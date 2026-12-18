@@ -113,11 +113,16 @@
 }
 .map-landmark.is-portal:hover { background: var(--gold); color: #1b1303; }
 
-/* Swoop-In Landmark Interior Explorer: fully hide & disable outer city chrome (including pointer-events: auto descendants) */
+/* Swoop-In Landmark Interior Explorer: fully hide & disable all outer city chrome & drawers (matching OUTER_CHROME_SELECTORS) */
 body.interior-active .hud-top,
 body.interior-active .hud-dock,
 body.interior-active .whisper-bar,
-body.interior-active .overlay-layer {
+body.interior-active .overlay-layer,
+body.interior-active #evolve-drawer,
+body.interior-active #econ-drawer,
+body.interior-active #sentinel-drawer,
+body.interior-active #subway,
+body.interior-active #party-chat {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -126,7 +131,12 @@ body.interior-active .overlay-layer {
 body.interior-active .hud-top *,
 body.interior-active .hud-dock *,
 body.interior-active .whisper-bar *,
-body.interior-active .overlay-layer * {
+body.interior-active .overlay-layer *,
+body.interior-active #evolve-drawer *,
+body.interior-active #econ-drawer *,
+body.interior-active #sentinel-drawer *,
+body.interior-active #subway *,
+body.interior-active #party-chat * {
   visibility: hidden;
   pointer-events: none;
 }

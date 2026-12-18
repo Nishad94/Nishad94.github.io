@@ -1680,6 +1680,11 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
         controls.update();
         savedOuterView = null;
       }
+      // If a direct pedestrian tap lowered minDistance (without People mode) and suspension cleared the selection on entry,
+      // recover normal orbit limits now that neither People mode nor a selection is active.
+      if (!streetMode && !people?.peopleMode && !people?.selected) {
+        releaseOrbitLimits();
+      }
       onExitInterior?.(prev);
     },
     onPlaqueRead: (interior, plaque) => onPlaqueRead?.(interior, plaque),
@@ -4364,11 +4369,11 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       return { meshes, bad, camera: camera.position.toArray(), target: controls.target.toArray(), translucent };
     },
     selectPerson(id) { return selectPersonById(id); },
-    selectBackgroundPerson() {
+    selectBackgroundPerson({ enableMode = true } = {}) {
       const people = puneScene?.people;
       const w = people?.nearestBackground(controls.target);
       if (!w) return false;
-      if (!people.peopleMode) document.getElementById('btn-people')?.click();
+      if (enableMode && !people.peopleMode) document.getElementById('btn-people')?.click();
       people.select(w);
       return true;
     },
