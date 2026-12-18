@@ -790,6 +790,7 @@ export async function handleAgentChatProxy(req, res, {
   const signal = ownerSignal ? AbortSignal.any([ownerSignal, closed.signal]) : closed.signal;
 
   try {
+    if (signal.aborted) return;
     const body = await readJson(req, 128 * 1024);
     if (signal.aborted) return;
     const messages = Array.isArray(body.messages) ? body.messages : [];
@@ -850,6 +851,9 @@ export async function handleAgentChatProxy(req, res, {
     res.end(JSON.stringify({ error: err.message }));
   } finally {
     res.off('close', onClose);
+    if (signal.aborted && !res.writableEnded && !res.destroyed) {
+      res.destroy();
+    }
   }
 }
 

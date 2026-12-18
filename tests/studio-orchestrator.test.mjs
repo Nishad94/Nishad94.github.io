@@ -2120,6 +2120,153 @@ test('PR #81 review 3 (r4974055795): local /api/agent-chat proxy propagates clie
   assert.equal(upstreamStreamCancelled, true, 'mid-stream disconnect must cancel upstream ReadableStream');
 });
 
+test('PR #81 review round 2 (r4974140608): ownerSignal abort mid-stream and pre-header destroys unfinished /api/agent-chat responses and releases the Qwen permit', async t => {
+  let ownerAc = new AbortController();
+  let mode = 'mid-stream';
+  let serverRes = null;
+  let upstreamSignal = null;
+  let upstreamCancelled = false;
+  let notifyUpstreamReady;
+  let upstreamReady = new Promise(resolve => { notifyUpstreamReady = resolve; });
+
+  const server = createServer((req, res) => {
+    serverRes = res;
+    return handleAgentChatProxy(req, res, {
+      ownerSignal: ownerAc.signal,
+      proxy: (messages, opts) => proxyAgentChat(messages, {
+        ...opts,
+        fetchImpl: (_url, init) => {
+          upstreamSignal = init.signal;
+          if (mode === 'pre-header') {
+            notifyUpstreamReady();
+            return new Promise((_, reject) => {
+              init.signal.addEventListener('abort', () => {
+                const err = new Error('owner session expired');
+                err.name = 'AbortError';
+                reject(err);
+              }, { once: true });
+            });
+          }
+          if (mode === 'ok') {
+            return Promise.resolve(Response.json({ content: 'Recovered after owner reconnect' }));
+          }
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('data: {"delta":"partial-owner-chunk"}\n\n'));
+              init.signal.addEventListener('abort', () => {
+                upstreamCancelled = true;
+                try { controller.close(); } catch { /* already closed */ }
+              }, { once: true });
+            },
+            cancel() {
+              upstreamCancelled = true;
+            }
+          });
+          notifyUpstreamReady();
+          return Promise.resolve(new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream; charset=utf-8' }
+          }));
+        }
+      })
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const origin = `http://127.0.0.1:${server.address().port}`;
+
+  // 1. Mid-stream ownerSignal abort: reader cancels and loop ends normally -> finally MUST destroy unfinished res
+  const resp = await fetch(`${origin}/api/agent-chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'stream then logout' }] })
+  });
+  assert.equal(resp.status, 200);
+  const reader = resp.body.getReader();
+  const chunk1 = await reader.read();
+  assert.match(new TextDecoder().decode(chunk1.value), /partial-owner-chunk/);
+
+  ownerAc.abort();
+
+  // Client stream must terminate promptly (reject on destroyed chunked stream, never hang)
+  const settled = await Promise.race([
+    reader.read().then(
+      v => ({ state: 'resolved', value: v }),
+      err => ({ state: 'rejected', err })
+    ),
+    new Promise(resolve => setTimeout(() => resolve({ state: 'timeout' }), 1500))
+  ]);
+  assert.notEqual(settled.state, 'timeout', 'client must not hang when ownerSignal aborts mid-stream');
+  assert.equal(settled.state, 'rejected', 'destroyed chunked response must interrupt client reader instead of hanging or faking clean EOF');
+  assert.equal(serverRes.destroyed, true, 'server response must be destroyed in finally');
+  assert.equal(upstreamSignal?.aborted, true);
+  assert.equal(upstreamCancelled, true);
+
+  // 2. Pre-header ownerSignal abort: early return in finally MUST destroy unfinished res instead of hanging client
+  ownerAc = new AbortController();
+  mode = 'pre-header';
+  upstreamReady = new Promise(resolve => { notifyUpstreamReady = resolve; });
+  const preHeaderPromise = fetch(`${origin}/api/agent-chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ messages: [{ role: 'user', content: 'abort pre-header' }] })
+  });
+  await upstreamReady;
+  ownerAc.abort();
+  const preHeaderOutcome = await Promise.race([
+    preHeaderPromise.then(
+      () => ({ state: 'resolved' }),
+      err => ({ state: 'rejected', err })
+    ),
+    new Promise(resolve => setTimeout(() => resolve({ state: 'timeout' }), 1500))
+  ]);
+  assert.equal(preHeaderOutcome.state, 'rejected', 'pre-header ownerSignal abort must destroy response promptly');
+  assert.equal(serverRes.destroyed, true);
+
+  // 3. End-to-end sendRawStudioMessages over local proxy: ownerSignal abort releases the shared Qwen permit so next chat succeeds
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (input, init) => {
+    if (!String(input).includes('/api/agent-chat')) {
+      return Promise.reject(new Error('direct gateway offline'));
+    }
+    return originalFetch(input, init);
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  ownerAc = new AbortController();
+  mode = 'mid-stream';
+  upstreamReady = new Promise(resolve => { notifyUpstreamReady = resolve; });
+
+  let sawPartial = false;
+  const firstTurn = sendRawStudioMessages({
+    messages: [{ role: 'user', content: 'hold qwen permit then expire session' }],
+    liveMode: true,
+    liveOrigin: origin,
+    onDelta: text => {
+      if (text.includes('partial-owner-chunk') && !sawPartial) {
+        sawPartial = true;
+        ownerAc.abort();
+      }
+    }
+  });
+  await assert.rejects(firstTurn, err => {
+    assert.equal(err.partialText, 'partial-owner-chunk');
+    return true;
+  });
+
+  ownerAc = new AbortController();
+  mode = 'ok';
+  const secondTurn = await Promise.race([
+    sendRawStudioMessages({
+      messages: [{ role: 'user', content: 'next chat after permit released' }],
+      liveMode: true,
+      liveOrigin: origin
+    }),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Qwen permit stayed blocked')), 1500))
+  ]);
+  assert.equal(secondTurn.text, 'Recovered after owner reconnect');
+});
+
 test('PR #81 review 4 (r4974055835): Copilot preflight aligns with COPILOT_MAX_SYSTEM_CHARS (24,000) so 21,000-char skills succeed on Copilot and still fail on 20,000-char gateway', async t => {
   const [agentCat] = await Promise.all([collectAgentCatalog()]);
   const producer = agentCat.agents.find(a => a.id === 'producer') || agentCat.agents[0];
