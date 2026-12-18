@@ -37,9 +37,13 @@ if (dock && moreBtn && moreMenu) {
       if (btn.id === 'btn-more' || btn.hidden) continue;
       out.push({ text: label(btn), hint: btn.title || '', run: () => btn.click() });
     }
-    for (const [id, name] of [['sf', 'San Francisco'], ['nyc', 'Rainy NYC Bridges'], ['stadium', 'Stadium Exit Surge'], ['pune', 'Pune Monsoon Crossings']]) {
-      out.push({ text: `Switch map: ${name}`, hint: 'Loads the map (Pune shows a progress bar)', run: () => window.__FOGSPLIT__?.loadMap?.(id) });
+    for (const [id, name] of [['sf', 'San Francisco'], ['pune', 'Pune'], ['nyc', 'Rainy NYC'], ['stadium', 'Stadium Arena']]) {
+      out.push({ text: `Switch city: ${name}`, hint: 'Loads the city (Pune shows a progress bar)', run: () => window.__FOGSPLIT__?.loadMap?.(id) });
     }
+    out.push({ text: 'Explore Shaniwar Wada Interior (Peshwai & Maratha history)', hint: 'Swoop into Shaniwar Wada', run: () => window.__FOGSPLIT__?.enterInterior?.('shaniwar-wada') });
+    out.push({ text: 'Explore Golden Gate Bridge Interior (1937 Observatory)', hint: 'Swoop into Golden Gate Bridge', run: () => window.__FOGSPLIT__?.enterInterior?.('golden-gate-bridge') });
+    out.push({ text: 'Spot a nearby street oddity', hint: 'Glide camera to a live city oddity', run: () => document.getElementById('btn-spot-oddity')?.click() });
+    out.push({ text: 'Open City Field Journal', hint: 'Optional discovery list', run: () => document.getElementById('btn-journal')?.click() });
     return out;
   }
   function render() {

@@ -99,6 +99,7 @@ export function attachPeopleUi({ people, endpoint = INFERENCE_CHAT_ENDPOINT, ask
   }
   function close() {
     activeAbort?.abort();
+    input.blur();
     panel.hidden = true;
     if (current) { current = null; people.select(null); }
   }

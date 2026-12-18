@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GL_PROFILES, SOFTWARE_RENDERER, profileOrder } from '../scripts/dev/gl-profiles.mjs';
 import { resolveInside, startStaticServer } from '../scripts/dev/static-server.mjs';
-import { parseArgs, VIEWPORTS } from '../scripts/dev/verify-page.mjs';
+import { parseArgs, VIEWPORTS, main as verifyPageMain } from '../scripts/dev/verify-page.mjs';
 import { launchBrowser } from '../scripts/dev/gl-browser.mjs';
 import { isMain } from '../scripts/dev/is-main.mjs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -105,4 +105,21 @@ test('verify-page: argument parsing validates viewports and numbers and keeps de
   assert.throws(() => parseArgs(['--path']), /needs a value/);
   assert.throws(() => parseArgs(['--nope']), /unknown argument/);
   assert.ok(VIEWPORTS.mobile.isMobile && VIEWPORTS.mobile.hasTouch && !VIEWPORTS.desktop.isMobile);
+});
+
+test('verify-page: closes the static server when browser launch throws so the process never hangs', async () => {
+  const out = await mkdtemp(join(tmpdir(), 'verify-page-err-'));
+  let closed = false;
+  try {
+    await assert.rejects(
+      verifyPageMain(['--out', out, '--viewports', 'desktop'], {
+        serve: async () => ({ base: 'http://127.0.0.1:1', close: async () => { closed = true; } }),
+        launch: async () => { throw new Error('simulated launch failure'); }
+      }),
+      /simulated launch failure/
+    );
+    assert.equal(closed, true, 'static server must be closed in finally when launch() throws');
+  } finally {
+    await rm(out, { recursive: true, force: true });
+  }
 });

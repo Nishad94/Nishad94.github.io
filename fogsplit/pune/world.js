@@ -1,7 +1,7 @@
 // Pune world: turns the plain-data package from prepare.js into THREE objects. Everything here is added to the shared mapGroup
 // so fogsplit/world.js can dispose it when the player switches maps.
 import * as THREE from 'three';
-import { WORLD_SPAN, FRONTIER_IMAGE_BBOX, worldToLonLat } from './geo.js';
+import { WORLD_SPAN, FRONTIER_IMAGE_BBOX, worldToLonLat, lonLatToWorld } from './geo.js';
 import { LANDMARKS, ZONES, worldOf } from './landmarks.js';
 import { buildLandmarkModels } from './models.js';
 import { INSTANCE_STRIDE } from './buildings.js';
@@ -9,74 +9,148 @@ import { SEGMENT_STRIDE } from './structures.js';
 import { TREE_STRIDE } from './vegetation.js';
 import { createPeople } from './people.js';
 
-function facadeTextures() {
-  // One tile = 4 floors x 8 bays: pale RCC wall, slab lines, continuous glazed bays (modern apartment / curtain-wall look).
+function facadeTextures(kind = 'modern') {
+  // Seamless 4 floors x 8 bays architectural facade (full height; roofs are shaded in fragment shader with parapet AO).
   const size = 256, cols = 8, rows = 4;
   const diff = document.createElement('canvas'), emis = document.createElement('canvas');
   diff.width = diff.height = emis.width = emis.height = size;
   const d = diff.getContext('2d'), e = emis.getContext('2d');
-  d.fillStyle = '#eceae4'; d.fillRect(0, 0, size, size);
   e.fillStyle = '#000'; e.fillRect(0, 0, size, size);
-  let s = 90210;
+  let s = kind === 'oldCity' ? 17321 : kind === 'tower' ? 41109 : 90210;
   const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
-  const usable = size * 0.9, cw = size / cols, rh = usable / rows;
-  const glass = ['#33556f', '#2e4c64', '#3d6280', '#2a465c'];
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const x = c * cw + cw * 0.07, y = r * rh + rh * 0.16, w = cw * 0.86, h = rh * 0.58;
-      const lit = rnd() < 0.2;
-      d.fillStyle = glass[Math.floor(rnd() * glass.length)];
-      d.fillRect(x, y, w, h);
-      d.fillStyle = 'rgba(255,255,255,0.16)'; d.fillRect(x, y, w, h * 0.22); // sky reflection on the upper pane
-      if (lit) { d.fillStyle = '#ffd9a0'; d.fillRect(x, y, w, h); e.fillStyle = rnd() < 0.75 ? '#ffcf86' : '#cfe9ff'; e.fillRect(x, y, w, h); }
+  const cw = size / cols, rh = size / rows;
+
+  if (kind === 'oldCity') {
+    d.fillStyle = '#b89b7e'; d.fillRect(0, 0, size, size);
+    const walls = ['#b89b7e', '#c8b498', '#ae9074', '#c0a689'];
+    const glass = ['#1e2f3d', '#182733', '#243848', '#1b2b38'];
+    for (let r = 0; r < rows; r++) {
+      d.fillStyle = walls[r % walls.length];
+      d.fillRect(0, r * rh, size, rh);
+      // Warm horizontal cornice + recessed veranda shadow
+      d.fillStyle = '#6c5644'; d.fillRect(0, r * rh + rh * 0.86, size, rh * 0.1);
+      d.fillStyle = '#d4bf9f'; d.fillRect(0, r * rh + rh * 0.8, size, rh * 0.06);
+      for (let c = 0; c < cols; c++) {
+        const x = c * cw + cw * 0.14, y = r * rh + rh * 0.18, w = cw * 0.72, h = rh * 0.56;
+        d.fillStyle = '#5a4332'; d.fillRect(x - 2, y - 2, w + 4, h + 4); // timber/stone frame
+        d.fillStyle = glass[Math.floor(rnd() * glass.length)];
+        d.fillRect(x, y, w, h);
+        d.fillStyle = 'rgba(255, 224, 180, 0.12)'; d.fillRect(x, y, w, h * 0.22);
+        if (rnd() < 0.24) {
+          d.fillStyle = '#ffcf78'; d.fillRect(x, y, w, h);
+          e.fillStyle = rnd() < 0.82 ? '#ffc462' : '#ffe1a4'; e.fillRect(x, y, w, h);
+        }
+      }
     }
-    d.fillStyle = '#c3c1ba'; d.fillRect(0, r * rh + rh * 0.8, size, rh * 0.09); // floor slab
+  } else if (kind === 'tower') {
+    d.fillStyle = '#14273b'; d.fillRect(0, 0, size, size);
+    const glass = ['#162c42', '#1d3a54', '#132638', '#1f415e'];
+    for (let r = 0; r < rows; r++) {
+      const floorLit = rnd() < 0.3;
+      const coolFloor = rnd() < 0.32;
+      for (let c = 0; c < cols; c++) {
+        const x = c * cw + cw * 0.05, y = r * rh + rh * 0.12, w = cw * 0.9, h = rh * 0.7;
+        d.fillStyle = glass[Math.floor(rnd() * glass.length)];
+        d.fillRect(x, y, w, h);
+        // Subtle dusk sky reflection gradient on curtain-wall glass
+        d.fillStyle = 'rgba(145, 205, 245, 0.18)'; d.fillRect(x, y, w, h * 0.26);
+        d.fillStyle = 'rgba(10, 20, 34, 0.38)'; d.fillRect(x + w * 0.48, y, 1.5, h);
+        if ((floorLit && rnd() < 0.72) || rnd() < 0.14) {
+          d.fillStyle = coolFloor ? '#b8e8ff' : '#ffd280'; d.fillRect(x, y + h * 0.14, w, h * 0.78);
+          e.fillStyle = coolFloor ? '#78d5ff' : '#ffc668'; e.fillRect(x, y + h * 0.14, w, h * 0.78);
+        }
+      }
+      // Crisp metallic spandrel band between office floors
+      d.fillStyle = '#334d66'; d.fillRect(0, r * rh + rh * 0.84, size, rh * 0.14);
+      d.fillStyle = '#0c1926'; d.fillRect(0, r * rh + rh * 0.96, size, rh * 0.04);
+    }
+  } else {
+    d.fillStyle = '#8f9aa6'; d.fillRect(0, 0, size, size);
+    const glass = ['#1b344b', '#162b40', '#234059', '#193045'];
+    for (let r = 0; r < rows; r++) {
+      d.fillStyle = r % 2 === 0 ? '#8f9aa6' : '#85909d';
+      d.fillRect(0, r * rh, size, rh);
+      for (let c = 0; c < cols; c++) {
+        const x = c * cw + cw * 0.08, y = r * rh + rh * 0.15, w = cw * 0.84, h = rh * 0.58;
+        d.fillStyle = glass[Math.floor(rnd() * glass.length)];
+        d.fillRect(x, y, w, h);
+        d.fillStyle = 'rgba(155, 204, 240, 0.16)'; d.fillRect(x, y, w, h * 0.22);
+        if (rnd() < 0.22) {
+          const cool = rnd() < 0.15;
+          d.fillStyle = cool ? '#bfe6ff' : '#ffd790'; d.fillRect(x, y, w, h);
+          e.fillStyle = cool ? '#94d2ff' : '#ffc76c'; e.fillRect(x, y, w, h);
+        }
+      }
+      // Crisp concrete balcony slab + shadow line
+      d.fillStyle = '#5c6673'; d.fillRect(0, r * rh + rh * 0.84, size, rh * 0.12);
+      d.fillStyle = '#a4aeb8'; d.fillRect(0, r * rh + rh * 0.77, size, rh * 0.07);
+    }
   }
-  d.fillStyle = '#a4a4a1'; d.fillRect(0, usable, size, size - usable); // roof / parapet band (sampled for tops)
+
   const map = new THREE.CanvasTexture(diff), emissive = new THREE.CanvasTexture(emis);
   for (const t of [map, emissive]) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4; t.colorSpace = THREE.SRGBColorSpace; }
   return { map, emissive };
 }
 
-// Box facade material: window grid in object space (so it tiles by physical size), plain roof band on top faces.
-function createFacadeMaterial({ tileU, tileV, emissiveIntensity, roughness = 0.7, metalness = 0.08 }) {
-  const { map, emissive } = facadeTextures();
+// Box facade material: seamless object-space window grid, vertical base AO grounding, and crisp parapet roof band on top faces.
+function createFacadeMaterial({ kind, tileU, tileV, roofColor, emissiveIntensity, roughness = 0.7, metalness = 0.08 }) {
+  const { map, emissive } = facadeTextures(kind);
   const mat = new THREE.MeshStandardMaterial({ map, emissiveMap: emissive, emissive: new THREE.Color('#ffffff'), emissiveIntensity, roughness, metalness });
   mat.onBeforeCompile = shader => {
     shader.uniforms.uTile = { value: new THREE.Vector2(1 / tileU, 1 / tileV) };
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform vec2 uTile;')
+    shader.uniforms.uRoofColor = { value: new THREE.Color(roofColor) };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nuniform vec2 uTile;\nvarying float vIsRoof;\nvarying float vSideAO;\nvarying vec2 vRoofUv;')
       .replace('#include <uv_vertex>', `#include <uv_vertex>
+  vec3 fan = abs(normal);
+  vIsRoof = fan.y > 0.5 ? 1.0 : 0.0;
+  vRoofUv = uv;
+  vSideAO = fan.y > 0.5 ? 1.0 : mix(0.68, 1.0, smoothstep(0.0, 0.35, uv.y));
 #ifdef USE_MAP
   #ifdef USE_INSTANCING
     vec3 fsc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
   #else
     vec3 fsc = vec3(1.0);
   #endif
-  vec3 fan = abs(normal);
-  vec2 fuv = fan.x > 0.5 ? vec2(uv.x * fsc.z, uv.y * fsc.y) : (fan.z > 0.5 ? vec2(uv.x * fsc.x, uv.y * fsc.y) : vec2(0.5, 0.97));
+  vec2 fuv = fan.x > 0.5 ? vec2(uv.x * fsc.z, uv.y * fsc.y) : (fan.z > 0.5 ? vec2(uv.x * fsc.x, uv.y * fsc.y) : uv);
   if (fan.y <= 0.5) fuv *= uTile;
   vMapUv = fuv;
   #ifdef USE_EMISSIVEMAP
     vEmissiveMapUv = fuv;
   #endif
 #endif`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uRoofColor;\nvarying float vIsRoof;\nvarying float vSideAO;\nvarying vec2 vRoofUv;')
+      .replace('#include <map_fragment>', `#include <map_fragment>
+  if (vIsRoof > 0.5) {
+    float rEdge = min(min(vRoofUv.x, 1.0 - vRoofUv.x), min(vRoofUv.y, 1.0 - vRoofUv.y));
+    float parapet = mix(0.76, 1.0, smoothstep(0.0, 0.14, rEdge));
+    diffuseColor.rgb = uRoofColor * parapet;
+  } else {
+    diffuseColor.rgb *= vSideAO;
+  }`)
+      .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+  if (vIsRoof > 0.5) {
+    totalEmissiveRadiance = vec3(0.0);
+  } else {
+    totalEmissiveRadiance *= mix(0.78, 1.0, vSideAO);
+  }`);
   };
-  mat.customProgramCacheKey = () => `pune-facade-${tileU}-${tileV}`;
+  mat.customProgramCacheKey = () => `pune-facade-v2-${kind}-${tileU}-${tileV}`;
   return mat;
 }
 
-// Contemporary Pune: whitewashed / pastel RCC apartment blocks, cooler concrete mid-rises and blue-green glass towers.
+// Rich twilight Pune architectural palettes (no blinding white static).
 const PALETTE = {
-  low: ['#f3f0e8', '#ece0c8', '#dde6ee', '#efd9c9', '#dbe3d3', '#f1e6b0', '#e6e2da'],
-  mid: ['#e4e7ea', '#d0d8de', '#dfe4dc', '#e9e3d6', '#c9d3dc'],
-  high: ['#8fc3e0', '#7db4d4', '#98cbe3', '#6aa7c4', '#a9d4e6']
+  oldCity: ['#d6bfa3', '#cca989', '#cfa984', '#c0a992', '#c8b8a2', '#d2b290', '#bba087'],
+  modern: ['#b8c0c8', '#c6beb3', '#aab7c4', '#c0b9ae', '#aeb9be', '#c7bbac'],
+  tower: ['#8cb8d4', '#7ba7c8', '#98c2dc', '#729ec2', '#a6cadc']
 };
-function tintColor(t, k, out) {
-  const list = t < 0.22 ? PALETTE.low : t < 0.5 ? PALETTE.mid : PALETTE.high;
+function tintFromList(list, k, out) {
   return out.set(list[Math.floor((Math.sin(k * 12.9898) * 43758.5453 % 1 + 1) % 1 * list.length)]);
 }
 
-function boxInstances(data, count, material, { castShadow = false } = {}) {
+function boxInstances(data, count, material, paletteList, { castShadow = false } = {}) {
   const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), material, Math.max(1, count));
   mesh.count = count;
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), c = new THREE.Color();
@@ -88,7 +162,7 @@ function boxInstances(data, count, material, { castShadow = false } = {}) {
     s.set(data[o + 3], data[o + 4], data[o + 5]);
     m.compose(p, q, s);
     mesh.setMatrixAt(i, m);
-    mesh.setColorAt(i, tintColor(data[o + 7], i + data[o] * 31.7, c));
+    mesh.setColorAt(i, tintFromList(paletteList, i + data[o] * 31.7, c));
   }
   mesh.instanceMatrix.needsUpdate = true;
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
@@ -98,7 +172,22 @@ function boxInstances(data, count, material, { castShadow = false } = {}) {
   return mesh;
 }
 
-function segmentInstances(data, count, material) {
+function partitionBuildings(data, count, oldCenter) {
+  const oldArr = [], modArr = [];
+  for (let i = 0; i < count; i++) {
+    const o = i * INSTANCE_STRIDE;
+    const x = data[o], z = data[o + 2], tint = data[o + 7];
+    const dOld = Math.hypot(x - oldCenter.x, z - oldCenter.z);
+    const dst = (tint < 0.26 || (dOld < 2.1 && tint < 0.44)) ? oldArr : modArr;
+    for (let k = 0; k < INSTANCE_STRIDE; k++) dst.push(data[o + k]);
+  }
+  return {
+    oldData: Float32Array.from(oldArr), oldCount: oldArr.length / INSTANCE_STRIDE,
+    modData: Float32Array.from(modArr), modCount: modArr.length / INSTANCE_STRIDE
+  };
+}
+
+function segmentInstances(data, count, material, { scaleW = 1, scaleH = 1, yOffset = 0, castShadow = true } = {}) {
   const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), material, Math.max(1, count));
   mesh.count = count;
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
@@ -106,19 +195,19 @@ function segmentInstances(data, count, material) {
   for (let i = 0; i < count; i++) {
     const o = i * SEGMENT_STRIDE;
     q.setFromAxisAngle(up, data[o + 6]);
-    p.set(data[o], data[o + 1], data[o + 2]);
-    s.set(data[o + 3], data[o + 4], data[o + 5]);
+    p.set(data[o], data[o + 1] + yOffset, data[o + 2]);
+    s.set(data[o + 3], data[o + 4] * scaleH, data[o + 5] * scaleW);
     m.compose(p, q, s);
     mesh.setMatrixAt(i, m);
   }
   mesh.instanceMatrix.needsUpdate = true;
-  mesh.castShadow = true; mesh.receiveShadow = true;
+  mesh.castShadow = castShadow; mesh.receiveShadow = true;
   mesh.computeBoundingSphere();
   return mesh;
 }
 
 function pierInstances(data, count, material) {
-  const mesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(1, 1.25, 1, 8), material, Math.max(1, count));
+  const mesh = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.88, 1.15, 1, 8), material, Math.max(1, count));
   mesh.count = count;
   const m = new THREE.Matrix4(), p = new THREE.Vector3(), s = new THREE.Vector3(), q = new THREE.Quaternion();
   for (let i = 0; i < count; i++) {
@@ -134,35 +223,327 @@ function pierInstances(data, count, material) {
   return mesh;
 }
 
-function treeInstances(data, count) {
-  const geo = new THREE.IcosahedronGeometry(1, 1);
-  const mesh = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 }), Math.max(1, count));
-  mesh.count = count;
-  const m = new THREE.Matrix4(), p = new THREE.Vector3(), s = new THREE.Vector3(), q = new THREE.Quaternion(), c = new THREE.Color();
-  const greens = ['#2f6a35', '#3d7a3a', '#4a8a40', '#5c8f3d', '#2a5a30'];
-  for (let i = 0; i < count; i++) {
-    const o = i * TREE_STRIDE;
-    p.set(data[o], data[o + 1] + data[o + 4] * 0.55, data[o + 2]);
-    s.set(data[o + 3], data[o + 4] * 0.6, data[o + 3]);
-    m.compose(p, q, s);
-    mesh.setMatrixAt(i, m);
-    mesh.setColorAt(i, c.set(greens[Math.floor(data[o + 5] * greens.length) % greens.length]));
+// Pure-Three BufferGeometry merger for organic multi-lobe canopies (no external addon import required).
+function mergeSimpleGeometries(geos) {
+  const flat = geos.map(g => (g.index ? g.toNonIndexed() : g));
+  let totalVerts = 0;
+  for (const g of flat) totalVerts += g.attributes.position.count;
+  const pos = new Float32Array(totalVerts * 3);
+  const nor = new Float32Array(totalVerts * 3);
+  let off = 0;
+  for (const g of flat) {
+    if (!g.attributes.normal) g.computeVertexNormals();
+    const gp = g.attributes.position.array, gn = g.attributes.normal.array;
+    pos.set(gp, off);
+    nor.set(gn, off);
+    off += gp.length;
+    g.dispose();
   }
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  mesh.castShadow = false;
-  mesh.computeBoundingSphere();
-  return mesh;
+  for (const g of geos) g.dispose();
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  return out;
 }
 
-export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, focusCamera, streetLevel }) {
+function createCanopyGeometry() {
+  const lobe = (r, sx, sy, sz, x, y, z) => {
+    const g = new THREE.IcosahedronGeometry(r, 1);
+    g.scale(sx, sy, sz);
+    g.translate(x, y, z);
+    return g;
+  };
+  return mergeSimpleGeometries([
+    lobe(0.84, 1.05, 0.78, 1.05, 0, 0.06, 0),
+    lobe(0.62, 1.0, 0.74, 0.96, 0.46, -0.06, 0.24),
+    lobe(0.58, 0.96, 0.72, 1.0, -0.44, -0.05, -0.26),
+    lobe(0.50, 0.95, 0.72, 0.95, -0.14, 0.34, 0.24)
+  ]);
+}
+
+// Realistic 2-draw-call instanced trees: tapered dark-bark trunks + multi-lobe canopies in Deccan monsoon greens & ~10% Gulmohar blooms.
+function treeInstances(data, count, track) {
+  const container = new THREE.Group();
+  const trunkGeo = track(new THREE.CylinderGeometry(0.11, 0.21, 1.0, 6));
+  const trunkMat = track(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.96, metalness: 0.02 }));
+  const canopyGeo = track(createCanopyGeometry());
+  const canopyMat = track(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.92, metalness: 0.02 }));
+
+  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, Math.max(1, count));
+  const canopies = new THREE.InstancedMesh(canopyGeo, canopyMat, Math.max(1, count));
+  trunks.count = canopies.count = count;
+
+  const m = new THREE.Matrix4(), p = new THREE.Vector3(), s = new THREE.Vector3(), q = new THREE.Quaternion(), c = new THREE.Color();
+  const up = new THREE.Vector3(0, 1, 0);
+  const greens = ['#234d28', '#2d5e31', '#3a6e38', '#28542e', '#476e34'];
+  const gulmohar = ['#c94a2b', '#d95d32', '#bf4326'];
+  const barks = ['#3d2c20', '#4a3526', '#35271d'];
+
+  for (let i = 0; i < count; i++) {
+    const o = i * TREE_STRIDE;
+    const x = data[o], y = data[o + 1], z = data[o + 2], r = data[o + 3], h = data[o + 4], tint = data[o + 5];
+    const rotY = tint * 44.8 + i * 0.73;
+    q.setFromAxisAngle(up, rotY);
+
+    const trunkH = h * 0.56;
+    p.set(x, y + trunkH * 0.5 - 0.002, z);
+    s.set(r, trunkH, r);
+    m.compose(p, q, s);
+    trunks.setMatrixAt(i, m);
+    trunks.setColorAt(i, c.set(barks[i % barks.length]));
+
+    p.set(x, y + h * 0.62, z);
+    s.set(r * 1.08, h * 0.52, r * 1.08);
+    m.compose(p, q, s);
+    canopies.setMatrixAt(i, m);
+    if (tint > 0.90) {
+      canopies.setColorAt(i, c.set(gulmohar[Math.floor((tint - 0.90) * 30) % gulmohar.length]));
+    } else {
+      canopies.setColorAt(i, c.set(greens[Math.floor((tint / 0.90) * greens.length) % greens.length]));
+    }
+  }
+  trunks.instanceMatrix.needsUpdate = true;
+  canopies.instanceMatrix.needsUpdate = true;
+  if (trunks.instanceColor) trunks.instanceColor.needsUpdate = true;
+  if (canopies.instanceColor) canopies.instanceColor.needsUpdate = true;
+  trunks.castShadow = canopies.castShadow = false;
+  canopies.receiveShadow = true;
+  trunks.computeBoundingSphere();
+  canopies.computeBoundingSphere();
+  container.add(trunks, canopies);
+  return container;
+}
+
+function createRadialGlowTexture(innerRgba, midRgba, outerRgba, size = 128) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d');
+  const rad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  rad.addColorStop(0, innerRgba);
+  rad.addColorStop(0.45, midRgba);
+  rad.addColorStop(1, outerRgba);
+  g.fillStyle = rad;
+  g.fillRect(0, 0, size, size);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+// ~120 warm golden sodium streetlamps across Pune's signature landmark corridors (3 instanced draw calls).
+function addStreetlamps(group, field, track) {
+  const byId = id => {
+    const l = LANDMARKS.find(item => item.id === id);
+    return l ? worldOf(l) : null;
+  };
+  const pts = [];
+  const pushIfDry = (x, z) => {
+    if (Math.abs(x) > WORLD_SPAN * 0.49 || Math.abs(z) > WORLD_SPAN * 0.49) return;
+    if (field.wetness(x, z) > 0.35) return;
+    pts.push([x, field.heightAt(x, z), z]);
+  };
+  const pushRing = (c, r, n, phase = 0) => {
+    if (!c) return;
+    for (let i = 0; i < n; i++) {
+      const a = phase + (i / n) * Math.PI * 2;
+      pushIfDry(c.x + Math.cos(a) * r, c.z + Math.sin(a) * r);
+    }
+  };
+  const pushBoulevard = (c, dx, dz, len, count, sep) => {
+    if (!c) return;
+    const nx = -dz, nz = dx;
+    for (let i = 0; i < count; i++) {
+      const t = (i / Math.max(1, count - 1) - 0.5) * len;
+      for (const side of [-1, 1]) pushIfDry(c.x + dx * t + nx * side * sep, c.z + dz * t + nz * side * sep);
+    }
+  };
+
+  const wada = byId('shaniwar-wada');
+  pushRing(wada, 0.21, 16, 0.2);
+  pushBoulevard(wada ? { x: wada.x, z: wada.z - 0.28 } : null, 0, -1, 0.38, 6, 0.045);
+
+  const highSt = byId('balewadi-high-street');
+  pushBoulevard(highSt, 1, 0, 0.46, 12, 0.032);
+
+  const mall = byId('west-end-mall');
+  pushRing(mall, 0.21, 14, 0.35);
+  pushBoulevard(mall ? { x: mall.x + 0.14, z: mall.z + 0.14 } : null, 0.85, 0.52, 0.32, 5, 0.038);
+
+  const campus = byId('microsoft-yerawada');
+  pushRing(campus, 0.19, 12, 0.1);
+  pushBoulevard(campus ? { x: campus.x, z: campus.z + 0.16 } : null, 1, 0, 0.26, 4, 0.034);
+
+  const sangam = byId('sangam-bridge');
+  pushBoulevard(sangam, 0.92, -0.39, 0.34, 6, 0.036);
+  const shivaji = byId('shivaji-bridge');
+  pushBoulevard(shivaji, 0.15, -0.99, 0.28, 6, 0.034);
+
+  if (!pts.length) return;
+  const poleH = 0.042;
+  const poleGeo = track(new THREE.CylinderGeometry(0.0011, 0.0017, poleH, 6));
+  const poleMat = track(new THREE.MeshStandardMaterial({ color: '#272c34', roughness: 0.55, metalness: 0.65 }));
+  const bulbGeo = track(new THREE.SphereGeometry(0.0042, 7, 6));
+  const bulbMat = track(new THREE.MeshBasicMaterial({ color: '#ffe29e', toneMapped: false }));
+  const glowTex = track(createRadialGlowTexture('rgba(255,214,128,0.82)', 'rgba(255,180,82,0.32)', 'rgba(255,160,60,0)'));
+  const glowGeo = track(new THREE.PlaneGeometry(0.064, 0.064));
+  glowGeo.rotateX(-Math.PI / 2);
+  const glowMat = track(new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false }));
+
+  const poles = new THREE.InstancedMesh(poleGeo, poleMat, pts.length);
+  const bulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, pts.length);
+  const glows = new THREE.InstancedMesh(glowGeo, glowMat, pts.length);
+  const d = new THREE.Object3D();
+  for (let i = 0; i < pts.length; i++) {
+    const [x, y, z] = pts[i];
+    d.position.set(x, y + poleH * 0.5, z);
+    d.updateMatrix();
+    poles.setMatrixAt(i, d.matrix);
+    d.position.set(x, y + poleH + 0.002, z);
+    d.updateMatrix();
+    bulbs.setMatrixAt(i, d.matrix);
+    d.position.set(x, y + 0.0025, z);
+    d.updateMatrix();
+    glows.setMatrixAt(i, d.matrix);
+  }
+  poles.instanceMatrix.needsUpdate = bulbs.instanceMatrix.needsUpdate = glows.instanceMatrix.needsUpdate = true;
+  poles.computeBoundingSphere(); bulbs.computeBoundingSphere(); glows.computeBoundingSphere();
+  group.add(poles, bulbs, glows);
+}
+
+// Cozy Pune street cafés & chai tapri corner stalls with striped awnings and warm counter glow.
+function addStreetCafes(group, field, track) {
+  const byId = id => {
+    const l = LANDMARKS.find(item => item.id === id);
+    return l ? worldOf(l) : null;
+  };
+  const makeAwningTex = (c1, c2) => {
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 64;
+    const g = c.getContext('2d');
+    for (let i = 0; i < 8; i++) {
+      g.fillStyle = i % 2 === 0 ? c1 : c2;
+      g.fillRect(i * 8, 0, 8, 64);
+    }
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return track(t);
+  };
+
+  const awningMats = [
+    track(new THREE.MeshStandardMaterial({ map: makeAwningTex('#c94a2b', '#f2e6d0'), roughness: 0.8 })),
+    track(new THREE.MeshStandardMaterial({ map: makeAwningTex('#2b6b58', '#f2e6d0'), roughness: 0.8 })),
+    track(new THREE.MeshStandardMaterial({ map: makeAwningTex('#d9822b', '#f5ead6'), roughness: 0.8 }))
+  ];
+  const kioskGeo = track(new THREE.BoxGeometry(0.022, 0.016, 0.014));
+  const counterGlowGeo = track(new THREE.BoxGeometry(0.018, 0.006, 0.002));
+  const awningGeo = track(new THREE.BoxGeometry(0.026, 0.0024, 0.018));
+  const tableGeo = track(new THREE.CylinderGeometry(0.0042, 0.0022, 0.0065, 8));
+  const kioskMat = track(new THREE.MeshStandardMaterial({ color: '#3b332d', roughness: 0.84 }));
+  const counterGlowMat = track(new THREE.MeshStandardMaterial({ color: '#ffd98a', emissive: new THREE.Color('#ffba52'), emissiveIntensity: 1.0 }));
+  const tableMat = track(new THREE.MeshStandardMaterial({ color: '#cfa97e', roughness: 0.7 }));
+
+  const spots = [];
+  const highSt = byId('balewadi-high-street');
+  if (highSt) {
+    spots.push([highSt.x - 0.14, highSt.z - 0.024, 0], [highSt.x - 0.04, highSt.z + 0.024, Math.PI],
+      [highSt.x + 0.06, highSt.z - 0.024, 0], [highSt.x + 0.15, highSt.z + 0.024, Math.PI]);
+  }
+  const wada = byId('shaniwar-wada');
+  if (wada) {
+    spots.push([wada.x - 0.16, wada.z - 0.19, 0.2], [wada.x + 0.16, wada.z - 0.19, -0.2],
+      [wada.x - 0.20, wada.z + 0.12, Math.PI / 2], [wada.x + 0.20, wada.z + 0.12, -Math.PI / 2]);
+  }
+  const mall = byId('west-end-mall');
+  if (mall) {
+    spots.push([mall.x - 0.14, mall.z + 0.13, Math.PI], [mall.x + 0.14, mall.z + 0.13, Math.PI],
+      [mall.x + 0.16, mall.z - 0.12, 0], [mall.x - 0.16, mall.z - 0.12, 0]);
+  }
+
+  const root = new THREE.Group();
+  for (let i = 0; i < spots.length; i++) {
+    const [x, z, rot] = spots[i];
+    if (field.wetness(x, z) > 0.2) continue;
+    const y = field.heightAt(x, z);
+    const stall = new THREE.Group();
+    const body = new THREE.Mesh(kioskGeo, kioskMat);
+    body.position.y = 0.008;
+    const glow = new THREE.Mesh(counterGlowGeo, counterGlowMat);
+    glow.position.set(0, 0.01, 0.0072);
+    const awning = new THREE.Mesh(awningGeo, awningMats[i % awningMats.length]);
+    awning.position.set(0, 0.0175, 0.004);
+    awning.rotation.x = 0.28;
+    const t1 = new THREE.Mesh(tableGeo, tableMat); t1.position.set(-0.007, 0.0032, 0.016);
+    const t2 = new THREE.Mesh(tableGeo, tableMat); t2.position.set(0.007, 0.0032, 0.016);
+    stall.add(body, glow, awning, t1, t2);
+    stall.position.set(x, y, z);
+    stall.rotation.y = rot;
+    root.add(stall);
+  }
+  group.add(root);
+}
+
+// Realistic 3-car silver-white Pune Metro consist with metallic violet livery stripe, warm windows, and headlights.
+function createMetroTrain(shared) {
+  const g = new THREE.Group();
+  for (const offset of [-0.036, 0, 0.036]) {
+    const car = new THREE.Mesh(shared.carGeo, shared.bodyMat);
+    car.position.set(offset, 0, 0);
+    car.castShadow = true;
+    const stripe = new THREE.Mesh(shared.stripeGeo, shared.stripeMat);
+    stripe.position.set(offset, -0.0042, 0);
+    const win = new THREE.Mesh(shared.winGeo, shared.winMat);
+    win.position.set(offset, 0.0018, 0);
+    g.add(car, stripe, win);
+  }
+  for (const gapX of [-0.018, 0.018]) {
+    const coupler = new THREE.Mesh(shared.couplerGeo, shared.couplerMat);
+    coupler.position.set(gapX, -0.0005, 0);
+    g.add(coupler);
+  }
+  const headL = new THREE.Mesh(shared.lightGeo, shared.headMat);
+  headL.position.set(0.0525, -0.002, -0.0055);
+  const headR = new THREE.Mesh(shared.lightGeo, shared.headMat);
+  headR.position.set(0.0525, -0.002, 0.0055);
+  const tailL = new THREE.Mesh(shared.lightGeo, shared.tailMat);
+  tailL.position.set(-0.0525, -0.002, -0.0055);
+  const tailR = new THREE.Mesh(shared.lightGeo, shared.tailMat);
+  tailR.position.set(-0.0525, -0.002, 0.0055);
+  g.add(headL, headR, tailL, tailR);
+  return g;
+}
+
+// Soft low-opacity drifting mist clouds high over the Sahyadri Western Ghats escarpment.
+function addSahyadriMist(group, field, track) {
+  const mistTex = track(createRadialGlowTexture('rgba(238,230,224,0.68)', 'rgba(222,218,224,0.28)', 'rgba(215,215,225,0)', 256));
+  const geo = track(new THREE.PlaneGeometry(1, 1));
+  geo.rotateX(-Math.PI / 2);
+  const anchors = [
+    { lon: 73.53, lat: 18.92, sx: 8.5, sz: 4.8, lift: 0.72, op: 0.19, drift: 0.14 },
+    { lon: 73.50, lat: 18.70, sx: 7.4, sz: 4.2, lift: 0.62, op: 0.17, drift: 0.11 },
+    { lon: 73.58, lat: 19.08, sx: 9.0, sz: 5.0, lift: 0.85, op: 0.18, drift: 0.16 },
+    { lon: 73.68, lat: 18.39, sx: 6.4, sz: 3.6, lift: 0.56, op: 0.16, drift: 0.09 }
+  ];
+  const clouds = [];
+  for (let i = 0; i < anchors.length; i++) {
+    const a = anchors[i];
+    const w = lonLatToWorld(a.lon, a.lat);
+    const mat = track(new THREE.MeshBasicMaterial({ map: mistTex, transparent: true, opacity: a.op, depthWrite: false, side: THREE.DoubleSide }));
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.scale.set(a.sx, 1, a.sz);
+    mesh.position.set(w.x, field.heightAt(w.x, w.z) + a.lift, w.z);
+    group.add(mesh);
+    clouds.push({ mesh, baseX: w.x, baseZ: w.z, drift: a.drift, phase: i * 1.7 });
+  }
+  return clouds;
+}
+
+export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, focusCamera, streetLevel, asphaltNor = null }) {
   const { field, ground, terrain, region, buildings, towers, bridges, metro, trees, quality } = prepared;
   const disposables = [];
   const track = o => { disposables.push(o); return o; };
 
   // --- core terrain (heights precomputed in prepare.js) ---
   const seg = terrain.seg;
-  const tGeo = new THREE.PlaneGeometry(WORLD_SPAN, WORLD_SPAN, seg, seg);
+  const tGeo = track(new THREE.PlaneGeometry(WORLD_SPAN, WORLD_SPAN, seg, seg));
   tGeo.rotateX(-Math.PI / 2);
   const pos = tGeo.attributes.position;
   for (let i = 0; i < pos.count; i++) pos.setY(i, terrain.heights[i]);
@@ -171,12 +552,18 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
   groundTex.colorSpace = THREE.SRGBColorSpace;
   groundTex.anisotropy = anisotropy;
   groundTex.generateMipmaps = true;
-  const terrainMesh = new THREE.Mesh(tGeo, new THREE.MeshStandardMaterial({ map: groundTex, roughness: 0.93, metalness: 0.02 }));
+  const terrainMat = track(new THREE.MeshStandardMaterial({
+    map: groundTex,
+    ...(asphaltNor ? { normalMap: asphaltNor, normalScale: new THREE.Vector2(0.24, 0.24) } : {}),
+    roughness: 0.85,
+    metalness: 0.06
+  }));
+  const terrainMesh = new THREE.Mesh(tGeo, terrainMat);
   terrainMesh.receiveShadow = true;
   group.add(terrainMesh);
 
-  // --- Sahyadri frontier ---
-  const rGeo = new THREE.BufferGeometry();
+  // --- Sahyadri frontier (seamless overlap via polygonOffset instead of a visible step) ---
+  const rGeo = track(new THREE.BufferGeometry());
   rGeo.setAttribute('position', new THREE.BufferAttribute(region.positions, 3));
   rGeo.setAttribute('color', new THREE.BufferAttribute(region.colors, 3));
   rGeo.setIndex(new THREE.BufferAttribute(region.indices, 1));
@@ -203,53 +590,80 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
       uv[i * 2 + 1] = Math.min(1, Math.max(0, (lat - south) / (north - south)));
     }
     rGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    frontierMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 });
+    frontierMat = track(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.94, metalness: 0, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }));
   } else {
-    frontierMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
+    frontierMat = track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }));
   }
   rGeo.computeVertexNormals();
   const frontier = new THREE.Mesh(rGeo, frontierMat);
-  frontier.position.y = -0.012;
+  frontier.position.y = -0.002;
   frontier.receiveShadow = true;
   group.add(frontier);
 
-  // --- buildings & towers ---
-  const facade = track(createFacadeMaterial({ tileU: 0.02, tileV: 0.1, emissiveIntensity: 0.7 }));
-  const massMesh = boxInstances(buildings.instances, buildings.count, facade, { castShadow: quality === 'high' });
-  group.add(massMesh);
-  const towerFacade = track(createFacadeMaterial({ tileU: 0.024, tileV: 0.1, emissiveIntensity: 0.85, roughness: 0.38, metalness: 0.45 }));
-  const towerMesh = boxInstances(towers.instances, towers.count, towerFacade, { castShadow: true });
-  group.add(towerMesh);
+  // --- buildings & towers (3 twilight architectural styles: Old Pune heritage, modern mid-rise, IT curtain-wall towers) ---
+  const oldCenter = worldOf(LANDMARKS[0]);
+  const { oldData, oldCount, modData, modCount } = partitionBuildings(buildings.instances, buildings.count, oldCenter);
+  const oldCityFacade = track(createFacadeMaterial({ kind: 'oldCity', tileU: 0.02, tileV: 0.095, roofColor: '#8c422c', emissiveIntensity: 0.56, roughness: 0.78, metalness: 0.04 }));
+  const modernFacade = track(createFacadeMaterial({ kind: 'modern', tileU: 0.021, tileV: 0.1, roofColor: '#4a525c', emissiveIntensity: 0.52, roughness: 0.66, metalness: 0.14 }));
+  const towerFacade = track(createFacadeMaterial({ kind: 'tower', tileU: 0.024, tileV: 0.1, roofColor: '#253242', emissiveIntensity: 0.64, roughness: 0.22, metalness: 0.68 }));
 
-  // --- bridges & elevated metro ---
-  const deckMat = track(new THREE.MeshStandardMaterial({ color: '#9b9a93', roughness: 0.8 }));
-  const metroMat = track(new THREE.MeshStandardMaterial({ color: '#8b5cf6', roughness: 0.45, emissive: new THREE.Color('#4c1d95'), emissiveIntensity: 0.6 }));
-  const pierMat = track(new THREE.MeshStandardMaterial({ color: '#c0bdb2', roughness: 0.75 }));
+  if (oldCount) group.add(boxInstances(oldData, oldCount, oldCityFacade, PALETTE.oldCity, { castShadow: quality === 'high' }));
+  if (modCount) group.add(boxInstances(modData, modCount, modernFacade, PALETTE.modern, { castShadow: quality === 'high' }));
+  if (towers.count) group.add(boxInstances(towers.instances, towers.count, towerFacade, PALETTE.tower, { castShadow: true }));
+
+  // --- bridges & sculpted architectural elevated metro ---
+  const deckMat = track(new THREE.MeshStandardMaterial({ color: '#8f969e', roughness: 0.74, metalness: 0.08 }));
+  const metroDeckMat = track(new THREE.MeshStandardMaterial({ color: '#8f969e', roughness: 0.72, metalness: 0.08 }));
+  const metroTrimMat = track(new THREE.MeshStandardMaterial({ color: '#6d4cb8', roughness: 0.35, metalness: 0.55, emissive: new THREE.Color('#3b1f7a'), emissiveIntensity: 0.25 }));
+  const pierMat = track(new THREE.MeshStandardMaterial({ color: '#b5b2a8', roughness: 0.74, metalness: 0.04 }));
   if (bridges.segmentCount) group.add(segmentInstances(bridges.segments, bridges.segmentCount, deckMat));
   if (bridges.pierCount) group.add(pierInstances(bridges.piers, bridges.pierCount, pierMat));
-  if (metro.segmentCount) group.add(segmentInstances(metro.segments, metro.segmentCount, metroMat));
+  if (metro.segmentCount) {
+    group.add(segmentInstances(metro.segments, metro.segmentCount, metroDeckMat));
+    group.add(segmentInstances(metro.segments, metro.segmentCount, metroTrimMat, { scaleW: 1.07, scaleH: 0.36, yOffset: 0.004, castShadow: false }));
+  }
   if (metro.pierCount) group.add(pierInstances(metro.piers, metro.pierCount, pierMat));
 
-  // Metro trains ride the real viaduct polylines.
+  // 3-car silver-white lit metro trains ride the real viaduct polylines.
   const trains = [];
-  const trainMat = track(new THREE.MeshStandardMaterial({ color: '#e5e7eb', emissive: new THREE.Color('#a78bfa'), emissiveIntensity: 0.5, roughness: 0.35 }));
+  const trainShared = {
+    carGeo: track(new THREE.BoxGeometry(0.032, 0.0165, 0.0205)),
+    stripeGeo: track(new THREE.BoxGeometry(0.0326, 0.0034, 0.0212)),
+    winGeo: track(new THREE.BoxGeometry(0.027, 0.0052, 0.0214)),
+    couplerGeo: track(new THREE.BoxGeometry(0.0055, 0.0125, 0.016)),
+    lightGeo: track(new THREE.BoxGeometry(0.0022, 0.0026, 0.0034)),
+    bodyMat: track(new THREE.MeshStandardMaterial({ color: '#e8edf2', roughness: 0.28, metalness: 0.48 })),
+    stripeMat: track(new THREE.MeshStandardMaterial({ color: '#7c3aed', roughness: 0.35, metalness: 0.5 })),
+    winMat: track(new THREE.MeshStandardMaterial({ color: '#ffe3a3', emissive: new THREE.Color('#ffc966'), emissiveIntensity: 1.05, roughness: 0.2 })),
+    couplerMat: track(new THREE.MeshStandardMaterial({ color: '#262b33', roughness: 0.9 })),
+    headMat: track(new THREE.MeshBasicMaterial({ color: '#fff6d6', toneMapped: false })),
+    tailMat: track(new THREE.MeshBasicMaterial({ color: '#ff4a5a', toneMapped: false }))
+  };
   for (const line of metro.lines.slice(0, 6)) {
     const cum = [0];
     for (let i = 1; i < line.pts.length; i++) cum.push(cum[i - 1] + Math.hypot(line.pts[i][0] - line.pts[i - 1][0], line.pts[i][1] - line.pts[i - 1][1]));
     const length = cum[cum.length - 1];
     if (length < 0.6) continue;
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.018, 0.022), trainMat);
-    mesh.castShadow = true;
+    const mesh = createMetroTrain(trainShared);
     group.add(mesh);
     trains.push({ mesh, line, cum, length, speed: 0.22 + trains.length * 0.03, offset: trains.length * 0.37 });
   }
 
-  // --- trees ---
-  if (trees.count) group.add(treeInstances(trees.instances, trees.count));
+  // --- realistic multi-part trees + Gulmohar blooms ---
+  if (trees.count) group.add(treeInstances(trees.instances, trees.count, track));
+
+  // --- warm golden streetlamps & Pune street cafés / chai tapris ---
+  addStreetlamps(group, field, track);
+  addStreetCafes(group, field, track);
 
   // --- landmarks ---
   const landmarks = buildLandmarkModels({ landmarks: LANDMARKS, worldOf, heightAt: field.heightAt, headingAt: prepared.headingAt });
   group.add(landmarks.group);
+  const flutterFlags = [];
+  landmarks.group.traverse(o => { if (o.userData?.flutter) flutterFlags.push(o); });
+
+  // --- soft drifting Sahyadri mist ---
+  const mistClouds = addSahyadriMist(group, field, track);
 
   const labels = [
     ...ZONES.filter(z => z.id !== 'frontier').map(z => ({ id: `zone-${z.id}`, name: z.label, tier: 1, lon: z.lon, lat: z.lat, kind: 'zone' })),
@@ -283,16 +697,25 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
     people?.update(dt, t, focus || { x: 0, z: 0 }, camDist);
     for (const tr of trains) {
       const span = tr.length * 2;
-      let s = ((t * tr.speed + tr.offset * tr.length) % span + span) % span;
-      if (s > tr.length) s = span - s;
+      let rawS = ((t * tr.speed + tr.offset * tr.length) % span + span) % span;
+      const forward = rawS <= tr.length;
+      const s = forward ? rawS : span - rawS;
       let i = 1;
       while (i < tr.cum.length - 1 && tr.cum[i] < s) i++;
       const [ax, az] = tr.line.pts[i - 1], [bx, bz] = tr.line.pts[i];
       const f = (s - tr.cum[i - 1]) / ((tr.cum[i] - tr.cum[i - 1]) || 1);
       v.set(ax + (bx - ax) * f, tr.line.y0 + (tr.line.y1 - tr.line.y0) * (s / tr.length) + 0.017, az + (bz - az) * f);
       tr.mesh.position.copy(v);
-      tmp.set(bx - ax, 0, bz - az);
+      const dir = forward ? 1 : -1;
+      tmp.set((bx - ax) * dir, 0, (bz - az) * dir);
       tr.mesh.rotation.y = Math.atan2(-tmp.z, tmp.x);
+    }
+    for (const flag of flutterFlags) {
+      flag.rotation.y = 0.25 + Math.sin(t * 4.2) * 0.18 + Math.sin(t * 7.5) * 0.06;
+    }
+    for (const mc of mistClouds) {
+      mc.mesh.position.x = mc.baseX + Math.sin(t * mc.drift + mc.phase) * 0.45;
+      mc.mesh.position.z = mc.baseZ + Math.cos(t * mc.drift * 0.7 + mc.phase) * 0.28;
     }
   }
 
@@ -309,11 +732,29 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
       peopleUi?.dispose(); peopleUi = null;
       people?.dispose(); people = null;
       peopleButton?.setAttribute('hidden', '');
-      for (const d of disposables) d.dispose?.(); groupTextures(group);
+      disposeGroupResources(group, asphaltNor);
+      for (const d of disposables) d.dispose?.();
     }
   };
 }
 
-function groupTextures(group) {
-  group.traverse(o => { const m = o.material; if (m) for (const mm of Array.isArray(m) ? m : [m]) { mm.map?.dispose?.(); mm.emissiveMap?.dispose?.(); } });
+function disposeGroupResources(group, externalNormalMap) {
+  const seen = new Set();
+  const free = r => {
+    if (!r || seen.has(r) || r === externalNormalMap) return;
+    seen.add(r);
+    r.dispose?.();
+  };
+  group.traverse(o => {
+    free(o.geometry);
+    const m = o.material;
+    if (!m) return;
+    for (const mm of Array.isArray(m) ? m : [m]) {
+      free(mm.map);
+      free(mm.emissiveMap);
+      free(mm.alphaMap);
+      free(mm.normalMap);
+      free(mm);
+    }
+  });
 }

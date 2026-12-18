@@ -31,10 +31,12 @@ export function createRoadGap(vectors, { classes = [...ARTERIAL_CLASSES, 'minor'
     if (!list) grid.set(k, list = []);
     if (list[list.length - 1] !== id) list.push(id);
   };
+  let maxHw = 0;
   for (const cls of classes) {
     const half = ROAD_HALF_M[cls];
     if (!half || !vectors.roads?.[cls]) continue;
     const hw = (half + SIDEWALK_M) * WORLD_PER_M;
+    if (hw > maxHw) maxHw = hw;
     for (const packed of vectors.roads[cls]) {
       const f = unpackLine(packed, q);
       let px = 0, pz = 0;
@@ -54,10 +56,12 @@ export function createRoadGap(vectors, { classes = [...ARTERIAL_CLASSES, 'minor'
     }
   }
   const segs = Float32Array.from(seg);
-  const gap = (x, z) => {
+  // `within` expands the hash-cell search radius so large building footprints never miss a road edge beyond the 3x3 ring.
+  const gap = (x, z, within = 0) => {
     const cx = Math.floor((x + GAP_OFFSET) / GAP_CELL), cz = Math.floor((z + GAP_OFFSET) / GAP_CELL);
+    const k = Math.max(1, Math.ceil((Math.max(0, within) + maxHw + GAP_CELL * 0.5) / GAP_CELL));
     let best = Infinity;
-    for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+    for (let dx = -k; dx <= k; dx++) for (let dz = -k; dz <= k; dz++) {
       const list = grid.get(keyOf(cx + dx, cz + dz));
       if (!list) continue;
       for (const id of list) {
@@ -167,7 +171,7 @@ export function planBuildings(vectors, { field, budget = 52000, exclude = [], su
         // Keep the building off the carriageway. A box can sit across a diagonal street, so clear its centre-to-corner
         // distance (half-diagonal of width x depth), not just half its width. Shrink to fit, or drop if only a sliver is left.
         const reach = 0.5 * Math.hypot(1, ratio);
-        const g = roadGap(x, z);
+        const g = roadGap(x, z, side * reach);
         if (g < side * reach) {
           const fit = g > 0 ? g / reach : 0;
           if (fit < side * 0.3) { carved++; continue; }

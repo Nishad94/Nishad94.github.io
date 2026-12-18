@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#0c1524">
-  <title>FOGSPLIT · Spatial Dispatch Arcade | nishad.ai</title>
-  <meta name="description" content="Tap to slice crowded city traffic, merge quiet blocks, and hold 2 seconds to batch steep hillside pickups. Play the Uber & DoorDash spatial indexing architecture live.">
+  <title>FOGSPLIT · Living 3D Cities — San Francisco, Pune &amp; NYC | nishad.ai</title>
+  <meta name="description" content="Free-roam living 3D cities of San Francisco, Pune, and NYC. Spot street oddities, meet friendly cats and AI locals, and swoop inside Shaniwar Wada and the Golden Gate Bridge.">
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./subway.css">
   <link rel="stylesheet" href="./pune/pune.css">
@@ -20,55 +20,52 @@
   </script>
 </head>
 <body>
-  <div id="viewport" class="viewport" aria-label="FOGSPLIT 3D City Dispatch Diorama"></div>
+  <div id="viewport" class="viewport" aria-label="FOGSPLIT Living 3D City World"></div>
   <div id="overlay-layer" class="overlay-layer" aria-hidden="false"></div>
 
-  <!-- Top Editorial 3-Dial HUD -->
+  <!-- Calm Top Bar: Brand + Instant City Switcher + Quiet Optional Field Journal -->
   <header class="hud-top">
     <div class="hud-brand">
       <a class="home-link" href="/" title="Back to nishad.ai">nishad://</a>
       <span class="game-title">FOGSPLIT</span>
-      <span class="map-chip" id="hud-map-name">San Francisco</span>
+      <span class="map-chip" id="hud-map-name" hidden>San Francisco</span>
+      <nav class="city-switcher" role="tablist" aria-label="Choose city">
+        <button type="button" class="city-pill map-option active" data-map="sf" role="tab" aria-selected="true">San Francisco</button>
+        <button type="button" class="city-pill map-option" data-map="pune" role="tab" aria-selected="false">Pune</button>
+        <button type="button" class="city-pill map-option" data-map="nyc" role="tab" aria-selected="false">NYC</button>
+      </nav>
       <span class="gen-chip" id="hud-city-gen" title="Dynamic City Evolution Generation">Gen #1</span>
     </div>
 
-    <div class="dials-bar" aria-label="City health dials">
-      <div class="dial-pill" title="Rider Wait Happiness">
-        <span class="dial-label">Happy</span>
-        <div class="dial-track"><div class="dial-fill fill-mint" id="dial-happiness"></div></div>
-        <strong class="dial-val" id="val-happiness">96</strong>
-      </div>
-      <div class="dial-pill" title="Radar Scan Speed">
-        <span class="dial-label">Speed</span>
-        <div class="dial-track"><div class="dial-fill fill-blue" id="dial-speed"></div></div>
-        <strong class="dial-val" id="val-speed">88</strong>
-      </div>
-      <div class="dial-pill" title="Driver Climb Fairness">
-        <span class="dial-label">Fair</span>
-        <div class="dial-track"><div class="dial-fill fill-gold" id="dial-fairness"></div></div>
-        <strong class="dial-val" id="val-fairness">92</strong>
-      </div>
-    </div>
-
-    <div class="hud-telemetry">
-      <span class="combo-badge" id="combo-badge">x1 FLOW</span>
-      <span class="stat-pill"><strong id="hud-served">0</strong> served</span>
-      <span class="clock-pill" id="hud-clock">0:00 / 3:00</span>
+    <div class="hud-telemetry journal-wrap">
+      <button type="button" class="journal-pill" id="btn-journal" aria-haspopup="true" aria-expanded="false" aria-controls="journal-popover" title="Optional City Field Journal — explore at your own pace">
+        <span class="journal-icon" aria-hidden="true">🧭</span>
+        <span id="journal-count">0 / 6</span>
+        <small class="journal-sub">Field Journal</small>
+      </button>
+      <aside class="journal-popover" id="journal-popover" role="dialog" aria-label="City Field Journal" hidden>
+        <div class="journal-head">
+          <div>
+            <strong id="journal-city-title">San Francisco · Field Journal</strong>
+            <p class="journal-note">Completely optional — roam freely, or tap anything odd you spot.</p>
+          </div>
+          <button type="button" class="econ-close" id="btn-close-journal" aria-label="Close Field Journal">&times;</button>
+        </div>
+        <ul class="journal-list" id="journal-list"></ul>
+        <div class="journal-foot">
+          <button type="button" class="util-btn" id="btn-journal-nudge">✨ Nudge me toward something odd</button>
+        </div>
+      </aside>
     </div>
   </header>
 
-  <!-- Permanent Live Plain-English Objective Bar (Always tells you what's happening & what to click right now!) -->
-  <div class="live-objective" id="live-objective" role="status" aria-live="polite" hidden></div>
-
-  <!-- Interactive 3-Step Guided Mission Card (Pauses gently on each lesson until you perform it!) -->
-  <aside class="guide-card" id="guide-card" role="status" aria-live="polite" hidden>
-    <div class="guide-card-head">
-      <span class="guide-step-pill" id="guide-step-pill">STEP 1 OF 3</span>
-      <button type="button" class="guide-skip-btn" id="btn-skip-guide">Skip Guide</button>
-    </div>
-    <h2 id="guide-title">Radar Jam at Ferry Building!</h2>
-    <p id="guide-text"></p>
-  </aside>
+  <!-- Subtle Non-Blocking Atmospheric Nudge Whisper -->
+  <div class="whisper-bar" id="whisper-bar" role="status" aria-live="polite" hidden>
+    <span class="whisper-icon" id="whisper-icon" aria-hidden="true">✨</span>
+    <span class="whisper-text" id="whisper-text"></span>
+    <button type="button" class="whisper-look" id="btn-whisper-look">Look &rarr;</button>
+    <button type="button" class="whisper-dismiss" id="btn-whisper-dismiss" aria-label="Dismiss hint">&times;</button>
+  </div>
 
   <!-- Friendly Toast Banner -->
   <div class="coach-banner" id="coach-banner" role="status" aria-live="polite" hidden></div>
@@ -76,162 +73,50 @@
   <!-- Muted / Sound Caption Pill -->
   <div class="caption-pill" id="caption-pill" role="status" aria-live="polite" hidden></div>
 
-  <!-- Bottom Tactile Control Dock (Strictly 3 Core Verbs + Utility Icons) -->
+  <!-- Calm Bottom Control Dock (Free-Roam First) -->
   <footer class="hud-dock">
     <div class="dock-left">
-      <div class="verb-legend" aria-label="Controls">
-        <span><kbd>Click/Tap</kbd> Slice</span>
-        <span><kbd>Merge Pill</kbd> / <kbd>M</kbd> Merge</span>
-        <span><kbd>Space</kbd> 2s Batch</span>
+      <div class="verb-legend" aria-label="Free-roam controls">
+        <span><kbd>Drag</kbd> Orbit</span>
+        <span><kbd>Scroll/Pinch</kbd> Zoom</span>
+        <span><kbd>Tap</kbd> Inspect oddities &amp; landmarks</span>
       </div>
     </div>
 
-    <button type="button" class="batch-btn" id="batch-btn" aria-label="Hold 2 seconds for Golden Batch Sweep (or Space)">
-      <span class="batch-progress" id="batch-progress"></span>
-      <span class="batch-inner">
-        <strong id="batch-label">HOLD 2s · BATCH SWEEP</strong>
-        <small id="batch-sub">Swap crossing hill routes into gold combos</small>
+    <button type="button" class="interior-cta" id="btn-enter-interior" aria-label="Swoop inside iconic landmark">
+      <span class="interior-cta-inner">
+        <strong id="interior-cta-label">🌉 Enter Golden Gate Bridge</strong>
+        <small id="interior-cta-sub">Swoop inside the 1937 Art Deco tower &amp; cable deck</small>
       </span>
     </button>
 
     <div class="dock-right">
+      <button type="button" class="util-btn" id="btn-spot-oddity" title="Glide camera toward a live street oddity">🔍 Nearby</button>
       <button type="button" class="util-btn" id="btn-subway" hidden>NYC Subway</button>
-      <button type="button" class="util-btn" id="btn-people" title="People mode (P): tap a person to talk to them" aria-pressed="false" hidden>👥 People (P)</button>
-      <button type="button" class="util-btn" id="btn-camera" title="Switch between Aerial Dispatch & Sunset Skyline view (V)">Skyline (V)</button>
-      <button type="button" class="util-btn" id="btn-maps" title="Switch city map">Maps</button>
-      <button type="button" class="util-btn" id="btn-help" title="How to play & visual legend">? Guide</button>
+      <button type="button" class="util-btn" id="btn-people" title="People mode (P): show name chips &amp; talk to anyone" aria-pressed="false" hidden>👥 People (P)</button>
+      <button type="button" class="util-btn" id="btn-camera" title="Switch between Aerial, Golden-Hour Skyline &amp; Flyover view (V)">Skyline (V)</button>
+      <button type="button" class="util-btn" id="btn-help" title="Free-roam guide, history &amp; data credits">? Guide</button>
       <button type="button" class="util-btn util-more" id="btn-more" title="More tools · Ctrl/⌘+K opens the command palette" aria-haspopup="true" aria-expanded="false" aria-controls="dock-more">⋯ More</button>
       <div class="dock-more" id="dock-more" role="menu" aria-label="More tools" hidden>
-      <button type="button" class="util-btn util-sentinel" id="btn-sentinel" title="Super-Admin Only Monitoring Pipeline &amp; Self-Improvement Observatory" aria-pressed="false">🛡️ Sentinel (Admin)</button>
       <button type="button" class="util-btn util-evolve" id="btn-evolve-city" title="Evolve the live 3D city with human &amp; AI agent prompts" aria-pressed="false">🏙️ Evolve City</button>
       <button type="button" class="util-btn util-mp" id="btn-multiplayer" title="Cross-device Laptop &amp; Phone Multiplayer + Cloud World Saves" aria-pressed="false">🌐 Room · Save</button>
-      <button type="button" class="util-btn util-accent" id="btn-economy" title="Open AI Agent Customer & Multi-Rail Token Payment Desk" aria-pressed="false">⚡ Agent Economy</button>
-      <button type="button" class="util-btn" id="btn-tap-latch" title="Toggle Tap-Latch Batch (single tap instead of holding)" aria-pressed="false">Tap-Latch</button>
+      <button type="button" class="util-btn util-accent" id="btn-economy" title="Open AI Agent Customer &amp; Multi-Rail Token Payment Desk" aria-pressed="false">⚡ Agent Economy</button>
+      <button type="button" class="util-btn" id="btn-stadium-map" title="Explore Stadium Arena map">🏟️ Stadium Map</button>
       <button type="button" class="util-btn" id="btn-mute" title="Toggle audio" aria-pressed="false">Sound On</button>
       <button type="button" class="util-btn" id="btn-motion" title="Toggle reduced motion" aria-pressed="false">Motion</button>
-      <button type="button" class="util-btn" id="btn-restart" title="Restart shift">Restart</button>
+      <button type="button" class="util-btn" id="gpu-test" title="Test local WebGL renderer (15s)">📊 GPU Test</button>
+      <button type="button" class="util-btn util-sentinel" id="btn-sentinel" title="Super-Admin Only Monitoring Pipeline &amp; Self-Improvement Observatory" aria-pressed="false">🛡️ Sentinel (Admin)</button>
       </div>
     </div>
   </footer>
   <aside id="subway" hidden aria-label="NYC subway"></aside>
 
-  <!-- Clean Launch Overlay (1-click instant start!) -->
-  <div class="modal-backdrop" id="start-modal">
-    <section class="card start-card" role="dialog" aria-modal="true" aria-labelledby="start-title">
-      <div class="eyebrow">CITY DISPATCH · Drag to explore · Pinch to zoom · Tap to slice</div>
-      <h1 id="start-title">FOGSPLIT</h1>
-      <p class="lead"><strong>Your Job:</strong> Connect commuters with glowing countdown rings to nearby cabs. Keep <strong>Happy</strong>, <strong>Speed</strong> &amp; <strong>Fair</strong> high for 3 minutes. Pick NYC to ride the Q train.</p>
-
-      <div class="three-rules">
-        <div class="rule-box">
-          <svg class="rule-svg" viewBox="0 0 140 52" aria-hidden="true">
-            <rect x="6" y="6" width="44" height="40" rx="5" fill="rgba(255,92,114,0.18)" stroke="#ff5c72" stroke-width="2" stroke-dasharray="4 3"/>
-            <text x="28" y="30" fill="#ff5c72" font-size="10" text-anchor="middle" font-weight="bold">20 Cabs</text>
-            <path d="M58 26 L74 26" stroke="#9cb0cc" stroke-width="2" marker-end="url(#arr)"/>
-            <rect x="82" y="6" width="22" height="20" rx="3" fill="rgba(34,227,184,0.15)" stroke="#22e3b8" stroke-width="1.6"/>
-            <rect x="104" y="6" width="22" height="20" rx="3" fill="rgba(34,227,184,0.15)" stroke="#22e3b8" stroke-width="1.6"/>
-            <rect x="82" y="26" width="22" height="20" rx="3" fill="rgba(34,227,184,0.15)" stroke="#22e3b8" stroke-width="1.6"/>
-            <rect x="104" y="26" width="22" height="20" rx="3" fill="rgba(34,227,184,0.15)" stroke="#22e3b8" stroke-width="1.6"/>
-          </svg>
-          <strong>1. LEFT-CLICK Red Box → SLICE</strong>
-          <p>Too many cabs in 1 box causes slow <em>red spiderweb</em> scans. Click inside it to split into 4 fast boxes for instant <strong>green laser</strong> pickups!</p>
-        </div>
-        <div class="rule-box">
-          <svg class="rule-svg" viewBox="0 0 140 52" aria-hidden="true">
-            <rect x="6" y="6" width="22" height="20" rx="3" fill="rgba(96,165,250,0.15)" stroke="#60a5fa" stroke-width="1.6" stroke-dasharray="3 2"/>
-            <rect x="28" y="6" width="22" height="20" rx="3" fill="rgba(96,165,250,0.1)" stroke="#60a5fa" stroke-width="1.4"/>
-            <rect x="6" y="26" width="22" height="20" rx="3" fill="rgba(96,165,250,0.1)" stroke="#60a5fa" stroke-width="1.4"/>
-            <rect x="28" y="26" width="22" height="20" rx="3" fill="rgba(96,165,250,0.1)" stroke="#60a5fa" stroke-width="1.4"/>
-            <text x="28" y="30" fill="#60a5fa" font-size="9" text-anchor="middle" font-weight="bold">⇄ MERGE</text>
-            <path d="M58 26 L74 26" stroke="#9cb0cc" stroke-width="2"/>
-            <rect x="82" y="6" width="44" height="40" rx="5" fill="rgba(34,227,184,0.15)" stroke="#22e3b8" stroke-width="2"/>
-            <text x="104" y="30" fill="#22e3b8" font-size="10" text-anchor="middle" font-weight="bold">Pooled!</text>
-          </svg>
-          <strong>2. CLICK ⇄ MERGE on Empty Zones</strong>
-          <p>Tiny squares with 0 cabs leave commuters stranded (<em>blue search rings</em>). Click glowing <strong>⇄ MERGE</strong> pills to pool quiet neighborhoods together.</p>
-        </div>
-        <div class="rule-box">
-          <svg class="rule-svg" viewBox="0 0 140 52" aria-hidden="true">
-            <line x1="12" y1="40" x2="48" y2="12" stroke="#ff5c72" stroke-width="2" stroke-dasharray="3 2"/>
-            <line x1="12" y1="12" x2="48" y2="40" stroke="#ff5c72" stroke-width="2" stroke-dasharray="3 2"/>
-            <path d="M58 26 L74 26" stroke="#9cb0cc" stroke-width="2"/>
-            <line x1="86" y1="14" x2="124" y2="14" stroke="#f7c948" stroke-width="3"/>
-            <line x1="86" y1="38" x2="124" y2="38" stroke="#f7c948" stroke-width="3"/>
-            <text x="105" y="29" fill="#f7c948" font-size="9" text-anchor="middle" font-weight="bold">2s GOLD</text>
-          </svg>
-          <strong>3. HOLD Gold Button 2s → BATCH</strong>
-          <p>During hill rushes (3+ commuters), hold the <strong>Gold Button</strong> (or <kbd>Space</kbd>) for 2s to match everyone onto downhill cabs at once!</p>
-        </div>
-      </div>
-
-      <div class="map-picker" role="radiogroup" aria-label="Choose city map">
-        <button type="button" class="map-option active" data-map="sf">
-          <strong>San Francisco</strong>
-          <span>Steep hills &amp; coastal fog</span>
-        </button>
-        <button type="button" class="map-option" data-map="nyc">
-          <strong>Rainy NYC Bridges</strong>
-          <span>3 East River choke spans</span>
-        </button>
-        <button type="button" class="map-option" data-map="stadium">
-          <strong>Stadium Exit Surge</strong>
-          <span>Transfer challenge</span>
-        </button>
-        <button type="button" class="map-option" data-map="pune">
-          <strong>Pune Monsoon Crossings</strong>
-          <span>New · real OSM &amp; SRTM data</span>
-        </button>
-      </div>
-
-      <div class="start-actions">
-        <button type="button" class="btn-primary" id="btn-play">PLAY SHIFT &rarr;</button>
-        <a class="btn-secondary" href="?stream=1">Play on cloud GPU</a>
-        <span class="seed-note" id="start-seed-note">Seeded deterministic map</span>
-      </div>
-      <button type="button" class="benchmark-hint" id="gpu-test">Test local renderer · 15s · Device details stay here</button>
-    </section>
-  </div>
   <section id="benchmark" hidden aria-label="Local render benchmark">
     <div class="eyebrow" id="benchmark-map"></div>
     <strong id="benchmark-result" role="status"></strong>
     <div id="benchmark-gpu"></div>
-    <button type="button" class="btn-secondary" id="benchmark-close">Back to maps</button>
+    <button type="button" class="btn-secondary" id="benchmark-close">Back to city</button>
   </section>
-
-  <!-- End-of-Shift Editorial Dispatch Postcard -->
-  <div class="modal-backdrop" id="summary-modal" hidden>
-    <section class="card summary-card" role="dialog" aria-modal="true" aria-labelledby="summary-title">
-      <div class="summary-head">
-        <div>
-          <div class="eyebrow">DISPATCH POSTCARD &middot; SHIFT COMPLETE</div>
-          <h2 id="summary-title">San Francisco Midnight</h2>
-        </div>
-        <div class="grade-stamp" id="summary-grade">S</div>
-      </div>
-
-      <div class="summary-stats">
-        <div class="s-stat"><span class="s-label">Riders Served</span><strong id="sum-served">0</strong></div>
-        <div class="s-stat"><span class="s-label">Peak Flow Combo</span><strong id="sum-combo">x1</strong></div>
-        <div class="s-stat"><span class="s-label">Batch ETA Saved</span><strong id="sum-saved">0.0s</strong></div>
-        <div class="s-stat"><span class="s-label">Missed Riders</span><strong id="sum-missed">0</strong></div>
-      </div>
-
-      <div class="insight-box">
-        <h3>What you just engineered (Big Tech Interview Takeaway)</h3>
-        <ul>
-          <li><strong>Dynamic Quadtrees:</strong> Slicing dense surges keeps cell lookups tiny (<code>O(N_cell)</code>), while merging quiet suburbs prevents slow empty-cell neighbor spillover.</li>
-          <li><strong>2-Second Bipartite Batching:</strong> Holding requests for 2 seconds lets Uber &amp; DoorDash solve global min-cost matching (Hungarian algorithm), eliminating wasted uphill climbs and bridge crossings.</li>
-        </ul>
-      </div>
-
-      <div class="summary-actions">
-        <button type="button" class="btn-primary" id="btn-next-map">Play Rainy NYC Bridges &rarr;</button>
-        <button type="button" class="btn-secondary" id="btn-endless">Continue Endless</button>
-        <button type="button" class="btn-secondary" id="btn-copy-seed">Copy #seed Link</button>
-        <button type="button" class="btn-secondary" id="btn-replay-same">Replay Seed</button>
-      </div>
-    </section>
-  </div>
 
   <!-- Live Ever-Improving City Prompt & AI Agent World-Gen Drawer (Left Side) -->
   <aside class="evolve-drawer" id="evolve-drawer" aria-label="Dynamic Ever-Improving City Prompt Engine" hidden>
@@ -550,35 +435,40 @@
     </ul>
   </aside>
 
-  <!-- Quick Visual Legend / How-to-Play Modal -->
+  <!-- Free-Roam Exploration & Historical Credits Guide -->
   <div class="modal-backdrop" id="help-modal" hidden>
     <section class="card" role="dialog" aria-modal="true" aria-labelledby="help-title">
       <div class="summary-head">
         <div>
-          <div class="eyebrow">HOW TO PLAY · 30-SECOND DISPATCH GUIDE</div>
-          <h2 id="help-title">What You Are Doing in FOGSPLIT</h2>
+          <div class="eyebrow">FREE-ROAM LIVING WORLD · EXPLORATION GUIDE</div>
+          <h2 id="help-title">Explore San Francisco, Pune &amp; NYC</h2>
         </div>
-        <button type="button" class="btn-secondary" id="btn-close-help">Resume →</button>
+        <button type="button" class="btn-secondary" id="btn-close-help">Back to City &rarr;</button>
       </div>
-      <p class="lead"><strong>Your Goal:</strong> Connect waving commuters (people with glowing ground rings) to nearby cabs before their countdown ring shrinks away. Keep <strong>Happy</strong>, <strong>Speed</strong> &amp; <strong>Fair</strong> high for 3 minutes!</p>
+      <p class="lead">Roam at your own pace — no timers, no fail states. Drift across golden-hour skylines, zoom down to bustling streets, and tap anything quirky or iconic that catches your eye.</p>
       <div class="three-rules">
         <div class="rule-box">
           <span class="rule-dot dot-coral"></span>
-          <strong>Red Box / Red Web = Overcrowded</strong>
-          <p>When 7+ cabs crowd 1 box, radar slows down. <strong>Left-click inside the red box</strong> to split it into 4 smaller boxes for instant <strong>green laser</strong> pickups.</p>
-        </div>
-        <div class="rule-box">
-          <span class="rule-dot dot-blue"></span>
-          <strong>Blue Box / ⇄ MERGE = Too Empty</strong>
-          <p>When a tiny box has 0 cabs, riders wait for slow neighbor scans. Click the floating <strong>⇄ MERGE</strong> pill (or press <kbd>M</kbd>) to fuse quiet blocks back into 1.</p>
+          <strong>Spot Live Street Oddities</strong>
+          <p>Tap a <strong>police chase</strong> (on foot, motorbike, or cruiser), a <strong>friendly cat brushing against your ankles</strong>, or quirky local moments to log a Field Note — or simply ignore them and wander.</p>
         </div>
         <div class="rule-box">
           <span class="rule-dot dot-gold"></span>
-          <strong>Gold Button / Space = 2s Batch</strong>
-          <p>When 3+ commuters pile up on steep hills, <strong>hold the Gold Button (or Space) for 2 full seconds</strong> to swap crossing uphill trips into fast golden downhill matches!</p>
+          <strong>Swoop Into Iconic Landmarks</strong>
+          <p>Step inside <strong>Shaniwar Wada</strong> in Pune to explore Peshwai &amp; Maratha Empire history (toggle <em>1732 Splendour &harr; Present-Day Ruins</em>), or tour the <strong>Golden Gate Bridge</strong> 1937 Art Deco tower &amp; cable deck.</p>
+        </div>
+        <div class="rule-box">
+          <span class="rule-dot dot-blue"></span>
+          <strong>Talk to Locals &amp; Toffee</strong>
+          <p>Tap anyone on Pune's streets — or toggle <strong>People (P)</strong> — to chat with fictional AI locals, Nishad's AI persona, Anand Joshi the historian, or Toffee the cat.</p>
         </div>
       </div>
-      <p class="lead" style="margin-bottom:0;font-size:0.82rem;"><strong>Camera &amp; Controls:</strong> <strong>Right-drag</strong> to orbit San Francisco · <strong>Scroll</strong> to zoom · <kbd>V</kbd> toggles Sunset Skyline / Aerial view · <strong>Arrows/WASD</strong> + <kbd>Enter</kbd>/<kbd>M</kbd>/<kbd>Space</kbd> for full keyboard play.</p>
+      <p class="lead" style="margin-bottom:8px;font-size:0.82rem;"><strong>Controls:</strong> <strong>Left-drag</strong> to orbit · <strong>Right-drag / 1-finger</strong> to pan · <strong>Scroll / pinch</strong> to zoom · <strong>Tap</strong> oddities, landmarks, or people · <kbd>V</kbd> toggles Skyline / Flyover · <kbd>Ctrl/⌘+K</kbd> command palette.</p>
+      <div class="pune-legend" aria-label="Pune data fidelity legend">
+        <span class="measured"><b></b>Measured: OpenStreetMap &amp; SRTM/Copernicus DEM</span>
+        <span class="photo"><b></b>Satellite: Copernicus Sentinel-2 L2A</span>
+        <span class="artistic"><b></b>Artistic: Procedural landmarks, 1732 Shaniwar Wada reconstruction &amp; street life</span>
+      </div>
     </section>
   </div>
 

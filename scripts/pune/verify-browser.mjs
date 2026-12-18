@@ -15,16 +15,14 @@ const arg = (name, fallback) => { const i = args.indexOf(name); return i >= 0 ? 
 const root = resolve(arg('--root', repoRoot));
 const outDir = arg('--out', join(repoRoot, '.pune-verify'));
 const desktopQuality = arg('--desktop-quality', 'medium');
+// Allowed texture growth between the second and last Pune visit; override with --texture-growth-max for investigations.
+const TEXTURE_GROWTH_MAX = Number(arg('--texture-growth-max', 0));
 await mkdir(outDir, { recursive: true });
 
 const remote = arg('--url', '');
-const server = remote ? null : await startStaticServer({ root });
-const base = remote ? remote.replace(/\/+$/, '') : server.base;
-
+let server = null, browser = null;
+let base = remote ? remote.replace(/\/+$/, '') : null;
 const report = { base, runs: [] };
-const { browser, gl: glProfile, renderer: glRenderer } = await launchBrowser();
-report.gl = { profile: glProfile, renderer: glRenderer };
-console.error(`[gl] ${glProfile}: ${glRenderer}`);
 
 async function run(name, contextOptions, query) {
   const ctx = await browser.newContext(contextOptions);
@@ -33,7 +31,8 @@ async function run(name, contextOptions, query) {
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
   page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
   page.on('requestfailed', r => failed.push(`${r.url()} ${r.failure()?.errorText}`));
-  const result = { name, query, steps: [], errors, failedRequests: failed };
+  const result = { name, query, steps: [], errors, failedRequests: failed, failures: [] };
+  const fail = msg => { result.failures.push(msg); console.error(`[${name}] CHECK FAILED: ${msg}`); };
   // Partial results are written after each phase so an interrupted run still leaves evidence behind.
   const flush = () => { result.errors = [...new Set(errors)]; report.partial = report.partial || {}; report.partial[name] = result; writeFile(join(outDir, 'report.partial.json'), JSON.stringify(report, null, 2)).catch(() => {}); };
   const shot = async label => {
@@ -48,11 +47,45 @@ async function run(name, contextOptions, query) {
 
   await page.goto(`${base}/fogsplit/${query}`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__FOGSPLIT__?.getState?.(), null, { timeout: 60000 });
-  await page.waitForTimeout(1500);
-  await shot('01-start');
+  await page.waitForTimeout(1800);
+  await shot('01-sf-freeroam');
   result.steps.push({ pickerOptions: await page.$$eval('.map-option', els => els.map(e => ({ map: e.dataset.map, text: e.textContent.trim().replace(/\s+/g, ' ') }))) });
 
-  // Pick Pune and sample the overlay while it loads.
+  // Verify instant free-roam SF entry: no blocking start/algo modal, no guide card, no batch button, passive traffic running.
+  const sfUi = await page.evaluate(() => ({
+    hasStartModal: Boolean(document.getElementById('start-modal')),
+    hasGuideCard: Boolean(document.getElementById('guide-card')),
+    hasBatchBtn: Boolean(document.getElementById('batch-btn')),
+    tick0: window.__FOGSPLIT__.getState().tick,
+    oddities: window.__FOGSPLIT__.getOddities().length
+  }));
+  await page.waitForTimeout(1500);
+  const sfTick1 = await page.evaluate(() => window.__FOGSPLIT__.getState().tick);
+  result.freeRoam = { ...sfUi, tick1: sfTick1, passiveTrafficActive: sfTick1 > sfUi.tick0 };
+  if (sfUi.hasStartModal || sfUi.hasGuideCard || sfUi.hasBatchBtn) fail('legacy algo/dispatch UI elements still present in free-roam');
+  if (!(sfTick1 > sfUi.tick0)) fail('passive city traffic did not advance automatically on instant free-roam load');
+  if (sfUi.oddities < 5) fail(`expected SF oddities >= 5, got ${sfUi.oddities}`);
+
+  // SF live oddity (police chase + cat rubbing feet) & Golden Gate Bridge 3D interior swoop-in.
+  await page.evaluate(() => window.__FOGSPLIT__.triggerOddity('sf-chase-bike'));
+  await page.waitForTimeout(900);
+  result.sfOddity = await page.evaluate(() => ({ cardOpen: Boolean(document.querySelector('.oddity-card:not([hidden])')), title: document.querySelector('.oddity-title')?.textContent, journal: window.__FOGSPLIT__.getJournal().found }));
+  if (!result.sfOddity.cardOpen || result.sfOddity.journal < 1) fail('tapping SF police chase oddity did not open Field Note or increment Journal');
+  await shot('01b-sf-oddity');
+  await page.evaluate(() => document.querySelector('.oddity-close')?.click());
+
+  await page.evaluate(() => window.__FOGSPLIT__.enterInterior('golden-gate-bridge', { instant: true }));
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => window.__FOGSPLIT__.selectInteriorPlaque('cable-spinning', { instant: true }));
+  await page.waitForTimeout(900);
+  result.ggbInterior = await page.evaluate(() => window.__FOGSPLIT__.getInteriorInfo());
+  if (!result.ggbInterior?.active || result.ggbInterior.id !== 'golden-gate-bridge') fail('Golden Gate Bridge 3D interior did not activate');
+  await shot('01c-ggb-interior');
+  await page.evaluate(() => window.__FOGSPLIT__.exitInterior());
+  await page.waitForTimeout(800);
+  flush();
+
+  // Switch to Pune via inline City Switcher and sample the honest loading overlay.
   const t0 = Date.now();
   await page.click('.map-option[data-map="pune"]');
   const samples = [];
@@ -78,14 +111,11 @@ async function run(name, contextOptions, query) {
   await page.waitForTimeout(2500);
   result.afterLoad = await state();
   result.audit = await page.evaluate(() => window.__FOGSPLIT__.auditGeometry());
+  if (result.audit.bad?.length) fail(`geometry audit found ${result.audit.bad.length} NaN/Infinity meshes`);
   result.loadingFill = await page.evaluate(() => { const f = document.querySelector('.pune-bar-fill'); return f ? { width: f.style.width, computed: getComputedStyle(f).width } : null; });
   await shot('03-pune-aerial');
   flush();
 
-  // Dismiss the start card, play, and look at the skyline view.
-  await page.click('#btn-play').catch(() => {});
-  await page.waitForTimeout(1500);
-  await shot('04-playing');
   if (args.includes('--quick')) {
     for (const [id, dist] of [['balewadi-high-street', 1.7], ['shaniwar-wada', 1.7]]) {
       await page.evaluate(([i, dd]) => window.__FOGSPLIT__.flyToLandmark(i, dd, true), [id, dist]);
@@ -94,42 +124,59 @@ async function run(name, contextOptions, query) {
     }
     result.errors = [...new Set(errors)]; await ctx.close(); return result;
   }
+
+  // Golden-hour Skyline view of Pune (compare directly against SF!).
   await page.keyboard.press('v');
   await page.waitForTimeout(2500);
-  await shot('05-skyline');
+  await shot('05-pune-skyline');
   result.afterSkyline = await state();
 
-  // Simulation: the coach guide pauses the sim by design until Step 1 is done, so first prove that, then skip it and prove ticks advance.
-  const simProbe = () => page.evaluate(() => { const s = window.__FOGSPLIT__.getState(); return { tick: s.tick, drivers: s.drivers?.length, pings: s.pings?.length, slices: s.stats?.slices, served: s.stats?.served }; });
-  const pausedA = await simProbe();
-  await page.waitForTimeout(3000);
-  const pausedB = await simProbe();
-  await page.click('#btn-skip-guide').catch(() => {});
+  // Passive simulation check on Pune (no guide pause — ticks must flow continuously).
+  const simProbe = () => page.evaluate(() => { const s = window.__FOGSPLIT__.getState(); return { tick: s.tick, drivers: s.drivers?.length }; });
+  const running0 = await simProbe();
   const t1 = Date.now();
-  const running = await simProbe();
-  await page.waitForFunction(t => window.__FOGSPLIT__.getState().tick >= t + 40, running.tick, { timeout: 120000 }).catch(() => {});
+  await page.waitForFunction(t => window.__FOGSPLIT__.getState().tick >= t + 30, running0.tick, { timeout: 120000 }).catch(() => {});
   const advanced = await simProbe();
-  const slice = await page.evaluate(() => {
-    const s = window.__FOGSPLIT__.getState();
-    const leaf = Object.values(s.nodes).find(n => n.isLeaf && n.depth < s.maxDepth);
-    return leaf ? { cellId: leaf.id, ok: window.__FOGSPLIT__.command({ type: 'SPLIT_CELL', cellId: leaf.id }) } : null;
-  });
-  const afterSlice = await simProbe();
-  result.sim = { pausedByGuide: pausedB.tick === pausedA.tick, pausedTick: pausedA.tick, running, advanced, ticksAdvanced: advanced.tick - running.tick, wallMs: Date.now() - t1, slice, afterSlice };
-  result.simAdvanced = advanced.tick > running.tick;
-  await shot('05b-after-guide-skip');
+  result.sim = { running: running0, advanced, ticksAdvanced: advanced.tick - running0.tick, wallMs: Date.now() - t1 };
+  result.simAdvanced = advanced.tick > running0.tick;
+  if (!result.simAdvanced) fail('Pune passive traffic simulation did not advance');
   flush();
 
-  // Landmark close-ups (camera flies; all landmarks named by the user).
+  // Landmark close-ups (hero Shaniwar Wada + West End Mall + Balewadi High Street + Microsoft Commerzone).
   result.landmarks = [];
   for (const id of (process.env.PUNE_SHOTS || 'shaniwar-wada,west-end-mall,balewadi-high-street,microsoft-yerawada').split(',')) {
-    const ok = await page.evaluate(i => window.__FOGSPLIT__.flyToLandmark(i, 2.4, true), id);
+    const ok = await page.evaluate(i => window.__FOGSPLIT__.flyToLandmark(i, 2.2, true), id);
     await page.waitForTimeout(1200);
     await shot(`07-landmark-${id}`);
     result.landmarks.push({ id, ok });
   }
 
-  // Calm HUD: the More menu exposes the tools that left the dock; Ctrl+K opens the palette.
+  // Shaniwar Wada 3D Interior: Peshwai & Maratha Empire history + 1732 Splendour <-> Present-Day Ruins toggle + 7 plaques.
+  await page.evaluate(() => window.__FOGSPLIT__.enterInterior('shaniwar-wada', { instant: true }));
+  await page.waitForTimeout(1200);
+  await shot('07b-wada-interior-1732');
+  await page.evaluate(() => window.__FOGSPLIT__.selectInteriorPlaque('hazari-karanje', { instant: true }));
+  await page.waitForTimeout(900);
+  const wada1732 = await page.evaluate(() => window.__FOGSPLIT__.getInteriorInfo());
+  await page.evaluate(() => window.__FOGSPLIT__.setInteriorMode('present'));
+  await page.waitForTimeout(900);
+  await shot('07c-wada-interior-present');
+  const wadaPresent = await page.evaluate(() => window.__FOGSPLIT__.getInteriorInfo());
+  result.wadaInterior = { mode1732: wada1732?.mode, modePresent: wadaPresent?.mode, plaquesRead: wadaPresent?.readCount, totalPlaques: wadaPresent?.totalPlaques };
+  if (!wada1732?.active || wada1732.mode !== '1732' || wadaPresent?.mode !== 'present') fail('Shaniwar Wada 3D interior or 1732/present toggle failed');
+  await page.evaluate(() => window.__FOGSPLIT__.exitInterior());
+  await page.waitForTimeout(900);
+
+  // Pune Live Oddities (police chase + Toffee rubbing player's feet).
+  await page.evaluate(() => window.__FOGSPLIT__.triggerOddity('pune-cat-toffee'));
+  await page.waitForTimeout(1000);
+  result.puneOddity = await page.evaluate(() => ({ cardOpen: Boolean(document.querySelector('.oddity-card:not([hidden])')), title: document.querySelector('.oddity-title')?.textContent, hasTalkBtn: Boolean(document.querySelector('.oddity-talk-btn:not([hidden])')) }));
+  if (!result.puneOddity.cardOpen || !result.puneOddity.hasTalkBtn) fail('Pune Toffee cat-rub oddity did not open Field Note with Talk button');
+  await shot('07d-pune-oddity-toffee');
+  await page.evaluate(() => document.querySelector('.oddity-close')?.click());
+  flush();
+
+  // Calm HUD: the More menu exposes secondary tools; Ctrl+K opens the command palette.
   await page.click('#btn-more');
   result.moreMenu = await page.$$eval('#dock-more .util-btn', els => els.map(e => e.id));
   await shot('08-more-menu');
@@ -170,7 +217,7 @@ async function run(name, contextOptions, query) {
   await page.keyboard.press('p');
   await page.waitForTimeout(1500);
 
-  // Anyone on the street can be talked to: an unnamed pedestrian must open Talk with a full persona (it used to throw on person: null).
+  // Anyone on the street can be talked to: an unnamed pedestrian must open Talk with a full persona.
   result.people.background = await page.evaluate(() => window.__FOGSPLIT__.selectBackgroundPerson());
   await page.waitForTimeout(1500);
   result.people.backgroundTalk = await page.evaluate(() => ({ open: Boolean(document.querySelector('.pune-talk:not([hidden])')), name: document.querySelector('.talk-name')?.textContent, role: document.querySelector('.talk-role')?.textContent, badge: document.querySelector('.talk-badge')?.textContent }));
@@ -178,15 +225,22 @@ async function run(name, contextOptions, query) {
   await page.evaluate(() => document.querySelector('.talk-close')?.click());
 
   // Flyover is an automatic orbit ~11 units out; selecting a person must pause it and stay on the street-level close-up.
+  if (!result.people.backgroundTalk?.open || !result.people.backgroundTalk?.name) fail('tapping an unnamed pedestrian did not open Talk with a persona');
   await page.keyboard.press('v');
   await page.waitForTimeout(800);
   await page.evaluate(() => window.__FOGSPLIT__.selectPerson('rohan-deshmukh'));
   await page.waitForTimeout(3200);
   const flyView = await page.evaluate(() => window.__FOGSPLIT__.getView());
   result.flyoverFocus = { distance: flyView.distance, closeUp: flyView.distance < 1 };
+  if (!result.flyoverFocus.closeUp) fail(`flyover overrode the selected-person close-up (camera ${flyView.distance.toFixed(2)} units away)`);
   await shot('11b-flyover-focus');
+  // Leaving People mode must restore the normal orbit limits even though the flyover preset is active.
   await page.evaluate(() => document.querySelector('.talk-close')?.click());
   await page.keyboard.press('p');
+  await page.waitForTimeout(3500);
+  const afterPeople = await page.evaluate(() => window.__FOGSPLIT__.getView());
+  result.flyoverRestore = { minDistance: afterPeople.minDistance, distance: afterPeople.distance };
+  if (!(afterPeople.minDistance >= 2.1)) fail(`orbit limits were not restored after leaving People mode in flyover (minDistance ${afterPeople.minDistance})`);
   await page.keyboard.press('v');
   await page.waitForTimeout(1200);
   flush();
@@ -194,9 +248,9 @@ async function run(name, contextOptions, query) {
   await page.evaluate(() => window.__FOGSPLIT__.flyToLandmark('shaniwar-wada', 2.4));
   await page.waitForTimeout(2500);
 
-  // Switching: Pune -> SF -> NYC -> Pune (cached) -> SF. GPU texture counts must not climb on each revisit (map disposal leak).
+  // Switching: Pune -> SF -> NYC -> Pune (cached) -> SF -> Pune -> SF. GPU texture counts must not climb on each revisit (map disposal leak).
   result.switches = [];
-  for (const id of ['sf', 'nyc', 'pune', 'sf', 'pune', 'sf']) {
+  for (const id of ['sf', 'nyc', 'pune', 'sf', 'pune', 'sf', 'pune']) {
     const t = Date.now();
     await page.evaluate(mapId => window.__FOGSPLIT__.loadMap(mapId), id);
     await page.waitForFunction(mapId => window.__FOGSPLIT__.getState().mapId === mapId, id, { timeout: 120000 });
@@ -206,8 +260,11 @@ async function run(name, contextOptions, query) {
     result.switches.push({ id, ms: Date.now() - t, map: s.map, calls: s.calls, memory });
     await shot(`06-switch-${result.switches.length}-${id}`);
   }
-  const punes = result.switches.filter(s => s.id === 'pune');
-  result.textureLeak = { punePerVisit: punes.map(s => s.memory.textures), growth: punes.length > 1 ? punes.at(-1).memory.textures - punes[0].memory.textures : 0 };
+  // The first Pune visit is excluded: textures that stream in late (Toffee's GLB) make it read low, which is not a leak.
+  const punes = result.switches.filter(s => s.id === 'pune').map(s => s.memory.textures);
+  result.textureLeak = { punePerVisit: punes, growth: punes.at(-1) - punes[1], max: TEXTURE_GROWTH_MAX };
+  if (result.textureLeak.growth > TEXTURE_GROWTH_MAX) fail(`Pune textures grew by ${result.textureLeak.growth} across revisits (${punes.join(' -> ')}; allowed ${TEXTURE_GROWTH_MAX})`);
+  if (errors.some(e => e.startsWith('pageerror:'))) fail(`uncaught pageerror(s): ${errors.filter(e => e.startsWith('pageerror:')).join('; ')}`);
   flush();
   await ctx.close();
   return result;
@@ -215,11 +272,22 @@ async function run(name, contextOptions, query) {
 
 const only = arg('--only', '');
 try {
+  // Launch inside the cleanup scope: a failed launch must still close the static server or the process never exits.
+  server = remote ? null : await startStaticServer({ root });
+  base = remote ? remote.replace(/\/+$/, '') : server.base;
+  report.base = base;
+  const launched = await launchBrowser();
+  browser = launched.browser;
+  report.gl = { profile: launched.gl, renderer: launched.renderer };
+  console.error(`[gl] ${launched.gl}: ${launched.renderer}`);
   if (only !== 'mobile') report.runs.push(await run('desktop', { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 }, `?v=${Date.now()}#pune=${desktopQuality}`));
   if (only !== 'desktop') report.runs.push(await run('mobile', { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148' }, `?v=${Date.now()}`));
 } finally {
   await writeFile(join(outDir, 'report.json'), JSON.stringify(report, null, 2));
-  await browser.close();
+  await browser?.close().catch(() => {});
   await server?.close();
 }
 console.log(JSON.stringify(report, null, 2));
+// Checks recorded by run() are hard failures, so regressions fail the verifier instead of only showing up in the report.
+const failures = report.runs.flatMap(r => (r.failures || []).map(f => `${r.name}: ${f}`));
+if (failures.length) { console.error(`\nVERIFY FAILED:\n - ${failures.join('\n - ')}`); process.exitCode = 1; }

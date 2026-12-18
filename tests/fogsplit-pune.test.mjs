@@ -256,6 +256,32 @@ test('buildings: no box corner pokes onto a diagonal street (clearance uses the 
   }
 });
 
+test('buildings: large dense un-subdivided cells expand the road-gap search radius beyond 3x3 cells (brute-force check)', async () => {
+  const { createRoadGap, ROAD_HALF_M } = await import('../fogsplit/pune/buildings.js');
+  const { WORLD_SPAN, WORLD_PER_M } = await import('../fogsplit/pune/geo.js');
+  // Reviewer repro: 100%-coverage dense cell (124, 124) beside diagonal secondary road (430,434)->(540,544).
+  const ax = (430 / GRID_SIZE - 0.5) * WORLD_SPAN, az = (434 / GRID_SIZE - 0.5) * WORLD_SPAN;
+  const bx = (540 / GRID_SIZE - 0.5) * WORLD_SPAN, bz = (544 / GRID_SIZE - 0.5) * WORLD_SPAN;
+  const hw = (ROAD_HALF_M.secondary + 1.6) * WORLD_PER_M;
+  const bruteGap = (x, z) => {
+    const ex = bx - ax, ez = bz - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / (ex * ex + ez * ez)));
+    return Math.hypot(x - (ax + ex * t), z - (az + ez * t)) - hw;
+  };
+  const vectors = { massCellGrid: 4.3, mass: [124, 124, 100, 12, 30], towers: [], q, roads: { secondary: [pack([[430, 434], [540, 544]])] } };
+  const roadGap = createRoadGap(vectors);
+  const plan = planBuildings(vectors, { field: flatField, budget: 1000, subdivide: false, roadGap });
+  assert.ok(plan.trimmed > 0 || plan.carved > 0, 'dense cell overlapping a road beyond 3x3 hash cells must be trimmed or carved');
+  for (let o = 0; o < plan.instances.length; o += INSTANCE_STRIDE) {
+    const [cx, cz, sx, sz, rot] = [plan.instances[o], plan.instances[o + 2], plan.instances[o + 3], plan.instances[o + 5], plan.instances[o + 6]];
+    const c = Math.cos(rot), s = Math.sin(rot);
+    for (const [lx, lz] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+      const x = cx + (lx * sx / 2) * c + (lz * sz / 2) * s, z = cz - (lx * sx / 2) * s + (lz * sz / 2) * c;
+      assert.ok(bruteGap(x, z) >= -1e-9, `dense cell corner overlaps road (brute gap ${bruteGap(x, z)})`);
+    }
+  }
+});
+
 test('people: characters share the buildings\' real scale (1.7 m person ≈ a quarter of a 7 m house, cat well below a person)', async () => {
   const { BUILDING_EXAGGERATION } = await import('../fogsplit/pune/buildings.js');
   const { PERSON_SCALE, CAT_SCALE } = await import('../fogsplit/pune/people-data.js');
