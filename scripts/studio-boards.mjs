@@ -341,6 +341,7 @@ export function buildUnavailableSnapshot({
     repo: safeRepo,
     issues_url: `https://github.com/${safeRepo}/issues`,
     source: 'unavailable',
+    comments_partial: false,
     notice: sanitizeText(
       `Public GitHub issue snapshot unavailable during build (${reason}). View live issues directly on GitHub.`,
       260
@@ -364,6 +365,7 @@ export function buildBoardsSnapshot({
   repo = DEFAULT_REPO,
   source = 'github-api',
   notice = null,
+  commentsPartial = false,
   generatedAt = new Date().toISOString()
 } = {}) {
   const safeRepo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ? repo : DEFAULT_REPO;
@@ -534,6 +536,7 @@ export function buildBoardsSnapshot({
     repo: safeRepo,
     issues_url: `https://github.com/${safeRepo}/issues`,
     source: ['github-api', 'gh-cli', 'unavailable'].includes(source) ? source : 'github-api',
+    comments_partial: Boolean(commentsPartial),
     notice: notice ? sanitizeText(notice, 260) : null,
     generated_at: safeIsoTimestamp(generatedAt) || new Date().toISOString(),
     summary: {
@@ -550,22 +553,68 @@ export function buildBoardsSnapshot({
 
 const DEFAULT_PER_PAGE = 100;
 const DEFAULT_MAX_PAGES = 20;
+const GH_PAGE_MAX_BUFFER = 16 * 1024 * 1024;
 
-export function parseNextLink(linkHeader) {
-  if (typeof linkHeader !== 'string' || !linkHeader.trim()) return null;
-  for (const segment of linkHeader.split(',')) {
-    const match = segment.match(/<([^>]+)>\s*;\s*rel=["']?next["']?/i);
-    if (!match) continue;
+function normalizePerPage(perPage) {
+  const num = Math.trunc(Number(perPage));
+  return Number.isFinite(num) && num > 0 ? Math.min(100, num) : DEFAULT_PER_PAGE;
+}
+
+function normalizeMaxPages(maxPages) {
+  const num = Math.trunc(Number(maxPages));
+  return Number.isFinite(num) && num > 0 ? num : DEFAULT_MAX_PAGES;
+}
+
+function describeFetchError(error) {
+  if (!error) return 'request failed';
+  if (error.code === 'PAGINATION_LIMIT') return 'pagination limit reached';
+  if (error.code === 'INVALID_NEXT_LINK') return 'invalid continuation link';
+  if (error.code === 'PAGE_SHIFT') return 'concurrent page shift';
+  if (Number.isInteger(error.status) && error.status > 0) return `HTTP ${error.status}`;
+  if (error.killed || error.code === 'ETIMEDOUT' || error.name === 'TimeoutError' || error.name === 'AbortError') {
+    return 'request timed out';
+  }
+  if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return 'response buffer exceeded';
+  if (typeof error.code === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(error.code)) return error.code;
+  if (typeof error.name === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(error.name) && error.name !== 'Error') {
+    return error.name;
+  }
+  return 'request failed';
+}
+
+function buildPartialCommentsNotice({ partialReason, pagesFetched }) {
+  const detail = partialReason || 'request failed';
+  if (pagesFetched > 0) {
+    return `Comment enrichment is partial (${detail} after ${pagesFetched} page${pagesFetched === 1 ? '' : 's'}); some older updates or ETAs may be missing.`;
+  }
+  return `Comment enrichment is partial (${detail}); recent comment updates or ETAs may be missing.`;
+}
+
+function resolveNextLink(linkHeader) {
+  if (typeof linkHeader !== 'string' || !linkHeader.trim()) {
+    return { status: 'none', url: null };
+  }
+  for (const segment of linkHeader.split(/,\s*(?=<)/)) {
+    const relMatch = segment.match(/<([^>]*)>\s*;(.*)$/);
+    if (!relMatch) continue;
+    const hasNextRel = /(?:^|;)\s*rel\s*=\s*(?:"(?:[^"]*\s)?next(?:\s[^"]*)?"|'(?:[^']*\s)?next(?:\s[^']*)?'|next(?=\s*;|\s*$))/i.test(relMatch[2]);
+    if (!hasNextRel) continue;
     try {
-      const parsed = new URL(match[1].trim());
+      const parsed = new URL(relMatch[1].trim());
       if (parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'api.github.com' && !parsed.username && !parsed.password) {
-        return parsed.toString();
+        return { status: 'ok', url: parsed.toString() };
       }
+      return { status: 'invalid', url: null };
     } catch {
-      return null;
+      return { status: 'invalid', url: null };
     }
   }
-  return null;
+  return { status: 'none', url: null };
+}
+
+export function parseNextLink(linkHeader) {
+  const resolved = resolveNextLink(linkHeader);
+  return resolved.status === 'ok' ? resolved.url : null;
 }
 
 export function parsePaginatedJsonPages(raw) {
@@ -576,19 +625,87 @@ export function parsePaginatedJsonPages(raw) {
   return parsed;
 }
 
+export function parseGhApiResponse(raw) {
+  const text = typeof raw === 'string' ? raw : '';
+  let rest = text;
+  let linkHeader = '';
+  let lastStatus = 200;
+
+  while (/^HTTP\/\d(?:\.\d)?\s+\d{3}\b/i.test(rest)) {
+    const sepMatch = rest.match(/\r?\n\r?\n/);
+    if (!sepMatch) throw new Error('Malformed gh api HTTP header block');
+    const headerBlock = rest.slice(0, sepMatch.index);
+    rest = rest.slice(sepMatch.index + sepMatch[0].length);
+
+    const lines = headerBlock.split(/\r?\n/);
+    const statusMatch = lines[0].match(/^HTTP\/\d(?:\.\d)?\s+(\d{3})\b/i);
+    lastStatus = statusMatch ? Number(statusMatch[1]) : 200;
+
+    const links = [];
+    for (const line of lines.slice(1)) {
+      const match = line.match(/^link\s*:\s*(.+)$/i);
+      if (match) links.push(match[1].trim());
+    }
+    linkHeader = links.join(', ');
+  }
+
+  if (lastStatus < 200 || lastStatus >= 300) {
+    const err = new Error(`gh api HTTP ${lastStatus}`);
+    err.status = lastStatus;
+    throw err;
+  }
+
+  const payload = JSON.parse(rest.trim());
+  if (!Array.isArray(payload)) throw new Error('Unexpected gh api array payload');
+  return { payload, linkHeader };
+}
+
+function toGhApiRoute(urlString) {
+  if (typeof urlString !== 'string' || !urlString) return null;
+  try {
+    const parsed = new URL(urlString);
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'api.github.com' || parsed.username || parsed.password) {
+      return null;
+    }
+    const route = `${parsed.pathname.replace(/^\/+/, '')}${parsed.search}`;
+    return route && !route.startsWith('-') ? route : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildNextGhPageRoute(initialRoute, nextPage) {
+  const urlObj = new URL(initialRoute, 'https://api.github.com/');
+  urlObj.searchParams.set('page', String(nextPage));
+  return `${urlObj.pathname.replace(/^\/+/, '')}${urlObj.search}`;
+}
+
+function getItemTimestampMs(item) {
+  const ts = safeIsoTimestamp(item?.updated_at || item?.created_at);
+  return ts ? Date.parse(ts) : 0;
+}
+
 function deduplicateItems(items) {
-  const seen = new Set();
+  const indexByKey = new Map();
   const result = [];
+  let hasDuplicates = false;
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const key = item.id != null ? `id:${item.id}` : (item.number != null ? `num:${item.number}` : null);
     if (key) {
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (indexByKey.has(key)) {
+        hasDuplicates = true;
+        const prevIdx = indexByKey.get(key);
+        if (getItemTimestampMs(item) > getItemTimestampMs(result[prevIdx])) {
+          result[prevIdx] = item;
+        }
+        continue;
+      }
+      indexByKey.set(key, result.length);
     }
     result.push(item);
   }
-  return result;
+  return { items: result, hasDuplicates };
 }
 
 function getHeader(headers, name) {
@@ -606,8 +723,11 @@ async function fetchAllPagesFromGitHubApi(initialUrl, {
   token = '',
   timeoutMs = 8000,
   perPage = DEFAULT_PER_PAGE,
-  maxPages = DEFAULT_MAX_PAGES
+  maxPages = DEFAULT_MAX_PAGES,
+  allowPartial = false
 }) {
+  const safePerPage = normalizePerPage(perPage);
+  const safeMaxPages = normalizeMaxPages(maxPages);
   const headers = {
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
@@ -618,26 +738,52 @@ async function fetchAllPagesFromGitHubApi(initialUrl, {
   const collected = [];
   let nextUrl = initialUrl;
   let page = 1;
+  let pagesFetched = 0;
+  let partial = false;
+  let partialReason = null;
 
-  while (nextUrl && page <= maxPages) {
-    const response = await fetchImpl(nextUrl, {
-      method: 'GET',
-      headers,
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-    if (!response.ok) {
-      const err = new Error(`GitHub API HTTP ${response.status}`);
-      err.status = response.status;
-      throw err;
+  while (nextUrl && page <= safeMaxPages) {
+    let response;
+    let payload;
+    try {
+      response = await fetchImpl(nextUrl, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      if (!response.ok) {
+        const err = new Error(`GitHub API HTTP ${response.status}`);
+        err.status = response.status;
+        throw err;
+      }
+      payload = await response.json();
+      if (!Array.isArray(payload)) throw new Error('Unexpected GitHub API array payload');
+    } catch (error) {
+      if (!allowPartial) throw error;
+      partial = true;
+      partialReason = describeFetchError(error);
+      break;
     }
-    const payload = await response.json();
-    if (!Array.isArray(payload)) throw new Error('Unexpected GitHub API array payload');
+
     collected.push(...payload);
+    pagesFetched++;
 
     const linkHeader = getHeader(response.headers, 'link');
     if (linkHeader) {
-      nextUrl = parseNextLink(linkHeader);
-    } else if (payload.length >= perPage) {
+      const nextLink = resolveNextLink(linkHeader);
+      if (nextLink.status === 'invalid') {
+        if (!allowPartial) {
+          const err = new Error('GitHub API returned an invalid rel="next" continuation URL');
+          err.code = 'INVALID_NEXT_LINK';
+          throw err;
+        }
+        partial = true;
+        partialReason = 'invalid continuation link';
+        nextUrl = null;
+        break;
+      }
+      nextUrl = nextLink.url;
+    } else if (payload.length >= safePerPage) {
       const urlObj = new URL(initialUrl);
       urlObj.searchParams.set('page', String(page + 1));
       nextUrl = urlObj.toString();
@@ -647,48 +793,182 @@ async function fetchAllPagesFromGitHubApi(initialUrl, {
     page++;
   }
 
-  return deduplicateItems(collected);
+  if (nextUrl && !partial) {
+    if (!allowPartial) {
+      const err = new Error(`GitHub API pagination exceeded maxPages (${safeMaxPages})`);
+      err.code = 'PAGINATION_LIMIT';
+      throw err;
+    }
+    partial = true;
+    partialReason = `page limit (${safeMaxPages})`;
+  }
+
+  const { items, hasDuplicates } = deduplicateItems(collected);
+  if (hasDuplicates) {
+    if (!allowPartial) {
+      const err = new Error('GitHub API pagination encountered overlapping item ID across pages');
+      err.code = 'PAGE_SHIFT';
+      throw err;
+    }
+    if (!partial) {
+      partial = true;
+      partialReason = 'concurrent page shift';
+    }
+  }
+
+  return {
+    items,
+    partial,
+    partialReason,
+    pagesFetched
+  };
 }
 
 async function fetchViaRestApi({ repo, fetchImpl, token = '', timeoutMs = 8000, perPage = DEFAULT_PER_PAGE, maxPages = DEFAULT_MAX_PAGES }) {
+  const safePerPage = normalizePerPage(perPage);
   const base = `https://api.github.com/repos/${repo}`;
-  const issuesUrl = `${base}/issues?state=open&per_page=${perPage}&sort=updated&direction=desc`;
-  const commentsUrl = `${base}/issues/comments?sort=created&direction=desc&per_page=${perPage}`;
+  const issuesUrl = `${base}/issues?state=open&per_page=${safePerPage}&sort=updated&direction=desc`;
+  const commentsUrl = `${base}/issues/comments?sort=updated&direction=desc&per_page=${safePerPage}`;
 
-  const issues = await fetchAllPagesFromGitHubApi(issuesUrl, { fetchImpl, token, timeoutMs, perPage, maxPages });
+  const { items: issues } = await fetchAllPagesFromGitHubApi(issuesUrl, {
+    fetchImpl, token, timeoutMs, perPage: safePerPage, maxPages, allowPartial: false
+  });
+  const commentsResult = await fetchAllPagesFromGitHubApi(commentsUrl, {
+    fetchImpl, token, timeoutMs, perPage: safePerPage, maxPages, allowPartial: true
+  });
 
-  let comments = [];
-  try {
-    comments = await fetchAllPagesFromGitHubApi(commentsUrl, { fetchImpl, token, timeoutMs, perPage, maxPages });
-  } catch {
-    // Comments enrich cards with latest updates; keep issues snapshot even if comments fail.
-  }
-  return { issues, comments };
+  return {
+    issues,
+    comments: commentsResult.items,
+    commentsPartial: commentsResult.partial,
+    notice: commentsResult.partial ? buildPartialCommentsNotice(commentsResult) : null
+  };
 }
 
-async function fetchViaGhCli({ repo, execImpl, timeoutMs = 8000, perPage = DEFAULT_PER_PAGE }) {
-  const issuesRoute = `repos/${repo}/issues?state=open&per_page=${perPage}&sort=updated&direction=desc`;
-  const commentsRoute = `repos/${repo}/issues/comments?sort=created&direction=desc&per_page=${perPage}`;
+async function fetchAllPagesFromGhCli(initialRoute, {
+  execImpl,
+  timeoutMs = 8000,
+  perPage = DEFAULT_PER_PAGE,
+  maxPages = DEFAULT_MAX_PAGES,
+  allowPartial = false
+}) {
+  const safePerPage = normalizePerPage(perPage);
+  const safeMaxPages = normalizeMaxPages(maxPages);
 
-  const { stdout: issuesOut } = await execImpl(
-    'gh',
-    ['api', '--hostname', 'github.com', '--paginate', '--slurp', issuesRoute],
-    { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }
-  );
-  const issues = deduplicateItems(parsePaginatedJsonPages(issuesOut));
+  const collected = [];
+  let nextRoute = initialRoute;
+  let page = 1;
+  let pagesFetched = 0;
+  let partial = false;
+  let partialReason = null;
 
-  let comments = [];
-  try {
-    const { stdout: commentsOut } = await execImpl(
-      'gh',
-      ['api', '--hostname', 'github.com', '--paginate', '--slurp', commentsRoute],
-      { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }
-    );
-    comments = deduplicateItems(parsePaginatedJsonPages(commentsOut));
-  } catch {
-    // Non-fatal: continue with issues metadata.
+  while (nextRoute && page <= safeMaxPages) {
+    let payload;
+    let linkHeader;
+    try {
+      const { stdout } = await execImpl(
+        'gh',
+        ['api', '--hostname', 'github.com', '--include', nextRoute],
+        { timeout: timeoutMs, maxBuffer: GH_PAGE_MAX_BUFFER, encoding: 'utf8' }
+      );
+      ({ payload, linkHeader } = parseGhApiResponse(stdout));
+    } catch (error) {
+      if (!allowPartial) throw error;
+      partial = true;
+      partialReason = describeFetchError(error);
+      break;
+    }
+
+    collected.push(...payload);
+    pagesFetched++;
+
+    if (linkHeader) {
+      const nextLink = resolveNextLink(linkHeader);
+      if (nextLink.status === 'invalid') {
+        if (!allowPartial) {
+          const err = new Error('gh CLI returned an invalid rel="next" continuation URL');
+          err.code = 'INVALID_NEXT_LINK';
+          throw err;
+        }
+        partial = true;
+        partialReason = 'invalid continuation link';
+        nextRoute = null;
+        break;
+      }
+      if (nextLink.status === 'ok') {
+        const route = toGhApiRoute(nextLink.url);
+        if (!route) {
+          if (!allowPartial) {
+            const err = new Error('gh CLI returned an invalid rel="next" continuation route');
+            err.code = 'INVALID_NEXT_LINK';
+            throw err;
+          }
+          partial = true;
+          partialReason = 'invalid continuation link';
+          nextRoute = null;
+          break;
+        }
+        nextRoute = route;
+      } else {
+        nextRoute = null;
+      }
+    } else if (payload.length >= safePerPage) {
+      nextRoute = buildNextGhPageRoute(initialRoute, page + 1);
+    } else {
+      nextRoute = null;
+    }
+    page++;
   }
-  return { issues, comments };
+
+  if (nextRoute && !partial) {
+    if (!allowPartial) {
+      const err = new Error(`gh CLI pagination exceeded maxPages (${safeMaxPages})`);
+      err.code = 'PAGINATION_LIMIT';
+      throw err;
+    }
+    partial = true;
+    partialReason = `page limit (${safeMaxPages})`;
+  }
+
+  const { items, hasDuplicates } = deduplicateItems(collected);
+  if (hasDuplicates) {
+    if (!allowPartial) {
+      const err = new Error('gh CLI pagination encountered overlapping item ID across pages');
+      err.code = 'PAGE_SHIFT';
+      throw err;
+    }
+    if (!partial) {
+      partial = true;
+      partialReason = 'concurrent page shift';
+    }
+  }
+
+  return {
+    items,
+    partial,
+    partialReason,
+    pagesFetched
+  };
+}
+
+async function fetchViaGhCli({ repo, execImpl, timeoutMs = 8000, perPage = DEFAULT_PER_PAGE, maxPages = DEFAULT_MAX_PAGES }) {
+  const safePerPage = normalizePerPage(perPage);
+  const issuesRoute = `repos/${repo}/issues?state=open&per_page=${safePerPage}&sort=updated&direction=desc&page=1`;
+  const commentsRoute = `repos/${repo}/issues/comments?sort=updated&direction=desc&per_page=${safePerPage}&page=1`;
+
+  const { items: issues } = await fetchAllPagesFromGhCli(issuesRoute, {
+    execImpl, timeoutMs, perPage: safePerPage, maxPages, allowPartial: false
+  });
+  const commentsResult = await fetchAllPagesFromGhCli(commentsRoute, {
+    execImpl, timeoutMs, perPage: safePerPage, maxPages, allowPartial: true
+  });
+
+  return {
+    issues,
+    comments: commentsResult.items,
+    commentsPartial: commentsResult.partial,
+    notice: commentsResult.partial ? buildPartialCommentsNotice(commentsResult) : null
+  };
 }
 
 export async function fetchBoardsSnapshot({
@@ -702,9 +982,10 @@ export async function fetchBoardsSnapshot({
   now = () => new Date().toISOString()
 } = {}) {
   const generatedAt = now();
+  const safeRepo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ? repo : DEFAULT_REPO;
   if (env?.STUDIO_BOARDS_OFFLINE === '1') {
     return buildUnavailableSnapshot({
-      repo,
+      repo: safeRepo,
       reason: 'offline mode enabled',
       generatedAt
     });
@@ -715,33 +996,45 @@ export async function fetchBoardsSnapshot({
 
   if (token && typeof fetchImpl === 'function') {
     try {
-      const { issues, comments } = await fetchViaRestApi({ repo, fetchImpl, token, timeoutMs, perPage, maxPages });
-      return buildBoardsSnapshot({ issues, comments, repo, source: 'github-api', generatedAt });
+      const { issues, comments, commentsPartial, notice } = await fetchViaRestApi({
+        repo: safeRepo, fetchImpl, token, timeoutMs, perPage, maxPages
+      });
+      return buildBoardsSnapshot({
+        issues, comments, repo: safeRepo, source: 'github-api', notice, commentsPartial, generatedAt
+      });
     } catch (error) {
-      errors.push(`authenticated API: ${error.status ? `HTTP ${error.status}` : error.name || 'request failed'}`);
+      errors.push(`authenticated API: ${describeFetchError(error)}`);
     }
   }
 
   if (typeof execImpl === 'function') {
     try {
-      const { issues, comments } = await fetchViaGhCli({ repo, execImpl, timeoutMs, perPage });
-      return buildBoardsSnapshot({ issues, comments, repo, source: 'gh-cli', generatedAt });
+      const { issues, comments, commentsPartial, notice } = await fetchViaGhCli({
+        repo: safeRepo, execImpl, timeoutMs, perPage, maxPages
+      });
+      return buildBoardsSnapshot({
+        issues, comments, repo: safeRepo, source: 'gh-cli', notice, commentsPartial, generatedAt
+      });
     } catch (error) {
-      errors.push(`gh CLI: ${error.code || error.name || 'unavailable'}`);
+      errors.push(`gh CLI: ${describeFetchError(error)}`);
     }
   }
 
   if (typeof fetchImpl === 'function') {
     try {
-      const { issues, comments } = await fetchViaRestApi({ repo, fetchImpl, token: '', timeoutMs, perPage, maxPages });
-      return buildBoardsSnapshot({ issues, comments, repo, source: 'github-api', generatedAt });
+      const { issues, comments, commentsPartial, notice } = await fetchViaRestApi({
+        repo: safeRepo, fetchImpl, token: '', timeoutMs, perPage, maxPages
+      });
+      return buildBoardsSnapshot({
+        issues, comments, repo: safeRepo, source: 'github-api', notice, commentsPartial, generatedAt
+      });
     } catch (error) {
-      errors.push(`public API: ${error.status ? `HTTP ${error.status}` : error.name || 'request failed'}`);
+      errors.push(`public API: ${describeFetchError(error)}`);
     }
   }
 
   return buildUnavailableSnapshot({
-    repo,
+    repo: safeRepo,
     reason: errors.join('; ') || 'no GitHub data source available',
     generatedAt
   });
