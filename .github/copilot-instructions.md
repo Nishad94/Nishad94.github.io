@@ -1,0 +1,81 @@
+# Copilot Instructions — `nishad://multiverse` (`nishad.ai`)
+
+Static personal site, interactive AI terminal, technical blog, 3D engineering games (`/sev1/`, `/sev2/`, `/fogsplit/`), and Game AI Studio (`/studio/`). Detailed reference docs live in `AGENTS.md`, `MEMORY.md`, and `.github/skills/issue-tracking/SKILL.md`.
+
+## Build, Test & Windows Worktree Setup
+
+### Common commands
+- **JS & inline-HTML syntax check:** `npm run test:syntax`
+- **Build static site to `_site/`:** `npm run build`
+- **Single Node unit test:** `node --test tests/<name>.test.mjs`
+- **All Node unit tests:** `node --test tests/*.test.mjs`
+- **Single Playwright spec / test:** `npx playwright test tests/<name>.spec.js` (or add `-g "<title pattern>"`)
+- **Blog tests only:** `npm run test:blog`
+- **Full suite (Node + Playwright Chromium/Firefox):** `npm test`
+- **Local static preview (`http://127.0.0.1:8000`):** `npm run preview` (or `npm run preview:inference` for local Qwen chat + `/metrics/`)
+- **Private Go dashboard (`dashboard/`):** `cd dashboard && go test -race ./... && go vet ./...`
+
+### Windows & parallel worktree rules
+- **Fresh worktrees omit `node_modules`:** Check `Test-Path node_modules` and run `npm ci` before `npm run build` or `playwright test` (otherwise `markdown-it` / `@playwright/test` fail with `ERR_MODULE_NOT_FOUND`).
+- **Avoid the Windows Store `python` stub:** On Windows, `tests/gateway.test.mjs` and Playwright's `tests/serve.py` fail with exit code `9009` unless `PYTHON` points to the local runtime:
+  ```powershell
+  $env:PYTHON = Join-Path $env:LOCALAPPDATA 'nishad-ai\python\python.exe'
+  ```
+- **Parallel Playwright ports:** `playwright.config.js` auto-allocates a free `127.0.0.1` port when `PLAYWRIGHT_PORT` is unset or `0` (or honors `PLAYWRIGHT_PORT=18775`). Run targeted checks (`npm run test:syntax` + relevant `node --test` + single spec) first, reserving full `npm test` for final verification.
+- **Windows ARM64 Wrangler deploys:** Run Cloudflare Wrangler through the isolated x64 Node CLI runtime (`%LOCALAPPDATA%\nishad-ai\node-v22.23.3-win-x64\npx.cmd`) rather than ARM64 `npx` to avoid `workerd`/EPERM failures.
+
+## High-Level Architecture
+
+- **Buildless homepage + static generator:** `index.html` contains the homepage HTML, CSS, hash router (`.view[data-view]`, `.tab[data-view]`), and terminal wiring with zero runtime dependencies. Do not migrate it to a framework. Use `window.history` inside `index.html` (a local `history` variable shadows the global), and keep the primary `/blog/` nav link free of `data-view`.
+- **Content vs. UI split:** Change what the AI knows or says in `ontology.js` (`PROFILE`, `CAREER`, `EDUCATION`, `SKILLS`, `PROJECTS`, `AWARDS`, `BRANCHES`, `LORE`, `PERSONA`, `buildChatSystemPrompt()`, `buildGeneralChatSystemPrompt()`). Keep full chronological employment/education dates, internship vs. full-time distinctions, historical employer locations, and year-only education precision intact.
+- **Three-tier Terminal AI routing:**
+  1. **Self-hosted default (`AI_PROXY_DEFAULT` / `INFERENCE_CHAT_ENDPOINT` in `deployment.js`):** Qwen3.5-9B via `llama.cpp` + loopback Python FIFO gateway (`inference/gateway.py`, 1 active + 10 waiting, 60s wait, HTTP 429 `queue_full`) behind a Cloudflare Worker.
+  2. **Explicit session BYOK:** OpenAI `gpt-4o` unlocked only per session via `key`/`MULTIVERSE`, bounded by `SPEND_CAP`; never auto-activate a stored key.
+  3. **Browser fallback:** Lazy `SmolLM2-360M-Instruct` via WebLLM/WebGPU (2048 context).
+  Keep `intent: "general"` prompts and 4-turn tab-only conversation memory strictly isolated from personal/site grounding.
+- **Sub-apps & separate services:**
+  - **3D Games (`/sev1/`, `/sev2/`, `/fogsplit/`):** Primary AI via Cloudflare Workers AI (`worker/sev1-ai-worker.js`) with automatic SSE failover to `INFERENCE_CHAT_ENDPOINT`.
+  - **Game AI Studio (`/studio/`, `/studio/boards/`):** Built via `scripts/studio-server.mjs` and `scripts/studio-boards.mjs`. Private runs, plans, custom agents, and checkpoints stay outside Pages output.
+  - **Spotify POC (`spotify.js`, `spotify-ui.js`, `spotify-callback.html`):** Browser-only PKCE (`127.0.0.1:8000/spotify-callback.html` locally), explicit per-request AI consent, synthetic fixtures only in tests, never mixed into `ontology.js`.
+  - **Private analytics (`dashboard/`, `analytics.js`):** Isolated Go + PostgreSQL backend outside Pages. `analytics.js` is opt-in, catalog-allowlisted, honors DNT/GPC, and must not be added to private views, callbacks, or 404s.
+
+## Static Build & GitHub Pages Cache-Busting
+
+- **Never hand-edit `_site/`** or maintain a manual blog index. Author blog articles in `posts/*.md` using **JSON frontmatter between `---` lines** (not YAML) with lowercase kebab-case slugs; malformed drafts fail the build and `draft: true` posts never ship.
+- **Register every new public surface in `scripts/build-site.mjs`:**
+  - Add new public files/directories outside `assets/` to the build copy list.
+  - Include new app directories in the `?v=<head12>` HTML/JS module-versioning loop (`studio`, `studio/boards`, `fogsplit`) or the SHA-256 `coreFiles` + `version.json` rewrite (`sev1`, `sev2`) so fresh HTML never imports cached stale ES modules.
+- **Bypass GitHub Pages' 10-minute cache (`Cache-Control: max-age=600`):** After prod deploys, verify live output with a cache-busting query (`https://nishad.ai/<path>?v=<short-sha>`) and share a `?v=<sha>` link for mobile Safari testing.
+
+## 3D Games (`/sev1/`, `/sev2/`, `/fogsplit/`) UX, Fidelity & Quota Guardrails
+
+- **Onboarding & HUD:** Present one clear on-screen objective at a time with plain-English explanations before deep jargon, an achievable ~2-minute early win, progressive KPI reveal, and zero duplicate hint banners.
+- **Visual fidelity:** Use recognizable human figures and rich artistic/city textures rather than blocky primitives or generic robots. Match the site's neon/terminal palette (`--mint`, `--yellow`, `--pink`, `--purple`) on UI chrome.
+- **Mobile Safari compatibility:** Unlock WebAudio on the first user gesture so iOS audio plays reliably. For Phone Mode, cut geometry/object density (keeping ~1.5× DPR) rather than downgrading texture sharpness.
+- **AI quota safety:** Keep TTS strictly on-demand (never blind-prefetch on modal open) so Deepgram/Workers AI does not exhaust the 10,000 free Neurons/day cap (`4006` → HTTP `502`). Preserve automatic failover to `INFERENCE_CHAT_ENDPOINT`.
+
+## Social Media Gameplay Video Generation & Viral Agents
+
+When capturing gameplay promos or trailers for `/sev1/`, `/sev2/`, or `/fogsplit/`:
+
+- **Native high-bitrate GPU capture (not Playwright's default video):** Playwright's built-in `recordVideo` outputs low-bitrate (~973 kbps) 720p clips with soft UI text. Capture native full-resolution frames (`1920×1080` 16:9, `1080×1920` 9:16 Reels/TikTok, or `1080×1350` 4:5 feed) and encode with `ffmpeg` (`-c:v libx264 -pix_fmt yuv420p -b:v 10M -r 30 -movflags +faststart`).
+- **Reframe cameras per aspect ratio:** Never lazy-crop a 16:9 recording into 9:16 and chop HUD text or landmarks. Adjust camera FOV/framing per viewport—or pair an uncropped gameplay window with a blurred atmospheric backdrop for vertical cuts.
+- **Closed-loop coordinate steering, zero teleports:** Steer characters and cameras smoothly in `1.0×` real time using live world coordinates instead of blind mouse-drag dead-reckoning. Spot-check rendered frames so cameras are never blocked behind walls or entrances.
+- **Silent-first pacing & beat sync:** Assume viewers start muted—land a striking visual hook in the first 1.5–3 seconds, cut on a clean rhythm grid (e.g., 115 BPM) when an in-app trending track will be added, and provide both a clean silent master and a voiceover-synced cut when narration is supplied.
+- **Sell the living fantasy & label roadmap honestly:** Lead with universally magnetic moments (city skyline flyovers, human + AI co-building, simulated stock trades, transit rides, concerts, live chat) instead of niche internal algorithm names. Explicitly label speculative/unshipped mechanics (e.g., crypto/real-money tokens) as future concepts, and finish with a crisp playable URL end-card (`nishad.ai/fogsplit`, `nishad.ai/sev1`, or `nishad.ai/sev2` — desktop & mobile, zero signup).
+- **Keep binaries out of git:** Save rendered `.mp4` files to the session `files/` folder or `Downloads\`, never commit large media into the repo.
+- **Platform-specific viral agents:** Use the 6 dedicated social agents in `.github/agents/` (also registered in Game AI Studio under `sev1/agent-harness/agents/review/`) to brainstorm platform-native capture angles, hooks, shot lists, and captions without unsolicited auto-posting:
+  - `social-twitter` (X/Twitter), `social-reddit` (Reddit), `social-instagram` (Instagram Reels/Feed), `social-tiktok` (TikTok), `social-telegram` (Telegram channels/groups), and `social-linkedin` (LinkedIn builders/VCs).
+
+## Execution Cadence, Retry Cap & Live Previews
+
+- **Long-running work (>2 min):** Before starting model downloads, full Playwright suites, video renders, or multi-stage harness runs, state the current step and an evidence-backed ETA (or `Unknown` — never fabricate a guess).
+- **2-attempt retry cap:** Do not loop blindly on the same failing tactic (e.g., dead-reckoning camera drags or stalled network fetches). After 2 failed attempts with the same strategy, switch approach or report the blocker.
+- **Live staging links:** When delivering local staging changes, verify the loopback server is actively serving and immediately share the exact `http://127.0.0.1:<port>/...` URL; never give a stopped server URL or imply production is live.
+
+## Staging, Prod, PR Merging & Safety Boundaries
+
+- **Staging vs. Prod:** `"push to staging"` means local loopback changes and verification only; `"push to prod"` means deploying live via `origin/master` and verifying Pages.
+- **PR merging:** Merging verified, passing PRs into `master` is permitted without waiting for manual owner review at this stage (keep PRs focused and verify syntax, build, and relevant tests pass first).
+- **Hard boundaries:** Never publish Cloudflare tunnels, provision paid cloud resources/GPUs, bypass IT/admin blocks on corporate machines, or expose secrets, credentials, internal logs, phone numbers, or private data in git or public GitHub Issues (confidential issues belong in a private repository).
+- **Backlog tracking:** Follow `.github/skills/issue-tracking/SKILL.md` for GitHub Issues (start with an `epic` + checklist before splitting sub-issues, assign `Nishad94` on read/claim, remove all competing `status:*` labels on every transition, and clear stale `Blocked:` titles as soon as work resumes).

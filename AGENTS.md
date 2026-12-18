@@ -239,8 +239,10 @@ triaging issues, or reporting progress in the `nishad.ai` software factory:
   Confidential issues belong in a **private repository** (a private GitHub
   Project over public-repository issues does not make those issues private). Use
   least-privilege access before enabling automation. Never push directly to
-  `master`, merge PRs, provision private infrastructure, or deploy to
-  `https://nishad.ai` without explicit owner authorization.
+  `master` (use feature branches + PRs), provision private infrastructure, or
+  incur paid resources without explicit owner authorization; verified, passing
+  PRs may be merged to `master` without waiting for manual owner review at this
+  stage.
 
 ## Fast Multi-Agent Development Loop
 
