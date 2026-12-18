@@ -14,7 +14,9 @@ import {
   getMapJournalSummary,
   pickNextNudge
 } from '../fogsplit/oddities-data.js';
-import { inCore, lonLatToWorld } from '../fogsplit/pune/geo.js';
+import { inCore, lonLatToGrid, lonLatToWorld } from '../fogsplit/pune/geo.js';
+import { LANDMARKS } from '../fogsplit/pune/landmarks.js';
+import { ROSTER_BY_ID } from '../fogsplit/pune/people-data.js';
 import { isWaterPoint } from '../fogsplit/sim.js';
 
 const ALL_MAPS = ['sf', 'pune', 'nyc', 'stadium'];
@@ -154,4 +156,34 @@ test('oddities UI closes the Field Note before handing off to Talk so mobile Tal
   const clearIdx = handler.indexOf('clearSelection()');
   const talkIdx = handler.indexOf('onTalkPerson?.(');
   assert.ok(clearIdx > 0 && talkIdx > clearIdx, 'clearSelection() must run before onTalkPerson()');
+});
+
+test('pune-cat-toffee aligns with Toffee ROSTER anchor (balewadi-high-street) and drops Commerzone copy', () => {
+  const toffeeOddity = getOddityById('pune-cat-toffee');
+  const toffeePerson = ROSTER_BY_ID.toffee;
+  assert.ok(toffeeOddity && toffeePerson);
+  assert.equal(toffeePerson.anchor, 'balewadi-high-street');
+
+  const anchor = LANDMARKS.find(l => l.id === toffeePerson.anchor);
+  assert.ok(anchor, `landmark ${toffeePerson.anchor} must exist`);
+
+  assert.ok(Math.abs(toffeeOddity.lon - anchor.lon) < 0.002, `toffee lon ${toffeeOddity.lon} too far from ${anchor.lon}`);
+  assert.ok(Math.abs(toffeeOddity.lat - anchor.lat) < 0.002, `toffee lat ${toffeeOddity.lat} too far from ${anchor.lat}`);
+
+  const anchorWorld = lonLatToWorld(anchor.lon, anchor.lat);
+  const oddityWorld = lonLatToWorld(toffeeOddity.lon, toffeeOddity.lat);
+  assert.ok(Math.hypot(oddityWorld.x - anchorWorld.x, oddityWorld.z - anchorWorld.z) < 0.05);
+
+  const expectedGrid = lonLatToGrid(toffeeOddity.lon, toffeeOddity.lat);
+  assert.equal(toffeeOddity.gridPos.gx, Math.round(expectedGrid.x));
+  assert.equal(toffeeOddity.gridPos.gy, Math.round(expectedGrid.y));
+
+  const anchorGrid = lonLatToGrid(anchor.lon, anchor.lat);
+  assert.ok(Math.hypot(toffeeOddity.gridPos.gx - anchorGrid.x, toffeeOddity.gridPos.gy - anchorGrid.y) <= 2);
+
+  const combinedCopy = `${toffeeOddity.title} ${toffeeOddity.headline} ${toffeeOddity.story} ${toffeeOddity.hint}`;
+  assert.doesNotMatch(combinedCopy, /commerzone/i, 'pune-cat-toffee must not reference Commerzone');
+  assert.match(toffeeOddity.headline, /Balewadi High Street/);
+  assert.match(toffeeOddity.story, /Balewadi High Street/);
+  assert.match(toffeeOddity.hint, /Balewadi High Street/);
 });

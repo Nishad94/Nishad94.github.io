@@ -11,6 +11,7 @@ import {
 } from './sim.js';
 import { createAudioEngine } from './audio.js';
 import { createFogsplitWorld } from './world.js';
+import { createMapLoadController } from './map-load-controller.js';
 import { renderRequestCode } from './render-pool.js';
 import { createSubway, currentSubwayStop, SUBWAY_STATIONS } from './subway.js';
 import { mountCarriage } from './carriage.js';
@@ -317,63 +318,34 @@ function initShift(mapId, seed) {
 }
 
 // Maps whose data is downloaded on demand (Pune). Everything else initialises synchronously.
-let mapRequestToken = 0;
-let mapLoadAbort = null;
-let puneOverlay = null;
-
-async function ensureMapReady(mapId, retry) {
-  if (world.isMapReady(mapId)) return true;
-  const [{ createLoadingOverlay }, { IDLE_SNAPSHOT, failedSnapshot }] = await Promise.all([import('./pune/loading-overlay.js'), import('./pune/loader.js')]);
-  const controller = new AbortController();
-  mapLoadAbort = controller;
-  puneOverlay ||= createLoadingOverlay({
+const mapLoader = createMapLoadController({
+  isMapReady: mapId => world.isMapReady(mapId),
+  prepareMap: (mapId, opts) => world.prepareMap(mapId, opts),
+  loadOverlayModules: async () => {
+    const [{ createLoadingOverlay }, { IDLE_SNAPSHOT, failedSnapshot }] = await Promise.all([
+      import('./pune/loading-overlay.js'),
+      import('./pune/loader.js')
+    ]);
+    return { createLoadingOverlay, IDLE_SNAPSHOT, failedSnapshot };
+  },
+  overlayOptions: {
     title: 'Loading Pune',
-    subtitle: 'Real streets, terrain and landmarks: loading honestly, ETA shown only when measured.',
-    onCancel: () => { mapLoadAbort?.abort(); puneOverlay.hide(); },
-    onRetry: () => retry?.()
-  });
-  puneOverlay.reset();
-  puneOverlay.show();
-  let tracker = null;
-  let failure = null;
-  const poll = () => puneOverlay.update(failure || (tracker ? tracker.snapshot() : IDLE_SNAPSHOT));
-  const timer = setInterval(poll, 120);
-  poll();
-  try {
-    await world.prepareMap(mapId, { signal: controller.signal, onTracker: t => { tracker = t; } });
-    // Cancel can land while the last step is finishing; never enter a map the player backed out of.
-    if (controller.signal.aborted) { puneOverlay.hide(); return false; }
-    poll();
-    puneOverlay.hide();
-    return true;
-  } catch (err) {
-    if (controller.signal.aborted) { puneOverlay.hide(); return false; }
-    // Failures before preparePune publishes a tracker (manifest request) have no snapshot of their own.
-    if (!tracker) failure = failedSnapshot(err);
-    poll(); // failed snapshot: overlay shows the error and the Retry button
-    console.warn('Pune load failed', err);
-    return false;
-  } finally {
-    clearInterval(timer);
-  }
-}
+    subtitle: 'Real streets, terrain and landmarks: loading honestly, ETA shown only when measured.'
+  },
+  onReady: (mapId, seed) => initShift(mapId, seed)
+});
 
-async function loadThenInit(mapId, seed) {
-  const token = ++mapRequestToken;
-  mapLoadAbort?.abort();
-  if (!world.isMapReady(mapId)) {
-    const ok = await ensureMapReady(mapId, () => loadThenInit(mapId, seed));
-    if (!ok || token !== mapRequestToken) return false;
-  }
-  initShift(mapId, seed);
-  return true;
+function loadThenInit(mapId, seed, options) {
+  return mapLoader.loadThenInit(mapId, seed, options);
 }
 
 async function enterInteriorSafe(interiorId, opts) {
   const spec = getInteriorById(interiorId);
   if (!spec) return false;
   if (spec.mapId !== selectedMapId) {
-    const ok = await loadThenInit(spec.mapId, activeSeed);
+    const ok = await loadThenInit(spec.mapId, activeSeed, {
+      retry: () => enterInteriorSafe(interiorId, opts)
+    });
     if (!ok) return false;
   }
   // Ensure the destination map geometry is installed before entering the interior,
@@ -384,7 +356,9 @@ async function enterInteriorSafe(interiorId, opts) {
 
 async function flyGatewaySafe(connectorId, opts) {
   if (selectedMapId !== 'pune') {
-    const ok = await loadThenInit('pune', activeSeed);
+    const ok = await loadThenInit('pune', activeSeed, {
+      retry: () => flyGatewaySafe(connectorId, opts)
+    });
     if (!ok) return { ok: false, reason: 'cancelled' };
   }
   hideWhisper();
@@ -782,7 +756,9 @@ function hydrateWorldSave(save, sourceLabel) {
   if (!save || typeof save !== 'object') return;
   if (save.mapId && MAPS[save.mapId] && save.mapId !== selectedMapId) {
     if (!world.isMapReady(save.mapId)) {
-      loadThenInit(save.mapId, save.seed || activeSeed).then(ok => { if (ok) hydrateWorldSave(save, sourceLabel); });
+      loadThenInit(save.mapId, save.seed || activeSeed, {
+        retry: () => hydrateWorldSave(save, sourceLabel)
+      }).then(ok => { if (ok) hydrateWorldSave(save, sourceLabel); });
       return;
     }
     selectedMapId = save.mapId;
@@ -1267,7 +1243,7 @@ window.__FOGSPLIT__ = {
   getView: () => world.getView(),
   getScaleLodState: () => world.getScaleLodState(),
   setCameraDistance: dist => world.setCameraDistance(dist),
-  loadMap: (mapId, seed = activeSeed) => loadThenInit(mapId, seed),
+  loadMap: (mapId, seed = activeSeed, options) => loadThenInit(mapId, seed, options),
   isMapReady: mapId => world.isMapReady(mapId),
   getPuneInfo: () => world.getPuneInfo(),
   selectPerson: id => world.selectPerson(id),

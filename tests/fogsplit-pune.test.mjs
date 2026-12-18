@@ -24,8 +24,10 @@ import {
   sampleGatewayFlyover,
   blendGatewayIntroPose,
   syncWaterAtmosphereUniforms,
+  createDamWallUVGenerator,
   getFrontierWorldBounds
 } from '../fogsplit/pune/connectors.js';
+import { disposeGroupResources } from '../fogsplit/pune/dispose.js';
 import { MAPS, createInitialState, step, TICK_MS, computeDirectionalEta, isWaterPoint, safeLandPoint } from '../fogsplit/sim.js';
 import { compileCityPrompt } from '../fogsplit/city-mutator.js';
 import { PUNE_SIM_DATA } from '../fogsplit/pune/sim-data.js';
@@ -810,4 +812,98 @@ test('contrast connectors: every chord segment clears the baked DEM rendered ter
       }
     }
   }
+});
+
+test('dam extrusion UVGenerator maps extrusion Z -> U and height Y -> V without rotating shared masonry textures', () => {
+  const length = 0.68, height = 0.18, baseY = -0.11, topY = baseY + height, minX = -0.025, footX = 0.19, crestX = 0.06;
+  const uvGen = createDamWallUVGenerator({ length, height, baseY, minX, thickness: footX - minX });
+
+  // Vertical upstream wall (constant x = minX, y varies baseY..topY, z varies 0..length)
+  const upstreamVerts = [
+    minX, baseY, 0,
+    minX, topY, 0,
+    minX, topY, length,
+    minX, baseY, length
+  ];
+  const upUvs = uvGen.generateSideWallUV(null, upstreamVerts, 0, 1, 2, 3);
+  assert.ok(Math.abs(upUvs[0].x - 0) < 1e-9 && Math.abs(upUvs[0].y - 0) < 1e-9, 'base start maps to (0, 0)');
+  assert.ok(Math.abs(upUvs[1].x - 0) < 1e-9 && Math.abs(upUvs[1].y - 1) < 1e-9, 'crest start maps to (0, 1)');
+  assert.ok(Math.abs(upUvs[2].x - 1) < 1e-9 && Math.abs(upUvs[2].y - 1) < 1e-9, 'crest end maps to (1, 1)');
+  assert.ok(Math.abs(upUvs[3].x - 1) < 1e-9 && Math.abs(upUvs[3].y - 0) < 1e-9, 'base end maps to (1, 0)');
+
+  // Battered downstream wall (x slopes from footX at baseY to crestX at topY, z varies 0..length)
+  const downstreamVerts = [
+    footX, baseY, 0,
+    crestX, topY, 0,
+    crestX, topY, length,
+    footX, baseY, length
+  ];
+  const downUvs = uvGen.generateSideWallUV(null, downstreamVerts, 0, 1, 2, 3);
+  assert.ok(Math.abs(downUvs[0].x - 0) < 1e-9 && Math.abs(downUvs[0].y - 0) < 1e-9);
+  assert.ok(Math.abs(downUvs[1].x - 0) < 1e-9 && Math.abs(downUvs[1].y - 1) < 1e-9);
+  assert.ok(Math.abs(downUvs[2].x - 1) < 1e-9 && Math.abs(downUvs[2].y - 1) < 1e-9);
+  assert.ok(Math.abs(downUvs[3].x - 1) < 1e-9 && Math.abs(downUvs[3].y - 0) < 1e-9);
+
+  // Flat horizontal crest (constant y = topY) stays non-degenerate using cross-section x for V
+  const crestVerts = [
+    crestX, topY, 0,
+    minX, topY, 0,
+    minX, topY, length,
+    crestX, topY, length
+  ];
+  const crestUvs = uvGen.generateSideWallUV(null, crestVerts, 0, 1, 2, 3);
+  assert.ok(Math.abs(crestUvs[0].x - 0) < 1e-9 && Math.abs(crestUvs[2].x - 1) < 1e-9);
+  assert.ok(crestUvs[0].y > crestUvs[1].y, 'horizontal crest face has non-degenerate V spread');
+
+  // End-cap triangle maps cross-section X -> U and height Y -> V
+  const capUvs = uvGen.generateTopUV(null, [minX, baseY, 0, footX, baseY, 0, minX, topY, 0], 0, 1, 2);
+  assert.ok(Math.abs(capUvs[0].x - 0) < 1e-9 && Math.abs(capUvs[0].y - 0) < 1e-9);
+  assert.ok(Math.abs(capUvs[1].x - 1) < 1e-9 && Math.abs(capUvs[1].y - 0) < 1e-9);
+  assert.ok(Math.abs(capUvs[2].x - 0) < 1e-9 && Math.abs(capUvs[2].y - 1) < 1e-9);
+
+  // Verify models.js wires UVGenerator on wallGeo without rotating the shared dam masonry textures
+  const modelsSrc = readFileSync(new URL('../fogsplit/pune/models.js', import.meta.url), 'utf8');
+  assert.match(modelsSrc, /new THREE\.ExtrudeGeometry\(profile,\s*\{[\s\S]{0,220}UVGenerator:\s*createDamWallUVGenerator\(/);
+  const texFn = modelsSrc.slice(modelsSrc.indexOf('function createDamMasonryTextures'), modelsSrc.indexOf('function makeMats'));
+  assert.doesNotMatch(texFn, /\.rotation\s*=/, 'shared dam masonry texture must not be rotated (would break box meshes)');
+});
+
+test('Pune teardown disposes InstancedMesh GPU instance buffers alongside geometries, materials, and owned maps', () => {
+  const mkRes = name => ({ name, count: 0, dispose() { this.count++; } });
+  const sharedGeo = mkRes('sharedGeo');
+  const sharedMat = Object.assign(mkRes('sharedMat'), {
+    map: mkRes('albedo'),
+    emissiveMap: mkRes('emissive'),
+    alphaMap: mkRes('alpha'),
+    normalMap: mkRes('externalNormal'),
+    bumpMap: mkRes('bump')
+  });
+  const extNormal = sharedMat.normalMap;
+  const secondMat = Object.assign(mkRes('secondMat'), { map: mkRes('secondMap') });
+
+  const connectorPoles = Object.assign(mkRes('connectorPoles'), { isInstancedMesh: true, geometry: sharedGeo, material: sharedMat });
+  const damLamps = Object.assign(mkRes('damLamps'), { isInstancedMesh: true, geometry: mkRes('bulbGeo'), material: [sharedMat, secondMat] });
+  const plainMesh = { isMesh: true, geometry: sharedGeo, material: sharedMat, dispose() { throw new Error('non-InstancedMesh dispose should not be called'); } };
+
+  const nodes = [connectorPoles, damLamps, plainMesh];
+  const group = { traverse(fn) { for (const n of nodes) fn(n); } };
+
+  disposeGroupResources(group, extNormal);
+
+  assert.equal(connectorPoles.count, 1, 'connector InstancedMesh must be disposed');
+  assert.equal(damLamps.count, 1, 'dam crest InstancedMesh must be disposed');
+  assert.equal(sharedGeo.count, 1, 'shared geometry disposed once');
+  assert.equal(damLamps.geometry.count, 1, 'instanced bulb geometry disposed once');
+  assert.equal(sharedMat.count, 1, 'shared material disposed once');
+  assert.equal(secondMat.count, 1, 'array material entry disposed once');
+  assert.equal(sharedMat.map.count, 1);
+  assert.equal(sharedMat.emissiveMap.count, 1);
+  assert.equal(sharedMat.alphaMap.count, 1);
+  assert.equal(sharedMat.bumpMap.count, 1);
+  assert.equal(secondMat.map.count, 1);
+  assert.equal(extNormal.count, 0, 'external shared normal map must not be disposed');
+
+  const worldSrc = readFileSync(new URL('../fogsplit/pune/world.js', import.meta.url), 'utf8');
+  assert.match(worldSrc, /import\s*\{\s*disposeGroupResources\s*\}\s*from\s*'\.\/dispose\.js'/);
+  assert.match(worldSrc, /disposeGroupResources\(group,\s*asphaltNor\)/);
 });
