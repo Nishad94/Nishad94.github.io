@@ -6,7 +6,7 @@ import { runCopilot } from './studio-copilot.mjs';
 import { groupEvents } from '../studio/timeline.js';
 
 const exec = promisify(execFile);
-const windowMinutes = [30, 60, 120, 240, 720, 8640];
+const windowMinutes = [30, 60, 120, 240, 720, 8640, 10080];
 const sixDays = 8640 * 60000;
 const repo = 'Nishad94/Nishad94.github.io';
 const day = ts => new Date(ts).toISOString().slice(0, 10);
