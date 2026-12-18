@@ -94,6 +94,7 @@ let activeWhisperTarget = null;
 let whisperCursor = 0;
 let lastReceiptRenderKey = '';
 let lastCommissionRenderKey = '';
+let lastMpStatus = null;
 
 // Parse optional deterministic #seed=sf-9k4m2p or #room=nyc-prime&map=pune deep link
 const hashParsed = parseSeedHash(window.location.hash);
@@ -304,6 +305,9 @@ function initShift(mapId, seed) {
   document.getElementById('hud-map-name').textContent = MAPS[selectedMapId].shortName;
   updateMapButtons();
   updateInteriorCta();
+  if (lastMpStatus) {
+    world.setRemotePlayers?.(lastMpStatus.connected ? lastMpStatus.players : [], lastMpStatus.identity?.id ?? null);
+  }
   renderJournal();
   updateHud();
 }
@@ -827,6 +831,9 @@ function showPartyMessage(name, text, ts, mine = false) {
 const mp = createMultiplayerClient({
   onRemoteEvent(ev) {
     if (!simState || !ev) return;
+    if (ev.payload?.pos || (typeof ev.payload?.x === 'number' && typeof ev.payload?.z === 'number')) {
+      world.reportRemotePlayerPosition?.(ev.playerId, ev.payload.pos || ev.payload);
+    }
     const tag = `${ev.device === 'phone' ? '📱' : ev.device === 'tablet' ? '📲' : '💻'} ${ev.playerName}`;
     if (ev.kind === 'SLICE' && ev.payload?.cellId) {
       if (applyCommand(simState, { type: 'SPLIT_CELL', cellId: ev.payload.cellId })) {
@@ -855,6 +862,8 @@ const mp = createMultiplayerClient({
     hydrateWorldSave(save, source);
   },
   onStatusChange(status) {
+    lastMpStatus = status;
+    world.setRemotePlayers?.(status.connected ? status.players : [], status.identity?.id ?? null);
     if (!status.connected || status.roomId !== partyRoom.textContent) {
       party.hidden = true;
       partyRoom.textContent = status.roomId;
@@ -1235,6 +1244,7 @@ window.__FOGSPLIT__ = {
   isMapReady: mapId => world.isMapReady(mapId),
   getPuneInfo: () => world.getPuneInfo(),
   selectPerson: id => world.selectPerson(id),
+  setRemotePlayers: (players, selfId) => world.setRemotePlayers?.(players, selfId),
   selectBackgroundPerson: opts => world.selectBackgroundPerson(opts),
   enterInterior: (id, opts) => enterInteriorSafe(id, opts),
   exitInterior: () => world.exitInterior(),

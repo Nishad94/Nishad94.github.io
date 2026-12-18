@@ -1842,6 +1842,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
 
   let currentMapId = null;
   let puneScene = null;     // pune/world.js scene handle while the Pune map is active
+  let lastRemotePlayers = { players: [], selfId: null };
   let punePrepared = null;  // data package from pune/prepare.js (kept so a map switch back doesn't redownload)
   let puneBuild = null;     // lazily imported pune/world.js module
   let lastGridSignature = '';
@@ -1879,9 +1880,9 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
 
   function selectPersonById(id) {
     const people = puneScene?.people;
-    const w = people?.named.find(x => x.person.id === id);
+    const w = people?.named.find(x => x.person.id === id) || people?.findRemotePlayer?.(id);
     if (!w) return false;
-    if (!people.peopleMode) document.getElementById('btn-people')?.click();
+    if (w.person?.kind !== 'human' && !people.peopleMode) document.getElementById('btn-people')?.click();
     people.select(w);
     return true;
   }
@@ -3970,6 +3971,9 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
         asphaltNor,
         deviceProfile
       });
+      if (lastRemotePlayers.players.length) {
+        puneScene.setRemotePlayers?.(lastRemotePlayers.players, lastRemotePlayers.selfId);
+      }
     } else if (mapId === 'sf') {
       setRain(0);
       addSanFranciscoArchitecture(mapGroup);
@@ -4812,6 +4816,13 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       };
     },
     selectPerson(id) { return selectPersonById(id); },
+    setRemotePlayers(players = [], selfId = null) {
+      lastRemotePlayers = { players: Array.isArray(players) ? players : [], selfId: selfId ?? null };
+      puneScene?.setRemotePlayers?.(lastRemotePlayers.players, lastRemotePlayers.selfId);
+    },
+    reportRemotePlayerPosition(playerId, pos) {
+      puneScene?.reportRemotePlayerPosition?.(playerId, pos);
+    },
     selectBackgroundPerson({ enableMode = true } = {}) {
       const people = puneScene?.people;
       const w = people?.nearestBackground(controls.target);

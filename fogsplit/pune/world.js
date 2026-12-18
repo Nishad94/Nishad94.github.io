@@ -617,7 +617,19 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
   if (camera && dom) {
     people = createPeople({
       vectors: prepared.vectors, field, camera, dom, quality, catUrl: new URL('../../sev1/assets/models/cat_calico.glb', import.meta.url).href,
-      onSelect: w => { peopleUi?.handleSelect(w); focusCamera?.(w); },
+      onSelect: w => {
+        if (peopleUi) peopleUi.handleSelect(w);
+        else if (w?.person?.kind === 'human') {
+          const chat = document.getElementById('party-chat');
+          if (chat) {
+            chat.hidden = false;
+            const toggle = document.getElementById('party-toggle');
+            if (toggle && toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
+            document.getElementById('party-input')?.focus?.({ preventScroll: true });
+          }
+        }
+        focusCamera?.(w);
+      },
       onMode: on => streetLevel?.(on)
     });
     group.add(people.group);
@@ -663,6 +675,8 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
     landmarks: landmarks.placed,
     animate,
     get people() { return people; },
+    setRemotePlayers(players, selfId) { people?.setRemotePlayers?.(players, selfId); },
+    reportRemotePlayerPosition(playerId, pos) { people?.reportRemotePlayerPosition?.(playerId, pos); },
     // A getter so late-loading parts (Toffee's GLB) show up in getPuneInfo() instead of a build-time snapshot.
     get stats() { return { buildings: buildings.count, towers: towers.count, bridges: bridges.segmentCount, trees: trees.count, trains: trains.length, regionTriangles: region.indices.length / 3, ...(people ? { people: people.stats() } : {}) }; },
     dispose() {
