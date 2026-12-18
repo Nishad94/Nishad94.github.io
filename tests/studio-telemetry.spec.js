@@ -9,7 +9,9 @@ const agents = [
   { id: 'craft-0', name: 'Crafter', category: 'craft', builtIn: true, starterPrompts: ['Hi'] }
 ];
 
-async function setup(page, { metrics, release = true, releasePayload, catalog = true } = {}) {
+const skills = [{ id: 'issue-tracking', name: 'issue-tracking', description: 'Track issues' }, { id: 'pune-loop', name: 'pune-loop', description: 'Dev loop' }];
+
+async function setup(page, { metrics, release = true, releasePayload, catalog = true, skillsCatalog = true } = {}) {
   await page.route('**/api/session', route => route.fulfill({ status: 404, body: '' }));
   await page.route('**/studio/data/releases.json*', route => release
     ? route.fulfill({
@@ -26,6 +28,12 @@ async function setup(page, { metrics, release = true, releasePayload, catalog = 
       ? route.fulfill({ json: { schema: 'sev1.studio-agents.v1', count: agents.length, agents } })
       : route.fulfill({ status: 503, body: '<img src=x onerror=alert(1)>' });
   });
+  await page.route('**/studio/data/skills-catalog.json', route => {
+    if (typeof skillsCatalog === 'function') return skillsCatalog(route);
+    return skillsCatalog
+      ? route.fulfill({ json: { schema: 'sev1.studio-skills.v1', count: skills.length, skills } })
+      : route.fulfill({ status: 503, body: '<img src=x onerror=alert(1)>' });
+  });
   await page.route(INFERENCE_METRICS_ENDPOINT, metrics);
 }
 
@@ -40,7 +48,7 @@ test('Studio telemetry strip shows release, agents and inference health', async 
   await expect(page.locator('#tele-release')).toHaveAttribute('title', '<img src=x onerror=alert(1)>');
   await expect(page.locator('#tele-release-sub')).toContainText('2h ago');
   await expect(page.locator('#tele-agents')).toHaveText('4');
-  await expect(page.locator('#tele-agents-sub')).toHaveText('Critics & Final Gates 3 · Craft & Engineering 1');
+  await expect(page.locator('#tele-agents-sub')).toHaveText('2 skills · Critics & Final Gates 3 · Craft & Engineering 1');
   await expect(page.locator('#tele-availability')).toHaveText('100%');
   await expect(page.locator('#tele-services')).toHaveText('Gateway up · Model up');
   await expect(page.locator('#tele-latency')).toHaveText('100 ms p50');
@@ -103,7 +111,7 @@ test('Studio public startup stays visible with healthy telemetry when agent cata
   await expect(page.locator('#tele-release')).toHaveText('bbbbbbb');
   await expect(page.locator('#tele-release-sub')).toContainText('2h ago');
   await expect(page.locator('#tele-agents')).toHaveText('Unavailable');
-  await expect(page.locator('#tele-agents-sub')).toHaveText('Agent catalog unreachable');
+  await expect(page.locator('#tele-agents-sub')).toHaveText('2 skills · Agent catalog unreachable');
   await expect(page.locator('#tele-availability')).toHaveText('100%');
   await expect(page.locator('#tele-services')).toHaveText('Gateway up · Model up');
   await expect(page.locator('#tele-latency')).toHaveText('100 ms p50');
@@ -145,7 +153,7 @@ test('Studio public startup degrades cleanly when agent catalog contains malform
   await expect(page.locator('#tele-release')).toHaveText('bbbbbbb');
   await expect(page.locator('#tele-release-sub')).toContainText('2h ago');
   await expect(page.locator('#tele-agents')).toHaveText('Unavailable');
-  await expect(page.locator('#tele-agents-sub')).toHaveText('Agent catalog unreachable');
+  await expect(page.locator('#tele-agents-sub')).toHaveText('2 skills · Agent catalog unreachable');
   await expect(page.locator('#tele-availability')).toHaveText('100%');
   await expect(page.locator('#tele-services')).toHaveText('Gateway up · Model up');
   await expect(page.locator('#tele-latency')).toHaveText('100 ms p50');
@@ -192,7 +200,7 @@ test('Studio public startup degrades cleanly when agent catalog has non-array st
   await expect(page.locator('#tele-release')).toHaveText('bbbbbbb');
   await expect(page.locator('#tele-release-sub')).toContainText('2h ago');
   await expect(page.locator('#tele-agents')).toHaveText('Unavailable');
-  await expect(page.locator('#tele-agents-sub')).toHaveText('Agent catalog unreachable');
+  await expect(page.locator('#tele-agents-sub')).toHaveText('2 skills · Agent catalog unreachable');
   await expect(page.locator('#tele-availability')).toHaveText('100%');
   await expect(page.locator('#tele-services')).toHaveText('Gateway up · Model up');
   await expect(page.locator('#tele-latency')).toHaveText('100 ms p50');
@@ -215,4 +223,39 @@ test('Studio public startup degrades cleanly when agent catalog has non-array st
   await expect(page.locator('#tele-agents')).toHaveText('4');
   await expect(page.locator('#live-status-text')).toHaveText('Public catalog');
   await expect(page.locator('#agent-catalog-unavailable')).toHaveCount(0);
+});
+
+test('Studio telemetry strip degrades skills count independently and recovers on refresh', async ({ page }) => {
+  let skillsMode = 'down';
+  let skillsCalls = 0;
+  await setup(page, {
+    skillsCatalog: route => {
+      skillsCalls++;
+      if (skillsMode === 'down') return route.fulfill({ status: 503, body: '<img src=x onerror=alert(1)>' });
+      if (skillsMode === 'malformed') return route.fulfill({ json: { schema: 'sev1.studio-skills.v1', skills: [{ id: '__proto__', name: 'x' }] } });
+      return route.fulfill({ json: { schema: 'sev1.studio-skills.v1', count: 1, skills: [{ id: 'issue-tracking', name: 'issue-tracking' }] } });
+    },
+    metrics: route => route.fulfill({ json: metricsFixture() })
+  });
+  await page.goto('/studio/');
+  await expect(page.locator('#studio-workspace')).toBeVisible({ timeout: 20000 });
+  await expect(page.locator('#tele-agents')).toHaveText('4');
+  await expect(page.locator('#tele-agents-sub')).toHaveText('Skills unavailable · Critics & Final Gates 3 · Craft & Engineering 1');
+  await expect(page.locator('#tele-agents-sub')).not.toContainText(/\b0 skills/);
+  await expect(page.locator('#tele-availability')).toHaveText('100%');
+  await expect(page.locator('#telemetry-strip img')).toHaveCount(0);
+
+  skillsMode = 'malformed';
+  let before = skillsCalls;
+  await page.locator('#telemetry-refresh').click();
+  await expect.poll(() => skillsCalls).toBeGreaterThan(before);
+  await expect(page.locator('#tele-agents')).toHaveText('4');
+  await expect(page.locator('#tele-agents-sub')).toHaveText('Skills unavailable · Critics & Final Gates 3 · Craft & Engineering 1');
+
+  skillsMode = 'healthy';
+  before = skillsCalls;
+  await page.locator('#telemetry-refresh').click();
+  await expect.poll(() => skillsCalls).toBeGreaterThan(before);
+  await expect(page.locator('#tele-agents-sub')).toHaveText('1 skill · Critics & Final Gates 3 · Craft & Engineering 1');
+  await expect(page.locator('#tele-agents')).toHaveText('4');
 });
