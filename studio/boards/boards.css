@@ -755,6 +755,33 @@ html, body {
 .tag-blue { background: rgba(96, 165, 250, 0.15); border-color: rgba(96, 165, 250, 0.4); color: var(--blue); }
 .tag-danger { background: rgba(255, 92, 119, 0.16); border-color: rgba(255, 92, 119, 0.45); color: var(--danger); }
 
+.pr-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pr-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pr-pill {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(83, 243, 196, 0.45);
+  background: rgba(83, 243, 196, 0.1);
+  color: var(--mint);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.pr-pill:hover { background: rgba(83, 243, 196, 0.2); text-decoration: underline; }
+.pr-pill:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+.pr-flag-draft { color: var(--text-soft); border-style: dashed; }
+.pr-flag-gate { background: rgba(255, 209, 102, 0.14); border-color: rgba(255, 209, 102, 0.38); color: var(--yellow); }
+
 .card-eta {
   font-size: 0.75rem;
   color: var(--yellow);

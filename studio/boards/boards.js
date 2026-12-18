@@ -76,7 +76,10 @@ export function filterIssues(issues, { status = 'all', area = 'all', query = '' 
       issue.eta || '',
       issue.latest_update?.summary || '',
       ...(Array.isArray(issue.labels) ? issue.labels.map(l => l.name) : []),
-      ...(Array.isArray(issue.assignees) ? issue.assignees : [])
+      ...(Array.isArray(issue.assignees) ? issue.assignees : []),
+      ...(Array.isArray(issue.linked_prs)
+        ? issue.linked_prs.filter(pr => pr && Number.isInteger(pr.number)).map(pr => `#${pr.number} PR #${pr.number}`)
+        : [])
     ].join(' ').toLowerCase();
     return haystack.includes(needle);
   });
@@ -316,6 +319,50 @@ function createUpdateBox(update, repo, issueUrl) {
   ]);
 }
 
+export function safeLinkedPrs(linkedPrs, repo = DEFAULT_REPO) {
+  const seen = new Set();
+  const result = [];
+  for (const pr of Array.isArray(linkedPrs) ? linkedPrs : []) {
+    if (!pr || typeof pr !== 'object') continue;
+    const number = Number(pr.number);
+    if (!Number.isInteger(number) || number <= 0 || seen.has(number)) continue;
+    if (!isSafeGitHubUrl(pr.url, repo)) continue;
+    const path = new URL(pr.url.trim()).pathname.toLowerCase();
+    if (path !== `/${String(repo || DEFAULT_REPO).toLowerCase()}/pull/${number}`) continue;
+    seen.add(number);
+    result.push({
+      number,
+      url: pr.url.trim(),
+      title: typeof pr.title === 'string' ? pr.title.slice(0, 160) : '',
+      is_draft: pr.is_draft === true,
+      is_uber_feature: pr.is_uber_feature === true
+    });
+  }
+  return result;
+}
+
+function createPrRow(linkedPrs, repo) {
+  const prs = safeLinkedPrs(linkedPrs, repo);
+  if (!prs.length) return null;
+  return el('div', { className: 'pr-row', role: 'list', 'aria-label': 'Linked open pull requests' }, prs.map(pr => {
+    const flags = [pr.is_draft ? 'Draft' : null, pr.is_uber_feature ? 'Owner Gate' : null].filter(Boolean);
+    const link = el('a', {
+      className: 'pr-pill',
+      href: pr.url,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      title: pr.title ? `PR #${pr.number}: ${pr.title}` : `PR #${pr.number}`,
+      'aria-label': `Open pull request #${pr.number}${flags.length ? ` (${flags.join(', ')})` : ''}${pr.title ? `: ${pr.title}` : ''}`,
+      textContent: `PR #${pr.number}`
+    });
+    return el('span', { className: 'pr-item', role: 'listitem' }, [
+      link,
+      pr.is_draft ? el('span', { className: 'tag pr-flag pr-flag-draft', textContent: 'Draft' }) : null,
+      pr.is_uber_feature ? el('span', { className: 'tag pr-flag pr-flag-gate', textContent: 'Owner Gate' }) : null
+    ]);
+  }));
+}
+
 function renderEpicCard(epic, repo) {
   const issueUrl = safeUrlOrFallback(epic.url, `https://github.com/${repo}/issues/${epic.number}`, repo);
   const card = el('article', { className: 'epic-card', 'data-issue-number': epic.number });
@@ -331,6 +378,9 @@ function renderEpicCard(epic, repo) {
     el('div', { className: 'epic-head' }, [badges, createUpvoteBadge(epic.upvotes)]),
     el('h3', { className: 'epic-title' }, [createSafeLink(issueUrl, epic.title, { repo })])
   );
+
+  const epicPrRow = createPrRow(epic.linked_prs, repo);
+  if (epicPrRow) card.append(epicPrRow);
 
   const progressEl = createProgressBar(epic.progress, epic.breakdown, 'Sub-issue progress');
   if (progressEl) card.append(progressEl);
@@ -407,6 +457,9 @@ function renderIssueCard(issue, repo) {
     el('div', { className: 'issue-card-top' }, [idGroup, createUpvoteBadge(issue.upvotes)]),
     el('h3', { className: 'issue-title' }, [createSafeLink(issueUrl, issue.title, { repo })])
   );
+
+  const prRow = createPrRow(issue.linked_prs, repo);
+  if (prRow) card.append(prRow);
 
   if (issue.progress && issue.progress.total > 0) {
     card.append(createProgressBar(issue.progress, null, 'Sub-issues'));

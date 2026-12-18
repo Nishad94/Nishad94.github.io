@@ -329,6 +329,46 @@ test('renders /studio/boards/ cleanly from synthetic snapshot with filters, epic
   expect(errors).toEqual([]);
 });
 
+test('renders linked open PR pills with draft/owner-gate flags, drops unsafe PR URLs, and matches PR search', async ({ page }) => {
+  const errors = [];
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  page.on('pageerror', err => errors.push(String(err)));
+
+  const snapshot = structuredClone(SYNTHETIC_SNAPSHOT);
+  const pr76 = { number: 76, url: 'https://github.com/Nishad94/Nishad94.github.io/pull/76', title: 'Studio boards view', is_draft: true, is_uber_feature: true };
+  const pr63 = { number: 63, url: 'https://github.com/Nishad94/Nishad94.github.io/pull/63', title: 'Pune epic slice', is_draft: false, is_uber_feature: false };
+  snapshot.epics[0].linked_prs = [pr63];
+  snapshot.issues.find(i => i.number === 20).linked_prs = [pr63];
+  snapshot.issues.find(i => i.number === 34).linked_prs = [pr76];
+  snapshot.issues.find(i => i.number === 25).linked_prs = [
+    { number: 5, url: 'javascript:alert(3)', title: 'bad', is_draft: false, is_uber_feature: false },
+    { number: 6, url: 'https://evil.example/Nishad94/Nishad94.github.io/pull/6', title: 'bad', is_draft: false, is_uber_feature: false },
+    { number: 7, url: 'https://github.com/Nishad94/Nishad94.github.io/issues/7', title: 'not a pr', is_draft: false, is_uber_feature: false }
+  ];
+
+  await page.route('**/studio/data/boards.json', route => route.fulfill({ json: snapshot }));
+  await page.goto('/studio/boards/');
+
+  const reviewPill = page.locator('.issue-card[data-issue-number="34"] .pr-pill');
+  await expect(reviewPill).toHaveText('PR #76');
+  await expect(reviewPill).toHaveAttribute('href', pr76.url);
+  await expect(reviewPill).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(reviewPill).toHaveAttribute('target', '_blank');
+  await expect(page.locator('.issue-card[data-issue-number="34"] .pr-flag-draft')).toHaveText('Draft');
+  await expect(page.locator('.issue-card[data-issue-number="34"] .pr-flag-gate')).toHaveText('Owner Gate');
+
+  await expect(page.locator('#epics-grid .epic-card .pr-pill')).toHaveText('PR #63');
+  await expect(page.locator('#epics-grid .epic-card .pr-flag')).toHaveCount(0);
+  await expect(page.locator('.issue-card[data-issue-number="25"] .pr-row')).toHaveCount(0);
+  await expect(page.locator('.issue-card[data-issue-number="35"] .pr-row')).toHaveCount(0);
+
+  await page.locator('#board-search').fill('PR #76');
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="34"]')).toBeVisible();
+
+  expect(errors).toEqual([]);
+});
+
 test('renders honest degraded notice when snapshot is unavailable', async ({ page }) => {
   const errors = [];
   page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });

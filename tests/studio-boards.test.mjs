@@ -7,10 +7,13 @@ import {
   SCHEMA_VERSION,
   STATUS_COLUMNS,
   buildBoardsSnapshot,
+  buildLinkedPrsByIssue,
   buildUnavailableSnapshot,
   computeSubIssueProgress,
   extractEta,
+  extractReferencedIssueNumbers,
   fetchBoardsSnapshot,
+  normalizePullRequest,
   parseChecklistSubIssues,
   parseNextLink,
   parsePaginatedJsonPages,
@@ -31,6 +34,7 @@ import {
   isSafeGitHubUrl,
   normalizeBoardQuery,
   parseBoardViewParams,
+  safeLinkedPrs,
   serializeBoardViewParams,
   sortIssues
 } from '../studio/boards/boards.js';
@@ -572,6 +576,7 @@ test('REST path paginates both issues and comments across multiple pages and rej
 
   const requestedUrls = [];
   const fetchImpl = async url => {
+    if (url.includes('/pulls')) return { ok: true, status: 200, headers: new Headers(), json: async () => [] };
     requestedUrls.push(url);
     const pageNum = new URL(url).searchParams.get('page') || '1';
     if (url.includes('/issues/comments')) {
@@ -698,6 +703,7 @@ test('gh CLI fallback uses bounded per-page requests and aggregates multi-page i
 
   const calls = [];
   const execImpl = async (cmd, args) => {
+    if (args.at(-1).includes('/pulls')) return { stdout: 'HTTP/2.0 200 OK\r\n\r\n[]' };
     calls.push({ cmd, args });
     const route = args.at(-1);
     const pageNum = new URL(route, 'https://api.github.com/').searchParams.get('page') || '1';
@@ -905,4 +911,94 @@ test('sortIssues orders by priority, upvotes, and recency with stable tie-breaks
   assert.deepEqual(nums(sortIssues(issues, 'unknown')), [4, 1, 2, 5, 3]);
   assert.deepEqual(nums(issues), [5, 3, 4, 2, 1], 'input is not mutated');
   assert.deepEqual(sortIssues(null), []);
+});
+
+const REPO_BASE = 'https://github.com/Nishad94/Nishad94.github.io';
+
+test('linked PR enrichment matches closing/reference keywords, sanitizes URLs, and flags draft/uber-feature PRs', () => {
+  assert.deepEqual(
+    extractReferencedIssueNumbers(`Fixes #79, closes #12 and relates to #5.\nSee ${REPO_BASE}/issues/40\n&#39; a#7 x/#8\n\`\`\`\n#99\n\`\`\``),
+    [5, 12, 40, 79]
+  );
+
+  assert.equal(normalizePullRequest({ number: 3, html_url: 'javascript:alert(1)' }), null);
+  assert.equal(normalizePullRequest({ number: 3, html_url: 'https://evil.example/Nishad94/Nishad94.github.io/pull/3' }), null);
+  assert.equal(normalizePullRequest({ number: 3, html_url: `${REPO_BASE}/issues/3` }), null);
+  assert.equal(normalizePullRequest({ number: 3, html_url: `${REPO_BASE}/pull/4` }), null);
+  assert.equal(normalizePullRequest({ number: 3, state: 'closed', html_url: `${REPO_BASE}/pull/3` }), null);
+
+  const pulls = [
+    { number: 80, html_url: `${REPO_BASE}/pull/80`, title: 'Board PR badges', body: 'Closes #79', draft: true, labels: [{ name: 'uber-feature' }] },
+    { number: 81, html_url: `${REPO_BASE}/pull/81`, title: 'Follow-up for #79 and #20', body: 'Resolves #80', draft: false, labels: [] },
+    { number: 82, html_url: 'https://evil.example/pull/82', title: 'Fixes #79', body: '' }
+  ];
+  const byIssue = buildLinkedPrsByIssue(pulls);
+  assert.deepEqual(byIssue.get(79), [
+    { number: 80, url: `${REPO_BASE}/pull/80`, title: 'Board PR badges', is_draft: true, is_uber_feature: true },
+    { number: 81, url: `${REPO_BASE}/pull/81`, title: 'Follow-up for #79 and #20', is_draft: false, is_uber_feature: false }
+  ]);
+  assert.equal(byIssue.get(80)?.[0].number, 81);
+
+  const snap = buildBoardsSnapshot({
+    issues: [
+      { number: 79, title: 'Studio PR badges', state: 'open', labels: [{ name: 'status:in-progress' }] },
+      { number: 20, title: 'Epic', state: 'open', labels: [{ name: 'epic' }] },
+      { number: 33, title: 'Unlinked', state: 'open', labels: [] }
+    ],
+    pullRequests: pulls
+  });
+  assert.deepEqual(snap.issues.find(i => i.number === 79).linked_prs.map(pr => pr.number), [80, 81]);
+  assert.deepEqual(snap.epics.find(e => e.number === 20).linked_prs.map(pr => pr.number), [81]);
+  assert.deepEqual(snap.issues.find(i => i.number === 33).linked_prs, []);
+  assert.deepEqual(buildBoardsSnapshot({ issues: [{ number: 1, title: 'x', state: 'open' }] }).issues[0].linked_prs, []);
+});
+
+test('linked PR fetch failure falls back to empty linked_prs without breaking the snapshot', async () => {
+  const execImpl = async (_cmd, args) => {
+    const route = args.at(-1);
+    if (route.includes('/pulls')) throw new Error('rate limited');
+    const payload = route.includes('/issues/comments')
+      ? []
+      : [{ id: 79, number: 79, title: 'Studio PR badges', state: 'open', labels: [{ name: 'status:ready' }] }];
+    return { stdout: ['HTTP/2.0 200 OK', '', JSON.stringify(payload)].join('\r\n') };
+  };
+  const snap = await fetchBoardsSnapshot({ env: {}, fetchImpl: null, execImpl, now: () => '2026-12-18T03:00:00Z' });
+  assert.equal(snap.source, 'gh-cli');
+  assert.equal(snap.summary.open_total, 1);
+  assert.deepEqual(snap.issues[0].linked_prs, []);
+
+  const withPulls = await fetchBoardsSnapshot({
+    env: {},
+    fetchImpl: null,
+    execImpl: async (cmd, args) => {
+      if (args.at(-1).includes('/pulls')) {
+        const pulls = [{ id: 900, number: 80, html_url: `${REPO_BASE}/pull/80`, title: 'Closes #79', body: '', draft: false, labels: [] }];
+        return { stdout: ['HTTP/2.0 200 OK', '', JSON.stringify(pulls)].join('\r\n') };
+      }
+      return execImpl(cmd, args);
+    },
+    now: () => '2026-12-18T03:00:00Z'
+  });
+  assert.deepEqual(withPulls.issues[0].linked_prs.map(pr => pr.number), [80]);
+});
+
+test('client PR pills only accept same-repo pull URLs and PR numbers are searchable', () => {
+  const safe = safeLinkedPrs([
+    { number: 76, url: `${REPO_BASE}/pull/76`, title: 'Ok', is_draft: true, is_uber_feature: 'yes' },
+    { number: 76, url: `${REPO_BASE}/pull/76`, title: 'dup' },
+    { number: 5, url: 'javascript:alert(1)' },
+    { number: 6, url: `${REPO_BASE}/issues/6` },
+    { number: 7, url: `${REPO_BASE}/pull/8` },
+    { number: -1, url: `${REPO_BASE}/pull/-1` },
+    null
+  ]);
+  assert.deepEqual(safe, [{ number: 76, url: `${REPO_BASE}/pull/76`, title: 'Ok', is_draft: true, is_uber_feature: false }]);
+
+  const issues = [
+    { number: 34, title: 'Boards', status: 'needs-review', linked_prs: [{ number: 76 }] },
+    { number: 35, title: 'Other', status: 'ready', linked_prs: [] }
+  ];
+  assert.deepEqual(filterIssues(issues, { query: 'PR #76' }).map(i => i.number), [34]);
+  assert.deepEqual(filterIssues(issues, { query: '#76' }).map(i => i.number), [34]);
+  assert.deepEqual(filterIssues(issues, { query: 'Other' }).map(i => i.number), [35]);
 });
