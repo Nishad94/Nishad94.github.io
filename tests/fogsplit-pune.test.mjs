@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
-import { createLoadTracker, formatEta, describeSnapshot } from '../fogsplit/pune/loader.js';
+import { createLoadTracker, formatEta, describeSnapshot, failedSnapshot, IDLE_SNAPSHOT } from '../fogsplit/pune/loader.js';
 import { GRID_SIZE, lonLatToGrid, gridToLonLat, lonLatToWorld, worldToLonLat, inCore, REGION_BBOX, encodeTerrarium, decodeTerrarium, elevationToWorldY } from '../fogsplit/pune/geo.js';
 import { LANDMARKS, ZONES, inGrid } from '../fogsplit/pune/landmarks.js';
 import { PUNE_CREDITS, creditForFile, FIDELITY_LABELS } from '../fogsplit/pune/credits.js';
@@ -74,6 +74,16 @@ test('loader: unknown phase size stays indeterminate and failures surface the ph
   const snap = tracker.snapshot();
   assert.deepEqual(snap.failed, { id: 'b', message: 'HTTP 500' });
   assert.match(describeSnapshot(snap), /Could not finish: HTTP 500/);
+});
+
+test('loader: a failure before any tracker exists (manifest request) still yields a failed snapshot with the reason', () => {
+  const failed = failedSnapshot(new Error('Failed to fetch'));
+  assert.equal(failed.reason, 'failed');
+  assert.deepEqual(failed.failed, { id: 'manifest', message: 'Failed to fetch' });
+  assert.equal(describeSnapshot(failed), 'Could not finish: Failed to fetch');
+  assert.equal(failedSnapshot('plain string').failed.message, 'plain string');
+  assert.equal(describeSnapshot(IDLE_SNAPSHOT), 'Estimating time left…', 'the idle state never invents an ETA');
+  assert.equal(IDLE_SNAPSHOT.failed, null, 'failedSnapshot must not mutate the shared idle snapshot');
 });
 
 test('geo: lon/lat <-> grid <-> world round-trips and the grid is north-up (north = smaller y / -z)', () => {
@@ -223,9 +233,53 @@ test('buildings: road clearance drops boxes on the carriageway and trims neighbo
   assert.equal(carved.count, free.count - carved.carved);
   for (let o = 0; o < carved.instances.length; o += INSTANCE_STRIDE) {
     const g = roadGap(carved.instances[o], carved.instances[o + 2]);
-    assert.ok(g >= carved.instances[o + 3] * 0.6 - 1e-6, `box ${o / INSTANCE_STRIDE} overlaps the street (gap ${g})`);
+    const reach = 0.5 * Math.hypot(carved.instances[o + 3], carved.instances[o + 5]);
+    assert.ok(g >= reach - 1e-6, `box ${o / INSTANCE_STRIDE} overlaps the street (gap ${g}, half-diagonal ${reach})`);
   }
   assert.deepEqual(planBuildings(vectors, { field: flatField, budget: 5000, subdivide: false }).count, free.count, 'no roadGap keeps the old behaviour');
+});
+
+test('buildings: no box corner pokes onto a diagonal street (clearance uses the half-diagonal, not half the width)', async () => {
+  const { createRoadGap } = await import('../fogsplit/pune/buildings.js');
+  const vectors = { massCellGrid: 4.3, mass: [], towers: [], q, roads: { secondary: [pack([[430, 430], [540, 540]])] } };
+  for (let i = 100; i < 125; i++) for (let j = 100; j < 125; j++) vectors.mass.push(i, j, 60, 12, 30);
+  const roadGap = createRoadGap(vectors);
+  const plan = planBuildings(vectors, { field: flatField, budget: 5000, subdivide: false, roadGap });
+  assert.ok(plan.count > 0 && plan.trimmed > 0);
+  for (let o = 0; o < plan.instances.length; o += INSTANCE_STRIDE) {
+    const [cx, cz, sx, sz, rot] = [plan.instances[o], plan.instances[o + 2], plan.instances[o + 3], plan.instances[o + 5], plan.instances[o + 6]];
+    const c = Math.cos(rot), s = Math.sin(rot);
+    for (const [lx, lz] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+      const x = cx + (lx * sx / 2) * c + (lz * sz / 2) * s, z = cz - (lx * sx / 2) * s + (lz * sz / 2) * c;
+      assert.ok(roadGap(x, z) >= -1e-9, `box ${o / INSTANCE_STRIDE} corner is on the street (gap ${roadGap(x, z)})`);
+    }
+  }
+});
+
+test('buildings: large dense un-subdivided cells expand the road-gap search radius beyond 3x3 cells (brute-force check)', async () => {
+  const { createRoadGap, ROAD_HALF_M } = await import('../fogsplit/pune/buildings.js');
+  const { WORLD_SPAN, WORLD_PER_M } = await import('../fogsplit/pune/geo.js');
+  // Reviewer repro: 100%-coverage dense cell (124, 124) beside diagonal secondary road (430,434)->(540,544).
+  const ax = (430 / GRID_SIZE - 0.5) * WORLD_SPAN, az = (434 / GRID_SIZE - 0.5) * WORLD_SPAN;
+  const bx = (540 / GRID_SIZE - 0.5) * WORLD_SPAN, bz = (544 / GRID_SIZE - 0.5) * WORLD_SPAN;
+  const hw = (ROAD_HALF_M.secondary + 1.6) * WORLD_PER_M;
+  const bruteGap = (x, z) => {
+    const ex = bx - ax, ez = bz - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / (ex * ex + ez * ez)));
+    return Math.hypot(x - (ax + ex * t), z - (az + ez * t)) - hw;
+  };
+  const vectors = { massCellGrid: 4.3, mass: [124, 124, 100, 12, 30], towers: [], q, roads: { secondary: [pack([[430, 434], [540, 544]])] } };
+  const roadGap = createRoadGap(vectors);
+  const plan = planBuildings(vectors, { field: flatField, budget: 1000, subdivide: false, roadGap });
+  assert.ok(plan.trimmed > 0 || plan.carved > 0, 'dense cell overlapping a road beyond 3x3 hash cells must be trimmed or carved');
+  for (let o = 0; o < plan.instances.length; o += INSTANCE_STRIDE) {
+    const [cx, cz, sx, sz, rot] = [plan.instances[o], plan.instances[o + 2], plan.instances[o + 3], plan.instances[o + 5], plan.instances[o + 6]];
+    const c = Math.cos(rot), s = Math.sin(rot);
+    for (const [lx, lz] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+      const x = cx + (lx * sx / 2) * c + (lz * sz / 2) * s, z = cz - (lx * sx / 2) * s + (lz * sz / 2) * c;
+      assert.ok(bruteGap(x, z) >= -1e-9, `dense cell corner overlaps road (brute gap ${bruteGap(x, z)})`);
+    }
+  }
 });
 
 test('people: characters share the buildings\' real scale (1.7 m person ≈ a quarter of a 7 m house, cat well below a person)', async () => {
@@ -242,6 +296,16 @@ test('buildings: towers keep their own footprints and heights', () => {
   assert.equal(t.count, 1);
   assert.equal(t.names[0], 'Test Tower');
   assert.ok(t.instances[4] > planBuildings({ ...vectors, mass: [120, 120, 80, 12, 30] }, { field: flatField }).instances[4], 'a 120 m tower is taller than 12 m blocks');
+});
+
+test('buildings: a tower\'s long axis points along the baked street heading (baked grid angle vs THREE rotation.y)', () => {
+  // The bake stores atan2(dGridY, dGridX); grid y is world +z. THREE's rotation.y turns local +x toward (cos t, -sin t) in (x, z).
+  for (const ang of [0.5, -0.9, 1.2]) {
+    const vectors = { q, massCellGrid: 4.3, mass: [], towers: [[Math.round(512 * q), Math.round(512 * q), Math.round(20 * q), Math.round(4 * q), Math.round(ang * 1000), 60, '']] };
+    const rotY = planTowers(vectors, { field: flatField }).instances[6];
+    const axis = [Math.cos(rotY), -Math.sin(rotY)];
+    assert.ok(Math.abs(axis[0] - Math.cos(ang)) < 2e-3 && Math.abs(axis[1] - Math.sin(ang)) < 2e-3, `heading ${ang}: axis ${axis}`);
+  }
 });
 
 test('structures + vegetation: bridges span with piers over water, trees stay inside polygons and on dry land', () => {

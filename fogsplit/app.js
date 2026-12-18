@@ -1,23 +1,26 @@
-// FOGSPLIT — App Orchestrator (Controls, Keyboard/Touch Parity, 3-Beat Coach, #seed= Share)
+// FOGSPLIT — Free-Roam Living City Orchestrator (Instant Free-Roam, Live Oddities, Landmark Interiors & Optional Field Journal)
 import {
   MAPS,
   TICK_MS,
-  BATCH_MAX_HOLD_MS,
   createInitialState,
   applyCommand,
   step,
-  computeShiftGrade,
-  getAdjacentLeaf,
   getEligibleMergeJunctions,
   getLeafList,
-  parseSeedHash,
-  formatSeedHash
+  parseSeedHash
 } from './sim.js';
 import { createAudioEngine } from './audio.js';
 import { createFogsplitWorld } from './world.js';
 import { renderRequestCode } from './render-pool.js';
 import { createSubway, currentSubwayStop, SUBWAY_STATIONS } from './subway.js';
 import { mountCarriage } from './carriage.js';
+import {
+  createJournalState,
+  recordInteriorVisit,
+  getMapJournalSummary,
+  pickNextNudge
+} from './oddities-data.js';
+import { getInteriorForMap, getInteriorById } from './interiors-data.js';
 import {
   AGENT_ARCHETYPES,
   STORY_CREATIVE_FEE_TOKENS,
@@ -53,46 +56,46 @@ import {
 
 const viewportEl = document.getElementById('viewport');
 const overlayLayer = document.getElementById('overlay-layer');
-const startModal = document.getElementById('start-modal');
-const summaryModal = document.getElementById('summary-modal');
 const helpModal = document.getElementById('help-modal');
 const econDrawer = document.getElementById('econ-drawer');
 const evolveDrawer = document.getElementById('evolve-drawer');
 const sentinelDrawer = document.getElementById('sentinel-drawer');
 const mpModal = document.getElementById('mp-modal');
-const liveObjective = document.getElementById('live-objective');
-const guideCard = document.getElementById('guide-card');
-const guideStepPill = document.getElementById('guide-step-pill');
-const guideTitle = document.getElementById('guide-title');
-const guideText = document.getElementById('guide-text');
 const coachBanner = document.getElementById('coach-banner');
 const captionPill = document.getElementById('caption-pill');
-const batchBtn = document.getElementById('batch-btn');
-const batchProgress = document.getElementById('batch-progress');
-const batchLabel = document.getElementById('batch-label');
-const batchSub = document.getElementById('batch-sub');
+const journalBtn = document.getElementById('btn-journal');
+const journalPopover = document.getElementById('journal-popover');
+const journalCountEl = document.getElementById('journal-count');
+const journalCityTitleEl = document.getElementById('journal-city-title');
+const journalListEl = document.getElementById('journal-list');
+const whisperBar = document.getElementById('whisper-bar');
+const whisperIconEl = document.getElementById('whisper-icon');
+const whisperTextEl = document.getElementById('whisper-text');
+const interiorCtaBtn = document.getElementById('btn-enter-interior');
+const interiorCtaLabel = document.getElementById('interior-cta-label');
+const interiorCtaSub = document.getElementById('interior-cta-sub');
 
 let selectedMapId = 'sf';
 let activeSeed = 104729;
 let simState = null;
+const journal = createJournalState();
 let ledger = createEconomyLedger({ initialRail: 'FOG', agentStartingTokens: 250 });
 let cityEvo = createCityEvolutionState('sf');
 const sentinel = createSentinelSession({ onChange: renderSentinelDrawer, onDirective: applyStudioSentinelDirective });
 const sentinelState = sentinel.state;
 let appliedSavedPrompts = new Set();
-let running = false;
-let guideEnabled = true;
-let guideStep = 0; // 0=off/done, 1=wait slice, 2=wait merge, 3=wait batch
-let guidePaused = false;
-let tapLatchMode = false;
+let running = true;
 let reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches || false;
-let focusedLeafId = null;
 let coachHideAt = 0;
 let captionHideAt = 0;
+let whisperHideAt = 0;
+let nextWhisperAt = performance.now() + 6500;
+let activeWhisperTarget = null;
+let whisperCursor = 0;
 let lastReceiptRenderKey = '';
 let lastCommissionRenderKey = '';
 
-// Parse optional deterministic #seed=sf-9k4m2p or #room=nyc-prime&map=nyc deep link
+// Parse optional deterministic #seed=sf-9k4m2p or #room=nyc-prime&map=pune deep link
 const hashParsed = parseSeedHash(window.location.hash);
 if (hashParsed) {
   selectedMapId = hashParsed.mapId;
@@ -108,7 +111,7 @@ const initialHashRoom = parseRoomFromHash(window.location.hash);
 function showCaption(text) {
   captionPill.textContent = text;
   captionPill.hidden = false;
-  captionHideAt = performance.now() + 1800;
+  captionHideAt = performance.now() + 2000;
 }
 
 function showCoach(text, durationMs = 4500) {
@@ -117,19 +120,18 @@ function showCoach(text, durationMs = 4500) {
   coachHideAt = performance.now() + durationMs;
 }
 
-function setGuideUI(stepNum, stepCls, pillText, title, body, pauseSim = false) {
-  guideStep = stepNum;
-  guidePaused = pauseSim;
-  batchBtn.classList.toggle('pulse-callout', stepNum === 3);
-  if (stepNum === 0) {
-    guideCard.hidden = true;
-    return;
-  }
-  guideCard.className = `guide-card ${stepCls}`;
-  guideStepPill.textContent = pillText;
-  guideTitle.textContent = title;
-  guideText.textContent = body;
-  guideCard.hidden = false;
+function hideWhisper() {
+  whisperBar.hidden = true;
+  activeWhisperTarget = null;
+}
+
+function showWhisper({ icon, text, target, durationMs = 11000 }) {
+  if (world?.isInteriorActive?.() || !helpModal.hidden || !mpModal.hidden) return;
+  whisperIconEl.textContent = icon || '✨';
+  whisperTextEl.textContent = text;
+  activeWhisperTarget = target;
+  whisperBar.hidden = false;
+  whisperHideAt = performance.now() + durationMs;
 }
 
 const audio = createAudioEngine({
@@ -138,46 +140,33 @@ const audio = createAudioEngine({
   }
 });
 
+// Unlock WebAudio cleanly on first user gesture (required for iOS Mobile Safari)
+window.addEventListener('pointerdown', () => audio.unlock(), { once: true, passive: true });
+
 const world = createFogsplitWorld({
   container: viewportEl,
   overlayLayer,
-  onSliceCell(cellId) {
-    if (!running || !simState) return;
-    audio.unlock();
-    if (applyCommand(simState, { type: 'SPLIT_CELL', cellId })) {
-      settleActionPayment(ledger, simState, { actor: 'human', actionType: 'SPLIT_CELL', idempotencyKey: `h-slice-${cellId}-${simState.tick}` });
-      mp?.send('SLICE', { cellId });
-      audio.playSlice();
-      const node = simState.nodes[cellId];
-      if (node) world.spawnPopText(node.x + node.size / 2, node.y + node.size / 2, 'SLICED · 4× FASTER!', 'mint');
-      if (focusedLeafId === cellId) {
-        focusedLeafId = `${cellId}.0`;
-        world.setFocusedLeaf(focusedLeafId);
-      }
-      if (guideEnabled && guideStep === 1) {
-        setGuideUI(0, '', '', '', '', false);
-        showCoach('✓ FAST DISPATCH! Smaller squares cut Uber/DoorDash radar scan time 4×. Slice any busy red square!', 4200);
-      }
+  audio,
+  journal,
+  onDiscoverOddity(oddity, info) {
+    hideWhisper();
+    renderJournal();
+    if (info?.isNew) {
+      showCaption(`${oddity.icon} Logged in Field Journal · ${info.found}/${info.total}`);
     }
   },
-  onMergeParent(parentId) {
-    if (!running || !simState) return;
-    audio.unlock();
-    if (applyCommand(simState, { type: 'MERGE_PARENT', parentId })) {
-      settleActionPayment(ledger, simState, { actor: 'human', actionType: 'MERGE_PARENT', idempotencyKey: `h-merge-${parentId}-${simState.tick}` });
-      mp?.send('MERGE', { parentId });
-      audio.playMerge();
-      const node = simState.nodes[parentId];
-      if (node) world.spawnPopText(node.x + node.size / 2, node.y + node.size / 2, 'MERGED QUIET BLOCK!', 'gold');
-      if (focusedLeafId && focusedLeafId.startsWith(`${parentId}.`)) {
-        focusedLeafId = parentId;
-        world.setFocusedLeaf(focusedLeafId);
-      }
-      if (guideEnabled && guideStep === 2) {
-        setGuideUI(0, '', '', '', '', false);
-        showCoach('✓ SMART MERGE! Pool quiet hills together so riders always have nearby cabs!', 4000);
-      }
-    }
+  onEnterInterior(interior) {
+    hideWhisper();
+    journalPopover.hidden = true;
+    journalBtn.setAttribute('aria-expanded', 'false');
+    recordInteriorVisit(journal, interior.mapId, interior.id);
+    renderJournal();
+  },
+  onExitInterior() {
+    renderJournal();
+  },
+  onPlaqueRead() {
+    renderJournal();
   }
 });
 
@@ -190,22 +179,106 @@ function getMaxDepthForViewport() {
 
 const subwayPanel = document.getElementById('subway');
 const subwayButton = document.getElementById('btn-subway');
-subwayButton.addEventListener('click', () => {
-  if (guidePaused) document.getElementById('btn-skip-guide').click();
-});
 const subway = createSubway({
   panel: subwayPanel, button: subwayButton, getLedger: () => ledger,
   getState: () => simState, onFare: () => renderEconomyDesk()
 });
 const carriage = mountCarriage(document.getElementById('subway-passengers'), () => ledger.market.stocks);
 
-function initShift(mapId, seed, endless = false) {
+function updateInteriorCta() {
+  const interior = getInteriorForMap(selectedMapId);
+  if (!interior) {
+    interiorCtaBtn.hidden = true;
+    return;
+  }
+  interiorCtaBtn.hidden = false;
+  interiorCtaBtn.dataset.interiorId = interior.id;
+  interiorCtaLabel.textContent = interior.portalLabel;
+  interiorCtaSub.textContent = interior.id === 'shaniwar-wada'
+    ? 'Explore Peshwai & Maratha history (1732 ↔ Ruins)'
+    : 'Swoop inside the 1937 Art Deco tower & cable deck';
+}
+
+function renderJournal() {
+  const summary = getMapJournalSummary(journal, selectedMapId);
+  const interior = getInteriorForMap(selectedMapId);
+  const visitedInterior = Boolean(interior && (journal.interiors?.[selectedMapId] || []).includes(interior.id));
+  const totalCount = summary.total + (interior ? 1 : 0);
+  const foundCount = summary.found + (visitedInterior ? 1 : 0);
+
+  journalCountEl.textContent = `${foundCount} / ${totalCount}`;
+  journalCityTitleEl.textContent = `${MAPS[selectedMapId]?.shortName || 'City'} · Field Journal`;
+
+  journalListEl.replaceChildren();
+  if (interior) {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `journal-item${visitedInterior ? ' is-found' : ''}`;
+    btn.innerHTML = `<span class="journal-item-icon" aria-hidden="true">${interior.id === 'shaniwar-wada' ? '🏰' : '🌉'}</span><span class="journal-item-body"><span class="journal-item-title"></span><span class="journal-item-hint"></span></span><span class="journal-item-check"></span>`;
+    btn.querySelector('.journal-item-title').textContent = `Inside ${interior.name}`;
+    btn.querySelector('.journal-item-hint').textContent = interior.subtitle;
+    btn.querySelector('.journal-item-check').textContent = visitedInterior ? '✓ Visited' : 'Enter →';
+    btn.addEventListener('click', () => {
+      journalPopover.hidden = true;
+      journalBtn.setAttribute('aria-expanded', 'false');
+      world.enterInterior(interior.id);
+    });
+    li.appendChild(btn);
+    journalListEl.appendChild(li);
+  }
+
+  for (const item of summary.items) {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `journal-item${item.discovered ? ' is-found' : ''}`;
+    btn.innerHTML = `<span class="journal-item-icon" aria-hidden="true"></span><span class="journal-item-body"><span class="journal-item-title"></span><span class="journal-item-hint"></span></span><span class="journal-item-check"></span>`;
+    btn.querySelector('.journal-item-icon').textContent = item.icon || '✨';
+    btn.querySelector('.journal-item-title').textContent = item.discovered ? item.title : 'Unspotted street moment';
+    btn.querySelector('.journal-item-hint').textContent = item.hint;
+    btn.querySelector('.journal-item-check').textContent = item.discovered ? '✓ Spotted' : 'Look →';
+    btn.addEventListener('click', () => {
+      journalPopover.hidden = true;
+      journalBtn.setAttribute('aria-expanded', 'false');
+      world.triggerOddity(item.id);
+    });
+    li.appendChild(btn);
+    journalListEl.appendChild(li);
+  }
+}
+
+function scheduleAtmosphericWhisper(now) {
+  if (world.isInteriorActive() || !helpModal.hidden || !mpModal.hidden || !whisperBar.hidden) return;
+  const interior = getInteriorForMap(selectedMapId);
+  const visitedInterior = Boolean(interior && (journal.interiors?.[selectedMapId] || []).includes(interior.id));
+  const nextOddity = pickNextNudge(journal, selectedMapId, whisperCursor++);
+
+  if (interior && !visitedInterior && whisperCursor % 2 === 0) {
+    showWhisper({
+      icon: interior.id === 'shaniwar-wada' ? '🏰' : '🌉',
+      text: interior.id === 'shaniwar-wada'
+        ? 'Dilli Darwaza stands open — tap Shaniwar Wada to explore Peshwai & Maratha history inside.'
+        : 'Karl the Fog is drifting past Golden Gate Bridge — tap to swoop inside the 1937 Art Deco tower.',
+      target: { kind: 'interior', id: interior.id }
+    });
+  } else if (nextOddity) {
+    showWhisper({
+      icon: nextOddity.icon || '✨',
+      text: nextOddity.hint,
+      target: { kind: 'oddity', id: nextOddity.id }
+    });
+  }
+  nextWhisperAt = now + 28000;
+}
+
+function initShift(mapId, seed) {
   selectedMapId = MAPS[mapId] ? mapId : 'sf';
   activeSeed = (seed >>> 0) || 104729;
   simState = createInitialState(activeSeed, {
     mapId: selectedMapId,
     maxDepth: getMaxDepthForViewport(),
-    endless
+    endless: true
   });
   const keepRail = ledger.activeRail;
   const keepArch = ledger.archetypeId;
@@ -224,13 +297,14 @@ function initShift(mapId, seed, endless = false) {
   }
   lastReceiptRenderKey = '';
   lastCommissionRenderKey = '';
-  focusedLeafId = null;
-  world.setFocusedLeaf(null);
-  setGuideUI(0, '', '', '', '', false);
+  running = true;
+  hideWhisper();
+  nextWhisperAt = performance.now() + 6500;
 
   document.getElementById('hud-map-name').textContent = MAPS[selectedMapId].shortName;
-  document.getElementById('start-seed-note').textContent = `Seed ${formatSeedHash(selectedMapId, activeSeed)}`;
   updateMapButtons();
+  updateInteriorCta();
+  renderJournal();
   updateHud();
 }
 
@@ -238,11 +312,10 @@ function initShift(mapId, seed, endless = false) {
 let mapRequestToken = 0;
 let mapLoadAbort = null;
 let puneOverlay = null;
-const IDLE_SNAPSHOT = Object.freeze({ fraction: 0, mode: 'indeterminate', reason: 'estimating', eta: null, elapsedMs: 0, cancelled: false, failed: null, phases: [] });
 
 async function ensureMapReady(mapId, retry) {
   if (world.isMapReady(mapId)) return true;
-  const { createLoadingOverlay } = await import('./pune/loading-overlay.js');
+  const [{ createLoadingOverlay }, { IDLE_SNAPSHOT, failedSnapshot }] = await Promise.all([import('./pune/loading-overlay.js'), import('./pune/loader.js')]);
   const controller = new AbortController();
   mapLoadAbort = controller;
   puneOverlay ||= createLoadingOverlay({
@@ -254,16 +327,21 @@ async function ensureMapReady(mapId, retry) {
   puneOverlay.reset();
   puneOverlay.show();
   let tracker = null;
-  const poll = () => puneOverlay.update(tracker ? tracker.snapshot() : IDLE_SNAPSHOT);
+  let failure = null;
+  const poll = () => puneOverlay.update(failure || (tracker ? tracker.snapshot() : IDLE_SNAPSHOT));
   const timer = setInterval(poll, 120);
   poll();
   try {
     await world.prepareMap(mapId, { signal: controller.signal, onTracker: t => { tracker = t; } });
+    // Cancel can land while the last step is finishing; never enter a map the player backed out of.
+    if (controller.signal.aborted) { puneOverlay.hide(); return false; }
     poll();
     puneOverlay.hide();
     return true;
   } catch (err) {
     if (controller.signal.aborted) { puneOverlay.hide(); return false; }
+    // Failures before preparePune publishes a tracker (manifest request) have no snapshot of their own.
+    if (!tracker) failure = failedSnapshot(err);
     poll(); // failed snapshot: overlay shows the error and the Retry button
     console.warn('Pune load failed', err);
     return false;
@@ -272,101 +350,40 @@ async function ensureMapReady(mapId, retry) {
   }
 }
 
-async function loadThenInit(mapId, seed, { start = false } = {}) {
+async function loadThenInit(mapId, seed) {
   const token = ++mapRequestToken;
   mapLoadAbort?.abort();
   if (!world.isMapReady(mapId)) {
-    const ok = await ensureMapReady(mapId, () => loadThenInit(mapId, seed, { start }));
+    const ok = await ensureMapReady(mapId, () => loadThenInit(mapId, seed));
     if (!ok || token !== mapRequestToken) return false;
   }
-  initShift(mapId, seed, false);
-  if (start) startShift();
+  initShift(mapId, seed);
   return true;
 }
 
-function startShift() {
-  audio.unlock();
-  startModal.hidden = true;
-  summaryModal.hidden = true;
-  helpModal.hidden = true;
-  running = true;
-  if (guideEnabled && !simState.coach.hasSliced) {
-    setGuideUI(
-      1,
-      'step-coral',
-      'STEP 1 OF 3 · SLICE CROWDED ZONE',
-      'Why are commuters stuck waiting?',
-      'Tap inside the red square to split it into four faster zones. Slide one finger to move around the city and pinch to zoom in or out.',
-      true
-    );
+async function enterInteriorSafe(interiorId, opts) {
+  const spec = getInteriorById(interiorId);
+  if (!spec) return false;
+  if (spec.mapId !== selectedMapId) {
+    const ok = await loadThenInit(spec.mapId, activeSeed);
+    if (!ok) return false;
   }
-  liveObjective.hidden = false;
-  updateLiveObjective();
-}
-
-function updateLiveObjective() {
-  if (!simState || !running) {
-    liveObjective.hidden = true;
-    return;
-  }
-  liveObjective.hidden = false;
-  const leaves = getLeafList(simState.nodes);
-  const overloaded = leaves.filter(l => l.status === 'overloaded');
-  const urgentMerge = getEligibleMergeJunctions(simState).filter(j => j.urgent);
-  const waiting = simState.pings.filter(p => p.status === 'waiting' || p.status === 'batched').length;
-
-  if (guideStep === 1) {
-    liveObjective.textContent = 'STEP 1: Left-click inside the RED square to slice 20 crowded cabs into 4 faster zones!';
-  } else if (guideStep === 2) {
-    liveObjective.textContent = 'STEP 2: Click the glowing ⇄ MERGE button on the map to reunite empty blocks!';
-  } else if (guideStep === 3) {
-    liveObjective.textContent = 'STEP 3: Press & HOLD the GOLD BATCH button below (or Space) for 2 full seconds!';
-  } else if (overloaded.length > 0) {
-    liveObjective.textContent = `🔴 ${overloaded.length} CROWDED ZONE${overloaded.length > 1 ? 'S' : ''}: Left-click inside any RED square to slice traffic & speed up pickups!`;
-  } else if (urgentMerge.length > 0) {
-    liveObjective.textContent = '🔵 EMPTY ZONE: Click a glowing ⇄ MERGE button so nearby cabs can reach stranded commuters!';
-  } else if (waiting >= 3 && simState.batch.mode === 'IDLE') {
-    liveObjective.textContent = `🟡 ${waiting} COMMUTERS WAITING: Hold GOLD BATCH (bottom) or Space for 2s for a golden downhill combo!`;
-  } else {
-    liveObjective.textContent = '🟢 CITY FLOWING! Slice red crowded squares · Merge blue empty ones · Right-drag to orbit · Press V for Skyline View.';
-  }
+  // Ensure the destination map geometry is installed before entering the interior,
+  // otherwise the next world.render() frame rebuilds the map and immediately exits the interior.
+  world.ensureMapBuilt(spec.mapId);
+  return world.enterInterior(interiorId, opts);
 }
 
 function updateMapButtons() {
   document.querySelectorAll('.map-option').forEach(btn => {
-    btn.classList.toggle('active', btn.dataset.map === selectedMapId);
+    const active = btn.dataset.map === selectedMapId;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
   });
-}
-
-function formatClock(ms) {
-  const totalSec = Math.floor(ms / 1000);
-  const m = Math.floor(totalSec / 60);
-  const s = totalSec % 60;
-  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
 function updateHud() {
   if (!simState) return;
-  const h = Math.round(simState.dials.happiness);
-  const sp = Math.round(simState.dials.scanSpeed);
-  const f = Math.round(simState.dials.fairness);
-
-  document.getElementById('dial-happiness').style.width = `${h}%`;
-  document.getElementById('val-happiness').textContent = String(h);
-  document.getElementById('dial-speed').style.width = `${sp}%`;
-  document.getElementById('val-speed').textContent = String(sp);
-  document.getElementById('dial-fairness').style.width = `${f}%`;
-  document.getElementById('val-fairness').textContent = String(f);
-
-  const comboEl = document.getElementById('combo-badge');
-  comboEl.textContent = `x${Math.max(1, simState.stats.combo)} FLOW`;
-  comboEl.classList.toggle('hot', simState.stats.combo >= 4);
-
-  document.getElementById('hud-served').textContent = String(simState.stats.served);
-  document.getElementById('hud-clock').textContent = simState.endless
-    ? `${formatClock(simState.elapsedMs)} · ∞`
-    : `${formatClock(simState.elapsedMs)} / ${formatClock(simState.shiftDurationMs)}`;
-  updateLiveObjective();
   renderEconomyDesk();
 }
 
@@ -471,112 +488,9 @@ function renderEconomyDesk() {
       }).join('');
     }
   }
-
-  // Update Batch button visual state
-  const b = simState.batch;
-  batchBtn.classList.toggle('holding', b.mode === 'HOLDING');
-  batchBtn.classList.toggle('cooldown', b.mode === 'COOLDOWN');
-  if (b.mode === 'HOLDING') {
-    const pct = Math.min(100, (b.holdElapsedMs / BATCH_MAX_HOLD_MS) * 100);
-    batchProgress.style.width = `${pct.toFixed(1)}%`;
-    batchLabel.textContent = tapLatchMode ? 'BATCHING... TAP TO RELEASE' : 'HOLDING... RELEASE FOR GOLD!';
-    batchSub.textContent = `${(b.holdElapsedMs / 1000).toFixed(1)}s / 2.0s`;
-  } else if (b.mode === 'COOLDOWN') {
-    batchProgress.style.width = '0%';
-    batchLabel.textContent = 'RECHARGING RADAR...';
-    batchSub.textContent = `${(b.cooldownMs / 1000).toFixed(1)}s`;
-  } else {
-    batchProgress.style.width = '0%';
-    batchLabel.textContent = tapLatchMode ? 'TAP · 2s BATCH SWEEP' : 'HOLD 2s · BATCH SWEEP';
-    batchSub.textContent = 'Swap crossing hill routes into gold combos';
-  }
 }
 
-function handleSimEvents(events) {
-  for (const ev of events) {
-    if (ev.type === 'laser_match') {
-      audio.playLaserMatch(ev.combo || 1);
-    } else if (ev.type === 'batch_tick') {
-      audio.playBatchTick(ev.beat);
-    } else if (ev.type === 'batch_chord') {
-      audio.playBatchChord(ev.count);
-      const savedSec = (ev.savedMs / 1000).toFixed(1);
-      world.spawnPopText(512, 420, `GOLD BATCH x${ev.count} · -${savedSec}s ETA`, 'gold');
-      if (guideEnabled && guideStep === 3) {
-        guideEnabled = false;
-        setGuideUI(0, '', '', '', '', false);
-        showCoach('✓ YOU GOT IT! Keep Happy, Speed & Fair high until 3:00 — click ? Guide anytime!', 5000);
-      }
-    } else if (ev.type === 'walkaway') {
-      audio.playWalkaway();
-      world.spawnPopText(ev.x, ev.y, 'MISSED', 'coral');
-    } else if (ev.type === 'shift_complete') {
-      audio.playShiftComplete();
-      running = false;
-      openSummaryModal(ev.grade);
-    }
-  }
-}
-
-function openSummaryModal(grade) {
-  const map = MAPS[selectedMapId];
-  document.getElementById('summary-title').textContent = map.name;
-  document.getElementById('summary-grade').textContent = grade.letter;
-  document.getElementById('sum-served').textContent = String(simState.stats.served);
-  document.getElementById('sum-combo').textContent = `x${Math.max(1, simState.stats.peakCombo)}`;
-  document.getElementById('sum-saved').textContent = `${(simState.stats.etaSavedMs / 1000).toFixed(1)}s`;
-  document.getElementById('sum-missed').textContent = String(simState.stats.missed);
-
-  const nextBtn = document.getElementById('btn-next-map');
-  if (selectedMapId === 'sf') {
-    nextBtn.textContent = 'Play Rainy NYC Bridges →';
-    nextBtn.dataset.nextMap = 'nyc';
-  } else if (selectedMapId === 'nyc') {
-    nextBtn.textContent = 'Play Stadium Surge →';
-    nextBtn.dataset.nextMap = 'stadium';
-  } else if (selectedMapId === 'stadium') {
-    nextBtn.textContent = 'Play Pune Monsoon Crossings →';
-    nextBtn.dataset.nextMap = 'pune';
-  } else {
-    nextBtn.textContent = 'Replay San Francisco →';
-    nextBtn.dataset.nextMap = 'sf';
-  }
-  summaryModal.hidden = false;
-}
-
-function beginBatchPress() {
-  if (!running || !simState) return;
-  audio.unlock();
-  if (guidePaused && guideStep === 3) {
-    guidePaused = false;
-  }
-  if (tapLatchMode && simState.batch.mode === 'HOLDING') {
-    applyCommand(simState, { type: 'BATCH_HOLD_RELEASE' });
-    return;
-  }
-  if (applyCommand(simState, { type: 'BATCH_HOLD_START' })) {
-    settleActionPayment(ledger, simState, { actor: 'human', actionType: 'BATCH_HOLD_START', idempotencyKey: `h-batch-${simState.tick}` });
-    audio.playBatchStart();
-  }
-}
-
-function endBatchPress() {
-  if (!running || !simState || tapLatchMode) return;
-  if (simState.batch.mode === 'HOLDING') {
-    applyCommand(simState, { type: 'BATCH_HOLD_RELEASE' });
-  }
-}
-
-// Wire Batch Button (Pointer Hold + Tap-Latch)
-batchBtn.addEventListener('pointerdown', e => {
-  e.preventDefault();
-  beginBatchPress();
-});
-window.addEventListener('pointerup', () => {
-  endBatchPress();
-});
-
-// Wire Full Keyboard Parity (FIX-009-KB: Arrows/WASD leaf focus, Enter Slice, Backspace/M Merge, Space Batch)
+// Keyboard shortcuts for free-roam exploration (V = camera view, Escape = close overlays)
 window.addEventListener('keydown', e => {
   if (e.target.closest?.('#subway, #btn-subway')) return;
   if (e.target.closest?.('#party-chat')) {
@@ -586,104 +500,78 @@ window.addEventListener('keydown', e => {
     }
     return;
   }
-  if (!running || !simState || !mpModal.hidden) return;
+  if (!simState || !mpModal.hidden) return;
   if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) && e.key !== 'Escape') {
     return;
   }
-  if (e.target && ['BUTTON', 'A'].includes(e.target.tagName) && e.key !== 'Escape') {
-    if (e.key === 'Tab') return;
-  }
-
-  const dirMap = {
-    ArrowRight: 'right', KeyD: 'right',
-    ArrowLeft: 'left', KeyA: 'left',
-    ArrowDown: 'down', KeyS: 'down',
-    ArrowUp: 'up', KeyW: 'up'
-  };
-
-  if (dirMap[e.code]) {
-    e.preventDefault();
-    if (!focusedLeafId || !simState.nodes[focusedLeafId]?.isLeaf) {
-      focusedLeafId = getLeafList(simState.nodes)[0]?.id || '0';
-    } else {
-      focusedLeafId = getAdjacentLeaf(simState, focusedLeafId, dirMap[e.code]);
-    }
-    world.setFocusedLeaf(focusedLeafId);
-    showCaption(`Focused quadrant ${focusedLeafId}`);
-    return;
-  }
-
-  if (e.code === 'Enter' && focusedLeafId) {
-    e.preventDefault();
-    audio.unlock();
-    if (applyCommand(simState, { type: 'SPLIT_CELL', cellId: focusedLeafId })) {
-      audio.playSlice();
-      focusedLeafId = `${focusedLeafId}.0`;
-      world.setFocusedLeaf(focusedLeafId);
-    }
-    return;
-  }
-
-  if (e.code === 'Backspace' || e.code === 'KeyM') {
-    e.preventDefault();
-    audio.unlock();
-    const targetParent = focusedLeafId && focusedLeafId.includes('.')
-      ? focusedLeafId.slice(0, focusedLeafId.lastIndexOf('.'))
-      : getEligibleMergeJunctions(simState)[0]?.parentId;
-    if (targetParent && applyCommand(simState, { type: 'MERGE_PARENT', parentId: targetParent })) {
-      audio.playMerge();
-      focusedLeafId = targetParent;
-      world.setFocusedLeaf(focusedLeafId);
-    }
-    return;
-  }
-
-  if (e.code === 'KeyV') {
+  if (e.code === 'KeyV' && !world.isInteriorActive()) {
     e.preventDefault();
     const mode = world.toggleCameraView();
     const btn = document.getElementById('btn-camera');
     const labels = { aerial: 'Skyline (V)', skyline: 'Flyover (V)', flyover: 'Aerial (V)' };
     if (btn) btn.textContent = labels[mode] || 'Skyline (V)';
-    const msg = mode === 'flyover' ? 'Succession Helicopter Flyover (4K HDR)' : mode === 'skyline' ? 'Golden-Hour Skyline View (Right-drag to orbit)' : 'Aerial Dispatch View';
+    const msg = mode === 'flyover' ? 'Helicopter Flyover' : mode === 'skyline' ? 'Golden-Hour Skyline (Drag to orbit)' : 'Aerial City View';
     showCaption(msg);
     return;
   }
-
-  if (e.code === 'Space') {
-    e.preventDefault();
-    if (e.repeat) return;
-    beginBatchPress();
-    return;
-  }
-
-  if (e.code === 'Escape' && simState.batch.mode === 'HOLDING') {
-    e.preventDefault();
-    applyCommand(simState, { type: 'BATCH_HOLD_CANCEL' });
-    showCaption('Batch cancelled');
+  if (e.key === 'Escape') {
+    if (!journalPopover.hidden) { journalPopover.hidden = true; journalBtn.setAttribute('aria-expanded', 'false'); }
+    else if (!helpModal.hidden) { helpModal.hidden = true; running = true; }
   }
 });
 
-window.addEventListener('keyup', e => {
-  if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-  if (e.code === 'Space') {
-    endBatchPress();
-  }
-});
-
-// Wire Start & Utility UI
+// Wire City Switcher, Field Journal, Atmospheric Whisper, Landmark Interior CTA & Utility UI
 document.querySelectorAll('.map-option').forEach(btn => {
   btn.addEventListener('click', () => {
     loadThenInit(btn.dataset.map, activeSeed);
   });
 });
 
-document.getElementById('btn-play').addEventListener('click', startShift);
-
-document.getElementById('btn-skip-guide').addEventListener('click', () => {
-  guideEnabled = false;
-  setGuideUI(0, '', '', '', '', false);
-  showCaption('Guide skipped — free play!');
+document.getElementById('btn-stadium-map')?.addEventListener('click', () => {
+  loadThenInit('stadium', activeSeed);
 });
+
+interiorCtaBtn.addEventListener('click', () => {
+  const id = interiorCtaBtn.dataset.interiorId;
+  if (id) enterInteriorSafe(id);
+});
+
+document.getElementById('btn-spot-oddity').addEventListener('click', () => {
+  if (world.isInteriorActive()) world.exitInterior();
+  world.focusNextOddity();
+});
+
+journalBtn.addEventListener('click', e => {
+  e.stopPropagation();
+  const open = journalPopover.hidden;
+  journalPopover.hidden = !open;
+  journalBtn.setAttribute('aria-expanded', String(open));
+  if (open) renderJournal();
+});
+document.getElementById('btn-close-journal').addEventListener('click', () => {
+  journalPopover.hidden = true;
+  journalBtn.setAttribute('aria-expanded', 'false');
+});
+document.getElementById('btn-journal-nudge').addEventListener('click', () => {
+  journalPopover.hidden = true;
+  journalBtn.setAttribute('aria-expanded', 'false');
+  world.focusNextOddity();
+});
+document.addEventListener('pointerdown', e => {
+  if (!journalPopover.hidden && !journalPopover.contains(e.target) && !journalBtn.contains(e.target)) {
+    journalPopover.hidden = true;
+    journalBtn.setAttribute('aria-expanded', 'false');
+  }
+});
+
+document.getElementById('btn-whisper-look').addEventListener('click', () => {
+  const target = activeWhisperTarget;
+  hideWhisper();
+  if (!target) return;
+  if (target.kind === 'interior') enterInteriorSafe(target.id);
+  else if (target.kind === 'oddity') world.triggerOddity(target.id);
+});
+document.getElementById('btn-whisper-dismiss').addEventListener('click', hideWhisper);
 
 document.getElementById('btn-economy').addEventListener('click', e => {
   const open = econDrawer.hidden;
@@ -702,13 +590,11 @@ document.getElementById('btn-agent-autopilot').addEventListener('click', e => {
   e.currentTarget.setAttribute('aria-pressed', String(ledger.agentAutoPilot));
   e.currentTarget.textContent = ledger.agentAutoPilot ? '⚡ AI Agent LIVE' : '🤖 Summon AI Agent';
   if (ledger.agentAutoPilot) {
-    if (!running) startShift();
-    guideEnabled = false;
-    setGuideUI(0, '', '', '', '', false);
+    running = true;
     ledger.metrics.lastAgentDecision = `${ledger.agentName} connected to observe() -> quote() -> settle() -> act() API!`;
     showCaption(`${ledger.agentName} playing & paying live!`);
   } else {
-    ledger.metrics.lastAgentDecision = 'AI Agent paused — human operator in control.';
+    ledger.metrics.lastAgentDecision = 'AI Agent paused.';
   }
   renderEconomyDesk();
 });
@@ -1305,25 +1191,16 @@ document.getElementById('btn-camera').addEventListener('click', e => {
   const mode = world.toggleCameraView();
   const labels = { aerial: 'Skyline (V)', skyline: 'Flyover (V)', flyover: 'Aerial (V)' };
   e.currentTarget.textContent = labels[mode] || 'Skyline (V)';
-  const msg = mode === 'flyover' ? 'Succession Helicopter Flyover (4K HDR)' : mode === 'skyline' ? 'Golden-Hour Skyline View (Right-drag to orbit)' : 'Aerial Dispatch View';
+  const msg = mode === 'flyover' ? 'Helicopter Flyover' : mode === 'skyline' ? 'Golden-Hour Skyline (Drag to orbit)' : 'Aerial City View';
   showCaption(msg);
 });
 
 document.getElementById('btn-help').addEventListener('click', () => {
-  running = false;
   helpModal.hidden = false;
 });
 
 document.getElementById('btn-close-help').addEventListener('click', () => {
   helpModal.hidden = true;
-  if (simState && !simState.shiftComplete) running = true;
-});
-
-document.getElementById('btn-tap-latch').addEventListener('click', e => {
-  tapLatchMode = !tapLatchMode;
-  e.currentTarget.setAttribute('aria-pressed', String(tapLatchMode));
-  showCaption(tapLatchMode ? 'Tap-Latch Batch ON' : 'Hold-to-Batch ON');
-  updateHud();
 });
 
 document.getElementById('btn-mute').addEventListener('click', e => {
@@ -1340,56 +1217,17 @@ document.getElementById('btn-motion').addEventListener('click', e => {
   showCaption(reducedMotion ? 'Reduced Motion ON' : 'Full Motion ON');
 });
 
-document.getElementById('btn-maps').addEventListener('click', () => {
-  running = false;
-  summaryModal.hidden = true;
-  startModal.hidden = false;
-});
-
-document.getElementById('btn-restart').addEventListener('click', () => {
-  initShift(selectedMapId, activeSeed, false);
-  startShift();
-});
-
-document.getElementById('btn-next-map').addEventListener('click', e => {
-  const nextMap = e.currentTarget.dataset.nextMap || 'nyc';
-  summaryModal.hidden = true;
-  loadThenInit(nextMap, activeSeed + 17, { start: true });
-});
-
-document.getElementById('btn-endless').addEventListener('click', () => {
-  simState.endless = true;
-  simState.shiftComplete = false;
-  summaryModal.hidden = true;
-  running = true;
-  showCaption('Endless After-Hours active');
-});
-
-document.getElementById('btn-copy-seed').addEventListener('click', async () => {
-  const url = `${window.location.origin}${window.location.pathname}${formatSeedHash(selectedMapId, activeSeed)}`;
-  window.history.replaceState(null, '', formatSeedHash(selectedMapId, activeSeed));
-  try {
-    await navigator.clipboard.writeText(url);
-    showCaption('Copied #seed challenge link!');
-  } catch {
-    showCaption(`Seed link: ${formatSeedHash(selectedMapId, activeSeed)}`);
-  }
-});
-
-document.getElementById('btn-replay-same').addEventListener('click', () => {
-  initShift(selectedMapId, activeSeed, false);
-  startShift();
-});
-
-// Expose read-only test handle for Playwright & QA checks
+// Expose read-only & verification handle for Playwright & GPU QA checks
 window.__FOGSPLIT__ = {
   getState: () => simState,
   getLedger: () => ledger,
+  getJournal: () => getMapJournalSummary(journal, selectedMapId),
   getCityEvolution: () => cityEvo,
   evolveCity: (prompt, actor = 'Human Director') => evolveCityWithPrompt(prompt, { actor, broadcast: true }),
   getWorldSave: () => buildWorldSaveSnapshot(),
   getMultiplayer: () => mp,
   getDrawCalls: () => world.getDrawCalls(),
+  getMemory: () => world.getMemory(),
   getView: () => world.getView(),
   getScaleLodState: () => world.getScaleLodState(),
   setCameraDistance: dist => world.setCameraDistance(dist),
@@ -1397,22 +1235,30 @@ window.__FOGSPLIT__ = {
   isMapReady: mapId => world.isMapReady(mapId),
   getPuneInfo: () => world.getPuneInfo(),
   selectPerson: id => world.selectPerson(id),
+  selectBackgroundPerson: opts => world.selectBackgroundPerson(opts),
+  enterInterior: (id, opts) => enterInteriorSafe(id, opts),
+  exitInterior: () => world.exitInterior(),
+  getInteriorInfo: () => world.getInteriorInfo(),
+  setInteriorMode: modeId => world.setInteriorMode(modeId),
+  selectInteriorPlaque: (plaqueId, opts) => world.selectInteriorPlaque(plaqueId, opts),
+  getOddities: () => world.getOddities(),
+  triggerOddity: id => world.triggerOddity(id),
+  focusNextOddity: () => world.focusNextOddity(),
   auditGeometry: () => world.auditGeometry(),
   flyToLandmark: (id, dist, instant) => world.flyToLandmark(id, dist, instant),
   getTrain: () => subway.getTrip(),
-  start: startShift,
+  start: () => { running = true; },
   command: cmd => simState && applyCommand(simState, cmd)
 };
 
-// Initialize live animated diorama immediately behind the sleek start card
+// Drop straight into live free-roam city (San Francisco by default, or deep-linked city)
 if (selectedMapId === 'pune' && !world.isMapReady('pune')) {
-  // Deep links to Pune show the default diorama behind the loading overlay until the data is ready.
   const wantedMap = selectedMapId;
   selectedMapId = 'sf';
-  initShift('sf', activeSeed, false);
+  initShift('sf', activeSeed);
   loadThenInit(wantedMap, activeSeed);
 } else {
-  initShift(selectedMapId, activeSeed, false);
+  initShift(selectedMapId, activeSeed);
 }
 renderEvolutionDrawer();
 sentinel.verify();
@@ -1482,7 +1328,7 @@ function animate(now) {
     sentinelState.frameMs = sentinelState.frameMs * 0.92 + dt * 0.08;
   }
 
-  if (running && simState && !guidePaused) {
+  if (running && simState) {
     accumulatorMs += dt;
     while (accumulatorMs >= TICK_MS) {
       step(simState, TICK_MS);
@@ -1493,7 +1339,6 @@ function animate(now) {
         if (trip) carriage.visit(SUBWAY_STATIONS[currentSubwayStop(trip)].name);
         else if (before) carriage.visit(SUBWAY_STATIONS[before.to].name);
       }
-      if (simState.events.length) handleSimEvents(simState.events);
       syncServedEconomicReturns(ledger, simState);
 
       // Throttled Simulated Agent Stock Market update (every 20 ticks = 1Hz)
@@ -1553,40 +1398,13 @@ function animate(now) {
       accumulatorMs -= TICK_MS;
     }
 
-    // Trigger Interactive Step 2 (Merge) as soon as a quiet Merge pill appears after first slice
-    if (guideEnabled && guideStep === 0 && simState.coach.hasSliced && !simState.coach.hasMerged && simState.elapsedMs >= 7000) {
-      if (getEligibleMergeJunctions(simState).length > 0) {
-        setGuideUI(
-          2,
-          'step-blue',
-          'STEP 2 OF 3 · MERGE',
-          'Quiet Blocks Need Merging!',
-          'A glowing ⇄ MERGE button just appeared over quiet blocks with few cabs. Click ⇄ MERGE (or press M) so stranded riders can reach nearby drivers!',
-          true
-        );
-      }
-    }
-
-    // Trigger Interactive Step 3 (2s Batch Sweep) once player sliced and 2+ riders are waiting around 20s+
-    if (guideEnabled && guideStep === 0 && simState.coach.hasSliced && !simState.coach.hasBatched && simState.elapsedMs >= 18000) {
-      const waitingNow = simState.pings.filter(p => p.status === 'waiting').length;
-      if (waitingNow >= 2) {
-        setGuideUI(
-          3,
-          'step-gold',
-          'STEP 3 OF 3 · 2s BATCH SWEEP',
-          'Steep Hill Rush — Batch Everyone at Once!',
-          'Hold the glowing GOLD BATCH button at the bottom (or press & hold Space) for 2 seconds to swap crossing hilltop pickups into golden downhill combos!',
-          true
-        );
-      }
-    }
-
     updateHud();
   }
 
   if (!coachBanner.hidden && now >= coachHideAt) coachBanner.hidden = true;
   if (!captionPill.hidden && now >= captionHideAt) captionPill.hidden = true;
+  if (!whisperBar.hidden && now >= whisperHideAt) hideWhisper();
+  if (running && simState && now >= nextWhisperAt) scheduleAtmosphericWhisper(now);
 
   if (simState) {
     world.render(simState, (benchmark ? now - benchmark.start : now) / 1000, subway.getTrip(), !subwayPanel.hidden);

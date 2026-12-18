@@ -57,17 +57,44 @@ export function normalizeBoardQuery(raw) {
   return last >= 0xD800 && last <= 0xDBFF ? sliced.slice(0, -1) : sliced;
 }
 
-export function filterIssues(issues, { status = 'all', area = 'all', query = '' } = {}) {
+export const PR_FILTER_OPTIONS = [
+  { id: 'all', label: 'All PRs' },
+  { id: 'open', label: 'Has Open PR' },
+  { id: 'owner-gate', label: 'Owner Gate' }
+];
+const PR_FILTER_IDS = new Set(PR_FILTER_OPTIONS.map(opt => opt.id));
+
+export function countLinkedPrIssues(issues, repo = DEFAULT_REPO) {
+  let open = 0;
+  let ownerGate = 0;
+  for (const issue of Array.isArray(issues) ? issues : []) {
+    const linked = safeLinkedPrs(issue?.linked_prs, repo);
+    if (linked.length === 0) continue;
+    open += 1;
+    if (linked.some(item => item.is_uber_feature === true)) ownerGate += 1;
+  }
+  return { open, ownerGate };
+}
+
+export function filterIssues(issues, { status = 'all', area = 'all', query = '', pr = 'all', repo = DEFAULT_REPO } = {}) {
   const needle = normalizeBoardQuery(query).trim().toLowerCase();
   const normalizedArea = String(area || 'all').toLowerCase();
   const normalizedStatus = String(status || 'all').toLowerCase();
+  const rawPr = String(pr || 'all').trim().toLowerCase();
+  const normalizedPr = PR_FILTER_IDS.has(rawPr) ? rawPr : 'all';
 
   return (Array.isArray(issues) ? issues : []).filter(issue => {
+    if (!issue || typeof issue !== 'object') return false;
     if (normalizedStatus !== 'all' && issue.status !== normalizedStatus) return false;
     if (normalizedArea !== 'all') {
       const hasArea = Array.isArray(issue.area_labels) &&
         issue.area_labels.some(label => String(label).toLowerCase() === normalizedArea);
       if (!hasArea) return false;
+    }
+    if (normalizedPr !== 'all') {
+      const linked = safeLinkedPrs(issue.linked_prs, repo);
+      if (linked.length === 0) return false;
+      if (normalizedPr === 'owner-gate' && !linked.some(item => item.is_uber_feature === true)) return false;
     }
     if (!needle) return true;
     const haystack = [
@@ -76,7 +103,10 @@ export function filterIssues(issues, { status = 'all', area = 'all', query = '' 
       issue.eta || '',
       issue.latest_update?.summary || '',
       ...(Array.isArray(issue.labels) ? issue.labels.map(l => l.name) : []),
-      ...(Array.isArray(issue.assignees) ? issue.assignees : [])
+      ...(Array.isArray(issue.assignees) ? issue.assignees : []),
+      ...(Array.isArray(issue.linked_prs)
+        ? issue.linked_prs.filter(item => item && Number.isInteger(item.number)).map(item => `#${item.number} PR #${item.number}`)
+        : [])
     ].join(' ').toLowerCase();
     return haystack.includes(needle);
   });
@@ -87,7 +117,7 @@ export const SORT_OPTIONS = [
   { id: 'upvotes', label: 'Most upvoted (👍)' },
   { id: 'updated', label: 'Recently updated' }
 ];
-export const DEFAULT_VIEW = Object.freeze({ status: 'all', area: 'all', query: '', sort: 'priority' });
+export const DEFAULT_VIEW = Object.freeze({ status: 'all', area: 'all', pr: 'all', query: '', sort: 'priority' });
 const SORT_IDS = new Set(SORT_OPTIONS.map(opt => opt.id));
 
 function readParams(raw) {
@@ -114,6 +144,9 @@ export function parseBoardViewParams(search = '', hash = '', { areas = [] } = {}
     if (match !== undefined) view.area = String(match);
   }
 
+  const pr = String(pick('pr') ?? '').trim().toLowerCase();
+  if (PR_FILTER_IDS.has(pr)) view.pr = pr;
+
   const query = pick('q');
   if (typeof query === 'string') view.query = normalizeBoardQuery(query);
 
@@ -127,6 +160,8 @@ export function serializeBoardViewParams(view = {}) {
   const params = new URLSearchParams();
   if (view.status && view.status !== DEFAULT_VIEW.status) params.set('status', view.status);
   if (view.area && view.area !== DEFAULT_VIEW.area) params.set('area', view.area);
+  const pr = String(view.pr ?? '').trim().toLowerCase();
+  if (pr && pr !== DEFAULT_VIEW.pr && PR_FILTER_IDS.has(pr)) params.set('pr', pr);
   const query = normalizeBoardQuery(view.query).trim();
   if (query) params.set('q', query);
   if (view.sort && view.sort !== DEFAULT_VIEW.sort && SORT_IDS.has(view.sort)) params.set('sort', view.sort);
@@ -316,6 +351,50 @@ function createUpdateBox(update, repo, issueUrl) {
   ]);
 }
 
+export function safeLinkedPrs(linkedPrs, repo = DEFAULT_REPO) {
+  const seen = new Set();
+  const result = [];
+  for (const pr of Array.isArray(linkedPrs) ? linkedPrs : []) {
+    if (!pr || typeof pr !== 'object') continue;
+    const number = Number(pr.number);
+    if (!Number.isInteger(number) || number <= 0 || seen.has(number)) continue;
+    if (!isSafeGitHubUrl(pr.url, repo)) continue;
+    const path = new URL(pr.url.trim()).pathname.toLowerCase();
+    if (path !== `/${String(repo || DEFAULT_REPO).toLowerCase()}/pull/${number}`) continue;
+    seen.add(number);
+    result.push({
+      number,
+      url: pr.url.trim(),
+      title: typeof pr.title === 'string' ? pr.title.slice(0, 160) : '',
+      is_draft: pr.is_draft === true,
+      is_uber_feature: pr.is_uber_feature === true
+    });
+  }
+  return result;
+}
+
+function createPrRow(linkedPrs, repo) {
+  const prs = safeLinkedPrs(linkedPrs, repo);
+  if (!prs.length) return null;
+  return el('div', { className: 'pr-row', role: 'list', 'aria-label': 'Linked open pull requests' }, prs.map(pr => {
+    const flags = [pr.is_draft ? 'Draft' : null, pr.is_uber_feature ? 'Owner Gate' : null].filter(Boolean);
+    const link = el('a', {
+      className: 'pr-pill',
+      href: pr.url,
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      title: pr.title ? `PR #${pr.number}: ${pr.title}` : `PR #${pr.number}`,
+      'aria-label': `Open pull request #${pr.number}${flags.length ? ` (${flags.join(', ')})` : ''}${pr.title ? `: ${pr.title}` : ''}`,
+      textContent: `PR #${pr.number}`
+    });
+    return el('span', { className: 'pr-item', role: 'listitem' }, [
+      link,
+      pr.is_draft ? el('span', { className: 'tag pr-flag pr-flag-draft', textContent: 'Draft' }) : null,
+      pr.is_uber_feature ? el('span', { className: 'tag pr-flag pr-flag-gate', textContent: 'Owner Gate' }) : null
+    ]);
+  }));
+}
+
 function renderEpicCard(epic, repo) {
   const issueUrl = safeUrlOrFallback(epic.url, `https://github.com/${repo}/issues/${epic.number}`, repo);
   const card = el('article', { className: 'epic-card', 'data-issue-number': epic.number });
@@ -331,6 +410,9 @@ function renderEpicCard(epic, repo) {
     el('div', { className: 'epic-head' }, [badges, createUpvoteBadge(epic.upvotes)]),
     el('h3', { className: 'epic-title' }, [createSafeLink(issueUrl, epic.title, { repo })])
   );
+
+  const epicPrRow = createPrRow(epic.linked_prs, repo);
+  if (epicPrRow) card.append(epicPrRow);
 
   const progressEl = createProgressBar(epic.progress, epic.breakdown, 'Sub-issue progress');
   if (progressEl) card.append(progressEl);
@@ -407,6 +489,9 @@ function renderIssueCard(issue, repo) {
     el('div', { className: 'issue-card-top' }, [idGroup, createUpvoteBadge(issue.upvotes)]),
     el('h3', { className: 'issue-title' }, [createSafeLink(issueUrl, issue.title, { repo })])
   );
+
+  const prRow = createPrRow(issue.linked_prs, repo);
+  if (prRow) card.append(prRow);
 
   if (issue.progress && issue.progress.total > 0) {
     card.append(createProgressBar(issue.progress, null, 'Sub-issues'));
@@ -527,14 +612,26 @@ export function renderBoardsApp(snapshot, root = document) {
   const copyBtn = root.getElementById('copy-view-link-btn');
   const copyStatus = root.getElementById('copy-link-status');
   const statusContainer = root.getElementById('status-filters');
+  const prContainer = root.getElementById('pr-filters');
   const areaContainer = root.getElementById('area-filters');
   const clearBtn = root.getElementById('clear-filters-btn');
   const columnsContainer = root.getElementById('board-columns');
   const emptyContainer = root.getElementById('board-empty');
   const resultsSummary = root.getElementById('results-summary');
+  const kpiStatusButtons = typeof root.querySelectorAll === 'function'
+    ? [...root.querySelectorAll('[data-kpi-status]')]
+    : [];
+  const kpiSortButtons = typeof root.querySelectorAll === 'function'
+    ? [...root.querySelectorAll('[data-kpi-sort]')]
+    : [];
 
   const statusButtons = new Map();
+  const prButtons = new Map();
   const areaButtons = new Map();
+
+  function hasActiveFilters() {
+    return state.status !== 'all' || state.area !== 'all' || state.pr !== 'all' || Boolean(state.query.trim());
+  }
 
   function currentViewUrl() {
     if (!win?.location) return '';
@@ -567,11 +664,22 @@ export function renderBoardsApp(snapshot, root = document) {
     for (const [id, btn] of statusButtons) {
       btn.setAttribute('aria-pressed', String(state.status === id));
     }
+    for (const btn of kpiStatusButtons) {
+      const targetStatus = btn.getAttribute('data-kpi-status');
+      btn.setAttribute('aria-pressed', String(state.status === targetStatus));
+    }
+    for (const btn of kpiSortButtons) {
+      const targetSort = btn.getAttribute('data-kpi-sort');
+      btn.setAttribute('aria-pressed', String(state.sort === targetSort));
+    }
+    for (const [id, btn] of prButtons) {
+      btn.setAttribute('aria-pressed', String(state.pr === id));
+    }
     for (const [area, btn] of areaButtons) {
       btn.setAttribute('aria-pressed', String(state.area === area));
     }
     if (clearBtn) {
-      clearBtn.hidden = state.status === 'all' && state.area === 'all' && !state.query.trim();
+      clearBtn.hidden = !hasActiveFilters();
     }
     if (sortSelect) sortSelect.value = state.sort;
   }
@@ -600,6 +708,31 @@ export function renderBoardsApp(snapshot, root = document) {
       }));
     }
 
+    if (prContainer) {
+      const prCounts = countLinkedPrIssues(issues, repo);
+      const prOptions = [
+        { id: 'all', label: 'All PRs', className: 'filter-pill is-pr' },
+        { id: 'open', label: `Has Open PR (${prCounts.open})`, className: 'filter-pill is-pr' },
+        { id: 'owner-gate', label: `Owner Gate (${prCounts.ownerGate})`, className: 'filter-pill is-pr is-owner-gate' }
+      ];
+      prContainer.replaceChildren(...prOptions.map(opt => {
+        const btn = el('button', {
+          type: 'button',
+          className: opt.className,
+          'aria-pressed': String(state.pr === opt.id),
+          'data-pr-filter': opt.id,
+          textContent: opt.label
+        });
+        btn.addEventListener('click', () => {
+          state.pr = opt.id;
+          syncFilterControls();
+          renderColumns();
+        });
+        prButtons.set(opt.id, btn);
+        return btn;
+      }));
+    }
+
     if (areaContainer) {
       const areaOptions = ['all', ...areas];
       areaContainer.replaceChildren(...areaOptions.map(area => {
@@ -620,12 +753,32 @@ export function renderBoardsApp(snapshot, root = document) {
       }));
     }
 
+    for (const btn of kpiStatusButtons) {
+      const targetStatus = btn.getAttribute('data-kpi-status');
+      if (targetStatus !== 'all' && !COLUMN_BY_ID.has(targetStatus)) continue;
+      btn.addEventListener('click', () => {
+        state.status = targetStatus;
+        syncFilterControls();
+        renderColumns();
+      });
+    }
+
+    for (const btn of kpiSortButtons) {
+      const targetSort = btn.getAttribute('data-kpi-sort');
+      if (!SORT_IDS.has(targetSort)) continue;
+      btn.addEventListener('click', () => {
+        state.sort = targetSort;
+        syncFilterControls();
+        renderColumns();
+      });
+    }
+
     syncFilterControls();
   }
 
   function renderColumns() {
     syncUrl();
-    const filtered = sortIssues(filterIssues(issues, state), state.sort);
+    const filtered = sortIssues(filterIssues(issues, { ...state, repo }), state.sort);
     if (resultsSummary) {
       resultsSummary.textContent = isUnavailable
         ? 'Snapshot unavailable'
@@ -655,7 +808,7 @@ export function renderBoardsApp(snapshot, root = document) {
         el('p', {
           textContent: issues.length === 0
             ? 'All public backlog issues are currently closed.'
-            : 'Try clearing the search box or choosing another status or area filter.'
+            : 'Try clearing the search box or choosing another status, PR, or area filter.'
         })
       );
       return;
@@ -700,7 +853,7 @@ export function renderBoardsApp(snapshot, root = document) {
       if (event.target.value !== nextQuery) event.target.value = nextQuery;
       state.query = nextQuery;
       if (clearBtn) {
-        clearBtn.hidden = state.status === 'all' && state.area === 'all' && !state.query.trim();
+        clearBtn.hidden = !hasActiveFilters();
       }
       renderColumns();
     });
@@ -710,6 +863,7 @@ export function renderBoardsApp(snapshot, root = document) {
     clearBtn.addEventListener('click', () => {
       state.status = 'all';
       state.area = 'all';
+      state.pr = 'all';
       state.query = '';
       if (searchInput) searchInput.value = '';
       syncFilterControls();
@@ -723,6 +877,7 @@ export function renderBoardsApp(snapshot, root = document) {
     sortSelect.addEventListener('change', event => {
       const next = event.target.value;
       state.sort = SORT_OPTIONS.some(opt => opt.id === next) ? next : DEFAULT_VIEW.sort;
+      syncFilterControls();
       renderColumns();
     });
   }

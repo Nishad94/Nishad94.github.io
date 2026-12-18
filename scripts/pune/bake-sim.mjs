@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodePng } from './png.mjs';
+import { isMain } from '../dev/is-main.mjs';
 import { GRID_SIZE, decodeTerrarium, lonLatToGrid } from '../../fogsplit/pune/geo.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -131,6 +132,6 @@ export async function bakeSimData(log = console.log) {
   return { rivers, crossings, hills };
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file:///${process.argv[1].replaceAll('\\', '/')}`).href) {
+if (isMain(import.meta.url)) {
   await bakeSimData();
 }

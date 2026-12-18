@@ -18,6 +18,8 @@ import {
 } from './sim.js';
 import { SUBWAY_STATIONS } from './subway.js';
 import { detectDeviceProfile, createScaleLodManager } from './scale-lod.js';
+import { createOdditiesManager } from './oddities.js';
+import { createInteriorExplorer } from './interiors.js';
 
 const WORLD_SPAN = 14; // Generous real-scale peninsula span [-7..+7]
 const MAX_DRIVERS = 48;
@@ -478,7 +480,9 @@ function createCirrusCloudTexture() {
   return cachedCirrusTexture;
 }
 
+const sfGroundTextureCache = new Map();
 function createSfGroundMapTexture(mapId) {
+  if (sfGroundTextureCache.has(mapId)) return sfGroundTextureCache.get(mapId);
   const canvas = document.createElement('canvas');
   canvas.width = 1024;
   canvas.height = 1024;
@@ -587,6 +591,7 @@ function createSfGroundMapTexture(mapId) {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
+  sfGroundTextureCache.set(mapId, tex);
   return tex;
 }
 
@@ -726,7 +731,7 @@ function createBayWaterMaterial() {
   });
 }
 
-export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMergeParent, onHoverLeaf }) {
+export function createFogsplitWorld({ container, overlayLayer, audio, journal, onDiscoverOddity, onEnterInterior, onExitInterior, onPlaqueRead, onSliceCell, onMergeParent, onHoverLeaf }) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color('#1c2a42');
   scene.fog = new THREE.FogExp2('#1f2f47', 0.0155);
@@ -786,11 +791,11 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
   controls.screenSpacePanning = false;
   controls.zoomToCursor = true;
-  // Right-click drag orbits so Left-click stays 0ms instant Slice!
+  // Free-roam camera controls: Left-drag orbits, Right-drag pans, scroll/pinch zooms; short taps inspect oddities, landmarks & people.
   controls.mouseButtons = {
-    LEFT: null,
+    LEFT: THREE.MOUSE.ROTATE,
     MIDDLE: THREE.MOUSE.DOLLY,
-    RIGHT: THREE.MOUSE.ROTATE
+    RIGHT: THREE.MOUSE.PAN
   };
 
   let cameraPreset = 'aerial'; // 'aerial' | 'skyline' | 'flyover'
@@ -839,7 +844,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     controls.minDistance = 0.012;
     camTargetGoal.set(w.x, y, w.z);
     camPosGoal.set(w.x + dir.x * d, y + d * 0.4, w.z + dir.z * d);
-    restoreOrbitLimits = false; manualView = false; camTransitioning = true;
+    // manualView pauses the automatic flyover orbit, which would otherwise overwrite this close-up every frame.
+    restoreOrbitLimits = false; manualView = true; camTransitioning = true;
   }
   function applyCameraPreset(preset, instant = false) {
     manualView = false;
@@ -1544,6 +1550,25 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       asphaltRoughness: 0.56,
       asphaltMetalness: 0.1
     },
+    'deccan-golden': {
+      zenith: new THREE.Color('#0c1c38'),
+      midSky: new THREE.Color('#293d61'),
+      horizon: new THREE.Color('#efa86b'),
+      fogColor: new THREE.Color('#2a364b'),
+      fogDensity: 0.0085,
+      sunColor: new THREE.Color('#ffd799'),
+      sunIntensity: 2.4,
+      hemiSky: new THREE.Color('#dceaff'),
+      hemiGround: new THREE.Color('#41493c'),
+      hemiIntensity: 1.0,
+      bloomStrength: 0.34,
+      waterDeep: new THREE.Color('#0f3854'),
+      waterShallow: new THREE.Color('#1f6582'),
+      waterSky: new THREE.Color('#a6c9e2'),
+      waterWarm: new THREE.Color('#f0b67d'),
+      asphaltRoughness: 0.72,
+      asphaltMetalness: 0.06
+    },
     'cyberpunk-neon': {
       zenith: new THREE.Color('#050516'),
       midSky: new THREE.Color('#1b1038'),
@@ -1800,6 +1825,170 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   let focusedLeafId = null;
   let reducedMotion = false;
   let latestSimState = null;
+
+  const odditiesGroup = new THREE.Group();
+  odditiesGroup.name = 'fogsplit-oddities-root';
+  scene.add(odditiesGroup);
+
+  function focusWorldPoint({ x, y, z, dist = 2.6, instant = false } = {}) {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+    const d = Math.max(dist, controls.minDistance);
+    const dir = camera.position.clone().sub(controls.target);
+    dir.y = 0;
+    if (dir.lengthSq() < 1e-6) dir.set(0.6, 0, 0.8);
+    dir.normalize();
+    const gy = Number.isFinite(y) ? y : getTerrainHeight(currentMapId || 'sf', x, z);
+    camTargetGoal.set(x, gy + 0.08, z);
+    camPosGoal.set(x + dir.x * d, gy + d * 0.56, z + dir.z * d);
+    // Pause automatic Flyover orbit so it does not overwrite this approach on the next frame (matching focusPerson).
+    manualView = true;
+    if (instant) {
+      camera.position.copy(camPosGoal);
+      controls.target.copy(camTargetGoal);
+      controls.update();
+      camTransitioning = false;
+      scaleLod.update(camera.position.distanceTo(controls.target), performance.now(), true);
+    } else {
+      camTransitioning = true;
+    }
+  }
+
+  function selectPersonById(id) {
+    const people = puneScene?.people;
+    const w = people?.named.find(x => x.person.id === id);
+    if (!w) return false;
+    if (!people.peopleMode) document.getElementById('btn-people')?.click();
+    people.select(w);
+    return true;
+  }
+
+  const oddities = createOdditiesManager({
+    scene: odditiesGroup,
+    camera,
+    dom: renderer.domElement,
+    getHeightAt: (mId, wx, wz) => getTerrainHeight(mId, wx, wz),
+    onFocusPoint: pt => focusWorldPoint(pt),
+    onDiscover: (oddity, info) => onDiscoverOddity?.(oddity, info),
+    onTalkPerson: id => selectPersonById(id),
+    audio,
+    journal
+  });
+
+  let savedOuterView = null;
+  const OUTER_CHROME_SELECTORS = '.hud-top, .hud-dock, #whisper-bar, #overlay-layer, #evolve-drawer, #econ-drawer, #sentinel-drawer, #subway, #party-chat';
+  function setOuterChromeInert(flag) {
+    if (typeof document === 'undefined') return;
+    for (const el of document.querySelectorAll(OUTER_CHROME_SELECTORS)) {
+      if (flag) {
+        if (!el.dataset.prevAriaHidden) el.dataset.prevAriaHidden = el.getAttribute('aria-hidden') ?? '__none__';
+        el.inert = true;
+        el.setAttribute('aria-hidden', 'true');
+        if (el.contains(document.activeElement)) document.activeElement?.blur?.();
+      } else {
+        el.inert = false;
+        const prev = el.dataset.prevAriaHidden;
+        if (prev === '__none__') el.removeAttribute('aria-hidden');
+        else if (prev != null) el.setAttribute('aria-hidden', prev);
+        delete el.dataset.prevAriaHidden;
+      }
+    }
+  }
+  function setOuterCityVisible(visible) {
+    mapGroup.visible = visible;
+    evolutionGroup.visible = visible;
+    glbCarGroup.visible = visible && carPool.some(slot => slot.wrapper.visible);
+    glbPropsGroup.visible = visible;
+    fbCarMesh.visible = visible && fbCarMesh.count > 0;
+    const showMed = visible && medCarBodyMesh.count > 0;
+    medCarBodyMesh.visible = showMed;
+    medCarCabinMesh.visible = showMed;
+    medCarUnderMesh.visible = showMed;
+    medCarLightMesh.visible = showMed;
+    carRingMesh.visible = visible && carRingMesh.count > 0;
+    const showPeds = visible && !scaleLod.getCityProfile().hasNativeCrowd;
+    pedBodyMesh.visible = showPeds;
+    pedHeadMesh.visible = showPeds && scaleLod.getLod('pedestrian') !== 'low';
+    fogGroup.visible = visible && currentMapId !== 'stadium' && currentMapId !== 'pune';
+    waterMesh.visible = visible;
+    odditiesGroup.visible = visible;
+    rainSystem.visible = visible && rainIntensity > 0.01;
+  }
+
+  const interiors = createInteriorExplorer({
+    scene,
+    camera,
+    controls,
+    dom: renderer.domElement,
+    audio,
+    onEnter(interior) {
+      const people = puneScene?.people;
+      const hadPeopleMode = Boolean(people?.peopleMode);
+      savedOuterView = {
+        pos: camera.position.clone(),
+        target: controls.target.clone(),
+        preset: cameraPreset,
+        manualView,
+        fogDensity: scene.fog.density,
+        hadPeopleMode
+      };
+      oddities.clearSelection();
+      if (people) people.setSuspended(true);
+      if (hadPeopleMode) document.body.classList.remove('people-mode');
+      setOuterCityVisible(false);
+      setOuterChromeInert(true);
+      scene.fog.density = 0.004;
+      restoreOrbitLimits = false;
+      camTransitioning = false;
+      document.body.classList.add('interior-active');
+      audio?.playInteriorEnter?.();
+      onEnterInterior?.(interior);
+    },
+    onExit(prev) {
+      setOuterCityVisible(true);
+      setOuterChromeInert(false);
+      document.body.classList.remove('interior-active');
+      const people = puneScene?.people;
+      if (people) people.setSuspended(false);
+      if (savedOuterView) {
+        if (savedOuterView.hadPeopleMode && people?.peopleMode) document.body.classList.add('people-mode');
+        scene.fog.density = savedOuterView.fogDensity;
+        cameraPreset = savedOuterView.preset;
+        manualView = savedOuterView.manualView;
+        camera.position.copy(savedOuterView.pos);
+        controls.target.copy(savedOuterView.target);
+        controls.update();
+        scaleLod.update(camera.position.distanceTo(controls.target), performance.now(), true);
+        savedOuterView = null;
+      }
+      // If a direct pedestrian tap lowered minDistance (without People mode) and suspension cleared the selection on entry,
+      // recover normal orbit limits now that neither People mode nor a selection is active.
+      if (!streetMode && !people?.peopleMode && !people?.selected) {
+        releaseOrbitLimits();
+      }
+      onExitInterior?.(prev);
+    },
+    onPlaqueRead: (interior, plaque) => onPlaqueRead?.(interior, plaque),
+    onTalkGuide: personId => {
+      interiors.exit();
+      setTimeout(() => selectPersonById(personId), 120);
+    }
+  });
+
+  function hitTestPortal(clientX, clientY) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    const lim = (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) ? 56 : 44;
+    if (currentMapId === 'sf') {
+      const scr = projectToScreen(new THREE.Vector3(-4.35, 1.15, -7.85));
+      if (scr.visible && Math.hypot(scr.x + rect.left - clientX, scr.y + rect.top - clientY) <= lim) return 'golden-gate-bridge';
+    } else if (currentMapId === 'pune' && puneScene) {
+      const wadaLm = puneScene.landmarks?.find(l => l.id === 'shaniwar-wada');
+      if (wadaLm) {
+        const scr = projectToScreen(new THREE.Vector3(wadaLm.x, (wadaLm.ground || 0) + 0.08, wadaLm.z));
+        if (scr.visible && Math.hypot(scr.x + rect.left - clientX, scr.y + rect.top - clientY) <= lim) return 'shaniwar-wada';
+      }
+    }
+    return null;
+  }
 
   const mergeBtnMap = new Map();
   const landmarkEls = [];
@@ -3301,8 +3490,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     dynamicVehicles.length = 0;
     popInAnims.length = 0;
     evolutionCount = 0;
-    activeAtmosphereName = 'twilight-dusk';
-    atmosphereTarget = ATMOSPHERE_PRESETS['twilight-dusk'];
+    activeAtmosphereName = currentMapId === 'pune' ? 'deccan-golden' : 'twilight-dusk';
+    atmosphereTarget = ATMOSPHERE_PRESETS[activeAtmosphereName];
     atmosphereOverrideActive = false;
     setRain(currentMapId === 'nyc' ? 0.45 : 0);
   }
@@ -3651,15 +3840,18 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   }
 
   function buildMapGeometry(mapId) {
-    disposeGroup(mapGroup);
+    if (interiors.isActive()) interiors.exit();
+    // Pune's disposer walks mapGroup for texture maps, so it must run before disposeGroup() clears the group's children.
     puneScene?.dispose();
     puneScene = null;
+    disposeGroup(mapGroup);
     puneHeightAt = null;
     restoreOrbitLimits = false;
     streetMode = false;
     controls.minDistance = 2.1;
     camera.near = 0.15;
     camera.updateProjectionMatrix();
+    currentMapId = mapId;
     resetEvolution();
     ferryBoat = null;
     cargoShip = null;
@@ -3674,7 +3866,6 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     nycBoats.length = 0;
     steamPuffs.length = 0;
     faaBeacons.length = 0;
-    currentMapId = mapId;
     scaleLod.setMap(mapId, controls.getDistance(), performance.now());
     const map = MAPS[mapId] || MAPS.sf;
     const isNyc = mapId === 'nyc';
@@ -3721,7 +3912,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       setRain(0);
       populateRealTreesAndLamps('pune');
       puneHeightAt = punePrepared.field.heightAt;
-      puneScene = puneBuild.buildPuneScene({ prepared: punePrepared, group: mapGroup, anisotropy: deviceProfile.maxAnisotropy, camera, dom: renderer.domElement, focusCamera: focusPerson, streetLevel: setStreetLevel, deviceProfile });
+      puneScene = puneBuild.buildPuneScene({ prepared: punePrepared, group: mapGroup, anisotropy: deviceProfile.maxAnisotropy, camera, dom: renderer.domElement, focusCamera: focusPerson, streetLevel: setStreetLevel, asphaltNor, deviceProfile });
     } else if (mapId === 'sf') {
       setRain(0);
       addSanFranciscoArchitecture(mapGroup);
@@ -3743,26 +3934,34 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       mapGroup.add(bowl);
     }
 
+    oddities.setMap(mapId);
+
     for (const el of landmarkEls) el.remove();
     landmarkEls.length = 0;
     if (isPune && puneScene) {
       for (const l of puneScene.labels) {
-        const el = document.createElement('div');
-        el.className = 'map-landmark pune-label';
-        el.textContent = l.name;
+        const isWadaPortal = l.id === 'shaniwar-wada';
+        const el = document.createElement(isWadaPortal ? 'button' : 'div');
+        if (isWadaPortal) el.type = 'button';
+        el.className = `map-landmark pune-label${isWadaPortal ? ' is-portal' : ''}`;
+        el.textContent = isWadaPortal ? '🏰 Shaniwar Wada · Enter' : l.name;
         el.dataset.wx = String(l.x);
         el.dataset.wy = String(l.y);
         el.dataset.wz = String(l.z);
         el.dataset.tier = String(l.tier);
-        el.dataset.w = String(Math.round(l.name.length * 6.6 + 20));
-        if (l.blurb) el.title = l.blurb;
+        el.dataset.w = String(Math.round(el.textContent.length * 6.8 + 24));
+        if (l.blurb) el.title = isWadaPortal ? `${l.blurb} Click to explore the Peshwai & Maratha history interior.` : l.blurb;
+        if (isWadaPortal) {
+          el.addEventListener('pointerdown', e => e.stopPropagation());
+          el.addEventListener('click', e => { e.stopPropagation(); interiors.enter('shaniwar-wada'); });
+        }
         overlayLayer.appendChild(el);
         landmarkEls.push(el);
       }
       return;
     }
     const labels = mapId === 'sf'
-      ? [...map.zones, { label: 'Golden Gate Bridge', x: 185, y: 12 }, { label: 'Alcatraz', x: 640, y: 10 }, { label: 'Transamerica', x: 700, y: 225 }]
+      ? [...map.zones, { label: 'Golden Gate Bridge', x: 185, y: 12, portal: 'golden-gate-bridge' }, { label: 'Alcatraz', x: 640, y: 10 }, { label: 'Transamerica', x: 700, y: 225 }]
       : isNyc
         ? [
             { label: 'One WTC', x: 235, y: 815 },
@@ -3774,11 +3973,18 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
           ]
         : map.zones;
     for (const z of labels) {
-      const el = document.createElement('div');
-      el.className = 'map-landmark';
-      el.textContent = z.label;
+      const isPortal = Boolean(z.portal);
+      const el = document.createElement(isPortal ? 'button' : 'div');
+      if (isPortal) el.type = 'button';
+      el.className = `map-landmark${isPortal ? ' is-portal' : ''}`;
+      el.textContent = isPortal ? `🌉 ${z.label} · Enter` : z.label;
       el.dataset.gx = String(z.x);
       el.dataset.gy = String(z.y);
+      if (isPortal) {
+        el.title = 'Click to swoop inside the 1937 Golden Gate Bridge Art Deco tower & cable observatory';
+        el.addEventListener('pointerdown', e => e.stopPropagation());
+        el.addEventListener('click', e => { e.stopPropagation(); interiors.enter(z.portal); });
+      }
       overlayLayer.appendChild(el);
       landmarkEls.push(el);
     }
@@ -3913,61 +4119,19 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         ? new THREE.Vector3((gx / GRID_SIZE - 0.5) * WORLD_SPAN, 1.3, -8.2)
         : gridToWorld(gx, gy, state.mapId, 0.9);
       const scr = projectToScreen(pt);
-      el.style.display = scr.visible && !street ? '' : 'none';
+      const keepVisible = el.classList.contains('is-portal') || !street;
+      el.style.display = scr.visible && keepVisible ? '' : 'none';
       el.style.transform = `translate(${scr.x.toFixed(1)}px, ${scr.y.toFixed(1)}px) translate(-50%, -50%)`;
     }
 
-    const junctions = getEligibleMergeJunctions(state);
-    const activeIds = new Set(junctions.map(j => j.parentId));
-    for (const [id, btn] of mergeBtnMap.entries()) {
-      if (!activeIds.has(id)) {
-        btn.remove();
-        mergeBtnMap.delete(id);
-      }
+    // Free-roam mode: ensure no legacy dispatch merge/overload pills remain on screen.
+    if (mergeBtnMap.size) {
+      for (const btn of mergeBtnMap.values()) btn.remove();
+      mergeBtnMap.clear();
     }
-
-    for (const j of junctions) {
-      let btn = mergeBtnMap.get(j.parentId);
-      if (!btn) {
-        btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'merge-pill';
-        btn.setAttribute('aria-label', `Merge quiet block ${j.parentId}`);
-        btn.innerHTML = `<span class="merge-icon">⇄</span><span>MERGE</span>`;
-        btn.addEventListener('pointerdown', e => e.stopPropagation());
-        btn.addEventListener('click', e => {
-          e.stopPropagation();
-          if (typeof onMergeParent === 'function') onMergeParent(j.parentId);
-        });
-        overlayLayer.appendChild(btn);
-        mergeBtnMap.set(j.parentId, btn);
-      }
-      btn.classList.toggle('urgent', j.urgent);
-      const pt = gridToWorld(j.cx, j.cy, state.mapId, 1.45);
-      const scr = projectToScreen(pt);
-      btn.style.transform = `translate(${scr.x.toFixed(1)}px, ${scr.y.toFixed(1)}px) translate(-50%, -50%)`;
-    }
-
-    const overloaded = getLeafList(state.nodes).filter(l => l.status === 'overloaded');
-    const ovIds = new Set(overloaded.map(l => l.id));
-    for (const [id, el] of overloadBadges.entries()) {
-      if (!ovIds.has(id)) {
-        el.remove();
-        overloadBadges.delete(id);
-      }
-    }
-    for (const l of overloaded) {
-      let el = overloadBadges.get(l.id);
-      if (!el) {
-        el = document.createElement('div');
-        el.className = 'overload-badge';
-        overlayLayer.appendChild(el);
-        overloadBadges.set(l.id, el);
-      }
-      el.textContent = `! ${l.driverIds.length} CABS · CLICK TO SLICE`;
-      const pt = gridToWorld(l.x + l.size * 0.5, l.y + l.size * 0.34, state.mapId, 1.85);
-      const scr = projectToScreen(pt);
-      el.style.transform = `translate(${scr.x.toFixed(1)}px, ${scr.y.toFixed(1)}px) translate(-50%, -50%)`;
+    if (overloadBadges.size) {
+      for (const el of overloadBadges.values()) el.remove();
+      overloadBadges.clear();
     }
   }
 
@@ -4010,55 +4174,57 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     return worldToGrid(hit.x, hit.z);
   }
 
+  // Free-roam pointer interaction: short taps (<=8px movement) inspect live oddities, people/cats directly, or landmark portals; drags orbit/pan freely.
   const touches = new Set();
   let tap = null;
   renderer.domElement.addEventListener('pointermove', e => {
-    if (e.pointerType === 'touch') {
-      if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 8) tap = null;
-      return;
-    }
-    if (!latestSimState) return;
-    const g = hitTestGrid(e.clientX, e.clientY);
-    if (!g) { hoveredLeafId = null; return; }
-    const lid = findLeafIdAt(latestSimState.nodes, g.gx, g.gy);
-    if (lid !== hoveredLeafId) {
-      hoveredLeafId = lid;
-      if (typeof onHoverLeaf === 'function') onHoverLeaf(lid);
-    }
+    if (tap && tap.id === e.pointerId && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 8) tap = null;
+    if (e.pointerType === 'touch' || interiors.isActive() || puneScene?.people?.peopleMode) return;
+    const hit = oddities.pick(e.clientX, e.clientY) || hitTestPortal(e.clientX, e.clientY) || puneScene?.people?.pick(e.clientX, e.clientY);
+    renderer.domElement.style.cursor = hit ? 'pointer' : '';
   });
 
-  function selectCell(e) {
-    if (!latestSimState) return;
-    if (puneScene?.people?.peopleMode) return; // People mode: taps select people instead of slicing
-    if (e.button === 0) {
-      const g = hitTestGrid(e.clientX, e.clientY);
-      if (!g) return;
-      const lid = findLeafIdAt(latestSimState.nodes, g.gx, g.gy);
-      if (!lid) return;
-      if (e.altKey) {
-        const parentId = lid.includes('.') ? lid.slice(0, lid.lastIndexOf('.')) : null;
-        if (parentId && typeof onMergeParent === 'function') onMergeParent(parentId);
-      } else if (typeof onSliceCell === 'function') {
-        onSliceCell(lid);
+  function handleWorldTap(e) {
+    if (!latestSimState || interiors.isActive()) return;
+    if (puneScene?.people?.peopleMode) return; // People mode has its own selection handler
+    const oddHit = oddities.pick(e.clientX, e.clientY);
+    if (oddHit) {
+      oddities.triggerOddity(oddHit.id);
+      return;
+    }
+    if (puneScene?.people) {
+      const personHit = puneScene.people.pick(e.clientX, e.clientY);
+      if (personHit) {
+        puneScene.people.select(personHit);
+        return;
       }
+    }
+    const portalId = hitTestPortal(e.clientX, e.clientY);
+    if (portalId) {
+      interiors.enter(portalId);
     }
   }
 
   renderer.domElement.addEventListener('pointerdown', e => {
-    if (e.pointerType !== 'touch') return selectCell(e);
-    touches.add(e.pointerId);
-    hoveredLeafId = null;
-    tap = touches.size === 1 && e.isPrimary ? { x: e.clientX, y: e.clientY, id: e.pointerId } : null;
+    if (interiors.isActive()) return;
+    if (e.pointerType === 'touch') {
+      touches.add(e.pointerId);
+      tap = touches.size === 1 && e.isPrimary ? { x: e.clientX, y: e.clientY, id: e.pointerId } : null;
+      return;
+    }
+    if (e.button === 0) tap = { x: e.clientX, y: e.clientY, id: e.pointerId };
   });
-  function finishTouch(e) {
-    if (!touches.delete(e.pointerId)) return;
+  function finishPointer(e) {
+    if (e.pointerType === 'touch') touches.delete(e.pointerId);
     if (e.type === 'pointerup' && tap?.id === e.pointerId &&
-        Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 8) selectCell(e);
-    tap = null;
+        Math.hypot(e.clientX - tap.x, e.clientY - tap.y) <= 8) {
+      handleWorldTap(e);
+    }
+    if (tap?.id === e.pointerId || e.type !== 'pointerup') tap = null;
   }
-  renderer.domElement.addEventListener('pointerup', finishTouch);
-  renderer.domElement.addEventListener('pointercancel', finishTouch);
-  renderer.domElement.addEventListener('lostpointercapture', finishTouch);
+  renderer.domElement.addEventListener('pointerup', finishPointer);
+  renderer.domElement.addEventListener('pointercancel', finishPointer);
+  renderer.domElement.addEventListener('lostpointercapture', finishPointer);
 
   renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
   window.addEventListener('resize', resize);
@@ -4067,10 +4233,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   const dummy = new THREE.Object3D();
   const colorTmp = new THREE.Color();
   const tmpPos = new THREE.Vector3();
-  const tmpPosB = new THREE.Vector3();
-  const tmpMid = new THREE.Vector3();
-  const tmpDir = new THREE.Vector3();
-  const driverLookup = new Map();
+  let lastRenderSec = null;
 
   function gridToWorldInto(gx, gy, mapId, yOffset, out) {
     const wx = (gx / GRID_SIZE - 0.5) * WORLD_SPAN;
@@ -4080,14 +4243,24 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   }
 
   function render(state, timeSec, trip = null, showTransit = false) {
+    const frameDt = lastRenderSec == null ? 0.016 : Math.min(0.1, Math.max(0, timeSec - lastRenderSec));
+    lastRenderSec = timeSec;
     latestSimState = state;
     if (state.mapId !== currentMapId && (state.mapId !== 'pune' || punePrepared)) {
       buildMapGeometry(state.mapId);
       lastGridSignature = '';
     }
 
+    if (interiors.isActive()) {
+      interiors.update(frameDt, timeSec, reducedMotion);
+      controls.update();
+      renderer.info.reset();
+      composer.render();
+      return;
+    }
+
     // Smooth Succession Helicopter Orbit Flyover when cameraPreset === 'flyover'
-    if (cameraPreset === 'flyover' && !manualView && !reducedMotion) {
+    if (cameraPreset === 'flyover' && !manualView && !restoreOrbitLimits && !reducedMotion) {
       const ang = timeSec * 0.14;
       camera.position.set(Math.cos(ang) * 11.2, 4.4 + Math.sin(timeSec * 0.25) * 0.6, Math.sin(ang) * 11.2);
       controls.target.set(state.mapId === 'nyc' ? -2.0 : 0.2, 1.5, state.mapId === 'nyc' ? 0.6 : -0.2);
@@ -4106,6 +4279,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     scaleLod.update(camDist, frameNowMs);
     const cityProfile = scaleLod.getCityProfile();
     if (puneScene && state.mapId === 'pune') puneScene.animate(timeSec, controls.target, camDist);
+    oddities.update(frameDt, timeSec, controls.target, camDist, reducedMotion);
     if (controls.minDistance < 2.1) {
       // Street-level mode: the near plane follows the camera distance so a far view keeps its depth precision.
       const near = THREE.MathUtils.clamp(camera.position.distanceTo(controls.target) * 0.05, 0.004, 0.15);
@@ -4272,9 +4446,11 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       }
     }
 
-    rebuildQuadtreeVisuals(state);
-    updateBracket(hoverRing, state, hoveredLeafId);
-    updateBracket(kbRing, state, focusedLeafId);
+    // Free-roam mode: keep legacy quadtree grid & brackets hidden so the city breathes naturally.
+    gridGroup.visible = false;
+    raysGroup.visible = false;
+    hoverRing.visible = false;
+    kbRing.visible = false;
 
     // Animate living SF Bay vessels, Cable Car & Alcatraz Lighthouse
     if (!reducedMotion && state.mapId === 'sf') {
@@ -4350,18 +4526,10 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     fogGroup.visible = state.mapId !== 'stadium' && state.mapId !== 'pune';
     fogGroup.position.set(fogWorld.x, 0, fogWorld.z);
 
-    if (state.batch.mode === 'HOLDING') {
-      const prog = Math.min(1, state.batch.holdElapsedMs / 2000);
-      batchRingMesh.visible = true;
-      batchRingMesh.scale.setScalar(1.8 + prog * 24.0);
-      batchRingMat.opacity = 0.3 + prog * 0.55;
-    } else {
-      batchRingMesh.visible = false;
-    }
+    batchRingMesh.visible = false;
 
-    // --- ZOOM-ADAPTIVE MULTI-LOD VEHICLES (ZERO-ALLOCATION UPDATE LOOP) ---
+    // --- ZOOM-ADAPTIVE MULTI-LOD AMBIENT VEHICLES (ZERO-ALLOCATION UPDATE LOOP) ---
     const carScale = scaleLod.getScale('car');
-    const carRingScale = scaleLod.getScale('carRing');
     const carLod = scaleLod.getLod('car');
     const carYOffset = 0.002 + 0.012 * carScale;
     const driverCount = Math.min(state.drivers.length, MAX_DRIVERS);
@@ -4381,15 +4549,11 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     let poolIdx = 0;
     let medCount = 0;
     let lowCount = 0;
-    let ringCount = 0;
-    const ringRatio = carRingScale / Math.max(0.01, carScale);
 
     for (let i = 0; i < driverCount; i++) {
       const d = state.drivers[i];
       gridToWorldInto(d.x, d.y, state.mapId, carYOffset, tmpPos);
       const paintIdx = i % CAR_PAINTS.length;
-      const isEnroute = d.status === 'enroute';
-      const statusHex = isEnroute ? (d.matchStyle === 'batch' ? '#f7c948' : '#22e3b8') : '#e2e8f0';
 
       if (useHighGlb && highFlags[i] === 1 && poolIdx < carPool.length) {
         const slot = carPool[poolIdx++];
@@ -4402,27 +4566,16 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         slot.wrapper.position.copy(tmpPos);
         slot.wrapper.rotation.y = -d.heading;
         slot.wrapper.scale.setScalar(carScale);
-        slot.ring.scale.setScalar(ringRatio);
-        slot.ring.material.color.set(statusHex);
-        slot.ring.material.opacity = isEnroute ? 0.85 : 0.10;
+        slot.ring.visible = false;
       } else if (carLod === 'low') {
         dummy.position.copy(tmpPos);
         dummy.rotation.set(0, -d.heading, 0);
         dummy.scale.setScalar(carScale);
         dummy.updateMatrix();
         fbCarMesh.setMatrixAt(lowCount, dummy.matrix);
-        colorTmp.set(isEnroute ? statusHex : CAR_PAINTS[paintIdx]);
+        colorTmp.set(CAR_PAINTS[paintIdx]);
         fbCarMesh.setColorAt(lowCount, colorTmp);
         lowCount++;
-
-        dummy.position.set(tmpPos.x, tmpPos.y + 0.002, tmpPos.z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.setScalar(carRingScale * (isEnroute ? 1.05 : 0.78));
-        dummy.updateMatrix();
-        carRingMesh.setMatrixAt(ringCount, dummy.matrix);
-        colorTmp.set(isEnroute ? statusHex : '#94a3b8');
-        carRingMesh.setColorAt(ringCount, colorTmp);
-        ringCount++;
       } else {
         // Tier 1 ('medium') sculpted 4-part instanced sedan (used at mid-zoom on desktop, close/mid on iOS & mobile, and non-hero Pixel cars)
         dummy.position.copy(tmpPos);
@@ -4436,17 +4589,6 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         colorTmp.set(CAR_PAINTS[paintIdx]);
         medCarBodyMesh.setColorAt(medCount, colorTmp);
         medCount++;
-
-        if (isEnroute || carLod !== 'high') {
-          dummy.position.set(tmpPos.x, tmpPos.y + 0.002, tmpPos.z);
-          dummy.rotation.set(0, 0, 0);
-          dummy.scale.setScalar(carRingScale * (isEnroute ? 1.02 : 0.74));
-          dummy.updateMatrix();
-          carRingMesh.setMatrixAt(ringCount, dummy.matrix);
-          colorTmp.set(isEnroute ? statusHex : '#94a3b8');
-          carRingMesh.setColorAt(ringCount, colorTmp);
-          ringCount++;
-        }
       }
     }
 
@@ -4477,12 +4619,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       if (medCarBodyMesh.instanceColor) medCarBodyMesh.instanceColor.needsUpdate = true;
     }
 
-    carRingMesh.count = ringCount;
-    carRingMesh.visible = ringCount > 0;
-    if (ringCount > 0) {
-      carRingMesh.instanceMatrix.needsUpdate = true;
-      if (carRingMesh.instanceColor) carRingMesh.instanceColor.needsUpdate = true;
-    }
+    carRingMesh.count = 0;
+    carRingMesh.visible = false;
 
     // --- ZOOM-ADAPTIVE SHARED SIDEWALK PEDESTRIANS (SKIPPED ON CITIES WITH NATIVE CROWD) ---
     const showSharedPeds = !cityProfile.hasNativeCrowd;
@@ -4521,138 +4659,13 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       if (pedBodyMesh.instanceColor) pedBodyMesh.instanceColor.needsUpdate = true;
     }
 
-    // --- ZOOM-ADAPTIVE COMMUTER RIDERS & PATIENCE HALOS ---
-    const riderScale = scaleLod.getScale('rider');
-    const riderRingScale = scaleLod.getScale('riderRing');
-    const riderLod = scaleLod.getLod('rider');
-    const showRiderHeads = riderLod !== 'low';
-    riderHeadMesh.visible = showRiderHeads;
-    let pCount = 0;
-    for (let i = 0; i < state.pings.length; i++) {
-      const p = state.pings[i];
-      if (p.status !== 'waiting' && p.status !== 'batched') continue;
-      if (pCount >= MAX_PINGS) break;
-      const hop = reducedMotion ? 0 : Math.abs(Math.sin(timeSec * 4.5 + p.id)) * 0.06 * riderScale;
-      gridToWorldInto(p.x, p.y, state.mapId, cityProfile.riderGroundClearance + 0.13 * riderScale + hop, tmpPos);
-      const scale = (p.status === 'batched' ? 1.28 : 1.08) * riderScale;
-
-      dummy.position.copy(tmpPos);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.setScalar(scale);
-      dummy.updateMatrix();
-      riderBodyMesh.setMatrixAt(pCount, dummy.matrix);
-
-      if (showRiderHeads) {
-        dummy.position.set(tmpPos.x, tmpPos.y + 0.18 * scale, tmpPos.z);
-        dummy.updateMatrix();
-        riderHeadMesh.setMatrixAt(pCount, dummy.matrix);
-      }
-
-      const urgency = p.waitElapsedMs / Math.max(1, p.patienceMs);
-      if (p.status === 'batched') colorTmp.set('#f7c948');
-      else if (urgency > 0.65) colorTmp.set('#ff5c72');
-      else if (urgency > 0.35) colorTmp.set('#ffd166');
-      else colorTmp.set('#22e3b8');
-      riderBodyMesh.setColorAt(pCount, colorTmp);
-
-      const ringYOffset = Math.max(cityProfile.ringGroundClearance, 0.004 + 0.025 * riderRingScale);
-      gridToWorldInto(p.x, p.y, state.mapId, ringYOffset, tmpPosB);
-      dummy.position.copy(tmpPosB);
-      dummy.scale.setScalar(Math.max(0.45, 1.45 - urgency * 0.85) * riderRingScale);
-      dummy.updateMatrix();
-      pRingMesh.setMatrixAt(pCount, dummy.matrix);
-      pRingMesh.setColorAt(pCount, colorTmp);
-      pCount++;
-    }
-    riderBodyMesh.count = pCount;
-    riderHeadMesh.count = showRiderHeads ? pCount : 0;
-    pRingMesh.count = pCount;
-    riderBodyMesh.instanceMatrix.needsUpdate = true;
-    if (showRiderHeads) riderHeadMesh.instanceMatrix.needsUpdate = true;
-    pRingMesh.instanceMatrix.needsUpdate = true;
-    if (riderBodyMesh.instanceColor) riderBodyMesh.instanceColor.needsUpdate = true;
-    if (pRingMesh.instanceColor) pRingMesh.instanceColor.needsUpdate = true;
-
-    // --- ZOOM-ADAPTIVE RADAR SPIDERWEB & GLOWING MATCH LASERS ---
-    const beamScale = scaleLod.getScale('beam');
-    const rayElev = cityProfile.rayElevation;
-    const beamElev = cityProfile.beamElevation;
-    const batchArc = cityProfile.batchArcHeight;
-    let coralIdx = 0, mintIdx = 0, goldIdx = 0, spillIdx = 0, beamCount = 0;
-    driverLookup.clear();
-    for (let i = 0; i < state.drivers.length; i++) driverLookup.set(state.drivers[i].id, state.drivers[i]);
-
-    function pushSeg(pool, idx, p1, p2) {
-      if (idx >= MAX_RAYS) return idx;
-      const base = idx * 6;
-      pool.positions[base] = p1.x; pool.positions[base + 1] = p1.y; pool.positions[base + 2] = p1.z;
-      pool.positions[base + 3] = p2.x; pool.positions[base + 4] = p2.y; pool.positions[base + 5] = p2.z;
-      return idx + 1;
-    }
-
-    for (let i = 0; i < state.pings.length; i++) {
-      const p = state.pings[i];
-      if (p.status !== 'waiting' && p.status !== 'batched') continue;
-      const leaf = state.nodes[p.leafId];
-      if (!leaf) continue;
-      gridToWorldInto(p.x, p.y, state.mapId, rayElev * 1.15, tmpPos);
-      if (leaf.status === 'overloaded') {
-        let localCount = 0;
-        for (let k = 0; k < leaf.driverIds.length && localCount < 10; k++) {
-          const drv = driverLookup.get(leaf.driverIds[k]);
-          if (!drv) continue;
-          gridToWorldInto(drv.x, drv.y, state.mapId, rayElev * 0.85, tmpPosB);
-          coralIdx = pushSeg(coralWebPool, coralIdx, tmpPos, tmpPosB);
-          localCount++;
-        }
-      } else if (leaf.status === 'empty_spillover') {
-        const r = (0.75 + ((timeSec * 0.75) % 0.8)) * Math.max(0.35, beamScale);
-        for (let a = 0; a < 4; a++) {
-          const ang = (a * Math.PI) / 2 + (reducedMotion ? 0 : timeSec * 0.4);
-          tmpPosB.set(tmpPos.x + Math.cos(ang) * r, tmpPos.y, tmpPos.z + Math.sin(ang) * r);
-          spillIdx = pushSeg(spilloverPool, spillIdx, tmpPos, tmpPosB);
-        }
-      }
-    }
-
-    for (let i = 0; i < state.activeMatches.length; i++) {
-      const m = state.activeMatches[i];
-      const yLift = m.style === 'batch' ? beamElev * 1.45 : beamElev;
-      gridToWorldInto(m.x1, m.y1, state.mapId, yLift, tmpPos);
-      gridToWorldInto(m.x2, m.y2, state.mapId, yLift, tmpPosB);
-      if (m.style === 'batch') {
-        tmpMid.copy(tmpPos).lerp(tmpPosB, 0.5);
-        tmpMid.y += batchArc;
-        goldIdx = pushSeg(goldBatchPool, goldIdx, tmpPos, tmpMid);
-        goldIdx = pushSeg(goldBatchPool, goldIdx, tmpMid, tmpPosB);
-      } else {
-        mintIdx = pushSeg(mintLaserPool, mintIdx, tmpPos, tmpPosB);
-      }
-      if (beamCount < 64) {
-        tmpDir.copy(tmpPosB).sub(tmpPos);
-        const len = Math.max(0.05, tmpDir.length());
-        tmpMid.copy(tmpPos).lerp(tmpPosB, 0.5);
-        dummy.position.copy(tmpMid);
-        dummy.rotation.set(0, -Math.atan2(tmpDir.z, tmpDir.x), 0);
-        const fade = Math.max(0.28, m.ttlMs / Math.max(1, m.maxTtlMs));
-        dummy.scale.set(len, beamScale, (m.style === 'batch' ? 1.6 : 1.1) * fade * beamScale);
-        dummy.updateMatrix();
-        beamMesh.setMatrixAt(beamCount, dummy.matrix);
-        colorTmp.set(m.style === 'batch' ? '#f7c948' : '#22e3b8');
-        beamMesh.setColorAt(beamCount, colorTmp);
-        beamCount++;
-      }
-    }
-    beamMesh.count = beamCount;
-    beamMesh.instanceMatrix.needsUpdate = true;
-    if (beamMesh.instanceColor) beamMesh.instanceColor.needsUpdate = true;
-
-    for (const [pool, count] of [
-      [coralWebPool, coralIdx], [mintLaserPool, mintIdx], [goldBatchPool, goldIdx], [spilloverPool, spillIdx]
-    ]) {
-      pool.geo.attributes.position.needsUpdate = true;
-      pool.geo.setDrawRange(0, count * 2);
-      if (pool.dashed && count > 0) pool.lines.computeLineDistances();
+    // Free-roam mode: hide dispatch waiting commuter pawns, patience rings, spiderwebs, and match laser beams.
+    riderBodyMesh.count = 0;
+    riderHeadMesh.count = 0;
+    pRingMesh.count = 0;
+    beamMesh.count = 0;
+    for (const pool of [coralWebPool, mintLaserPool, goldBatchPool, spilloverPool]) {
+      pool.geo.setDrawRange(0, 0);
     }
 
     while (popQueue.length && popQueue[0].expiresAt <= frameNowMs) popQueue.shift().el.remove();
@@ -4675,6 +4688,13 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       punePrepared = await preparePune({ quality: quality || choosePuneQuality(), signal, onTracker });
     },
     isMapReady(mapId) { return mapId !== 'pune' || Boolean(punePrepared); },
+    ensureMapBuilt(mapId) {
+      if (mapId && mapId !== currentMapId && (mapId !== 'pune' || punePrepared)) {
+        buildMapGeometry(mapId);
+        lastGridSignature = '';
+      }
+      return currentMapId === mapId;
+    },
     getPuneInfo() { return puneScene ? { quality: punePrepared?.quality, ...puneScene.stats } : null; },
     flyToLandmark(id, dist = 2.6, instant = false) {
       const l = puneScene?.labels.find(x => x.id === id);
@@ -4717,14 +4737,25 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       });
       return { meshes, bad, camera: camera.position.toArray(), target: controls.target.toArray(), translucent };
     },
-    selectPerson(id) {
+    selectPerson(id) { return selectPersonById(id); },
+    selectBackgroundPerson({ enableMode = true } = {}) {
       const people = puneScene?.people;
-      const w = people?.named.find(x => x.person.id === id);
+      const w = people?.nearestBackground(controls.target);
       if (!w) return false;
-      if (!people.peopleMode) document.getElementById('btn-people')?.click();
+      if (enableMode && !people.peopleMode) document.getElementById('btn-people')?.click();
       people.select(w);
       return true;
     },
+    enterInterior(id, opts) { return interiors.enter(id, opts); },
+    exitInterior() { return interiors.exit(); },
+    isInteriorActive() { return interiors.isActive(); },
+    getInteriorInfo() { return interiors.getInfo(); },
+    setInteriorMode(modeId) { return interiors.setMode(modeId); },
+    selectInteriorPlaque(plaqueId, opts) { return interiors.selectPlaque(plaqueId, opts); },
+    getOddities() { return oddities.getActiveOddities(); },
+    triggerOddity(id) { return oddities.triggerOddity(id); },
+    focusNextOddity() { return oddities.focusNextUndiscovered(); },
+    clearOdditySelection() { oddities.clearSelection(); },
     spawnPopText,
     applyCityMutation,
     resetEvolution,
@@ -4738,8 +4769,10 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     setFocusedLeaf(leafId) { focusedLeafId = leafId; },
     setReducedMotion(flag) { reducedMotion = Boolean(flag); },
     getDrawCalls() { return renderer.info.render.calls; },
+    // GPU resource counts, for leak checks across map switches.
+    getMemory() { const m = renderer.info.memory; return { geometries: m.geometries, textures: m.textures }; },
     getCameraPreset() { return cameraPreset; },
-    getView() { return { center: controls.target.toArray(), distance: controls.getDistance() }; },
+    getView() { return { center: controls.target.toArray(), distance: controls.getDistance(), minDistance: controls.minDistance }; },
     getScaleLodState() { return scaleLod.snapshot(); },
     setCameraDistance(dist) {
       const targetDist = Math.max(controls.minDistance, Math.min(controls.maxDistance, Number(dist) || 12));
@@ -4767,11 +4800,15 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     },
     dispose() {
       window.removeEventListener('resize', resize);
+      interiors.dispose();
+      oddities.dispose();
       controls.dispose();
       scaleLod.unregister('props-trees');
       scaleLod.unregister('props-lamps');
       scaleLod.unregister('props-cafes');
       scaleLod.unregister('props-evolution');
+      puneScene?.dispose();
+      puneScene = null;
       disposeGroup(mapGroup);
       disposeGroup(gridGroup);
       disposeGroup(evolutionGroup);

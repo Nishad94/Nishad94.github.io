@@ -31,6 +31,7 @@ Rule: **evidence must say which renderer produced it** (`report.json` records it
 | `gl-browser.mjs` | `launchBrowser()` returns `{ browser, gl, renderer, software }`. `DEV_GL=swiftshader` forces software. |
 | `gpu-probe.mjs` | Benchmarks each backend on this machine; run it first on a new machine. |
 | `static-server.mjs` | Hardened static server (stays inside root, never throws after headers are sent, no-store). |
+| `is-main.mjs` | `isMain(import.meta.url)`: cross-platform "was this script launched directly" guard. |
 | `verify-page.mjs` | Generic desktop + mobile check described above. |
 
 Executable tooling lives here, **not** in `sev1/agent-harness/` (the harness is Markdown-only and Pages filters only `.md` there).
@@ -45,6 +46,11 @@ Each of these was found late, by looking at a screenshot. Add a Node test the fi
 - **Shader limits:** WebGL allows 16 vertex attributes; pack custom ones (vec3 rigs) rather than adding more.
 - **Translucency/overdraw:** list translucent meshes; draw-call budget compared against the most expensive existing map in the same harness.
 - **Honesty labels:** inferred or artistic data is labelled in game and docs (Measured / Photo-derived / Artistic).
+- **Server contracts:** when UI talks to a gateway, read its limits from the source (e.g. `inference/gateway.py` allows 10 messages) inside the unit test so the client cannot drift past them.
+- **Cleanup order and leaks:** anything that disposes by walking a scene graph must run *before* the graph is cleared. Add a map-switch loop that records `renderer.info.memory` (`__FOGSPLIT__.getMemory()`) and assert it does not climb on revisits.
+- **Angles and handedness:** baked angles (`atan2(dy, dx)` in grid space) and THREE `rotation.y` have opposite signs. Assert the resulting axis direction, not just that a number exists.
+- **Cancel, failure and idle paths of loaders:** exercise each in a real browser (abort the manifest request, cancel mid-load) and confirm the overlay, the active map and Retry behave. Idle placeholders must not lock UI built from the first snapshot.
+- **Cross-platform entry guards:** use `pathToFileURL(process.argv[1]).href` (`scripts/dev/is-main.mjs`), never a hand-built `file:///` string, and make fallbacks survive a profile that throws.
 
 ## 5. Working rules
 

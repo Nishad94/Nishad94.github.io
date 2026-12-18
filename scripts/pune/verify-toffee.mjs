@@ -11,10 +11,20 @@ const args = process.argv.slice(2);
 const arg = (name, fallback) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : fallback; };
 const outDir = arg('--out', join(repoRoot, '.pune-verify'));
 await mkdir(outDir, { recursive: true });
-const server = await startStaticServer({ root: resolve(arg('--root', repoRoot)) });
-const base = server.base;
-const { browser, gl: glProfile } = await launchBrowser();
-console.error(`[gl] ${glProfile}`);
+let server = null, browser = null;
+try {
+  server = await startStaticServer({ root: resolve(arg('--root', repoRoot)) });
+  const base = server.base;
+  const launched = await launchBrowser();
+  browser = launched.browser;
+  console.error(`[gl] ${launched.gl}`);
+  await main(base);
+} finally {
+  await browser?.close().catch(() => {});
+  await server?.close();
+}
+
+async function main(base) {
 const page = await (await browser.newContext({ viewport: { width: 900, height: 600 }, deviceScaleFactor: 2 })).newPage();
 const errors = [];
 page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
@@ -39,4 +49,4 @@ await page.screenshot({ path: join(outDir, `${who}-zoom.png`), timeout: 240000, 
 const result = { who, pose, view: await page.evaluate(() => window.__FOGSPLIT__.getView()), errors: [...new Set(errors)] };
 await writeFile(join(outDir, `${who}.json`), JSON.stringify(result, null, 2));
 console.log(JSON.stringify(result, null, 2));
-await browser.close(); await server.close();
+}

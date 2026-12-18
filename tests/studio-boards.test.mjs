@@ -7,10 +7,13 @@ import {
   SCHEMA_VERSION,
   STATUS_COLUMNS,
   buildBoardsSnapshot,
+  buildLinkedPrsByIssue,
   buildUnavailableSnapshot,
   computeSubIssueProgress,
   extractEta,
+  extractReferencedIssueNumbers,
   fetchBoardsSnapshot,
+  normalizePullRequest,
   parseChecklistSubIssues,
   parseNextLink,
   parsePaginatedJsonPages,
@@ -25,12 +28,14 @@ import {
 import {
   DEFAULT_VIEW,
   MAX_QUERY_LENGTH,
+  countLinkedPrIssues,
   filterIssues,
   formatRelativeTime,
   groupIssuesByStatus,
   isSafeGitHubUrl,
   normalizeBoardQuery,
   parseBoardViewParams,
+  safeLinkedPrs,
   serializeBoardViewParams,
   sortIssues
 } from '../studio/boards/boards.js';
@@ -572,6 +577,7 @@ test('REST path paginates both issues and comments across multiple pages and rej
 
   const requestedUrls = [];
   const fetchImpl = async url => {
+    if (url.includes('/pulls')) return { ok: true, status: 200, headers: new Headers(), json: async () => [] };
     requestedUrls.push(url);
     const pageNum = new URL(url).searchParams.get('page') || '1';
     if (url.includes('/issues/comments')) {
@@ -698,6 +704,7 @@ test('gh CLI fallback uses bounded per-page requests and aggregates multi-page i
 
   const calls = [];
   const execImpl = async (cmd, args) => {
+    if (args.at(-1).includes('/pulls')) return { stdout: 'HTTP/2.0 200 OK\r\n\r\n[]' };
     calls.push({ cmd, args });
     const route = args.at(-1);
     const pageNum = new URL(route, 'https://api.github.com/').searchParams.get('page') || '1';
@@ -817,15 +824,28 @@ test('parseBoardViewParams reads query and hash deep-links and ignores invalid v
   assert.deepEqual(parseBoardViewParams('', '', { areas }), DEFAULT_VIEW);
   assert.deepEqual(
     parseBoardViewParams('?status=Blocked&area=studio&q=%20bake%20&sort=upvotes', '', { areas }),
-    { status: 'blocked', area: 'Studio', query: ' bake ', sort: 'upvotes' }
+    { status: 'blocked', area: 'Studio', pr: 'all', query: ' bake ', sort: 'upvotes' }
   );
   assert.deepEqual(
     parseBoardViewParams('', '#status=ready&area=pune&sort=updated', { areas }),
-    { status: 'ready', area: 'pune', query: '', sort: 'updated' }
+    { status: 'ready', area: 'pune', pr: 'all', query: '', sort: 'updated' }
   );
+  assert.deepEqual(
+    parseBoardViewParams('?pr=open', '', { areas }),
+    { ...DEFAULT_VIEW, pr: 'open' }
+  );
+  assert.deepEqual(
+    parseBoardViewParams('?pr=OWNER-GATE', '', { areas }),
+    { ...DEFAULT_VIEW, pr: 'owner-gate' }
+  );
+  assert.deepEqual(
+    parseBoardViewParams('', '#pr=owner-gate', { areas }),
+    { ...DEFAULT_VIEW, pr: 'owner-gate' }
+  );
+  assert.equal(parseBoardViewParams('?pr=open', '#pr=owner-gate', { areas }).pr, 'open');
   assert.equal(parseBoardViewParams('?status=ready', '#status=blocked', { areas }).status, 'ready');
   assert.deepEqual(
-    parseBoardViewParams('?status=done&area=secret&sort=random&q=%3Cscript%3E', '', { areas }),
+    parseBoardViewParams('?status=done&area=secret&pr=merged&sort=random&q=%3Cscript%3E', '', { areas }),
     { ...DEFAULT_VIEW, query: '<script>' }
   );
   assert.equal(parseBoardViewParams(`?q=${'x'.repeat(500)}`).query.length, 200);
@@ -833,11 +853,27 @@ test('parseBoardViewParams reads query and hash deep-links and ignores invalid v
 
 test('serializeBoardViewParams omits defaults and round-trips through parse', () => {
   assert.equal(serializeBoardViewParams(DEFAULT_VIEW), '');
-  const view = { status: 'needs-review', area: 'pune', query: 'p0 & more', sort: 'updated' };
+  const view = { status: 'needs-review', area: 'pune', pr: 'all', query: 'p0 & more', sort: 'updated' };
   const text = serializeBoardViewParams(view);
   assert.equal(text, '?status=needs-review&area=pune&q=p0+%26+more&sort=updated');
   assert.deepEqual(parseBoardViewParams(text, '', { areas: ['pune'] }), view);
-  assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, sort: 'bogus', query: '   ' }), '');
+
+  // Backward compatibility when callers omit `pr`
+  assert.equal(
+    serializeBoardViewParams({ status: 'needs-review', area: 'pune', query: 'p0 & more', sort: 'updated' }),
+    '?status=needs-review&area=pune&q=p0+%26+more&sort=updated'
+  );
+
+  // Round-trip ?pr=open and ?pr=owner-gate
+  assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, pr: 'open' }), '?pr=open');
+  assert.deepEqual(parseBoardViewParams('?pr=open'), { ...DEFAULT_VIEW, pr: 'open' });
+
+  const prView = { status: 'needs-review', area: 'pune', pr: 'owner-gate', query: 'gate', sort: 'upvotes' };
+  const prText = serializeBoardViewParams(prView);
+  assert.equal(prText, '?status=needs-review&area=pune&pr=owner-gate&q=gate&sort=upvotes');
+  assert.deepEqual(parseBoardViewParams(prText, '', { areas: ['pune'] }), prView);
+
+  assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, pr: 'bogus', sort: 'bogus', query: '   ' }), '');
 });
 
 test('overlong search queries clamp consistently across input normalization, filtering, and URL round-trips', async () => {
@@ -905,4 +941,151 @@ test('sortIssues orders by priority, upvotes, and recency with stable tie-breaks
   assert.deepEqual(nums(sortIssues(issues, 'unknown')), [4, 1, 2, 5, 3]);
   assert.deepEqual(nums(issues), [5, 3, 4, 2, 1], 'input is not mutated');
   assert.deepEqual(sortIssues(null), []);
+});
+
+const REPO_BASE = 'https://github.com/Nishad94/Nishad94.github.io';
+
+test('linked PR enrichment matches closing/reference keywords, sanitizes URLs, and flags draft/uber-feature PRs', () => {
+  assert.deepEqual(
+    extractReferencedIssueNumbers(`Fixes #79, closes #12 and relates to #5.\nSee ${REPO_BASE}/issues/40\n&#39; a#7 x/#8\n\`\`\`\n#99\n\`\`\``),
+    [5, 12, 40, 79]
+  );
+
+  assert.equal(normalizePullRequest({ number: 3, html_url: 'javascript:alert(1)' }), null);
+  assert.equal(normalizePullRequest({ number: 3, html_url: 'https://evil.example/Nishad94/Nishad94.github.io/pull/3' }), null);
+  assert.equal(normalizePullRequest({ number: 3, html_url: `${REPO_BASE}/issues/3` }), null);
+  assert.equal(normalizePullRequest({ number: 3, html_url: `${REPO_BASE}/pull/4` }), null);
+  assert.equal(normalizePullRequest({ number: 3, state: 'closed', html_url: `${REPO_BASE}/pull/3` }), null);
+
+  const pulls = [
+    { number: 80, html_url: `${REPO_BASE}/pull/80`, title: 'Board PR badges', body: 'Closes #79', draft: true, labels: [{ name: 'uber-feature' }] },
+    { number: 81, html_url: `${REPO_BASE}/pull/81`, title: 'Follow-up for #79 and #20', body: 'Resolves #80', draft: false, labels: [] },
+    { number: 82, html_url: 'https://evil.example/pull/82', title: 'Fixes #79', body: '' }
+  ];
+  const byIssue = buildLinkedPrsByIssue(pulls);
+  assert.deepEqual(byIssue.get(79), [
+    { number: 80, url: `${REPO_BASE}/pull/80`, title: 'Board PR badges', is_draft: true, is_uber_feature: true },
+    { number: 81, url: `${REPO_BASE}/pull/81`, title: 'Follow-up for #79 and #20', is_draft: false, is_uber_feature: false }
+  ]);
+  assert.equal(byIssue.get(80)?.[0].number, 81);
+
+  const snap = buildBoardsSnapshot({
+    issues: [
+      { number: 79, title: 'Studio PR badges', state: 'open', labels: [{ name: 'status:in-progress' }] },
+      { number: 20, title: 'Epic', state: 'open', labels: [{ name: 'epic' }] },
+      { number: 33, title: 'Unlinked', state: 'open', labels: [] }
+    ],
+    pullRequests: pulls
+  });
+  assert.deepEqual(snap.issues.find(i => i.number === 79).linked_prs.map(pr => pr.number), [80, 81]);
+  assert.deepEqual(snap.epics.find(e => e.number === 20).linked_prs.map(pr => pr.number), [81]);
+  assert.deepEqual(snap.issues.find(i => i.number === 33).linked_prs, []);
+  assert.deepEqual(buildBoardsSnapshot({ issues: [{ number: 1, title: 'x', state: 'open' }] }).issues[0].linked_prs, []);
+});
+
+test('linked PR fetch failure falls back to empty linked_prs without breaking the snapshot', async () => {
+  const execImpl = async (_cmd, args) => {
+    const route = args.at(-1);
+    if (route.includes('/pulls')) throw new Error('rate limited');
+    const payload = route.includes('/issues/comments')
+      ? []
+      : [{ id: 79, number: 79, title: 'Studio PR badges', state: 'open', labels: [{ name: 'status:ready' }] }];
+    return { stdout: ['HTTP/2.0 200 OK', '', JSON.stringify(payload)].join('\r\n') };
+  };
+  const snap = await fetchBoardsSnapshot({ env: {}, fetchImpl: null, execImpl, now: () => '2026-12-18T03:00:00Z' });
+  assert.equal(snap.source, 'gh-cli');
+  assert.equal(snap.summary.open_total, 1);
+  assert.deepEqual(snap.issues[0].linked_prs, []);
+
+  const withPulls = await fetchBoardsSnapshot({
+    env: {},
+    fetchImpl: null,
+    execImpl: async (cmd, args) => {
+      if (args.at(-1).includes('/pulls')) {
+        const pulls = [{ id: 900, number: 80, html_url: `${REPO_BASE}/pull/80`, title: 'Closes #79', body: '', draft: false, labels: [] }];
+        return { stdout: ['HTTP/2.0 200 OK', '', JSON.stringify(pulls)].join('\r\n') };
+      }
+      return execImpl(cmd, args);
+    },
+    now: () => '2026-12-18T03:00:00Z'
+  });
+  assert.deepEqual(withPulls.issues[0].linked_prs.map(pr => pr.number), [80]);
+});
+
+test('client PR pills only accept same-repo pull URLs and PR numbers are searchable', () => {
+  const safe = safeLinkedPrs([
+    { number: 76, url: `${REPO_BASE}/pull/76`, title: 'Ok', is_draft: true, is_uber_feature: 'yes' },
+    { number: 76, url: `${REPO_BASE}/pull/76`, title: 'dup' },
+    { number: 5, url: 'javascript:alert(1)' },
+    { number: 6, url: `${REPO_BASE}/issues/6` },
+    { number: 7, url: `${REPO_BASE}/pull/8` },
+    { number: -1, url: `${REPO_BASE}/pull/-1` },
+    null
+  ]);
+  assert.deepEqual(safe, [{ number: 76, url: `${REPO_BASE}/pull/76`, title: 'Ok', is_draft: true, is_uber_feature: false }]);
+
+  const issues = [
+    { number: 34, title: 'Boards', status: 'needs-review', linked_prs: [{ number: 76 }] },
+    { number: 35, title: 'Other', status: 'ready', linked_prs: [] }
+  ];
+  assert.deepEqual(filterIssues(issues, { query: 'PR #76' }).map(i => i.number), [34]);
+  assert.deepEqual(filterIssues(issues, { query: '#76' }).map(i => i.number), [34]);
+  assert.deepEqual(filterIssues(issues, { query: 'Other' }).map(i => i.number), [35]);
+});
+
+test('filterIssues and countLinkedPrIssues support pr=open and pr=owner-gate while ignoring malformed/unsafe linked_prs', () => {
+  const issues = [
+    {
+      number: 61,
+      title: 'Pune epic slice',
+      status: 'needs-review',
+      area_labels: ['pune'],
+      linked_prs: [
+        { number: 63, url: `${REPO_BASE}/pull/63`, title: 'Uber feature PR', is_draft: false, is_uber_feature: true },
+        { number: 63, url: `${REPO_BASE}/pull/63`, title: 'Duplicate ignored', is_draft: false, is_uber_feature: true }
+      ]
+    },
+    {
+      number: 79,
+      title: 'Standard linked PR',
+      status: 'in-progress',
+      area_labels: ['studio'],
+      linked_prs: [
+        { number: 80, url: `${REPO_BASE}/pull/80`, title: 'Regular PR', is_draft: true, is_uber_feature: 'yes' }
+      ]
+    },
+    {
+      number: 82,
+      title: 'Only unsafe linked PRs',
+      status: 'ready',
+      area_labels: ['studio'],
+      linked_prs: [
+        { number: 5, url: 'javascript:alert(1)', is_uber_feature: true },
+        { number: 6, url: 'https://evil.example/Nishad94/Nishad94.github.io/pull/6', is_uber_feature: true },
+        { number: 7, url: `${REPO_BASE}/issues/7`, is_uber_feature: true },
+        { number: 8, url: `${REPO_BASE}/pull/9`, is_uber_feature: true },
+        { number: 10, is_uber_feature: true },
+        null
+      ]
+    },
+    {
+      number: 85,
+      title: 'No linked PRs',
+      status: 'blocked',
+      area_labels: ['testing'],
+      linked_prs: []
+    }
+  ];
+
+  assert.deepEqual(countLinkedPrIssues(issues), { open: 2, ownerGate: 1 });
+  assert.deepEqual(countLinkedPrIssues(issues, 'OtherOwner/OtherRepo'), { open: 0, ownerGate: 0 });
+  assert.deepEqual(countLinkedPrIssues(null), { open: 0, ownerGate: 0 });
+
+  assert.deepEqual(filterIssues(issues, { pr: 'all' }).map(i => i.number), [61, 79, 82, 85]);
+  assert.deepEqual(filterIssues(issues, { pr: 'unknown' }).map(i => i.number), [61, 79, 82, 85]);
+  assert.deepEqual(filterIssues(issues, { pr: 'open' }).map(i => i.number), [61, 79]);
+  assert.deepEqual(filterIssues(issues, { pr: 'OWNER-GATE' }).map(i => i.number), [61]);
+  assert.deepEqual(filterIssues(issues, { pr: 'open', area: 'studio' }).map(i => i.number), [79]);
+  assert.deepEqual(filterIssues(issues, { pr: 'owner-gate', status: 'needs-review' }).map(i => i.number), [61]);
+  assert.deepEqual(filterIssues(issues, { pr: 'open', repo: 'OtherOwner/OtherRepo' }).map(i => i.number), []);
 });
