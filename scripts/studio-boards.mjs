@@ -440,36 +440,80 @@ function extractStandalonePipeRowEta(lineTokens) {
 
 const FIELD_LABEL_STEM_RE = /^[A-Za-z][A-Za-z0-9 /&_-]{0,38}$/;
 
-function isEmphasizedFieldLabel(tokens, openPos, closePos, limit) {
-  let out = '';
-  for (let i = openPos + 1; i < closePos; i++) {
+function buildFieldLabelCache(tokens, closeByOpen) {
+  const spanTextByOpen = new Map();
+  const stack = [];
+  for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    if (
-      t.type === 'html_inline' ||
-      t.type === 'strong_open' ||
-      t.type === 'strong_close' ||
-      t.type === 'em_open' ||
-      t.type === 'em_close'
-    ) {
+    if (t.type === 'strong_open' || t.type === 'em_open') {
+      const closePos = closeByOpen.get(i);
+      if (closePos !== undefined) {
+        stack.push({ openPos: i, closePos, text: '', valid: true });
+      } else if (stack.length) {
+        stack[stack.length - 1].valid = false;
+      }
       continue;
     }
+    if (t.type === 'strong_close' || t.type === 'em_close') {
+      if (stack.length && stack[stack.length - 1].closePos === i) {
+        const frame = stack.pop();
+        spanTextByOpen.set(frame.openPos, frame.valid ? frame.text : null);
+        if (stack.length) {
+          const parent = stack[stack.length - 1];
+          if (!frame.valid) {
+            parent.valid = false;
+          } else if (parent.valid) {
+            if (parent.text.length + frame.text.length > 48) {
+              parent.valid = false;
+            } else {
+              parent.text += frame.text;
+            }
+          }
+        }
+      } else if (stack.length) {
+        stack[stack.length - 1].valid = false;
+      }
+      continue;
+    }
+    if (t.type === 'html_inline') continue;
+    if (!stack.length) continue;
+    const top = stack[stack.length - 1];
     if (t.type === 'text') {
-      out += t.content;
-      if (out.length > 48) return false;
-      continue;
+      if (top.valid) {
+        if (top.text.length + t.content.length > 48) {
+          top.valid = false;
+        } else {
+          top.text += t.content;
+        }
+      }
+    } else {
+      top.valid = false;
     }
-    return false;
   }
-  const label = out.replace(/\s+/g, ' ').trim();
+
+  const nextSignificant = new Int32Array(tokens.length);
+  let nextIdx = tokens.length;
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    nextSignificant[i] = nextIdx;
+    const t = tokens[i];
+    if (t.type !== 'html_inline' && !(t.type === 'text' && !t.content)) {
+      nextIdx = i;
+    }
+  }
+
+  return { spanTextByOpen, nextSignificant };
+}
+
+function isEmphasizedFieldLabel(tokens, openPos, closePos, limit, fieldLabelCache) {
+  const raw = fieldLabelCache.spanTextByOpen.get(openPos);
+  if (typeof raw !== 'string') return false;
+  const label = raw.replace(/\s+/g, ' ').trim();
   if (!label) return false;
   if (label.endsWith(':')) {
     return FIELD_LABEL_STEM_RE.test(label.slice(0, -1).trim());
   }
   if (!FIELD_LABEL_STEM_RE.test(label)) return false;
-  let next = closePos + 1;
-  while (next < limit && (tokens[next].type === 'html_inline' || (tokens[next].type === 'text' && !tokens[next].content))) {
-    next++;
-  }
+  const next = fieldLabelCache.nextSignificant[closePos];
   return next < limit && tokens[next].type === 'text' && /^\s*:/.test(tokens[next].content);
 }
 
@@ -516,13 +560,12 @@ function scanTextForSegmentBoundary(str, parenDepth, prevEndedWithWs, atEnd) {
   return { text: str, stopped: false, parenDepth: depth };
 }
 
-function extractFieldEtaValue(tokens, start, end, closeByOpen, initialText = '') {
+function extractFieldEtaValue(tokens, start, end, closeByOpen, fieldLabelMemo, initialText = '') {
   let out = '';
   let strikeDepth = 0;
   let parenDepth = 0;
   let linkDepth = 0;
   let prevEndedWithWs = true;
-  let skipLabelCheckUntil = -1;
   let stoppedAtBoundary = false;
 
   if (initialText) {
@@ -554,20 +597,19 @@ function extractFieldEtaValue(tokens, start, end, closeByOpen, initialText = '')
       continue;
     }
 
-    if (
-      (token.type === 'strong_open' || token.type === 'em_open') &&
-      i > skipLabelCheckUntil &&
-      parenDepth === 0 &&
-      linkDepth === 0
-    ) {
+    if ((token.type === 'strong_open' || token.type === 'em_open') && parenDepth === 0 && linkDepth === 0) {
       const closePos = closeByOpen.get(i);
       if (closePos !== undefined && closePos < end) {
         const lastChar = out.length ? out[out.length - 1] : '';
-        if ((!lastChar || !/[A-Za-z0-9]/.test(lastChar)) && isEmphasizedFieldLabel(tokens, i, closePos, end)) {
-          stoppedAtBoundary = true;
-          break;
+        if (!lastChar || !/[A-Za-z0-9]/.test(lastChar)) {
+          if (!fieldLabelMemo.cache) {
+            fieldLabelMemo.cache = buildFieldLabelCache(tokens, closeByOpen);
+          }
+          if (isEmphasizedFieldLabel(tokens, i, closePos, end, fieldLabelMemo.cache)) {
+            stoppedAtBoundary = true;
+            break;
+          }
         }
-        skipLabelCheckUntil = closePos;
       }
       continue;
     }
@@ -608,7 +650,7 @@ function extractFieldEtaValue(tokens, start, end, closeByOpen, initialText = '')
   return cleaned;
 }
 
-function extractAfterColonFieldEtaValue(tokens, start, end, closeByOpen) {
+function extractAfterColonFieldEtaValue(tokens, start, end, closeByOpen, fieldLabelMemo) {
   let a = start;
   while (a < end && (tokens[a].type === 'html_inline' || (tokens[a].type === 'text' && !tokens[a].content))) {
     a++;
@@ -616,21 +658,21 @@ function extractAfterColonFieldEtaValue(tokens, start, end, closeByOpen) {
   if (a >= end || tokens[a].type !== 'text') return null;
   const colonMatch = tokens[a].content.match(/^\s*:\s*([\s\S]*)$/);
   if (!colonMatch) return null;
-  return extractFieldEtaValue(tokens, a + 1, end, closeByOpen, colonMatch[1]);
+  return extractFieldEtaValue(tokens, a + 1, end, closeByOpen, fieldLabelMemo, colonMatch[1]);
 }
 
-function extractMidlineEmphasizedFieldEta(children, openPos, closePos, limit, closeByOpen, labelMemo) {
+function extractMidlineEmphasizedFieldEta(children, openPos, closePos, limit, closeByOpen, labelMemo, fieldLabelMemo) {
   if (closePos === undefined || closePos >= limit) return null;
   const labelText = getCachedSpanEtaLabelText(children, openPos, closePos, closeByOpen, labelMemo);
   const labelKind = classifyEtaLabelText(labelText);
   if (!labelKind) return null;
   if (labelKind === 'with-colon') {
-    return extractFieldEtaValue(children, closePos + 1, limit, closeByOpen);
+    return extractFieldEtaValue(children, closePos + 1, limit, closeByOpen, fieldLabelMemo);
   }
-  return extractAfterColonFieldEtaValue(children, closePos + 1, limit, closeByOpen);
+  return extractAfterColonFieldEtaValue(children, closePos + 1, limit, closeByOpen, fieldLabelMemo);
 }
 
-function extractStartOfLineFieldEta(children, start, end, closeByOpen, labelMemo) {
+function extractStartOfLineFieldEta(children, start, end, closeByOpen, labelMemo, fieldLabelMemo) {
   let idx = start;
   let strikeDepth = 0;
   while (idx < end) {
@@ -658,7 +700,7 @@ function extractStartOfLineFieldEta(children, start, end, closeByOpen, labelMemo
       if (strikeDepth > 0) return null;
       const plainMatch = stripped.match(/^ETA\s*:\s*([\s\S]*)$/i);
       if (plainMatch) {
-        return extractFieldEtaValue(children, idx + 1, end, closeByOpen, plainMatch[1]);
+        return extractFieldEtaValue(children, idx + 1, end, closeByOpen, fieldLabelMemo, plainMatch[1]);
       }
       return null;
     }
@@ -670,9 +712,9 @@ function extractStartOfLineFieldEta(children, start, end, closeByOpen, labelMemo
       const labelKind = classifyEtaLabelText(labelText);
       if (!labelKind) return null;
       if (labelKind === 'with-colon') {
-        return extractFieldEtaValue(children, closeIdx + 1, end, closeByOpen);
+        return extractFieldEtaValue(children, closeIdx + 1, end, closeByOpen, fieldLabelMemo);
       }
-      return extractAfterColonFieldEtaValue(children, closeIdx + 1, end, closeByOpen);
+      return extractAfterColonFieldEtaValue(children, closeIdx + 1, end, closeByOpen, fieldLabelMemo);
     }
     return null;
   }
@@ -686,6 +728,7 @@ function findEtaInInline(inlineToken) {
   const closeByOpen = buildCloseIndexMap(children);
   const etaMemo = new Map();
   const labelMemo = new Map();
+  const fieldLabelMemo = { cache: null };
 
   const lines = [];
   let lineStart = 0;
@@ -707,7 +750,7 @@ function findEtaInInline(inlineToken) {
       const lineLimit = enclosingCloseStack.length
         ? Math.min(end, enclosingCloseStack[enclosingCloseStack.length - 1])
         : end;
-      const fieldEta = extractStartOfLineFieldEta(children, start, lineLimit, closeByOpen, labelMemo);
+      const fieldEta = extractStartOfLineFieldEta(children, start, lineLimit, closeByOpen, labelMemo, fieldLabelMemo);
       if (fieldEta) return fieldEta;
     }
 
@@ -743,7 +786,8 @@ function findEtaInInline(inlineToken) {
             closePos,
             enclosingLimit,
             closeByOpen,
-            labelMemo
+            labelMemo,
+            fieldLabelMemo
           );
           if (midlineValue) return midlineValue;
         }

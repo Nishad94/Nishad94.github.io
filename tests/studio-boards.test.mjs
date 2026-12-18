@@ -500,6 +500,10 @@ test('extractEta parses mid-line emphasized ETA labels, stops cleanly at field b
   assert.equal(extractEta('- **State:** in-progress | **ETA:** 2 days | **Owner:** @Nishad94', ''), '2 days');
   assert.equal(extractEta('- **Next step:** Ship PR. **ETA:** 2 days — **Blocker:** None', ''), '2 days');
   assert.equal(extractEta('- **Next step:** Ship PR. **ETA:** 2 days. **Blocker:** None', ''), '2 days.');
+  assert.equal(extractEta('Status: ok. **ETA:** *2 days **Owner:** @Nishad94*', ''), '2 days');
+  assert.equal(extractEta('Status: ok. **ETA:** *2 days — **Owner**: @Nishad94*', ''), '2 days');
+  assert.equal(extractEta('Status: ok. **ETA:** 2 days. ***Owner:** @Nishad94*', ''), '2 days.');
+  assert.equal(extractEta('**ETA:** *2 days **Owner:** @Nishad94*', ''), '2 days');
   assert.equal(
     extractEta('- **Next step:** Ship PR. **ETA:** **Unknown** — pending #21 bake', ''),
     'Unknown — pending #21 bake'
@@ -556,7 +560,7 @@ test('extractEta parses mid-line emphasized ETA labels, stops cleanly at field b
     assert.equal(extractEta(nonEta, ''), null, `expected null for: ${nonEta}`);
   }
 
-  // Adversarial linear-time / ReDoS guard on repeated mid-line ETA labels and long separator runs
+  // Adversarial linear-time / ReDoS guard on repeated mid-line ETA labels, deeply nested emphasis, and long separator runs
   const startMs = performance.now();
   assert.equal(
     extractEta(`Status: ${'**ETA:** '.repeat(1500)}**ETA:** Friday`, ''),
@@ -566,6 +570,10 @@ test('extractEta parses mid-line emphasized ETA labels, stops cleanly at field b
     extractEta(`Status: **ETA:** ${'—'.repeat(5000)} **Owner:** @Nishad94`, ''),
     null
   );
+  const deepWrapped = `${'*'.repeat(600)}2 days **Owner:** @Nishad94${'*'.repeat(600)}`;
+  assert.equal(extractEta(`Status: ok. **ETA:** ${deepWrapped}`, ''), '2 days');
+  const deepNonLabel = `${'*'.repeat(600)}no label here${'*'.repeat(600)}`;
+  assert.equal(extractEta(`Status: ok. **ETA:** ${deepNonLabel} **Owner:** @Nishad94`, ''), 'no label here');
   assert.ok(performance.now() - startMs < 500, 'adversarial mid-line ETA patterns must finish in O(N) time');
 });
 
