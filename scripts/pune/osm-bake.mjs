@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { overpass } from './overpass.mjs';
+import { isMain } from '../dev/is-main.mjs';
 import { CORE_SPAN_M, GRID_PER_M, GRID_SIZE, coreBBox, lonLatToGrid } from '../../fogsplit/pune/geo.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -279,6 +280,6 @@ export async function bakeVectors({ prefetchOnly = false } = {}) {
   return data;
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file:///${process.argv[1].replaceAll('\\', '/')}`).href) {
+if (isMain(import.meta.url)) {
   await bakeVectors({ prefetchOnly: process.argv.includes('--prefetch-reverse') });
 }

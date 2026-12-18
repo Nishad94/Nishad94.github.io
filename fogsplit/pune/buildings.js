@@ -162,18 +162,21 @@ export function planBuildings(vectors, { field, budget = 52000, exclude = [], su
       const jz = (hash3(k, gridI[c.i + 1], 5) - 0.5) * (subW - side) * 0.9;
       const x = c.wx + (subs === 2 ? (a - 0.5) * subW : 0) + jx;
       const z = c.wz + (subs === 2 ? (b - 0.5) * subW : 0) + jz;
+      const ratio = 0.8 + 0.4 * hash3(k, gridI[c.i], 9);
       if (roadGap) {
-        // Keep the building off the carriageway: shrink it to fit the gap, or drop it if that leaves only a sliver.
+        // Keep the building off the carriageway. A box can sit across a diagonal street, so clear its centre-to-corner
+        // distance (half-diagonal of width x depth), not just half its width. Shrink to fit, or drop if only a sliver is left.
+        const reach = 0.5 * Math.hypot(1, ratio);
         const g = roadGap(x, z);
-        if (g < side * 0.6) {
-          const fit = g > 0 ? g / 0.6 : 0;
+        if (g < side * reach) {
+          const fit = g > 0 ? g / reach : 0;
           if (fit < side * 0.3) { carved++; continue; }
           side = fit; trimmed++;
         }
       }
       const sy = Math.max(0.012, hm * WORLD_PER_M * BUILDING_EXAGGERATION);
       const ground = field.heightAt(x, z);
-      out.push(x, ground - 0.004, z, side, sy, side * (0.8 + 0.4 * hash3(k, gridI[c.i], 9)), hash3(gridI[c.i], gridI[c.i + 1], 11) < 0.5 ? 0 : Math.PI / 2, Math.min(1, hm / 60));
+      out.push(x, ground - 0.004, z, side, sy, side * ratio, hash3(gridI[c.i], gridI[c.i + 1], 11) < 0.5 ? 0 : Math.PI / 2, Math.min(1, hm / 60));
     }
   }
   return { instances: Float32Array.from(out), count: out.length / INSTANCE_STRIDE, cellWorld: cellW, subdivided: useSub, carved, trimmed };
@@ -194,7 +197,8 @@ export function planTowers(vectors, { field, exclude = [], limit = 4500 } = {}) 
     if (blocked) continue;
     const w = Math.max(0.012, t[2] / q / GRID_SIZE * WORLD_SPAN), d = Math.max(0.012, t[3] / q / GRID_SIZE * WORLD_SPAN);
     const h = Math.max(TOWER_MIN_M * 0.6, t[5]);
-    out.push(wx, field.heightAt(wx, wz) - 0.004, wz, w, Math.max(0.03, h * WORLD_PER_M * BUILDING_EXAGGERATION), d, t[4] / 1000, Math.min(1, h / 120));
+    // The bake stores atan2(dGridY, dGridX) and grid y is world +z, but THREE's rotation.y turns +x toward (cos t, -sin t) in (x, z): negate.
+    out.push(wx, field.heightAt(wx, wz) - 0.004, wz, w, Math.max(0.03, h * WORLD_PER_M * BUILDING_EXAGGERATION), d, -t[4] / 1000, Math.min(1, h / 120));
     names.push(t[6] || '');
   }
   return { instances: Float32Array.from(out), count: out.length / INSTANCE_STRIDE, names };

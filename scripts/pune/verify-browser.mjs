@@ -169,22 +169,45 @@ async function run(name, contextOptions, query) {
   await page.evaluate(() => document.querySelector('.talk-close')?.click());
   await page.keyboard.press('p');
   await page.waitForTimeout(1500);
+
+  // Anyone on the street can be talked to: an unnamed pedestrian must open Talk with a full persona (it used to throw on person: null).
+  result.people.background = await page.evaluate(() => window.__FOGSPLIT__.selectBackgroundPerson());
+  await page.waitForTimeout(1500);
+  result.people.backgroundTalk = await page.evaluate(() => ({ open: Boolean(document.querySelector('.pune-talk:not([hidden])')), name: document.querySelector('.talk-name')?.textContent, role: document.querySelector('.talk-role')?.textContent, badge: document.querySelector('.talk-badge')?.textContent }));
+  await shot('11a-people-background');
+  await page.evaluate(() => document.querySelector('.talk-close')?.click());
+
+  // Flyover is an automatic orbit ~11 units out; selecting a person must pause it and stay on the street-level close-up.
+  await page.keyboard.press('v');
+  await page.waitForTimeout(800);
+  await page.evaluate(() => window.__FOGSPLIT__.selectPerson('rohan-deshmukh'));
+  await page.waitForTimeout(3200);
+  const flyView = await page.evaluate(() => window.__FOGSPLIT__.getView());
+  result.flyoverFocus = { distance: flyView.distance, closeUp: flyView.distance < 1 };
+  await shot('11b-flyover-focus');
+  await page.evaluate(() => document.querySelector('.talk-close')?.click());
+  await page.keyboard.press('p');
+  await page.keyboard.press('v');
+  await page.waitForTimeout(1200);
   flush();
 
   await page.evaluate(() => window.__FOGSPLIT__.flyToLandmark('shaniwar-wada', 2.4));
   await page.waitForTimeout(2500);
 
-  // Switching: Pune -> SF -> NYC -> Pune (cached) -> SF.
+  // Switching: Pune -> SF -> NYC -> Pune (cached) -> SF. GPU texture counts must not climb on each revisit (map disposal leak).
   result.switches = [];
-  for (const id of ['sf', 'nyc', 'pune', 'sf']) {
+  for (const id of ['sf', 'nyc', 'pune', 'sf', 'pune', 'sf']) {
     const t = Date.now();
     await page.evaluate(mapId => window.__FOGSPLIT__.loadMap(mapId), id);
     await page.waitForFunction(mapId => window.__FOGSPLIT__.getState().mapId === mapId, id, { timeout: 120000 });
     await page.waitForTimeout(1800);
     const s = await state();
-    result.switches.push({ id, ms: Date.now() - t, map: s.map, calls: s.calls });
+    const memory = await page.evaluate(() => window.__FOGSPLIT__.getMemory());
+    result.switches.push({ id, ms: Date.now() - t, map: s.map, calls: s.calls, memory });
     await shot(`06-switch-${result.switches.length}-${id}`);
   }
+  const punes = result.switches.filter(s => s.id === 'pune');
+  result.textureLeak = { punePerVisit: punes.map(s => s.memory.textures), growth: punes.length > 1 ? punes.at(-1).memory.textures - punes[0].memory.textures : 0 };
   flush();
   await ctx.close();
   return result;

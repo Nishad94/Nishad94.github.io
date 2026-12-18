@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodePng, encodePngRgb } from './png.mjs';
 import { CACHE_DIR } from './overpass.mjs';
+import { isMain } from '../dev/is-main.mjs';
 import { USER_AGENT } from './overpass.mjs';
 import { REGION_BBOX, gridToLonLat, GRID_SIZE, decodeTerrarium, encodeTerrarium } from '../../fogsplit/pune/geo.js';
 
@@ -111,6 +112,6 @@ export async function bakeHeightmaps(log = console.log) {
   return { core, region };
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file:///${process.argv[1].replaceAll('\\', '/')}`).href) {
+if (isMain(import.meta.url)) {
   await bakeHeightmaps();
 }

@@ -117,6 +117,14 @@ export function createLoadTracker({ phases, now = () => performance.now() }) {
   };
 }
 
+// Shown before preparePune() publishes a tracker (e.g. while the manifest is still being requested).
+export const IDLE_SNAPSHOT = Object.freeze({ fraction: 0, mode: 'indeterminate', reason: 'estimating', eta: null, elapsedMs: 0, cancelled: false, failed: null, phases: [] });
+
+// Snapshot for a failure that happens before any tracker exists, so the overlay can still show the error and Retry.
+export function failedSnapshot(error, id = 'manifest') {
+  return { ...IDLE_SNAPSHOT, reason: 'failed', failed: { id, message: String(error?.message || error || 'unknown error') } };
+}
+
 export function formatEta(eta) {
   if (!eta) return null;
   const sec = ms => Math.max(1, Math.round(ms / 1000));

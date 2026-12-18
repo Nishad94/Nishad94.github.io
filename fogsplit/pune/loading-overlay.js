@@ -43,6 +43,8 @@ export function createLoadingOverlay({ title = 'Loading Pune', subtitle = '', on
   let builtPhases = false;
 
   function buildPhases(snap) {
+    // The idle snapshot has no phases yet; keep waiting so the real manifest phase rows render once the tracker exists.
+    if (!snap.phases.length) return;
     phasesEl.textContent = '';
     for (const p of snap.phases) {
       const li = document.createElement('li');

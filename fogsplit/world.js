@@ -818,7 +818,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     controls.minDistance = 0.012;
     camTargetGoal.set(w.x, y, w.z);
     camPosGoal.set(w.x + dir.x * d, y + d * 0.4, w.z + dir.z * d);
-    restoreOrbitLimits = false; manualView = false; camTransitioning = true;
+    // manualView pauses the automatic flyover orbit, which would otherwise overwrite this close-up every frame.
+    restoreOrbitLimits = false; manualView = true; camTransitioning = true;
   }
   function applyCameraPreset(preset, instant = false) {
     manualView = false;
@@ -3374,9 +3375,10 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   }
 
   function buildMapGeometry(mapId) {
-    disposeGroup(mapGroup);
+    // Pune's disposer walks mapGroup for texture maps, so it must run before disposeGroup() clears the group's children.
     puneScene?.dispose();
     puneScene = null;
+    disposeGroup(mapGroup);
     puneHeightAt = null;
     restoreOrbitLimits = false;
     streetMode = false;
@@ -4315,6 +4317,14 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       people.select(w);
       return true;
     },
+    selectBackgroundPerson() {
+      const people = puneScene?.people;
+      const w = people?.nearestBackground(controls.target);
+      if (!w) return false;
+      if (!people.peopleMode) document.getElementById('btn-people')?.click();
+      people.select(w);
+      return true;
+    },
     spawnPopText,
     applyCityMutation,
     resetEvolution,
@@ -4328,6 +4338,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     setFocusedLeaf(leafId) { focusedLeafId = leafId; },
     setReducedMotion(flag) { reducedMotion = Boolean(flag); },
     getDrawCalls() { return renderer.info.render.calls; },
+    // GPU resource counts, for leak checks across map switches.
+    getMemory() { const m = renderer.info.memory; return { geometries: m.geometries, textures: m.textures }; },
     getCameraPreset() { return cameraPreset; },
     getView() { return { center: controls.target.toArray(), distance: controls.getDistance() }; },
     setCameraPreset(preset) { applyCameraPreset(preset, true); },
@@ -4342,6 +4354,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     dispose() {
       window.removeEventListener('resize', resize);
       controls.dispose();
+      puneScene?.dispose();
+      puneScene = null;
       disposeGroup(mapGroup);
       disposeGroup(gridGroup);
       disposeGroup(evolutionGroup);

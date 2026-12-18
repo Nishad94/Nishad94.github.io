@@ -238,11 +238,10 @@ function initShift(mapId, seed, endless = false) {
 let mapRequestToken = 0;
 let mapLoadAbort = null;
 let puneOverlay = null;
-const IDLE_SNAPSHOT = Object.freeze({ fraction: 0, mode: 'indeterminate', reason: 'estimating', eta: null, elapsedMs: 0, cancelled: false, failed: null, phases: [] });
 
 async function ensureMapReady(mapId, retry) {
   if (world.isMapReady(mapId)) return true;
-  const { createLoadingOverlay } = await import('./pune/loading-overlay.js');
+  const [{ createLoadingOverlay }, { IDLE_SNAPSHOT, failedSnapshot }] = await Promise.all([import('./pune/loading-overlay.js'), import('./pune/loader.js')]);
   const controller = new AbortController();
   mapLoadAbort = controller;
   puneOverlay ||= createLoadingOverlay({
@@ -254,16 +253,21 @@ async function ensureMapReady(mapId, retry) {
   puneOverlay.reset();
   puneOverlay.show();
   let tracker = null;
-  const poll = () => puneOverlay.update(tracker ? tracker.snapshot() : IDLE_SNAPSHOT);
+  let failure = null;
+  const poll = () => puneOverlay.update(failure || (tracker ? tracker.snapshot() : IDLE_SNAPSHOT));
   const timer = setInterval(poll, 120);
   poll();
   try {
     await world.prepareMap(mapId, { signal: controller.signal, onTracker: t => { tracker = t; } });
+    // Cancel can land while the last step is finishing; never enter a map the player backed out of.
+    if (controller.signal.aborted) { puneOverlay.hide(); return false; }
     poll();
     puneOverlay.hide();
     return true;
   } catch (err) {
     if (controller.signal.aborted) { puneOverlay.hide(); return false; }
+    // Failures before preparePune publishes a tracker (manifest request) have no snapshot of their own.
+    if (!tracker) failure = failedSnapshot(err);
     poll(); // failed snapshot: overlay shows the error and the Retry button
     console.warn('Pune load failed', err);
     return false;
@@ -1390,11 +1394,13 @@ window.__FOGSPLIT__ = {
   getWorldSave: () => buildWorldSaveSnapshot(),
   getMultiplayer: () => mp,
   getDrawCalls: () => world.getDrawCalls(),
+  getMemory: () => world.getMemory(),
   getView: () => world.getView(),
   loadMap: (mapId, seed = activeSeed) => loadThenInit(mapId, seed),
   isMapReady: mapId => world.isMapReady(mapId),
   getPuneInfo: () => world.getPuneInfo(),
   selectPerson: id => world.selectPerson(id),
+  selectBackgroundPerson: () => world.selectBackgroundPerson(),
   auditGeometry: () => world.auditGeometry(),
   flyToLandmark: (id, dist, instant) => world.flyToLandmark(id, dist, instant),
   getTrain: () => subway.getTrip(),
