@@ -17,8 +17,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const STUDIO_DIR = path.join(REPO_ROOT, 'studio');
 const AGENTS_ROOT = path.join(REPO_ROOT, 'sev1', 'agent-harness', 'agents');
+const SKILLS_ROOT = path.join(REPO_ROOT, '.github', 'skills');
 const PLAN_STREAM_OUT = path.join(STUDIO_DIR, 'data', 'plan-stream.json');
 const AGENTS_CATALOG_OUT = path.join(STUDIO_DIR, 'data', 'agents-catalog.json');
+const SKILLS_CATALOG_OUT = path.join(STUDIO_DIR, 'data', 'skills-catalog.json');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -640,6 +642,58 @@ export async function collectAgentCatalog(agentsRoot = AGENTS_ROOT, customDir = 
   };
 }
 
+export function parseSkillMarkdown(md, { slug = 'skill' } = {}) {
+  const text = String(md || '').replace(/^\uFEFF/, '');
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
+  const fields = {};
+  let body = text.trim();
+  if (match) {
+    for (const rawLine of match[1].split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const entry = line.match(/^([a-zA-Z0-9_-]+):\s*(.+)$/);
+      if (entry) {
+        fields[entry[1]] = entry[2].trim().replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1');
+      }
+    }
+    body = match[2].trim();
+  }
+  const id = sanitizeAgentSlug(fields.name || slug) || 'skill';
+  const headingMatch = body.match(/^#\s+(.+)$/m);
+  const title = headingMatch ? headingMatch[1].trim() : id;
+  const description = String(fields.description || title).trim().slice(0, 420);
+  return {
+    id,
+    name: fields.name || id,
+    title,
+    description,
+    path: `.github/skills/${id}/SKILL.md`,
+    body: body.slice(0, 4500)
+  };
+}
+
+export async function collectSkillCatalog(skillsRoot = SKILLS_ROOT) {
+  const skills = [];
+  let entries = [];
+  try {
+    entries = await readdir(skillsRoot, { withFileTypes: true });
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory()) continue;
+    const content = await safeReadText(path.join(skillsRoot, entry.name, 'SKILL.md'));
+    if (!content) continue;
+    skills.push(parseSkillMarkdown(content, { slug: entry.name }));
+  }
+  return {
+    schema: 'sev1.studio-skills.v1',
+    generated_at: new Date().toISOString(),
+    count: skills.length,
+    skills
+  };
+}
+
 async function readJsonBody(req, maxBytes = 64 * 1024) {
   const chunks = [];
   let total = 0;
@@ -921,6 +975,13 @@ async function main() {
       const catalog = await refreshAndBroadcastAgents();
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(catalog));
+      return;
+    }
+
+    if (pathname === '/api/skills' && req.method === 'GET') {
+      const skillsCatalog = await collectSkillCatalog();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(skillsCatalog));
       return;
     }
 
