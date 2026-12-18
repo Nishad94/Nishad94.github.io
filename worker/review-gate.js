@@ -1,14 +1,17 @@
 const repo = 'Nishad94/Nishad94.github.io';
 
-// Free text is only used to detect holds. Never execute or return it.
+// PR text is untrusted. Bind it to the inspection snapshot, never execute it.
 const query = `query StudioReview($number: Int!) {
   repository(owner: "Nishad94", name: "Nishad94.github.io") {
     pullRequest(number: $number) {
       number title body state isDraft headRefName headRefOid headRepository { nameWithOwner }
       baseRefName baseRef { target { oid } } mergeable mergeStateStatus
       labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
-      closingIssuesReferences(first: 10) {
-        nodes { number labels(first: 100) { nodes { name } pageInfo { hasNextPage } } }
+      closingIssuesReferences(first: 20) {
+        nodes {
+          number title repository { nameWithOwner }
+          labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
+        }
         pageInfo { hasNextPage }
       }
       reviewDecision reviewRequests(first: 1) { totalCount }
@@ -68,6 +71,55 @@ function complete(connection) {
   return connection.nodes;
 }
 
+function issueNumber(repository, number) {
+  if (repository?.toLowerCase() !== repo.toLowerCase() || !Number.isSafeInteger(number) ||
+      number < 1 || number === 94) {
+    throw new Error('Unknown or protected issue reference.');
+  }
+  return number;
+}
+
+function issueMetadata(number, issue, labels) {
+  if (issue?.number !== number || issue.pull_request || typeof issue.title !== 'string' ||
+      !issue.title.trim() || !Array.isArray(labels) ||
+      labels.some(label => typeof label?.name !== 'string' || !label.name.trim())) {
+    throw new Error('Incomplete or mismatched linked issue.');
+  }
+  return { number, title: issue.title, labels: labels.map(({ name }) => ({ name })) };
+}
+
+export async function linkedIssues(pr, api) {
+  if (typeof pr.body !== 'string') throw new Error('Missing PR body for issue inspection.');
+  const issues = new Map();
+  for (const issue of complete(pr.closingIssuesReferences)) {
+    const number = issueNumber(issue?.repository?.nameWithOwner, issue?.number);
+    issues.set(number, issueMetadata(number, issue, complete(issue.labels)));
+  }
+
+  // Closing references omit non-closing links. Only ever fetch a validated local issue number.
+  const refs = new Set();
+  const related = /\brelates\s+to\b(?:\s*:)?\s*((?:(?:[\w.-]+\/[\w.-]+)?#\d+\b(?:\s*(?:,|and\b)\s*)?)+)/gi;
+  for (const [, list] of pr.body.matchAll(related)) {
+    for (const [, repository, id] of list.matchAll(/(?:([\w.-]+\/[\w.-]+))?#(\d+)/g)) {
+      refs.add(issueNumber(repository ?? repo, Number(id)));
+    }
+  }
+  for (const [, repository, id] of pr.body.matchAll(/\bhttps?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\b/gi)) {
+    refs.add(issueNumber(repository, Number(id)));
+  }
+  // Bound API fan-out on untrusted bodies without silently dropping any reference.
+  for (const number of issues.keys()) refs.delete(number);
+  if (refs.size > 20) throw new Error('Too many related issues; inspect provenance manually.');
+  for (const number of refs) {
+    const issue = await api(`issues/${number}`);
+    if (issue?.repository_url && issue.repository_url.toLowerCase() !== `https://api.github.com/repos/${repo}`.toLowerCase()) {
+      throw new Error('Unexpected linked issue repository.');
+    }
+    issues.set(number, issueMetadata(number, issue, issue?.labels));
+  }
+  return [...issues.values()];
+}
+
 export async function checkReview(number, head, reviewed, api) {
   if (!Number.isSafeInteger(number) || number < 1 || !/^[a-f0-9]{40}$/.test(head)) {
     throw new Error('Usage: node scripts/studio-pr-review.mjs <PR number> <tested head SHA> [reviewed snapshot]');
@@ -76,14 +128,14 @@ export async function checkReview(number, head, reviewed, api) {
   const pr = result.data?.repository?.pullRequest;
   if (result.errors?.length || pr?.number !== number || pr.state !== 'OPEN' ||
       pr.headRepository?.nameWithOwner !== repo || pr.baseRefName !== 'master' ||
+      typeof pr.title !== 'string' || !pr.title.trim() ||
       pr.headRefOid !== head || !pr.baseRef?.target?.oid) {
     throw new Error('Expected an open same-repository PR against master at the tested head.');
   }
 
   const base = pr.baseRef.target.oid;
   const labels = complete(pr.labels);
-  const linked = complete(pr.closingIssuesReferences);
-  const issueLabels = linked.flatMap(issue => complete(issue.labels));
+  const linked = await linkedIssues(pr, api);
   const reviews = complete(pr.reviews);
   const comments = complete(pr.comments);
   const threads = complete(pr.reviewThreads);
@@ -92,14 +144,17 @@ export async function checkReview(number, head, reviewed, api) {
   const unresolved = threads.filter(t => t.isResolved !== true);
   const openThreads = unresolved.map(t => t.id);
   // A new top-level comment, an edit or a reply can invalidate triage without a push.
-  const payload = JSON.stringify({ number, head, base, labels, linked, reviews, comments, threads, opinions });
+  const payload = JSON.stringify({
+    number, head, base, title: pr.title, body: pr.body,
+    labels, linked, reviews, comments, threads, opinions
+  });
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
   const snapshot = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
   const blockers = [];
   if (ownerHeld({
-    number, title: pr.title, body: pr.body, labels: [...labels, ...issueLabels],
+    number, title: pr.title, body: pr.body, labels,
     head: { ref: pr.headRefName }, base: { ref: pr.baseRefName }
-  })) {
+  }) || linked.some(ownerHeld)) {
     blockers.push('owner-only review');
   }
   if (pr.isDraft !== false) blockers.push('draft');

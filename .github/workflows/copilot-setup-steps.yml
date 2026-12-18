@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: '3.x'
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium firefox
       - run: npm run build
         env:
           STUDIO_PAGES_HISTORY: '0'

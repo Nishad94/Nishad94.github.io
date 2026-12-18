@@ -14,13 +14,19 @@ export function dispatcherOrigin(value) {
   return url.origin;
 }
 
-// Shared with the scheduled probe. Never forward the response, headers or errors.
-export async function readMetrics(origin, { fetchImpl = fetch, signal, panel = false } = {}) {
+export const hasMetricsToken = token => typeof token === 'string' && /^[\x21-\x7e]+$/.test(token);
+
+// The public liveness check never gets credentials, even when the probe is configured.
+export async function dispatcherJSON(origin, path, { token, fetchImpl = fetch, signal } = {}) {
+  if (!['/metrics', '/readyz', '/healthz'].includes(path) || (path !== '/healthz' && !hasMetricsToken(token))) {
+    throw new Error('Invalid dispatcher configuration.');
+  }
   const timeout = AbortSignal.timeout(8000);
-  const response = await fetchImpl(`${dispatcherOrigin(origin)}/metrics`, {
-    method: 'GET', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+  const response = await fetchImpl(`${dispatcherOrigin(origin)}${path}`, {
+    method: 'GET', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    headers: path === '/healthz' ? undefined : { Authorization: `Bearer ${token}` }
   });
-  if (!response.ok) {
+  if (response.status !== 200 || response.redirected) {
     await response.body?.cancel();
     throw new Error('Metrics unavailable.');
   }
@@ -31,7 +37,12 @@ export async function readMetrics(origin, { fetchImpl = fetch, signal, panel = f
     if (bytes > 65536) throw new Error('Metrics too large.');
     chunks.push(chunk);
   }
-  const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+// Shared with the scheduled probe. Never forward the response, headers or errors.
+export async function readMetrics(origin, { panel = false, ...options } = {}) {
+  const data = await dispatcherJSON(origin, '/metrics', options);
   const metrics = {
     heartbeat: epoch(data.heartbeat),
     queue: fields(data.queue, ['depth', 'oldestSeconds', 'dead']),
@@ -68,15 +79,15 @@ export async function readMetrics(origin, { fetchImpl = fetch, signal, panel = f
 }
 
 export async function serveOpsMetrics(req, res, ownerSignal, {
-  origin = process.env.DISPATCHER_URL, fetchImpl = fetch
+  origin = process.env.DISPATCHER_URL, token = process.env.DISPATCHER_METRICS_TOKEN, fetchImpl = fetch
 } = {}) {
   const send = (status, body) => res.writeHead(status, {
     'Content-Type': 'application/json', 'Cache-Control': 'no-store'
   }).end(JSON.stringify(body));
   if (req.method !== 'GET') return send(405, { error: 'GET only.' });
-  if (!origin) return send(503, { error: 'Dispatcher not configured.' });
+  if (!origin || !hasMetricsToken(token)) return send(503, { error: 'Dispatcher not configured.' });
   try {
-    const metrics = await readMetrics(origin, { fetchImpl, signal: ownerSignal, panel: true });
+    const metrics = await readMetrics(origin, { token, fetchImpl, signal: ownerSignal, panel: true });
     ownerSignal.throwIfAborted();
     return send(200, metrics);
   } catch {

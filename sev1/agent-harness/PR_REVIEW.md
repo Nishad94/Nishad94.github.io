@@ -4,10 +4,23 @@ Use for authorized implementation PRs into `master`, not creative runs.
 This gate is necessary, not permission to push, merge or deploy. Never merge
 before Copilot reviews the latest commit and the inspected gate passes.
 
+**Stacked repair exception:** The shared CLI and Worker gate accept only
+`master` as the base. A dispatcher-owned Copilot child may be squashed into
+its verified parent branch, never directly into `master`, without a separate
+Pages build or Copilot review of the child. CI and Copilot review run on the
+new parent head after squash. The parent must still pass the full inspected
+gate before any authorized merge to `master`.
+
 ## Establish ownership first
 
 - Never act on drafts, #94, `uber-feature` PRs or linked issues, Chronicle
   harness work, or explicit owner holds. Leave these to the owner.
+- Inspect the PR title and body, all closing issues and all non-closing links.
+  The gate supplements GitHub's closing references with `Relates to #N` and
+  repository issue URLs in the PR body, checking issue titles and labels.
+  Hold for manual inspection on missing, ambiguous or incomplete provenance,
+  or when more than 20 additional issue lookups would be required;
+  check the original assignment separately for links not listed on the PR.
 - Other automations skip dispatcher-owned work: `review-followup` issues,
   dispatcher fix PRs, stacked Copilot repairs and findings already claimed by
   the dispatcher. Don't start a second repair, post duplicate requests, resolve
@@ -71,8 +84,9 @@ before Copilot reviews the latest commit and the inspected gate passes.
 
 ## Check again immediately before merge
 
-After any push, wait for fresh CI and review. After replies or resolutions,
-inspect the new snapshot, including edits and new discussion. Only after
+After any push to a PR targeting `master`, wait for fresh CI and review. After
+replies, resolutions, title/body edits or linked issue changes, inspect the
+new snapshot and discussion. Only after
 accounting for **all** feedback, run the same command again with the inspected
 `snapshot` as the third argument. Never pipe a fresh token straight back in.
 
@@ -89,8 +103,7 @@ A new objection or feedback change restarts triage.
 Only a separately authorized merger may proceed. Recheck ownership, scope,
 release policy, closing references and required evidence. Hold `uber-feature`
 issues/PRs and Chronicle harness work in `status:needs-review` for explicit
-owner approval. Check the source issue and provenance separately: GitHub's
-closing links don't include `Relates to` references. Use GitHub's
+owner approval. Use GitHub's
 expected-head SHA guard, never admin bypass or unattended merge-on-green.
 GitHub does not atomically lock discussion with the merge. Stop on any observed
 change. For managed children, use `Relates to` instead of auto-closing links;

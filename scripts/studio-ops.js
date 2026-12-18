@@ -93,7 +93,7 @@ async function refresh() {
     if (response.status === 401) {
       status.textContent = 'Sign in to Local Studio, then return here and refresh.';
     } else if (response.status === 503) {
-      status.textContent = 'Not configured. Set DISPATCHER_URL in the Studio terminal and restart Studio.';
+      status.textContent = 'Not configured. Set DISPATCHER_URL and DISPATCHER_METRICS_TOKEN in the Studio terminal and restart Studio.';
     } else if (response.ok) {
       render(await response.json());
       status.textContent = `Updated ${time(Date.now())} · Refreshes every minute · — means unavailable`;

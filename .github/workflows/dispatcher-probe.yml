@@ -22,8 +22,11 @@ jobs:
         id: config
         env:
           DISPATCHER_URL: ${{ secrets.DISPATCHER_URL }}
+          DISPATCHER_METRICS_TOKEN: ${{ secrets.DISPATCHER_METRICS_TOKEN }}
         run: |
-          if [[ -n "$DISPATCHER_URL" ]]; then echo 'enabled=true' >> "$GITHUB_OUTPUT"; fi
+          if [[ -n "$DISPATCHER_URL" && -n "$DISPATCHER_METRICS_TOKEN" ]]; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: steps.config.outputs.enabled == 'true'
         with:
@@ -41,6 +44,7 @@ jobs:
         if: steps.config.outputs.enabled == 'true'
         env:
           DISPATCHER_URL: ${{ secrets.DISPATCHER_URL }}
+          DISPATCHER_METRICS_TOKEN: ${{ secrets.DISPATCHER_METRICS_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/dispatcher-probe.mjs
       # The next run reads this step's conclusion, not logs or an uploaded artifact.

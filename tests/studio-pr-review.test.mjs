@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkReview } from '../scripts/studio-pr-review.mjs';
-import { checkReview as checkGate, ownerHeld } from '../worker/review-gate.js';
+import { checkReview as checkGate, linkedIssues, ownerHeld } from '../worker/review-gate.js';
 
+const repo = 'Nishad94/Nishad94.github.io';
 const head = 'a'.repeat(40);
 const base = 'b'.repeat(40);
 const page = (...nodes) => ({ nodes, pageInfo: { hasNextPage: false } });
+const closing = (number, title, labels = page()) => ({ number, title, repository: { nameWithOwner: repo }, labels });
 
 function fixture() {
   const review = {
@@ -17,8 +19,8 @@ function fixture() {
     checkSuite: { app: { slug: 'github-actions' }, workflowRun: { databaseId: 23 } }
   };
   const pr = {
-    number: 7, state: 'OPEN', isDraft: false, headRefOid: head,
-    headRepository: { nameWithOwner: 'Nishad94/Nishad94.github.io' },
+    number: 7, title: 'Repair renderer', body: '', state: 'OPEN', isDraft: false, headRefOid: head,
+    headRepository: { nameWithOwner: repo },
     baseRefName: 'master', baseRef: { target: { oid: base } },
     labels: page(), closingIssuesReferences: page(),
     mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: null,
@@ -103,6 +105,87 @@ test('new or edited PR discussion invalidates the inspected snapshot without a p
   assert.equal((await check(edited.snapshot)).ready, false);
 });
 
+test('a title or body edit invalidates a previously inspected head; the gate only accepts master', async () => {
+  const { pr, check } = fixture();
+  const initial = await check();
+  pr.title = 'Updated scope';
+  const edited = await check(initial.snapshot);
+  assert.deepEqual(edited.blockers, ['inspect feedback for this snapshot']);
+  pr.body = 'Acceptance criteria changed';
+  assert.deepEqual((await check(edited.snapshot)).blockers, ['inspect feedback for this snapshot']);
+  pr.baseRefName = 'feature';
+  await assert.rejects(check(), /against master/);
+});
+
+test('closing and non-closing issues are normalized, deduplicated and checked for owner holds', async () => {
+  const { pr } = fixture();
+  pr.closingIssuesReferences = page(closing(8, 'Original'));
+  pr.body = `Relates to #8, #9 and #10\nhttps://github.com/${repo}/issues/9#issuecomment-1`;
+  const paths = [];
+  const issues = await linkedIssues(pr, async path => {
+    paths.push(path);
+    return { number: Number(path.split('/')[1]), title: 'Related', labels: [{ name: 'testing', color: 'abc' }] };
+  });
+  assert.deepEqual(paths, ['issues/9', 'issues/10']);
+  assert.deepEqual(issues, [
+    { number: 8, title: 'Original', labels: [] },
+    { number: 9, title: 'Related', labels: [{ name: 'testing' }] },
+    { number: 10, title: 'Related', labels: [{ name: 'testing' }] }
+  ]);
+  pr.closingIssuesReferences = page(closing(8, 'Chronicle AI harness'));
+  pr.body = '';
+  const gate = await checkGate(7, head, undefined, async () => ({ data: { repository: { pullRequest: pr } } }));
+  assert.ok(gate.blockers.includes('owner-only review'));
+});
+
+test('CLI and Worker hold on a related issue title or label, even without closing links', async () => {
+  for (const body of ['Relates to #9', `See [context](https://github.com/${repo}/issues/9)`]) {
+    const { pr, run } = fixture();
+    pr.body = body;
+    const issue = { number: 9, title: 'Ordinary issue', labels: [] };
+    const graph = { data: { repository: { pullRequest: pr } } };
+    const cli = path => {
+      if (path === 'graphql') return graph;
+      if (path === `repos/${repo}/actions/runs/23`) return run;
+      assert.equal(path, `repos/${repo}/issues/9`);
+      return issue;
+    };
+    const worker = path => path === 'graphql' ? graph : cli(`repos/${repo}/${path}`);
+    const { snapshot } = await checkReview(7, head, undefined, cli);
+    assert.equal((await checkGate(7, head, snapshot, worker)).ready, true);
+    issue.title = 'Another ordinary issue';
+    assert.deepEqual((await checkGate(7, head, snapshot, worker)).blockers, ['inspect feedback for this snapshot']);
+    for (const hold of [{ title: 'Owner approval required' }, { title: 'Task', labels: [{ name: 'uber-feature' }] }]) {
+      Object.assign(issue, hold);
+      const current = await checkReview(7, head, undefined, cli);
+      assert.ok(current.blockers.includes('owner-only review'));
+      assert.deepEqual((await checkGate(7, head, current.snapshot, worker)).blockers, ['owner-only review']);
+    }
+  }
+});
+
+test('unknown, truncated or mismatched issue provenance cannot clear inspection', async () => {
+  const { pr } = fixture();
+  const partial = { nodes: [], pageInfo: { hasNextPage: true } };
+  for (const refs of [
+    partial, page(closing(8, 'Task', partial)), page({ ...closing(8, 'Task'), repository: null }),
+    page({ ...closing(8, 'Task'), repository: { nameWithOwner: 'another/repo' } })
+  ]) {
+    await assert.rejects(linkedIssues({ ...pr, closingIssuesReferences: refs }, assert.fail), /Incomplete|Unknown/);
+  }
+  pr.body = 'Relates to #8';
+  const issue = { number: 8, title: 'Task', labels: [] };
+  for (const bad of [null, { ...issue, number: 9 }, { ...issue, title: null }, { ...issue, labels: [{}] },
+    { ...issue, pull_request: {} }, { ...issue, repository_url: 'https://api.github.com/repos/another/repo' }]) {
+    await assert.rejects(linkedIssues(pr, async () => bad), /Incomplete|Unexpected/);
+  }
+  await assert.rejects(linkedIssues(pr, async () => { throw new Error('unavailable'); }), /unavailable/);
+  pr.body = 'Relates to https://github.com/another/repo/issues/8';
+  await assert.rejects(linkedIssues(pr, assert.fail), /Unknown/);
+  pr.body = Array.from({ length: 21 }, (_, i) => `Relates to #${i + 1}`).join('\n');
+  await assert.rejects(linkedIssues(pr, assert.fail), /Too many/);
+});
+
 test('requires a submitted current-head Copilot review, completed requests and no outstanding objections', async () => {
   for (const change of [
     ({ review }) => { review.commit.oid = base; },
@@ -150,7 +233,7 @@ test('an owner-only label on the PR or its linked issue still holds a fully revi
   for (const onIssue of [false, true]) {
     const { pr, check } = fixture();
     const labels = page({ name: 'Uber-Feature' });
-    if (onIssue) pr.closingIssuesReferences = page({ number: 8, labels });
+    if (onIssue) pr.closingIssuesReferences = page(closing(8, 'Related', labels));
     else pr.labels = labels;
     const { snapshot } = await check();
     assert.deepEqual((await check(snapshot)).blockers, ['owner-only review']);

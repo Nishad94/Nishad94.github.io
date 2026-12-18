@@ -22,7 +22,26 @@ function allowed(path) {
   return parts.length <= 8 && parts.every(component) &&
     /^(?:studio|fogsplit|sev1|sev2|blog|posts|tests|scripts)\//.test(path) &&
     /\.(?:[cm]?js|css|html|md|py|ts|tsx|jsx)$/.test(path) &&
+    !/^scripts\/(?:.*\/)?(?:studio|dispatcher)(?:[./_-]|$)/i.test(path) &&
     !/(?:^|\/)(?:worker|inference|dashboard|ci|ops|release|publish|build-site|studio-(?:server|owner|copilot|pr-review)|agent-harness|security|keys?|certs?|pay|session)(?:[./_-]|$)/i.test(path);
+}
+
+// A discussion or review summary isn't necessarily a request for a coding session.
+function nonRequest(body) {
+  const rest = body.trim().replace(/^(?:thanks(?: so much)?|thank you|lgtm|looks good(?: to me)?|ack|noted|approved|sounds good|got it|👍)(?:[!.,;:\s-]+|$)/i, '');
+  const status = rest.replace(/^(?:status|update):\s*/i, '').replace(/[.!]+$/, '');
+  return !rest || /^no (?:changes?|action) (?:needed|required)$/i.test(status) ||
+    /^(?:fix (?:is )?)?(?:already )?(?:fixed|addressed|resolved|merged|deployed|ready)$/i.test(status) ||
+    /^(?:waiting (?:on|for) CI|CI (?:passed|pending|running|green))$/i.test(status) ||
+    /^(?:deploying|merging|(?:I['’]ll|will) (?:deploy|merge))(?: (?:after|once|when) CI(?: (?:passes|is green))?)?$/i.test(status);
+}
+
+function unclassified(kind, body) {
+  if (kind !== 'talk' && kind !== 'review') return FALLBACK;
+  const text = typeof body === 'string' && body.length <= 2048 ? body.trim() : '';
+  const request = text.replace(/^(?:(?:thanks|thank you)[,!.]\s*)?(?:(?:can|could|would) you\s+)?(?:please\s+)?/i, '');
+  const actionable = /^(?:fix|change|add|remove|update|replace|correct|implement|rename|revert|handle|prevent|ensure|address)\s+(?!(?:on|is|was|has|in|for|to)\b)\S/i;
+  return actionable.test(request) ? FALLBACK : { kind: 'ask' };
 }
 
 const classification = {
@@ -67,7 +86,7 @@ async function generate(runAI, model, properties, task, data) {
 
 // The Contents API can dereference symlinks and doesn't supply executable bits.
 // Walk just the path at the immutable commit, never a recursive repository tree.
-async function readFile(api, sha, path) {
+async function findBlob(api, sha, path) {
   let tree = (await api(`git/commits/${sha}`))?.tree?.sha;
   const parts = path.split('/');
   for (const [index, part] of parts.entries()) {
@@ -83,15 +102,22 @@ async function readFile(api, sha, path) {
     }
     if (entry.type !== 'blob' || !regular(entry.mode) ||
         !Number.isSafeInteger(entry.size) || entry.size < 1 || entry.size > MAX_BYTES) return null;
-    const blob = await api(`git/blobs/${entry.sha}`);
-    if (blob?.encoding !== 'base64' || typeof blob.content !== 'string' || blob.content.length > MAX_BYTES * 2) return null;
-    const encoded = blob.content.replace(/[\r\n]/g, '');
-    const bytes = Buffer.from(encoded, 'base64');
-    if (bytes.length !== entry.size || bytes.toString('base64') !== encoded) return null;
-    const text = bytes.toString('utf8');
-    if (controls.test(text) || text.includes('\ufffd') || /\r(?!\n)/.test(text)) return null;
-    return { text, mode: entry.mode };
+    return entry;
   }
+}
+
+async function readFile(api, sha, path, sourceSha) {
+  const entry = await findBlob(api, sha, path);
+  // A line from the reviewed head is only valid on a merged target with identical file bytes.
+  if (!entry || (sourceSha !== sha && (await findBlob(api, sourceSha, path))?.sha !== entry.sha)) return null;
+  const blob = await api(`git/blobs/${entry.sha}`);
+  if (blob?.encoding !== 'base64' || typeof blob.content !== 'string' || blob.content.length > MAX_BYTES * 2) return null;
+  const encoded = blob.content.replace(/[\r\n]/g, '');
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.length !== entry.size || bytes.toString('base64') !== encoded) return null;
+  const text = bytes.toString('utf8');
+  if (controls.test(text) || text.includes('\ufffd') || /\r(?!\n)/.test(text)) return null;
+  return { text, mode: entry.mode };
 }
 
 function context(text, line) {
@@ -128,26 +154,27 @@ function applyEdit(ctx, line, { before, after }, limit) {
   return Buffer.byteLength(content) <= MAX_BYTES ? { content, lines: count } : null;
 }
 
-export async function planFix({ runAI, api, finding, sha, changedLines, maxLines = 20 }) {
-  const { path, line, body } = finding ?? {};
+export async function planFix({ runAI, api, finding, sha, sourceSha = sha, changedLines, maxLines = 20 }) {
+  const { path, line, body, kind } = finding ?? {};
   const answer = finding?.answer ?? '';
+  if (typeof body === 'string' && body.length <= 2048 && nonRequest(body)) return { kind: 'skip' };
   if ((path != null && path !== '' && !allowed(path)) ||
       (line != null && !Number.isSafeInteger(line)) ||
       typeof body !== 'string' || body.length > 2048 || !body.trim() ||
-      typeof answer !== 'string' || answer.length > 1024 || [body, answer].some(s => controls.test(s) || unsafe(s))) return FALLBACK;
+      typeof answer !== 'string' || answer.length > 1024 || [body, answer].some(s => controls.test(s) || unsafe(s))) return unclassified(kind, body);
   const review = { path, line, body, answer };
   const label = await generate(runAI, CLASSIFIER, classification,
     'Classify the review finding considering the optional owner answer. decision: none for acknowledgments, summaries, or no requested change; clear only for a safe, unambiguous local fix; otherwise ambiguous, risky, or unsupported. lines: estimate total deletions plus additions (0 if unknown).', review);
-  if (!label) return FALLBACK;
+  if (!label) return unclassified(kind, body);
   if (label.decision === 'none') return { kind: 'skip' };
   if (label.decision === 'ambiguous' || label.decision === 'risky') return { kind: 'ask' };
-  if (!allowed(path) || !oid(sha) || !Number.isSafeInteger(line) || line < 1 ||
+  if (!allowed(path) || !oid(sha) || !oid(sourceSha) || !Number.isSafeInteger(line) || line < 1 ||
       !Number.isSafeInteger(changedLines) || changedLines < 0 || !Number.isSafeInteger(maxLines) || maxLines < 1) return FALLBACK;
   const limit = Math.min(maxLines, Math.floor(changedLines / 10));
   if (label.decision !== 'clear' || !label.lines || label.lines > limit) return FALLBACK;
   let file;
   try {
-    file = await readFile(api, sha, path);
+    file = await readFile(api, sha, path, sourceSha);
   } catch (error) {
     if (error.status === 404 || error.status === 422) return FALLBACK;
     throw error;

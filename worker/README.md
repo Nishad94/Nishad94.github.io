@@ -24,20 +24,25 @@ The migration is additive and repeatable. Only for a **new** database, apply
 `GITHUB_WEBHOOK_SECRET`. Set `CF_ACCOUNT_ID` as a private Worker variable.
 Use `wrangler secret put GITHUB_DISPATCH_TOKEN --config $config` and
 `wrangler secret put CF_ANALYTICS_TOKEN --config $config` interactively.
-Use a repo-only expiring GitHub token (metadata read, contents/issues/pull
-requests write, Actions read; Webhooks write for failed-delivery replay).
+Also run `wrangler secret put DISPATCHER_METRICS_TOKEN --config $config`
+with a separate, random monitoring credential. Use a repo-only expiring
+GitHub token (metadata read, contents/issues/pull requests write, Actions read).
+Leave Webhooks access disabled by default. Reconciliation is the primary
+recovery path; delivery replay is opportunistic only with existing permission.
 Configure Copilot workflow approval separately; the Worker never approves a
 workflow. Use account Analytics read only. Without Webhooks access, polling
 still discovers findings. Without a dispatch token only intake and diagnostics
 run; absent analytics show as unavailable. Set `DISPATCHER_URL` (HTTPS origin
-only) privately in Actions secrets and the local Studio process, not in Pages.
+only) and the same `DISPATCHER_METRICS_TOKEN` privately in Actions secrets
+and the local Studio process, not in Pages.
 
 ```powershell
 wrangler deploy --config $config --keep-vars --var DISPATCH_MODE:dry-run
 ```
 
-Check `/healthz`, then `/readyz` and `/metrics` after the next five-minute
-tick. Inspect `dispatch_jobs`, `dispatch_actions` and the owner-authenticated
+Check public `/healthz`, then `/readyz` and `/metrics` with the monitoring
+bearer token after the next five-minute tick. Inspect `dispatch_jobs`,
+`dispatch_actions` and the owner-authenticated
 local Studio `/studio/ops/` panel. Confirm the backlog, holds, probe and
 repository rules with the operator before using `--var DISPATCH_MODE:on`
 instead. Preview jobs are replayed from fresh GitHub data. Check one in-place
@@ -71,6 +76,12 @@ cannot undo an external write: inspect the recorded marker and ref first.
   Never resolve an untrusted thread. Protected-branch landing uses the
   [shared review gate](../sev1/agent-harness/PR_REVIEW.md); stacked agent
   children target their parent branch, where the Pages workflow does not run.
+  A non-draft, clean, matching agent child can squash into that branch only.
+  The resulting parent SHA must pass Pages and get a fresh Copilot review
+  before resolving any original finding. Agent repairs require a per-finding
+  `Fixed FINDING_ID at HEAD_SHA` line in the child body and changed-file
+  evidence for inline findings. Missing evidence or a 24-hour wait goes to
+  the owner, not an automatic resolution.
 - Cloudflare manages processes; there is no host restart or plan upgrade.
   Fan-out starts at two and caps at six. Slow down at 70% estimated usage;
   at 90% pause backfill and non-urgent work, sending urgent generation to

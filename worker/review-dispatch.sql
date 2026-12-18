@@ -7,6 +7,8 @@ CREATE TABLE IF NOT EXISTS dispatch_jobs (
   state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','leased','preview','done','dead')),
   lease INTEGER NOT NULL DEFAULT 0,
   attempts INTEGER NOT NULL DEFAULT 0,
+  revision TEXT NOT NULL DEFAULT '',
+  generation INTEGER NOT NULL DEFAULT 0,
   stage TEXT NOT NULL DEFAULT 'new',
   progress TEXT NOT NULL DEFAULT '{}'
 );

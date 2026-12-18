@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { boundedJSON, bucket, DAY, runtime, TICK } from './review-runtime.js';
 
 const unavailable = { requests: null, errors: null, cpuExceeded: null, memoryExceeded: null,
@@ -63,12 +64,20 @@ export async function health(ctx) {
   return { dependencies, errorRate, values };
 }
 
+const digest = text => createHash('sha256').update(text).digest();
+
 export async function metrics(request, env) {
   const path = new URL(request.url).pathname;
-  const headers = { 'cache-control': 'no-store', vary: 'Origin' };
-  if (request.headers.get('origin') === 'https://nishad.ai') headers['access-control-allow-origin'] = 'https://nishad.ai';
+  const headers = { 'cache-control': 'no-store' };
   if (request.method !== 'GET') return new Response(null, { status: 405, headers: { Allow: 'GET' } });
   if (path === '/healthz') return Response.json({ ok: true }, { headers });
+  const token = env.DISPATCHER_METRICS_TOKEN;
+  if (typeof token !== 'string' || !/^[\x21-\x7e]+$/.test(token)) {
+    return Response.json({ ok: false }, { headers, status: 503 });
+  }
+  if (!timingSafeEqual(digest(request.headers.get('authorization') ?? ''), digest(`Bearer ${token}`))) {
+    return Response.json({ ok: false }, { status: 401, headers: { ...headers, 'www-authenticate': 'Bearer' } });
+  }
   try {
     const ctx = await runtime(env).load();
     const { now, control: c, mode } = ctx;
@@ -76,7 +85,10 @@ export async function metrics(request, env) {
     const heartbeat = c.heartbeat ?? null;
     const ok = !!heartbeat && now - heartbeat <= 3 * TICK && !!env.GITHUB_DISPATCH_TOKEN && !!env.SELF &&
       !(c.safe_until > now) && Object.values(dependencies).every(d => d.until <= now);
-    if (path === '/readyz') return Response.json({ ok }, { headers, status: ok ? 200 : 503 });
+    if (path === '/readyz') {
+      await ctx.flush();
+      return Response.json({ ok }, { headers, status: ok ? 200 : 503 });
+    }
     const states = await ctx.sql('SELECT state,COUNT(*) AS n,MIN(created) AS oldest FROM dispatch_jobs GROUP BY state');
     const queue = { depth: 0, oldestSeconds: 0, dead: 0, states: {} };
     for (const { state, n, oldest } of states) {
@@ -97,6 +109,7 @@ export async function metrics(request, env) {
     const deliveries = { received: values.received || 0, accepted: values.accepted || 0, rejected: values.rejected || 0,
       successRate: c.delivery_rate ?? null };
     const github = { remaining: c.remaining ?? null, limit: c.limit ?? null, expiresAt: c.expiresAt ?? null };
+    await ctx.flush();
     return Response.json({ mode, heartbeat, queue, uptime, dependencies, quota, github, actions, deliveries,
       analytics: c.analytics_at >= now - 3 * TICK ? c.analytics : unavailable, errorRate }, { headers });
   } catch {

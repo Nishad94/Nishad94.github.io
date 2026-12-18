@@ -4,10 +4,12 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { resolveLocalStudioAsset } from '../scripts/studio-server.mjs';
 import { createOwnerGate } from '../scripts/studio-owner.mjs';
-import { serveOpsMetrics } from '../scripts/studio-ops.mjs';
+import { readMetrics, serveOpsMetrics } from '../scripts/studio-ops.mjs';
 import { runProbe } from '../scripts/dispatcher-probe.mjs';
+import { metrics } from '../worker/review-metrics.js';
 
 const origin = 'https://dispatcher.invalid';
+const token = 'synthetic-monitor-only';
 const now = 1800000000000;
 function sample() {
   return {
@@ -22,6 +24,59 @@ function sample() {
     errorRate: .1
   };
 }
+
+test('liveness is public; missing configuration and bad credentials never touch D1', async () => {
+  let accesses = 0;
+  const env = { get RECEIPTS() { accesses++; throw new Error('Unexpected D1 access'); } };
+  const get = (path, authorization) => metrics(new Request(origin + path, {
+    headers: authorization ? { authorization } : {}
+  }), env);
+  assert.equal((await get('/healthz')).status, 200);
+  for (const path of ['/readyz', '/metrics']) {
+    delete env.DISPATCHER_METRICS_TOKEN;
+    assert.equal((await get(path, 'Bearer undefined')).status, 503);
+    env.DISPATCHER_METRICS_TOKEN = token;
+    for (const auth of [undefined, 'Bearer wrong', `Basic ${token}`, `Bearer ${token}x`]) {
+      const result = await get(path, auth);
+      assert.equal(result.status, 401);
+      assert.deepEqual(await result.json(), { ok: false });
+    }
+  }
+  assert.equal(accesses, 0);
+});
+
+test('authenticated readiness and metrics flush their D1 reads even when not ready', async () => {
+  const flushes = [];
+  const env = { DISPATCHER_METRICS_TOKEN: token, GITHUB_DISPATCH_TOKEN: 'synthetic-github', SELF: {},
+    RECEIPTS: { prepare(sql) {
+      const statement = (...args) => ({
+        all() {
+          if (sql.startsWith('INSERT INTO dispatch_metrics')) {
+            const counts = {};
+            for (let i = 0; i < args.length; i += 3) counts[args[i + 1]] = args[i + 2];
+            flushes.push(counts);
+          }
+          let results = [];
+          if (sql.includes('FROM dispatch_control')) results = [{ key: 'heartbeat', value: String(Date.now()) }];
+          if (sql.includes('AS week')) results = [{ week: 0, day: 0, first: null }];
+          return { results, meta: { rows_read: 2 } };
+        }
+      });
+      return { ...statement(), bind: statement };
+    } }
+  };
+  const fetchImpl = (url, init) => metrics(new Request(url, init), env);
+  const ready = () => fetchImpl(`${origin}/readyz`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal((await ready()).status, 200);
+  delete env.SELF;
+  assert.equal((await ready()).status, 503);
+  const data = await readMetrics(origin, { token, fetchImpl });
+  assert.equal(data.queue.depth, 0);
+  assert.ok(!JSON.stringify(data).includes(token));
+  assert.equal(flushes.length, 3);
+  assert.ok(flushes.every(counts => counts.requests === 1 && counts.reads > 0));
+  assert.ok(flushes[2].reads > flushes[0].reads);
+});
 
 test('only the local ops shell and client are mapped, never the proxy source', () => {
   assert.deepEqual(resolveLocalStudioAsset('/studio/ops'), { redirect: '/studio/ops/' });
@@ -42,7 +97,7 @@ test('owner-only GET uses a fixed metrics path and filters fields; errors never 
     ...Array.from({ length: 24 }, (_, i) => ({ at: now + i, action: 'commit', detail: origin }))
   ];
   const options = {
-    origin: '',
+    origin: '', token: '',
     fetchImpl: async (url, init) => {
       calls.push({ url, init });
       return Response.json(data);
@@ -67,6 +122,8 @@ test('owner-only GET uses a fixed metrics path and filters fields; errors never 
   const headers = { cookie: login.headers.get('set-cookie').split(';')[0], origin: local };
   assert.equal((await fetch(url, { headers })).status, 503);
   options.origin = origin;
+  assert.equal((await fetch(url, { headers })).status, 503);
+  options.token = token;
   assert.equal((await fetch(url, { method: 'DELETE', headers })).status, 405);
   assert.equal((await fetch(url, { headers: { ...headers, origin } })).status, 403);
   assert.equal(calls.length, 0);
@@ -77,16 +134,17 @@ test('owner-only GET uses a fixed metrics path and filters fields; errors never 
   assert.equal(calls[0].url, `${origin}/metrics`);
   assert.equal(calls[0].init.redirect, 'error');
   assert.equal(calls[0].init.method, 'GET');
-  assert.equal(calls[0].init.headers, undefined);
+  assert.deepEqual(calls[0].init.headers, { Authorization: `Bearer ${token}` });
   assert.equal(result.actions.length, 20);
   assert.deepEqual(result.actions[0], { at: now + 23, action: 'commit' });
   assert.deepEqual(result.queue, data.queue);
   assert.equal(result.analytics.cpuP50, null);
   assert.ok(!JSON.stringify(result).includes(origin));
-  options.fetchImpl = () => { throw new Error(origin); };
+  assert.ok(!JSON.stringify(result).includes(token));
+  options.fetchImpl = () => { throw new Error(`${origin} ${token}`); };
   const failure = await fetch(url, { headers });
   assert.equal(failure.status, 502);
-  assert.ok(!(await failure.text()).includes(origin));
+  assert.deepEqual(await failure.json(), { error: 'Metrics unavailable.' });
   await fetch(`${local}/api/session`, { method: 'DELETE', headers });
   assert.equal((await fetch(url, { headers })).status, 401);
 });
@@ -98,11 +156,14 @@ function simulation() {
   async function api(path, method, body) {
     if (method) {
       writes.push({ path, method, body });
+      const changes = { ...body };
+      if (body.labels) changes.labels = body.labels.map(name => ({ name }));
+      if (body.assignees) changes.assignees = body.assignees.map(login => ({ login }));
       if (method === 'POST') {
-        issues.push({ state: 'open', number: 8, user: { login: 'github-actions[bot]' }, ...body });
+        issues.push({ state: 'open', number: 8, user: { login: 'github-actions[bot]' }, ...changes });
       } else {
         assert.equal(path, '/issues/8');
-        Object.assign(issues.at(-1), body);
+        Object.assign(issues.at(-1), changes);
       }
     } else if (path.startsWith('/actions/workflows/')) {
       return { workflow_runs: runs };
@@ -115,21 +176,28 @@ function simulation() {
       assert.fail('Unexpected request');
     }
   }
-  async function probe(data = sample(), failedPath) {
+  async function probe(data = sample(), failedPath, failure) {
     let failed;
     const calls = [];
     const runNumber = runs.length + 1;
     await runProbe({
-      origin, api, now, runNumber, recordSample: value => { failed = value; },
+      origin, token, api, now, runNumber, recordSample: value => { failed = value; },
       fetchImpl: async (url, init) => {
         calls.push({ url, init });
         const path = new URL(url).pathname;
-        if (path === failedPath) throw new Error(origin);
-        return path === '/metrics' ? Response.json(data) : new Response(origin);
+        if (path === failedPath) {
+          if (failure) return failure;
+          throw new Error(`${origin} ${token}`);
+        }
+        return path === '/metrics' ? Response.json(data) : Response.json({ ok: true });
       }
     });
     assert.deepEqual(calls.map(call => call.url).sort(), ['healthz', 'metrics', 'readyz'].map(p => `${origin}/${p}`));
-    assert.ok(calls.every(({ init }) => init.redirect === 'error' && init.method === 'GET' && !init.headers));
+    for (const { url, init } of calls) {
+      assert.equal(init.redirect, 'error');
+      assert.equal(init.method, 'GET');
+      assert.deepEqual(init.headers, url.endsWith('/healthz') ? undefined : { Authorization: `Bearer ${token}` });
+    }
     runs.unshift({ run_number: runNumber, id: 100 + runNumber, failed });
     return failed;
   }
@@ -137,7 +205,9 @@ function simulation() {
 }
 
 test('missing configuration does no work; persisted consecutive failures open, deduplicate, close and reopen one issue', async () => {
-  await runProbe({ origin: '', api: assert.fail, fetchImpl: assert.fail, recordSample: assert.fail });
+  for (const config of [{ origin: '', token }, { origin }, { origin, token: ' ' }]) {
+    await runProbe({ ...config, api: assert.fail, fetchImpl: assert.fail, recordSample: assert.fail });
+  }
   const { issues, writes, probe } = simulation();
   assert.equal(await probe(sample(), '/healthz'), true);
   assert.equal(await probe(), false);
@@ -159,6 +229,40 @@ test('missing configuration does no work; persisted consecutive failures open, d
   assert.deepEqual(writes.map(write => write.method), ['POST', 'PATCH', 'PATCH']);
   assert.equal(issues.length, 1);
   assert.ok(!JSON.stringify(writes).includes(origin));
+  assert.ok(!JSON.stringify(writes).includes(token));
+});
+
+test('redirects, unauthorized responses, and 200s without explicit readiness are not healthy', async () => {
+  const { probe } = simulation();
+  assert.equal(await probe(sample(), '/readyz', Response.json({ ok: false })), true);
+  assert.equal(await probe(sample(), '/readyz', new Response('Sign in')), true);
+  assert.equal(await probe(sample(), '/readyz', Response.json({ ok: true }, { status: 401 })), true);
+  assert.equal(await probe(sample(), '/metrics', Response.redirect('https://elsewhere.invalid/')), true);
+});
+
+test('alert tracking is reconciled on creation, metadata drift, recovery and reopening without removing unrelated labels', async () => {
+  const { issues, writes, probe } = simulation();
+  const bad = { ...sample(), errorRate: .45 };
+  await probe(bad);
+  const alert = issues[0];
+  const labels = status => [status, 'priority:p1', 'ops-tracking', 'bug'];
+  assert.deepEqual(alert.labels.map(l => l.name), labels('status:ready'));
+  assert.deepEqual(alert.assignees, [{ login: 'Nishad94' }]);
+  alert.assignees = [{ login: 'other' }];
+  alert.labels.push(...['status:blocked', 'priority:p0', 'studio', 'research', 'keep-me'].map(name => ({ name })));
+  await probe(bad);
+  assert.deepEqual(alert.labels.map(l => l.name), ['keep-me', ...labels('status:ready')]);
+  assert.deepEqual(alert.assignees.map(a => a.login), ['other', 'Nishad94']);
+  await probe(bad);
+  assert.equal(writes.length, 2);
+  alert.assignees = [];
+  await probe();
+  assert.equal(alert.state, 'closed');
+  assert.deepEqual(alert.labels.map(l => l.name), ['keep-me', ...labels('status:needs-review')]);
+  assert.deepEqual(alert.assignees, [{ login: 'Nishad94' }]);
+  await probe(bad);
+  assert.equal(alert.state, 'open');
+  assert.deepEqual(alert.labels.map(l => l.name), ['keep-me', ...labels('status:ready')]);
 });
 
 test('thresholds alert immediately, update the bot-owned issue only and ignore untrusted endpoint text', async () => {

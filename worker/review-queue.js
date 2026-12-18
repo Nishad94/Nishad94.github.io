@@ -28,7 +28,7 @@ export async function runOne(env, id, now = Date.now()) {
   try {
     job.progress = JSON.parse(job.progress);
     const next = await processJob(ctx, job);
-    const state = next?.preview ? 'preview' : next ? 'queued' : 'done';
+    const state = next?.preview ? 'preview' : next && !next.done ? 'queued' : 'done';
     await ctx.sql(`UPDATE dispatch_jobs SET state=?,due=?,stage=?,progress=?,attempts=0,lease=0${fence}`,
       state, now + (next?.delay ?? 0), next?.stage ?? job.stage, JSON.stringify(next?.progress ?? job.progress), id, job.lease);
     ctx.count(`jobs.${state}`);
@@ -59,17 +59,19 @@ async function backfill(ctx) {
       ON CONFLICT(id) DO UPDATE SET state='queued',created=excluded.created,due=excluded.due
         WHERE state='done' AND due<?`, ctx.now, ctx.now, JSON.stringify(eligible.map(p => p.number)), ctx.now - 12 * TICK);
   }
-  ctx.set('page', pulls.length < 30 || Date.parse(pulls.at(-1).updated_at) < ctx.now - 7 * DAY ? 1 : page + 1);
+  ctx.set('page', pulls.length < 30 ? 1 : page + 1);
 }
 
 async function redeliver(ctx) {
-  if (!/^\d+$/.test(ctx.env.GITHUB_HOOK_ID)) return;
+  if (!/^\d+$/.test(ctx.env.GITHUB_HOOK_ID) || ctx.control.replay_after > ctx.now) return;
   const path = `hooks/${ctx.env.GITHUB_HOOK_ID}/deliveries`;
   const list = await ctx.api(`${path}?per_page=100`);
   const failed = list.filter(d => d.status !== 'OK' && d.status !== 'Pending');
   if (list.length) ctx.set('delivery_rate', 1 - failed.length / list.length);
-  for (const d of failed.filter(d => !d.redelivery && !list.some(r => r.guid === d.guid && r.redelivery)).slice(0, 2)) {
-    if (await ctx.one('SELECT 1 FROM github_receipts WHERE delivery_id=?', d.guid)) continue;
+  const receipts = await ctx.sql(`SELECT delivery_id FROM github_receipts WHERE delivery_id IN
+    (SELECT value FROM json_each(?))`, JSON.stringify(failed.map(d => d.guid)));
+  const seen = new Set([...receipts.map(r => r.delivery_id), ...list.filter(d => d.redelivery).map(d => d.guid)]);
+  for (const d of failed.filter(d => !seen.has(d.guid)).slice(0, 2)) {
     if (ctx.mode !== 'on') {
       await ctx.action('preview-redelivery');
       continue;
@@ -99,7 +101,11 @@ export async function sweep(env, now = Date.now()) {
   if (env.GITHUB_DISPATCH_TOKEN && !(control.github_until > now) && !(control.d1_until > now) && pressure < .9) {
     try {
       await backfill(ctx);
-      await redeliver(ctx);
+      try { await redeliver(ctx); }
+      catch (error) {
+        if (![403,404].includes(error.status) || control.github_until > now) throw error;
+        ctx.set('replay_after', now + DAY);
+      }
     } catch { ctx.count('sweep.failures'); }
   }
   const due = await ctx.sql(`SELECT id FROM (

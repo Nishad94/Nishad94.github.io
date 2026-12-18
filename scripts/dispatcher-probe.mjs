@@ -1,21 +1,12 @@
 import { appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { dispatcherOrigin, readMetrics } from './studio-ops.mjs';
+import { dispatcherJSON, dispatcherOrigin, hasMetricsToken, readMetrics } from './studio-ops.mjs';
 
 const title = '🤖 Review dispatcher: ops-alert';
 const marker = '<!-- review-dispatch:v1 ops-alert -->';
 
-async function check(url, fetchImpl) {
-  try {
-    const response = await fetchImpl(url, {
-      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(8000)
-    });
-    await response.body?.cancel();
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
+const owner = 'Nishad94';
+const managedLabel = /^(?:(?:status|priority|area|type):|(?:ops-tracking|studio|fogsplit|pune|epic|enhancement|bug|research|documentation|testing)$)/i;
 
 function thresholds(metrics, now) {
   const alerts = [];
@@ -59,24 +50,35 @@ async function reconcile(api, alerts) {
   const body = `${marker}\n\n` + (alerts.length
     ? alerts.map(message => `- ${message}`).join('\n')
     : 'Recovered. The latest dispatcher checks passed.');
+  const required = [alerts.length ? 'status:ready' : 'status:needs-review', 'priority:p1', 'ops-tracking', 'bug'];
   if (!issue) {
-    if (alerts.length) await api('/issues', 'POST', { title, body });
-  } else if (issue.state !== state || (alerts.length &&
-      (issue.title !== title || issue.body.replaceAll('\r\n', '\n') !== body))) {
-    await api(`/issues/${issue.number}`, 'PATCH', { state, title, body });
+    if (alerts.length) await api('/issues', 'POST', { title, body, labels: required, assignees: [owner] });
+    return;
   }
+  const current = issue.labels.map(label => label.name);
+  const labels = [...current.filter(name => !managedLabel.test(name)), ...required];
+  const assignees = issue.assignees.map(user => user.login);
+  const changes = {};
+  if (labels.length !== current.length || required.some(name => !current.includes(name))) changes.labels = labels;
+  if (!assignees.includes(owner)) changes.assignees = [...assignees, owner];
+  if (issue.state !== state || issue.title !== title || issue.body.replaceAll('\r\n', '\n') !== body) {
+    Object.assign(changes, { state, title, body });
+  }
+  if (Object.keys(changes).length) await api(`/issues/${issue.number}`, 'PATCH', changes);
 }
 
 export async function runProbe({
-  origin, api, runNumber, recordSample, fetchImpl = fetch, now = Date.now()
+  origin, token, api, runNumber, recordSample, fetchImpl = fetch, now = Date.now()
 }) {
-  if (!origin) return;
+  if (!origin || !hasMetricsToken(token)) return;
   const base = dispatcherOrigin(origin);
   if (!base.startsWith('https://')) throw new Error('Expected HTTPS.');
+  const options = { token, fetchImpl };
+  const check = path => dispatcherJSON(base, path, options).then(data => data?.ok === true, () => false);
   const [healthy, ready, metrics] = await Promise.all([
-    check(`${base}/healthz`, fetchImpl),
-    check(`${base}/readyz`, fetchImpl),
-    readMetrics(base, { fetchImpl }).catch(() => null)
+    check('/healthz'),
+    check('/readyz'),
+    readMetrics(base, options).catch(() => null)
   ]);
   const failed = !healthy || !ready || metrics?.heartbeat == null || metrics.heartbeat > now + 60000;
   await recordSample(failed);
@@ -107,7 +109,8 @@ async function github(path, method = 'GET', payload) {
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     await runProbe({
-      origin: process.env.DISPATCHER_URL, api: github, runNumber: Number(process.env.GITHUB_RUN_NUMBER),
+      origin: process.env.DISPATCHER_URL, token: process.env.DISPATCHER_METRICS_TOKEN,
+      api: github, runNumber: Number(process.env.GITHUB_RUN_NUMBER),
       recordSample: failed => appendFile(process.env.GITHUB_OUTPUT, `unhealthy=${failed}\n`)
     });
   } catch {
