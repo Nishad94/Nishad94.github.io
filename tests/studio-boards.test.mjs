@@ -427,6 +427,20 @@ test('extractEta handles CommonMark line-aware fences and multiline inline code 
     '2–3 hours'
   );
   assert.equal(
+    extractEta('***ETA:** Unknown*', ''),
+    'Unknown'
+  );
+  assert.equal(
+    extractEta('***ETA**: Unknown*', ''),
+    'Unknown'
+  );
+  // Deeply nested non-ETA emphasis (34+ nested emphasis tokens) must complete in linear time without exponential blowup
+  const deepNested = '*_'.repeat(25) + 'no eta inside deeply nested emphasis' + '_*'.repeat(25);
+  const startMs = performance.now();
+  assert.equal(extractEta(deepNested, ''), null);
+  assert.equal(extractEta(`${deepNested} **ETA: Friday**`, ''), 'Friday');
+  assert.ok(performance.now() - startMs < 500, 'deeply nested emphasis must finish in O(N) time');
+  assert.equal(
     extractEta('| Field | Value |\n| --- | --- |\n| **ETA** | **Unknown.** First range after #21 |', ''),
     'Unknown. First range after #21'
   );

@@ -217,10 +217,35 @@ function findMatchingClose(tokens, openIdx) {
   return -1;
 }
 
-function tokensToPlainText(tokens) {
-  let out = '';
+function buildCloseIndexMap(tokens) {
+  const closeByOpen = new Map();
+  const stacks = new Map();
+  for (let i = 0; i < tokens.length; i++) {
+    const type = tokens[i].type;
+    if (type.endsWith('_open')) {
+      const base = type.slice(0, -5);
+      let stack = stacks.get(base);
+      if (!stack) {
+        stack = [];
+        stacks.set(base, stack);
+      }
+      stack.push(i);
+    } else if (type.endsWith('_close')) {
+      const base = type.slice(0, -6);
+      const stack = stacks.get(base);
+      if (stack && stack.length) {
+        closeByOpen.set(stack.pop(), i);
+      }
+    }
+  }
+  return closeByOpen;
+}
+
+function tokensToPlainText(tokens, start = 0, end = tokens ? tokens.length : 0, prefix = '') {
+  let out = prefix;
   let strikeDepth = 0;
-  for (const token of tokens || []) {
+  for (let i = start; i < end; i++) {
+    const token = tokens[i];
     if (token.type === 's_open') {
       strikeDepth++;
       continue;
@@ -243,6 +268,13 @@ function tokensToPlainText(tokens) {
   return cleaned;
 }
 
+function classifyEtaLabelText(text) {
+  if (typeof text !== 'string') return null;
+  if (/^ETA\s*:$/i.test(text)) return 'with-colon';
+  if (/^ETA$/i.test(text)) return 'bare';
+  return null;
+}
+
 function extractEtaLabelKind(tokens) {
   let out = '';
   let strikeDepth = 0;
@@ -263,53 +295,117 @@ function extractEtaLabelKind(tokens) {
       out += ' ';
     }
   }
-  const trimmed = out.trim();
-  if (/^ETA\s*:$/i.test(trimmed)) return 'with-colon';
-  if (/^ETA$/i.test(trimmed)) return 'bare';
+  return classifyEtaLabelText(out.trim());
+}
+
+function getSpanEtaLabelText(tokens, start, end, closeByOpen, labelMemo) {
+  let out = '';
+  for (let i = start; i < end; i++) {
+    const t = tokens[i];
+    if (t.type === 'html_inline') continue;
+    if (t.type === 's_open' || t.type === 'code_inline' || t.type === 'image') return null;
+    if (t.type === 'strong_open' || t.type === 'em_open') {
+      const nestedClose = closeByOpen.get(i);
+      if (nestedClose === undefined || nestedClose >= end) return null;
+      let nestedText;
+      if (labelMemo.has(i)) {
+        nestedText = labelMemo.get(i);
+      } else {
+        nestedText = getSpanEtaLabelText(tokens, i + 1, nestedClose, closeByOpen, labelMemo);
+        labelMemo.set(i, nestedText);
+      }
+      if (nestedText === null) return null;
+      out += nestedText;
+      i = nestedClose;
+      if (out.replace(/\s+/g, ' ').trim().length > 5) return null;
+      continue;
+    }
+    if (t.type === 'text') {
+      out += t.content;
+      if (out.replace(/\s+/g, ' ').trim().length > 5) return null;
+    } else if (t.type === 'softbreak' || t.type === 'hardbreak') {
+      out += ' ';
+    }
+  }
+  const trimmed = out.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return '';
+  if (/^ETA\s*:?$/i.test(trimmed)) return trimmed;
   return null;
 }
 
-function isPrecededByAlnum(children, openIdx) {
-  for (let i = openIdx - 1; i >= 0; i--) {
-    const t = children[i];
-    if (t.type === 'html_inline' || t.type === 'strong_open' || t.type === 'em_open') continue;
-    if (t.type === 'text') {
-      if (!t.content) continue;
-      return /[A-Za-z0-9]$/.test(t.content);
-    }
-    return false;
-  }
-  return false;
+function getCachedSpanEtaLabelText(tokens, openPos, closePos, closeByOpen, labelMemo) {
+  if (labelMemo.has(openPos)) return labelMemo.get(openPos);
+  const labelText = getSpanEtaLabelText(tokens, openPos + 1, closePos, closeByOpen, labelMemo);
+  labelMemo.set(openPos, labelText);
+  return labelText;
 }
 
-function extractBoundedEmphasizedEta(innerTokens) {
-  let i = 0;
-  while (i < innerTokens.length) {
-    const t = innerTokens[i];
-    if (t.type === 'html_inline' || (t.type === 'text' && !t.content)) {
+function extractAfterColonValue(tokens, start, end) {
+  let a = start;
+  while (a < end && (tokens[a].type === 'html_inline' || (tokens[a].type === 'text' && !tokens[a].content))) {
+    a++;
+  }
+  if (a >= end || tokens[a].type !== 'text') return null;
+  const colonMatch = tokens[a].content.match(/^\s*:\s*([\s\S]*)$/);
+  if (!colonMatch) return null;
+  return tokensToPlainText(tokens, a + 1, end, colonMatch[1]) || null;
+}
+
+function extractBoundedEmphasizedEta(children, openPos, closeByOpen, etaMemo, labelMemo) {
+  if (etaMemo.has(openPos)) return etaMemo.get(openPos);
+
+  const closePos = closeByOpen.get(openPos);
+  if (closePos === undefined) {
+    etaMemo.set(openPos, null);
+    return null;
+  }
+
+  let result = null;
+  let i = openPos + 1;
+  while (i < closePos) {
+    const t = children[i];
+    if (t.type === 'html_inline' || (t.type === 'text' && !t.content.trim())) {
       i++;
       continue;
     }
     if (t.type === 'strong_open' || t.type === 'em_open') {
-      // Check the tighter nested emphasis span first so "***ETA: Unknown.** Trailing.*" stays bounded.
-      const nestedClose = findMatchingClose(innerTokens, i);
-      if (nestedClose !== -1) {
-        const nestedEta = extractBoundedEmphasizedEta(innerTokens.slice(i + 1, nestedClose));
-        if (nestedEta) return nestedEta;
+      const nestedClose = closeByOpen.get(i);
+      if (nestedClose !== undefined && nestedClose < closePos) {
+        // Check the tighter nested emphasis span first so "***ETA: Unknown.** Trailing.*" stays bounded.
+        const nestedEta = extractBoundedEmphasizedEta(children, i, closeByOpen, etaMemo, labelMemo);
+        if (nestedEta) {
+          result = nestedEta;
+          break;
+        }
+        // Enclosing-span fallback when the nested span is a label-only prefix (e.g. "***ETA:** Unknown*").
+        const labelText = getCachedSpanEtaLabelText(children, i, nestedClose, closeByOpen, labelMemo);
+        const labelKind = classifyEtaLabelText(labelText);
+        if (labelKind === 'with-colon') {
+          result = tokensToPlainText(children, nestedClose + 1, closePos) || null;
+          break;
+        }
+        if (labelKind === 'bare') {
+          result = extractAfterColonValue(children, nestedClose + 1, closePos);
+          break;
+        }
+        if (labelText === '') {
+          i = nestedClose + 1;
+          continue;
+        }
       }
-      i++;
-      continue;
+      break;
+    }
+    if (t.type === 'text') {
+      const match = t.content.match(/^\s*ETA\s*:\s*([\s\S]*)$/i);
+      if (match) {
+        result = tokensToPlainText(children, i + 1, closePos, match[1]) || null;
+      }
     }
     break;
   }
-  if (i >= innerTokens.length || innerTokens[i].type !== 'text') return null;
-  const match = innerTokens[i].content.match(/^\s*ETA\s*:\s*([\s\S]*)$/i);
-  if (!match) return null;
-  const rest = [
-    ...(match[1] ? [{ type: 'text', content: match[1] }] : []),
-    ...innerTokens.slice(i + 1)
-  ];
-  return tokensToPlainText(rest) || null;
+
+  etaMemo.set(openPos, result);
+  return result;
 }
 
 function extractStandalonePipeRowEta(lineTokens) {
@@ -338,15 +434,15 @@ function extractStandalonePipeRowEta(lineTokens) {
   if (cells.length < 2) return null;
 
   if (!extractEtaLabelKind(cells[0])) return null;
-  const values = cells.slice(1).map(tokensToPlainText).filter(Boolean);
+  const values = cells.slice(1).map(cell => tokensToPlainText(cell)).filter(Boolean);
   return sanitizeText(values.join(' · '), 180) || null;
 }
 
-function extractStartOfLineFieldEta(lineTokens) {
-  let idx = 0;
+function extractStartOfLineFieldEta(children, start, end, closeByOpen, labelMemo) {
+  let idx = start;
   let strikeDepth = 0;
-  while (idx < lineTokens.length) {
-    const t = lineTokens[idx];
+  while (idx < end) {
+    const t = children[idx];
     if (t.type === 's_open') {
       strikeDepth++;
       idx++;
@@ -370,36 +466,21 @@ function extractStartOfLineFieldEta(lineTokens) {
       if (strikeDepth > 0) return null;
       const plainMatch = stripped.match(/^ETA\s*:\s*([\s\S]*)$/i);
       if (plainMatch) {
-        const rest = [
-          ...(plainMatch[1] ? [{ type: 'text', content: plainMatch[1] }] : []),
-          ...lineTokens.slice(idx + 1)
-        ];
-        return tokensToPlainText(rest) || null;
+        return tokensToPlainText(children, idx + 1, end, plainMatch[1]) || null;
       }
       return null;
     }
     if (strikeDepth > 0) return null;
     if (t.type === 'strong_open' || t.type === 'em_open') {
-      const closeIdx = findMatchingClose(lineTokens, idx);
-      if (closeIdx === -1) return null;
-      const labelKind = extractEtaLabelKind(lineTokens.slice(idx + 1, closeIdx));
+      const closeIdx = closeByOpen.get(idx);
+      if (closeIdx === undefined || closeIdx >= end) return null;
+      const labelText = getCachedSpanEtaLabelText(children, idx, closeIdx, closeByOpen, labelMemo);
+      const labelKind = classifyEtaLabelText(labelText);
       if (!labelKind) return null;
-      const after = lineTokens.slice(closeIdx + 1);
       if (labelKind === 'with-colon') {
-        return tokensToPlainText(after) || null;
+        return tokensToPlainText(children, closeIdx + 1, end) || null;
       }
-      let a = 0;
-      while (a < after.length && (after[a].type === 'html_inline' || (after[a].type === 'text' && !after[a].content))) {
-        a++;
-      }
-      if (a >= after.length || after[a].type !== 'text') return null;
-      const colonMatch = after[a].content.match(/^\s*:\s*([\s\S]*)$/);
-      if (!colonMatch) return null;
-      const rest = [
-        ...(colonMatch[1] ? [{ type: 'text', content: colonMatch[1] }] : []),
-        ...after.slice(a + 1)
-      ];
-      return tokensToPlainText(rest) || null;
+      return extractAfterColonValue(children, closeIdx + 1, end);
     }
     return null;
   }
@@ -409,6 +490,10 @@ function extractStartOfLineFieldEta(lineTokens) {
 function findEtaInInline(inlineToken) {
   const children = inlineToken?.children;
   if (!Array.isArray(children) || !children.length) return null;
+
+  const closeByOpen = buildCloseIndexMap(children);
+  const etaMemo = new Map();
+  const labelMemo = new Map();
 
   const lines = [];
   let lineStart = 0;
@@ -422,32 +507,40 @@ function findEtaInInline(inlineToken) {
 
   let strikeDepth = 0;
   for (const [start, end] of lines) {
-    const lineTokens = children.slice(start, end);
     if (strikeDepth === 0) {
-      const pipeEta = extractStandalonePipeRowEta(lineTokens);
+      const pipeEta = extractStandalonePipeRowEta(children.slice(start, end));
       if (pipeEta) return pipeEta;
 
-      const fieldEta = extractStartOfLineFieldEta(lineTokens);
+      const fieldEta = extractStartOfLineFieldEta(children, start, end, closeByOpen, labelMemo);
       if (fieldEta) return fieldEta;
     }
 
+    let prevEndsWithAlnum = false;
     for (let pos = start; pos < end; pos++) {
       const token = children[pos];
       if (token.type === 's_open') {
         strikeDepth++;
+        prevEndsWithAlnum = false;
         continue;
       }
       if (token.type === 's_close') {
         strikeDepth = Math.max(0, strikeDepth - 1);
+        prevEndsWithAlnum = false;
         continue;
       }
-      if (strikeDepth > 0) continue;
-      if (token.type !== 'strong_open' && token.type !== 'em_open') continue;
-      if (isPrecededByAlnum(children, pos)) continue;
-      const closePos = findMatchingClose(children, pos);
-      if (closePos === -1) continue;
-      const value = extractBoundedEmphasizedEta(children.slice(pos + 1, closePos));
-      if (value) return value;
+      if (token.type === 'html_inline') continue;
+      if (token.type === 'text') {
+        if (token.content) prevEndsWithAlnum = /[A-Za-z0-9]$/.test(token.content);
+        continue;
+      }
+      if (token.type === 'strong_open' || token.type === 'em_open') {
+        if (strikeDepth === 0 && !prevEndsWithAlnum && !etaMemo.has(pos)) {
+          const value = extractBoundedEmphasizedEta(children, pos, closeByOpen, etaMemo, labelMemo);
+          if (value) return value;
+        }
+        continue;
+      }
+      prevEndsWithAlnum = false;
     }
   }
   return null;
