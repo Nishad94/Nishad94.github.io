@@ -38,7 +38,8 @@ test('LinkedIn profile links and arbitrary email addresses fail by default, narr
     `https://www.${li}/in/someone`, `${li}/pub/someone/1/2/3`, ['https://lnkd', '.in/abc'].join(''),
     `someone${at}gmail.com`, `someone${at}outlook.com`, `someone${at}corp.microsoft.com`,
     `founder${at}acmecorp.io`, `alice${at}startup.ai`, `dev${at}customdomain.dev`,
-    `bob${at}my-employer.co.uk`, `contact${at}nishad.ai`, `\\ncontact${at}nishad.ai`, `nguest${at}nishad.ai`, `someone${at}github.com`
+    `bob${at}my-employer.co.uk`, `contact${at}nishad.ai`, `\\ncontact${at}nishad.ai`, `nguest${at}nishad.ai`, `someone${at}github.com`,
+    `alice${at}acme.service`, `support${at}vendor.service`
   ];
   for (const sample of bad) assert.equal(scanText(sample, 'x', synthetic).length, 1, sample);
   const ok = [
@@ -46,20 +47,24 @@ test('LinkedIn profile links and arbitrary email addresses fail by default, narr
     `real-email${at}example.com`, `fixture${at}sub.example.org`, `fixture${at}example.net`,
     `fixture${at}demo.example`, `fixture${at}unit.test`, `fixture${at}demo.invalid`,
     `3217807+Nishad94${at}users.noreply.github.com`, `1+someone${at}users.noreply.github.com`,
-    `noreply${at}github.com`, `three${at}0.170.0`, `nishad-metrics${at}collect.service`,
+    `noreply${at}github.com`, `three${at}0.170.0`,
+    `nishad-metrics${at}collect.service`, `nishad-metrics${at}report.service`,
     `https://user:pass${at}github.com/Nishad94/Nishad94.github.io/issues/1`,
     'https://learn.microsoft.com/azure'
   ];
   for (const sample of ok) assert.equal(scanText(sample, 'x', synthetic).length, 0, sample);
 });
 
-test('decoded and text-normalized scanning catches HTML, entity, percent, and punctuation-split identifiers', () => {
+test('decoded and text-normalized scanning catches HTML, entity, percent, multiline markup, attribute, and punctuation-split identifiers', () => {
   const li = ['linked', 'in.com'].join('');
   const host = ['acme', 'corp.io'].join('');
+  const vendor = ['synthetic-', 'vendor.io'].join('');
   const obfuscated = [
     'zyx<span>wvu</span>ts',
-    'zyx<wbr>wvuts',
+    'zyx<span\n>wvuts</span>',
     'zyx<!-- split -->wvuts',
+    'zyx<!--\nsplit\n-->wvuts',
+    'zyx<wbr>wvuts',
     '&#122;&#121;&#120;wvuts',
     '&#x7a;yxwvuts',
     'zyx&shy;wvuts',
@@ -73,32 +78,65 @@ test('decoded and text-normalized scanning catches HTML, entity, percent, and pu
     ['someone', '&#64;', host].join(''),
     ['someone', '&commat;', host].join(''),
     ['someone', '<span>@</span>', host].join(''),
+    ['<a href="mailto:fixture', '&#64;', vendor, '">Contact</a>'].join(''),
+    ['<a href="https://www.', li, '%2Fin%2Fsomeone">Profile</a>'].join(''),
+    '<span title="&#122;yxwvuts">Safe label</span>',
+    '<img alt="z.y.x.w.v.u.t.s" src="ok.png">',
     `https://www.${li}%2Fin%2Fsomeone`,
     ['https://linked', '<span>in</span>.com/in/someone'].join('')
   ];
   for (const sample of obfuscated) {
     const findings = scanText(sample, 'obf.html', synthetic);
     assert.ok(findings.length >= 1, `expected finding for: ${sample}`);
-    assert.doesNotMatch(JSON.stringify(findings), /zyxwvuts|acmecorp/i);
+    assert.doesNotMatch(JSON.stringify(findings), /zyxwvuts|acmecorp|synthetic-vendor/i);
   }
+
+  // Verify source line numbers remain accurate across multiline tags/comments.
+  const multi = 'line 1\nzyx<!--\nsplit\n-->wvuts\nline 5\nzyx<span\n>wvuts</span>\nline 8\nzyxwvuts';
+  const multiFindings = scanText(multi, 'multi.html', synthetic);
+  assert.deepEqual(multiFindings.map(item => item.line), [2, 6, 9]);
 });
 
-test('redactText removes disallowed emails, LinkedIn links, and blocked/obfuscated tokens while keeping safe text', () => {
+test('redactText removes disallowed emails, LinkedIn links, multiline markup splits, and encoded HTML attributes while keeping safe text', () => {
   const li = ['linked', 'in.com'].join('');
   const host = ['acme', 'corp.io'].join('');
+  const vendor = ['synthetic-', 'vendor.io'].join('');
+  const serviceHost = ['acme', '.service'].join('');
   const at = '@';
-  const input = `Report from founder${at}${host} via https://www.${li}/in/someone about zyxwvuts (keep guest${at}nishad.ai and fixture${at}example.com)`;
+  const input = `Report from founder${at}${host} and ops${at}${serviceHost} via https://www.${li}/in/someone about zyxwvuts (keep guest${at}nishad.ai and fixture${at}example.com)`;
   const redacted = redactText(input, synthetic);
   assert.equal(scanText(redacted, 'boards.json', synthetic).length, 0);
   assert.match(redacted, /\[redacted\]/);
   assert.ok(redacted.includes(`guest${at}nishad.ai`));
   assert.ok(redacted.includes(`fixture${at}example.com`));
-  assert.doesNotMatch(redacted, /acmecorp|zyxwvuts|\/in\/someone/i);
+  assert.doesNotMatch(redacted, /acmecorp|acme\.service|zyxwvuts|\/in\/someone/i);
 
   const obfuscated = ['Ping someone', '&#64;', host, ' or z.y.x.w.v.u.t.s please'].join('');
   const redactedObf = redactText(obfuscated, synthetic);
   assert.equal(scanText(redactedObf, 'boards.json', synthetic).length, 0);
   assert.match(redactedObf, /Ping \[redacted\] or \[redacted\] please/);
+
+  // Multiline HTML tags and comments must be detected and redacted without destroying surrounding lines.
+  const multiTag = 'Keep top\nzyx<span\n>wvuts</span>\nKeep bottom';
+  const redactedTag = redactText(multiTag, synthetic);
+  assert.equal(scanText(redactedTag, 'boards.json', synthetic).length, 0);
+  assert.equal(redactedTag, 'Keep top\n[redacted]\nKeep bottom');
+
+  const multiComment = 'Keep top\nzyx<!--\nsplit\n-->wvuts\nKeep bottom';
+  const redactedComment = redactText(multiComment, synthetic);
+  assert.equal(scanText(redactedComment, 'boards.json', synthetic).length, 0);
+  assert.equal(redactedComment, 'Keep top\n[redacted]\nKeep bottom');
+
+  // Encoded identifiers in HTML attributes must be redacted while keeping visible anchor text.
+  const encodedLink = ['<a href="mailto:fixture', '&#64;', vendor, '">Contact</a>'].join('');
+  const redactedLink = redactText(encodedLink, synthetic);
+  assert.equal(scanText(redactedLink, 'boards.json', synthetic).length, 0);
+  assert.equal(redactedLink, '<a href="[redacted]">Contact</a>');
+
+  const encodedAttr = '<span title="&#122;yxwvuts">Visible</span>';
+  const redactedAttr = redactText(encodedAttr, synthetic);
+  assert.equal(scanText(redactedAttr, 'boards.json', synthetic).length, 0);
+  assert.equal(redactedAttr, '<span title="[redacted]">Visible</span>');
 });
 
 test('extra private tokens from the environment match across separators and case', () => {

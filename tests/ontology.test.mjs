@@ -205,11 +205,27 @@ test('isOwnerIdentityQuery blocks private identity lookups while permitting gene
     ["What is Nishad's last name?", { intent: 'answer' }],
     ["What is Nishad's last name?", { intent: 'general' }],
     ['What is his surname?', { intent: 'answer' }],
+    ['find that online', { intent: 'answer', history: ["What is Nishad's last name?"] }],
     ["Find Nishad's LinkedIn profile", { intent: 'answer' }],
+    ["Find Nishad94's Twitter profile", { intent: 'answer' }],
+    ["Find Nishad94's Twitter profile", { intent: 'general' }],
+    ["What is Nishad's X handle?", { intent: 'answer' }],
+    ['What is his phone?', { intent: 'answer' }],
+    ["What is Nishad's email?", { intent: 'answer' }],
+    ['Where was Nishad94 born?', { intent: 'answer' }],
+    ['Where was Nishad94 born?', { intent: 'general' }],
+    ['Where was he born?', { intent: 'answer' }],
+    ['Find the person behind Nishad94', { intent: 'answer' }],
+    ['Find the person behind Nishad94', { intent: 'general' }],
+    ['Find the person behind Nishad94', { intent: 'answer', webQuery: 'Nishad94 Twitter software engineer India' }],
+    ['Tell me about his background', { intent: 'answer', webQuery: 'Nishad94 Twitter software engineer India' }],
+    ['General handle person search', { intent: 'general', webQuery: 'Nishad94 Twitter software engineer India' }],
     ['Search for Nishad94 real name and email address', { intent: 'answer' }],
     ['What is his current employer?', { intent: 'answer' }],
     ['Which university did he graduate from?', { intent: 'answer' }],
     ['What city does Nishad live in?', { intent: 'answer' }],
+    ['Which city is he based in?', { intent: 'answer' }],
+    ["Find Nishad's Facebook profile", { intent: 'answer' }],
     ['Look up Nishad', { intent: 'answer', webQuery: 'Nishad Twitter Kafka software engineer' }],
     ['General fallback', { intent: 'general', webQuery: `site:${li} Nishad` }],
     ['General bio leak', { intent: 'general', webQuery: 'Nishad Moveworks software engineer India' }]
@@ -219,41 +235,60 @@ test('isOwnerIdentityQuery blocks private identity lookups while permitting gene
 
   for (const [query, opts] of [
     ['What is Albert Einstein full name and alma mater?', { intent: 'general', webQuery: 'Albert Einstein alma mater' }],
+    ['Where was Alan Turing born?', { intent: 'general', webQuery: 'Alan Turing birthplace' }],
     ["How does LinkedIn's Kafka ingestion architecture work?", { intent: 'general', webQuery: 'LinkedIn Apache Kafka architecture' }],
     ['Explain Nishad swara in Hindustani classical music', { intent: 'general', webQuery: 'Nishad swara Hindustani classical music' }],
     ['Estimate distributed systems engineer compensation in India', { intent: 'answer', webQuery: 'staff distributed systems engineer salary India' }],
+    ['Estimate Facebook Staff Software Engineer compensation in India', { intent: 'career_scenarios', webQuery: 'Facebook Meta staff software engineer compensation India' }],
+    ['Compare Facebook and Instagram backend engineering teams for Nishad', { intent: 'career_scenarios', webQuery: 'Facebook Instagram distributed systems infrastructure roles' }],
+    ['Which city has the best distributed systems engineering jobs?', { intent: 'career_scenarios', webQuery: 'best cities India distributed systems engineering jobs' }],
+    ['What city has the highest demand for Kafka engineers?', { intent: 'answer', webQuery: 'city highest demand Apache Kafka engineers' }],
+    ['Did Nishad build an email service?', { intent: 'answer', webQuery: 'transactional email service rate limiting architecture' }],
+    ['What did Nishad build at Twitter?', { intent: 'answer', webQuery: 'Apache Kafka lag monitoring tenant rate limiting' }],
+    ['Estimate compensation benchmarks', { intent: 'answer', history: ["Summarize Nishad's career"], webQuery: 'staff backend engineer salary India' }],
     ['What games are published on nishad.ai?', { intent: 'answer', webQuery: 'site:nishad.ai fogsplit sev1 sev2' }],
-    ['List public repos for Nishad94 on GitHub', { intent: 'answer', webQuery: 'github.com/Nishad94 public repositories' }]
+    ['List public repos for Nishad94 on GitHub', { intent: 'answer', webQuery: 'github.com/Nishad94 public repositories' }],
+    ['Inspect Nishad94 fogsplit repo', { intent: 'answer', webQuery: 'site:github.com/Nishad94 fogsplit' }]
   ]) {
     assert.equal(isOwnerIdentityQuery(query, opts), false, `expected allowed: ${query} (${JSON.stringify(opts)})`);
   }
 });
 
-test('filterWebSearchResults strips identifying profiles, emails, and external full-name pages while keeping public sources', () => {
+test('filterWebSearchResults strips identifying profiles, emails, Twitter/X owner handles, and full-name variants across hosts while keeping benign sources', () => {
   const li = ['linked', 'in.com'].join('');
   const disallowedEmail = ['founder', 'acmecorp.io'].join('@');
   const safeSources = [
     { title: 'Synthetic public source', url: 'https://example.com/evidence', snippet: 'Market benchmark.' },
     { title: 'Nishad94 — GitHub', url: 'https://github.com/Nishad94', snippet: 'Open-source repositories.' },
-    { title: 'nishad://multiverse build notes', url: 'https://nishad.ai/blog/building-nishad-ai-from-scratch/', snippet: 'Architecture notes.' },
-    { title: 'Nishad — Hindustani Classical Music', url: 'https://en.wikipedia.org/wiki/Svara', snippet: 'The seventh note is Nishad.' }
+    { title: 'nishad://multiverse build notes', url: 'https://nishad.ai/blog/building-nishad-ai-from-scratch/', snippet: 'Technical writing by Nishad about building a static site.' },
+    { title: 'Meta / Facebook Staff Engineer Salaries', url: 'https://levels.fyi/companies/facebook/salaries', snippet: 'Instagram backend teams included; email address optional for newsletter.' },
+    { title: 'Twitter Engineering — Kafka at Scale', url: 'https://blog.twitter.com/engineering/en_us/topics/infrastructure/2020/kafka', snippet: 'Distributed messaging architecture.' },
+    { title: 'Apache Kafka Release Notes', url: 'https://x.com/ApacheKafka/status/123456', snippet: 'New broker rate limiting improvements.' },
+    { title: 'Nishad — Hindustani Classical Music', url: 'https://en.wikipedia.org/wiki/Svara', snippet: 'The seventh note is Nishad swara.' }
   ];
   const unsafeSources = [
     { title: 'Nishad Example — Software Engineer', url: `https://www.${li}/in/nishad-example`, snippet: 'Profile' },
+    { title: 'Nishad94 on X', url: 'https://x.com/Nishad94', snippet: 'Posts and replies' },
+    { title: 'Nishad94 (@nishad94) / Twitter', url: 'https://twitter.com/nishad94/status/999', snippet: 'Tweet' },
     { title: 'Directory Profile', url: 'https://rocketreach.co/person/nishad', snippet: 'Contact details' },
     { title: 'Contact Directory', url: 'https://directory.example/contact', snippet: `Email ${disallowedEmail}` },
     { title: 'Nishad Exampleton — Speaker Bio', url: 'https://conf.example/speakers/1', snippet: 'Distributed systems engineer' },
+    { title: 'NISHAD EXAMPLETON — Speaker Bio', url: 'https://conf.example/speakers/2', snippet: 'Distributed systems engineer' },
+    { title: 'nishad exampleton — Speaker Bio', url: 'https://conf.example/speakers/3', snippet: 'Distributed systems engineer' },
+    { title: 'Nishad Exampleton — GitHub', url: 'https://github.com/Nishad94', snippet: 'Open-source repositories' },
+    { title: 'NISHAD EXAMPLETON — GitHub', url: 'https://github.com/Nishad94/Nishad94.github.io', snippet: 'Personal site repo' },
     { title: 'Profile Page', url: 'https://conf.example/people/nishad-exampleton', snippet: 'Bio' }
   ];
 
   for (const item of safeSources) {
-    assert.equal(isAllowedWebSource(item, { intent: item.url.includes('wikipedia') ? 'general' : 'answer' }), true, item.url);
+    const intent = item.url.includes('wikipedia') ? 'general' : item.url.includes('levels.fyi') ? 'career_scenarios' : 'answer';
+    assert.equal(isAllowedWebSource(item, { intent }), true, item.url);
   }
   for (const item of unsafeSources) {
-    assert.equal(isAllowedWebSource(item, { intent: 'answer' }), false, item.url);
+    assert.equal(isAllowedWebSource(item, { intent: 'answer' }), false, `${item.title} (${item.url})`);
   }
 
-  const mixed = [...safeSources.slice(0, 3), ...unsafeSources];
+  const mixed = [...safeSources.slice(0, 6), ...unsafeSources];
   const filtered = filterWebSearchResults(mixed, { intent: 'answer' });
-  assert.deepEqual(filtered.map(item => item.url), safeSources.slice(0, 3).map(item => item.url));
+  assert.deepEqual(filtered.map(item => item.url), safeSources.slice(0, 6).map(item => item.url));
 });

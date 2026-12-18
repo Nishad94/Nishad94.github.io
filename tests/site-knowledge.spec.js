@@ -278,6 +278,7 @@ test('owner-identity web searches are blocked before dispatch and identifying we
   const disallowedEmail = ['founder', 'acmecorp.io'].join('@');
   let searches = 0;
   let webIntentCalls = 0;
+  let localTurns = 0;
   let enrichmentPrompts = [];
 
   await page.route('http://127.0.0.1:9/semantic', route => {
@@ -302,7 +303,8 @@ test('owner-identity web searches are blocked before dispatch and identifying we
         body: 'data: {"delta":"FILTERED_WEB_ADDENDUM"}\n\ndata: {"done":true,"finish_reason":"stop"}\n\n'
       });
     }
-    return route.fulfill({ json: { content: 'LOCAL_PRIVACY_SAFE_ANSWER', finish_reason: 'stop' } });
+    localTurns++;
+    return route.fulfill({ json: { content: `LOCAL_PRIVACY_SAFE_ANSWER_${localTurns}`, finish_reason: 'stop' } });
   });
 
   await page.route('http://127.0.0.1:9/search', route => {
@@ -316,6 +318,18 @@ test('owner-identity web searches are blocked before dispatch and identifying we
           title: 'Nishad Example — Software Engineer',
           url: `https://www.${li}/in/nishad-example`,
           snippet: 'IDENTIFYING_LINKEDIN_SNIPPET',
+          published_at: null
+        },
+        {
+          title: 'Nishad94 on X',
+          url: 'https://x.com/Nishad94',
+          snippet: 'IDENTIFYING_X_PROFILE_SNIPPET',
+          published_at: null
+        },
+        {
+          title: 'NISHAD EXAMPLETON — GitHub',
+          url: 'https://github.com/Nishad94',
+          snippet: 'IDENTIFYING_OFFICIAL_FULLNAME_SNIPPET',
           published_at: null
         },
         {
@@ -340,22 +354,85 @@ test('owner-identity web searches are blocked before dispatch and identifying we
   // 1) Owner-identity query must not invoke web_intent or /search.
   await page.locator('#term-input').fill("What is Nishad's last name and LinkedIn?");
   await page.locator('#term-input').press('Enter');
-  await expect(page.locator('#term-output')).toContainText('LOCAL_PRIVACY_SAFE_ANSWER');
+  await expect(page.locator('#term-output')).toContainText('LOCAL_PRIVACY_SAFE_ANSWER_1');
   await expect(page.locator('#term-input')).toBeEnabled();
   expect(webIntentCalls).toBe(0);
   expect(searches).toBe(0);
 
-  // 2) Public-surface query dispatches /search, but identifying results are stripped before LLM synthesis and showWebSources().
+  // 2) Follow-up ("find that online") with prior identity request in intent-scoped conversation history must stay blocked.
+  await page.locator('#term-input').fill('find that online');
+  await page.locator('#term-input').press('Enter');
+  await expect(page.locator('#term-output')).toContainText('LOCAL_PRIVACY_SAFE_ANSWER_2');
+  await expect(page.locator('#term-input')).toBeEnabled();
+  expect(webIntentCalls).toBe(0);
+  expect(searches).toBe(0);
+
+  // 3) After clearing tab memory with `forget`, a public-surface query dispatches /search and filters unsafe sources.
+  await page.locator('#term-input').fill('forget');
+  await page.locator('#term-input').press('Enter');
+  await expect(page.locator('#term-input')).toBeEnabled();
+
   await page.locator('#term-input').fill('What public projects are on nishad.ai?');
   await page.locator('#term-input').press('Enter');
   await expect(page.locator('#term-output')).toContainText('FILTERED_WEB_ADDENDUM');
   await expect(page.locator('#term-output a', { hasText: 'Nishad94 public repositories' }))
     .toHaveAttribute('href', 'https://github.com/Nishad94');
   await expect(page.locator('#term-output a', { hasText: 'Nishad Example' })).toHaveCount(0);
+  await expect(page.locator('#term-output a', { hasText: 'Nishad94 on X' })).toHaveCount(0);
+  await expect(page.locator('#term-output a', { hasText: 'NISHAD EXAMPLETON' })).toHaveCount(0);
   await expect(page.locator('#term-output a', { hasText: 'Private Contact Directory' })).toHaveCount(0);
   expect(searches).toBe(1);
   expect(enrichmentPrompts).toHaveLength(1);
   expect(enrichmentPrompts[0]).toContain('SAFE_PUBLIC_GITHUB_SNIPPET');
   expect(enrichmentPrompts[0]).not.toContain('IDENTIFYING_LINKEDIN_SNIPPET');
+  expect(enrichmentPrompts[0]).not.toContain('IDENTIFYING_X_PROFILE_SNIPPET');
+  expect(enrichmentPrompts[0]).not.toContain('IDENTIFYING_OFFICIAL_FULLNAME_SNIPPET');
   expect(enrichmentPrompts[0]).not.toContain('IDENTIFYING_EMAIL_SNIPPET');
+});
+
+test('hosted BYOK path blocks follow-up web-intent routing after an owner-identity turn', async ({ page }) => {
+  await setup(page, { webEnabled: true });
+  let webIntentCalls = 0;
+  let hostedTurns = 0;
+
+  await page.route('https://api.openai.com/v1/chat/completions', route => {
+    const body = route.request().postDataJSON();
+    const sys = body.messages?.[0]?.content || '';
+    if (sys.startsWith('You are a semantic source router')) {
+      return route.fulfill({ json: {
+        choices: [{ message: { content: JSON.stringify({ needs_site_data: false, source_ids: [], intent: 'answer' }) }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 }
+      } });
+    }
+    if (sys.startsWith('Classify whether the current user question requires fresh')) {
+      webIntentCalls++;
+      return route.fulfill({ json: {
+        choices: [{ message: { content: JSON.stringify({ web_search: false, web_query: '' }) }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5 }
+      } });
+    }
+    hostedTurns++;
+    return route.fulfill({
+      contentType: 'text/event-stream',
+      body: `data: {"choices":[{"delta":{"content":"HOSTED_SAFE_REPLY_${hostedTurns}"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\ndata: [DONE]\n\n`
+    });
+  });
+
+  await page.goto('/#shell');
+  await expect(page.locator('#term-output')).toContainText('Type help for commands');
+  await page.locator('#term-input').fill('multiverse');
+  await page.locator('#term-input').press('Enter');
+  await page.locator('#term-input').fill('sk-test-synthetic-key-only');
+  await page.locator('#term-input').press('Enter');
+
+  await page.locator('#term-input').fill("What is Nishad's surname?");
+  await page.locator('#term-input').press('Enter');
+  await expect(page.locator('#term-output')).toContainText('HOSTED_SAFE_REPLY_1');
+  await expect(page.locator('#term-input')).toBeEnabled();
+
+  await page.locator('#term-input').fill('find that online');
+  await page.locator('#term-input').press('Enter');
+  await expect(page.locator('#term-output')).toContainText('HOSTED_SAFE_REPLY_2');
+  await expect(page.locator('#term-input')).toBeEnabled();
+  expect(webIntentCalls).toBe(0);
 });

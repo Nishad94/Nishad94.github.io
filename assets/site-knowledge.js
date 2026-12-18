@@ -309,9 +309,9 @@ export function createSiteKnowledge({ fetchImpl = fetch, maxContextCharacters = 
   };
 }
 
-export function applyWebIntent(grounding, webIntent, userQuery = '') {
+export function applyWebIntent(grounding, webIntent, userQuery = '', { history = [] } = {}) {
   if (!webIntent?.web_search ||
-      isOwnerIdentityQuery(userQuery, { intent: grounding?.intent || 'answer', webQuery: webIntent.web_query })) {
+      isOwnerIdentityQuery(userQuery, { intent: grounding?.intent || 'answer', webQuery: webIntent.web_query, history })) {
     return { ...grounding, web_search: false, web_query: '' };
   }
   return {

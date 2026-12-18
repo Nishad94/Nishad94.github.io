@@ -130,6 +130,23 @@ test('applyWebIntent blocks owner-identity searches before dispatch while allowi
   assert.equal(blockedByQuery.web_search, false);
   assert.equal(blockedByQuery.web_query, '');
 
+  const blockedByHandleQuery = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"Nishad94 Twitter software engineer India"}'),
+    'Find the person behind Nishad94'
+  );
+  assert.equal(blockedByHandleQuery.web_search, false);
+  assert.equal(blockedByHandleQuery.web_query, '');
+
+  const blockedByHistory = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"public profile lookup"}'),
+    'find that online',
+    { history: ["What is Nishad's last name?"] }
+  );
+  assert.equal(blockedByHistory.web_search, false);
+  assert.equal(blockedByHistory.web_query, '');
+
   const allowedPublic = applyWebIntent(
     grounding,
     parseWebIntent('{"web_search":true,"web_query":"github.com/Nishad94 public repositories"}'),

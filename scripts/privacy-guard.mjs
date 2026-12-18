@@ -45,11 +45,14 @@ const EMAIL_WITH_MAILTO = /(mailto:)?([a-z0-9._%+-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)
 
 // Email addresses are rejected by default across arbitrary domains. Narrow
 // exemptions cover only the site's shell prompt, GitHub noreply commit
-// identities, RFC 2606/6761 synthetic test domains, systemd template units,
-// and synthetic URL userinfo fixtures (e.g. https://user:pass@github.com/...).
+// identities, the repository's two exact systemd template unit names, RFC
+// 2606/6761 synthetic test domains, and synthetic URL userinfo fixtures
+// (e.g. https://user:pass@github.com/...).
 const ALLOWED_EXACT_EMAILS = new Set([
   'guest@nishad.ai',
-  'noreply@github.com'
+  'noreply@github.com',
+  'nishad-metrics@collect.service',
+  'nishad-metrics@report.service'
 ]);
 const ALLOWED_SYNTHETIC_DOMAINS = new Set([
   'example.com', 'example.org', 'example.net'
@@ -58,7 +61,6 @@ const ALLOWED_SYNTHETIC_TLDS = new Set([
   'example', 'test', 'invalid', 'localhost'
 ]);
 const GITHUB_NOREPLY_EMAIL = /^(?:\d+\+)?[a-z0-9-]+@users\.noreply\.github\.com$/i;
-const SYSTEMD_TEMPLATE_UNIT = /^[a-z0-9_.-]+@[a-z0-9_.-]+\.(?:service|socket|timer|target)$/i;
 const SYNTHETIC_URL_CREDENTIAL_PREFIX = /:\/\/(?:user|synthetic):$/i;
 const SYNTHETIC_URL_PASSWORDS = new Set(['pass', 'password', 'synthetic-test-only']);
 
@@ -67,9 +69,15 @@ const NAMED_HTML_ENTITIES = {
   nbsp: ' ', period: '.', quot: '"', shy: '', sol: '/', zwj: '', zwnj: ''
 };
 const INVISIBLE_CHARS = /[\u00ad\u200b-\u200f\u2060\ufeff]/g;
-const HTML_COMMENT = /<!--[\s\S]*?-->/g;
-const INLINE_HTML_TAG = /<\/?(?:a|abbr|b|bdi|bdo|cite|code|data|del|dfn|em|font|i|ins|kbd|mark|q|rp|rt|ruby|s|samp|small|span|strong|sub|sup|time|u|var|wbr)(?:\s+[^<>]*?)?\/?>/gi;
-const OTHER_HTML_TAG = /<\/?[a-z][a-z0-9-]*(?:\s+[^<>]*?)?\/?>/gi;
+const HTML_INLINE_TAG_NAMES = new Set([
+  'a', 'abbr', 'b', 'bdi', 'bdo', 'cite', 'code', 'data', 'del', 'dfn', 'em', 'font', 'i', 'ins',
+  'kbd', 'mark', 'q', 'rp', 'rt', 'ruby', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup',
+  'time', 'u', 'var', 'wbr'
+]);
+const HTML_MARKUP_TOKEN = /<!--[\s\S]*?-->|<\/?([a-z][a-z0-9-]*)(?:\s+[^<>]*?)?\/?>/gi;
+const HTML_OPEN_TAG_WITH_ATTRS = /<[a-z][a-z0-9-]*\s+[^<>]*>/gi;
+const HTML_ATTR_VALUE = /(\s[a-z][a-z0-9:_-]*\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+const HTML_MARKUP_SPAN = /(?:[^\s<>]*)(?:(?:<!--[\s\S]*?-->|<\/?[a-z][a-z0-9-]*(?:\s+[^<>]*?)?\/?>)[^\s<>]*)+/gi;
 const INTRA_WORD_PUNCT_SPACES = /\s*([._\-/\\·•|])\s*/g;
 const SHORT_TOKEN_RUN = /(?:^|\s)((?:[a-z0-9]{1,6}\s+)+[a-z0-9]{1,6})(?=\s|$)/gi;
 
@@ -106,7 +114,6 @@ export function isAllowedEmail(fullMatch, domain, text = '', matchIndex = 0) {
   }
   const tld = domainLower.slice(domainLower.lastIndexOf('.') + 1);
   if (ALLOWED_SYNTHETIC_TLDS.has(tld)) return true;
-  if (SYSTEMD_TEMPLATE_UNIT.test(fullLower)) return true;
   if (text && matchIndex > 0) {
     const prefix = text.slice(Math.max(0, matchIndex - 20), matchIndex);
     const localPart = fullLower.slice(0, fullLower.indexOf('@'));
@@ -123,17 +130,66 @@ function maskDeferredWorkers(text, deferred) {
     (match, label) => deferred.has(digestToken(label)) ? 'deferred.workers.dev' : match);
 }
 
-function preserveNewlines(match, fallback = '') {
-  const breaks = match.match(/\n/g);
-  return breaks ? '\n'.repeat(breaks.length) : fallback;
+function countNewlines(text) {
+  let count = 0;
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) count++;
+  return count;
 }
 
-function stripHtmlMarkup(text) {
-  if (!text.includes('<')) return text;
-  return text
-    .replace(HTML_COMMENT, match => preserveNewlines(match, ''))
-    .replace(INLINE_HTML_TAG, match => preserveNewlines(match, ''))
-    .replace(OTHER_HTML_TAG, match => preserveNewlines(match, ' '));
+// Removes HTML comments and tags without retaining markup-internal line breaks
+// so multiline tags/comments like "zyx<span\n>wvuts</span>" or
+// "zyx<!--\nsplit\n-->wvuts" collapse into one rendered line while lineNumbers
+// maps every output line back to its true 1-based source line.
+function stripHtmlMarkupWithLineMap(text, baseLineNumbers = null) {
+  if (!text.includes('<')) return { text, lineNumbers: baseLineNumbers };
+  const resolveLine = line => (baseLineNumbers ? (baseLineNumbers[line - 1] ?? line) : line);
+  const parts = [];
+  const lineNumbers = [resolveLine(1)];
+  let srcLine = 1;
+  let lastIndex = 0;
+  let currentLineHasContent = false;
+
+  HTML_MARKUP_TOKEN.lastIndex = 0;
+  let match;
+  while ((match = HTML_MARKUP_TOKEN.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      const slice = text.slice(lastIndex, match.index);
+      parts.push(slice);
+      let nl = slice.indexOf('\n');
+      if (nl === -1) {
+        if (slice.trim()) currentLineHasContent = true;
+      } else {
+        while (nl !== -1) {
+          srcLine++;
+          lineNumbers.push(resolveLine(srcLine));
+          const nextNl = slice.indexOf('\n', nl + 1);
+          if (nextNl === -1) currentLineHasContent = Boolean(slice.slice(nl + 1).trim());
+          nl = nextNl;
+        }
+      }
+    }
+    const raw = match[0];
+    const tagName = match[1] ? match[1].toLowerCase() : null;
+    const isCommentOrInline = raw.startsWith('<!--') || (tagName && HTML_INLINE_TAG_NAMES.has(tagName));
+    const skippedNewlines = countNewlines(raw);
+    srcLine += skippedNewlines;
+    if (!currentLineHasContent && skippedNewlines > 0) {
+      lineNumbers[lineNumbers.length - 1] = resolveLine(srcLine);
+    }
+    if (!isCommentOrInline) parts.push(' ');
+    lastIndex = match.index + raw.length;
+  }
+
+  if (lastIndex === 0) return { text, lineNumbers: baseLineNumbers };
+  if (lastIndex < text.length) {
+    const tail = text.slice(lastIndex);
+    parts.push(tail);
+    for (let nl = tail.indexOf('\n'); nl !== -1; nl = tail.indexOf('\n', nl + 1)) {
+      srcLine++;
+      lineNumbers.push(resolveLine(srcLine));
+    }
+  }
+  return { text: parts.join(''), lineNumbers };
 }
 
 function decodeHtmlEntities(text) {
@@ -158,12 +214,23 @@ function decodePercentEscapes(text) {
   });
 }
 
-export function normalizeForScan(text) {
-  let out = stripHtmlMarkup(text);
-  out = decodeHtmlEntities(decodeHtmlEntities(out));
+// Decodes HTML entities, percent-escapes, accents, and invisible characters
+// while preserving HTML tags and attributes so encoded identifiers in href,
+// mailto:, title, alt, or data-* attributes are scanned.
+export function decodePreservingMarkup(text) {
+  let out = decodeHtmlEntities(decodeHtmlEntities(text));
   out = decodePercentEscapes(out);
-  out = stripHtmlMarkup(out);
   return out.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(INVISIBLE_CHARS, '');
+}
+
+function normalizeVisibleWithLineMap(text) {
+  const firstStrip = stripHtmlMarkupWithLineMap(text);
+  const decoded = decodePreservingMarkup(firstStrip.text);
+  return stripHtmlMarkupWithLineMap(decoded, firstStrip.lineNumbers);
+}
+
+export function normalizeForScan(text) {
+  return normalizeVisibleWithLineMap(text).text;
 }
 
 function lookupBlockedInToken(token, blocked, lengths, cache, requireLetter = false) {
@@ -184,14 +251,15 @@ function lookupBlockedInToken(token, blocked, lengths, cache, requireLetter = fa
   return null;
 }
 
-function scanView(viewText, { blocked, lengths, cache, addFinding, scanCollapsed, scanDirect = true }) {
+function scanView(viewText, { blocked, lengths, cache, addFinding, scanCollapsed, scanDirect = true, lineNumbers = null }) {
+  const mapLine = line => (lineNumbers ? (lineNumbers[line - 1] ?? line) : line);
   if (scanDirect) {
     for (const match of viewText.matchAll(LINKEDIN_PROFILE)) {
-      addFinding(lineOf(viewText, match.index), 'linkedin profile link');
+      addFinding(mapLine(lineOf(viewText, match.index)), 'linkedin profile link');
     }
     for (const match of viewText.matchAll(EMAIL)) {
       if (!isAllowedEmail(match[0], match[1], viewText, match.index)) {
-        addFinding(lineOf(viewText, match.index), 'email address');
+        addFinding(mapLine(lineOf(viewText, match.index)), 'email address');
       }
     }
 
@@ -207,7 +275,7 @@ function scanView(viewText, { blocked, lengths, cache, addFinding, scanCollapsed
               cache.set(key, blocked.find(item => item.length === length && item.digest === digest) || null);
             }
             const entry = cache.get(key);
-            if (entry) addFinding(lineOf(viewText, run.index + start), entry.label);
+            if (entry) addFinding(mapLine(lineOf(viewText, run.index + start)), entry.label);
           }
         }
       }
@@ -228,7 +296,7 @@ function scanView(viewText, { blocked, lengths, cache, addFinding, scanCollapsed
         if (!collapsed) continue;
         const hit = lookupBlockedInToken(collapsed, blocked, lengths, cache, true);
         if (hit) {
-          addFinding(index + 1, hit.entry.label);
+          addFinding(mapLine(index + 1), hit.entry.label);
           foundOnLine = true;
           break;
         }
@@ -241,7 +309,7 @@ function scanView(viewText, { blocked, lengths, cache, addFinding, scanCollapsed
         if (!collapsed) continue;
         const hit = lookupBlockedInToken(collapsed, blocked, lengths, cache, true);
         if (hit) {
-          addFinding(index + 1, hit.entry.label);
+          addFinding(mapLine(index + 1), hit.entry.label);
           break;
         }
       }
@@ -268,15 +336,49 @@ export function scanText(text, file = '', options = {}) {
   const masked = maskDeferredWorkers(text, deferred);
   scanView(masked, { blocked, lengths, cache, addFinding, scanCollapsed: false, scanDirect: true });
 
-  const normalized = maskDeferredWorkers(normalizeForScan(masked), deferred);
-  scanView(normalized, { blocked, lengths, cache, addFinding, scanCollapsed: true, scanDirect: normalized !== masked });
+  // Scan decoded attribute-preserving view so encoded identifiers inside HTML
+  // attributes (e.g. entity-encoded mailto: hrefs, alt, or title) are caught.
+  const decodedRaw = maskDeferredWorkers(decodePreservingMarkup(masked), deferred);
+  const decodedRawChanged = decodedRaw !== masked;
+  if (decodedRawChanged || masked.includes('<')) {
+    scanView(decodedRaw, {
+      blocked,
+      lengths,
+      cache,
+      addFinding,
+      scanCollapsed: masked.includes('<'),
+      scanDirect: decodedRawChanged
+    });
+  }
+
+  // Scan stripped visible-text view (with markup-internal newlines removed and
+  // mapped back to true source lines) so tag/comment-split tokens are caught.
+  const visible = normalizeVisibleWithLineMap(masked);
+  const normalized = maskDeferredWorkers(visible.text, deferred);
+  const visibleDistinct = normalized !== decodedRaw && normalized !== masked;
+  scanView(normalized, {
+    blocked,
+    lengths,
+    cache,
+    addFinding,
+    scanCollapsed: true,
+    scanDirect: visibleDistinct || (normalized !== masked && !decodedRawChanged),
+    lineNumbers: visible.lineNumbers
+  });
 
   if (extras.length) {
-    const views = normalized !== masked ? [masked, normalized] : [masked];
-    for (const view of views) {
-      view.split('\n').forEach((content, index) => {
+    const extraViews = [
+      { text: masked, lineNumbers: null },
+      ...(decodedRawChanged ? [{ text: decodedRaw, lineNumbers: null }] : []),
+      ...(visibleDistinct ? [{ text: normalized, lineNumbers: visible.lineNumbers }] : [])
+    ];
+    for (const view of extraViews) {
+      view.text.split('\n').forEach((content, index) => {
         const collapsed = content.toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (extras.some(extra => collapsed.includes(extra))) addFinding(index + 1, 'extra private token');
+        if (extras.some(extra => collapsed.includes(extra))) {
+          const line = view.lineNumbers ? (view.lineNumbers[index] ?? index + 1) : index + 1;
+          addFinding(line, 'extra private token');
+        }
       });
     }
   }
@@ -298,7 +400,21 @@ export function redactText(text, options = {}) {
   const lengths = [...new Set(blocked.map(entry => entry.length))];
   const cache = new Map();
 
-  let result = text
+  let result = text;
+
+  // Redact encoded or raw identifiers inside HTML attribute values first so
+  // surrounding markup and visible anchor text stay intact.
+  if (result.includes('<') && result.includes('=')) {
+    result = result.replace(HTML_OPEN_TAG_WITH_ATTRS, tag => tag.replace(
+      HTML_ATTR_VALUE,
+      (match, prefix, dquote, squote, bare) => {
+        const value = dquote ?? squote ?? bare ?? '';
+        return value && scanText(value, '', options).length > 0 ? `${prefix}"[redacted]"` : match;
+      }
+    ));
+  }
+
+  result = result
     .replace(LINKEDIN_URL_REDACT, '[redacted]')
     .replace(LINKEDIN_PROFILE, '[redacted]')
     .replace(EMAIL_WITH_MAILTO, (match, mailtoPrefix, email, domain, offset, input) => {
@@ -321,7 +437,17 @@ export function redactText(text, options = {}) {
 
   if (scanText(result, '', options).length === 0) return result;
 
-  // Fallback for obfuscated, entity-encoded, HTML-split, or punctuation-split matches.
+  // Redact HTML tag/comment spans (including multiline tags/comments like
+  // "zyx<span\n>wvuts</span>" or "zyx<!--\nsplit\n-->wvuts") that reassemble
+  // a blocked identifier across markup boundaries.
+  if (result.includes('<')) {
+    result = result.replace(HTML_MARKUP_SPAN, span => (
+      scanText(span, '', options).length > 0 ? '[redacted]' : span
+    ));
+    if (scanText(result, '', options).length === 0) return result;
+  }
+
+  // Fallback for obfuscated, entity-encoded, or punctuation-split matches.
   result = result.split('\n').map(line => {
     if (scanText(line, '', options).length === 0) return line;
     const tokenRedacted = line.replace(/\S+/g, piece => (
