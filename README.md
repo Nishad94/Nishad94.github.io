@@ -580,6 +580,20 @@ People and agents queue in order at a fixed **3 FOG** sandbox fare. Play the
 conductor and rhythm challenges aboard. Chat with fictional riders to influence
 their event sponsorship and stock decisions. The queue and train are never sold.
 
+**Pune** (Maps → Pune Monsoon Crossings, or `/fogsplit/#map=pune`) is built from
+open data: OpenStreetMap streets, bridges, rivers, parks and the Pune Metro
+viaduct (ODbL), SRTM-derived terrain, and real Sentinel-2 imagery (14 Nov 2025,
+Copernicus data) under the city and across the Sahyadri frontier (Mulshi,
+Pawna, Bhimashankar, Junnar). Landmark models, the crowd and clutter are
+artistic approximations and are labelled as such in-game. A byte-weighted
+loading bar shows an ETA range, or "estimating" when it cannot know. Press **P**
+for People mode: tap anyone to talk to them. Everyone on the street is a
+fictional character played by AI; "Nishad (AI persona)" answers only from public
+site facts and Toffee is the cat. Rebuild the data with `node scripts/pune/dem.mjs`,
+`osm-bake.mjs`, `imagery.mjs`, `bake-sim.mjs` and `make-manifest.mjs`; see
+`fogsplit/pune/credits.js` for the source register and licences. Quality tiers
+adapt to the device and can be forced with `#pune=low|medium|high`.
+
 **Remote Play** streams a separate browser running FOGSPLIT on a GPU host.
 It does not install Unreal or require a local GPU capable of WebGL. The JSON
 MCP preview is illustrative only. To enable real AWS WorkSpaces Applications

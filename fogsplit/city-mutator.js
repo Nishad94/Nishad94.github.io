@@ -1,5 +1,7 @@
 // FOGSPLIT — Ever-Improving City Prompt Mutation Engine
 // Pure, dependency-free ES module (works identically in browser & Node.js tests).
+import { GRID_SIZE, WORLD_SPAN, lonLatToWorld } from './pune/geo.js';
+import { PUNE_SIM_DATA } from './pune/sim-data.js';
 
 export const CITY_UPGRADE_FEE_TOKENS = 8.0;
 
@@ -60,7 +62,8 @@ const KIND_DEFAULTS = Object.freeze({
     labels: {
       nyc: ['Midtown Glass Supertall', 'Hudson Sky Spire', 'DUMBO Tech Monolith', 'Financial Crown Tower'],
       sf: ['Transbay Glass Supertall', 'SoMa Sky Spire', 'Nob Hill Apex Tower', 'Embarcadero Crystal Tower'],
-      stadium: ['Arena Transit Supertall', 'North Ridge Spire', 'Harbor View Tower', 'Skyline Concourse Tower']
+      stadium: ['Arena Transit Supertall', 'North Ridge Spire', 'Harbor View Tower', 'Skyline Concourse Tower'],
+      pune: ['Magarpatta Glass Supertall', 'Baner Sky Spire', 'Balewadi High Street Tower', 'Yerawada Commerzone Crown']
     },
     trustDelta: 0.01,
     demandPulse: 0.14
@@ -72,7 +75,8 @@ const KIND_DEFAULTS = Object.freeze({
     labels: {
       nyc: ['Waterfront Park Grove', 'Brooklyn Esplanade Garden', 'Midtown Pocket Canopy', 'East River Botanical Park'],
       sf: ['Embarcadero Redwood Grove', 'Mission Botanical Commons', 'Bayfront Terraced Park', 'Hilltop Cypress Garden'],
-      stadium: ['Perimeter Pine Grove', 'Civic Canopy Park', 'Harbor Promenade Lawn', 'Arena Botanical Plaza']
+      stadium: ['Perimeter Pine Grove', 'Civic Canopy Park', 'Harbor Promenade Lawn', 'Arena Botanical Plaza'],
+      pune: ['Vetal Tekdi Neem Grove', 'Mula Riverside Garden', 'Pashan Lake Woodland', 'Koregaon Park Banyan Commons']
     },
     trustDelta: 0.04,
     demandPulse: 0.06
@@ -84,7 +88,8 @@ const KIND_DEFAULTS = Object.freeze({
     labels: {
       nyc: ['Sidewalk Jazz Café Row', 'DUMBO Roastery Terrace', 'SoHo Espresso Promenade', 'Waterfront Bistro Strip'],
       sf: ['Mission Sidewalk Cafés', 'North Beach Jazz Bistros', 'Ferry Plaza Coffee Row', 'Bayview Patio District'],
-      stadium: ['Concourse Night Market', 'Harbor Sidewalk Cafés', 'East Rail Bistro Strip', 'Fans Jazz Promenade']
+      stadium: ['Concourse Night Market', 'Harbor Sidewalk Cafés', 'East Rail Bistro Strip', 'Fans Jazz Promenade'],
+      pune: ['FC Road Chai Row', 'Koregaon Park Café Lane', 'Baner Roastery Strip', 'Peth Misal & Chai Corner']
     },
     trustDelta: 0.03,
     demandPulse: 0.1
@@ -96,7 +101,8 @@ const KIND_DEFAULTS = Object.freeze({
     labels: {
       nyc: ['Harbor Ferris Wheel', 'DUMBO Observation Wheel', 'East River Sky Wheel'],
       sf: ['Embarcadero Sky Wheel', 'Pier 3 Harbor Wheel', 'Bayfront Ferris Wheel'],
-      stadium: ['Harbor Cove Ferris Wheel', 'Arena Horizon Wheel']
+      stadium: ['Harbor Cove Ferris Wheel', 'Arena Horizon Wheel'],
+      pune: ['Mutha Riverfront Wheel', 'Sangam Sky Wheel', 'Mula Bund Observation Wheel']
     },
     trustDelta: 0.02,
     demandPulse: 0.16
@@ -108,7 +114,8 @@ const KIND_DEFAULTS = Object.freeze({
     labels: {
       nyc: ['Orbiting Neon Sky Blimp', 'Midtown Holo Airship', 'East River Beacon Blimp'],
       sf: ['Bayfront Neon Sky Blimp', 'Fogline Holo Airship', 'Transbay Beacon Blimp'],
-      stadium: ['Arena Broadcast Blimp', 'Orbiting Holo Airship']
+      stadium: ['Arena Broadcast Blimp', 'Orbiting Holo Airship'],
+      pune: ['Sahyadri Neon Sky Blimp', 'Deccan Holo Airship', 'Mula–Mutha Beacon Blimp']
     },
     trustDelta: 0.0,
     demandPulse: 0.18
@@ -120,7 +127,8 @@ const KIND_DEFAULTS = Object.freeze({
     labels: {
       nyc: ['Executive Helipad Chopper', 'Wall St. Orbiting Chopper', 'Midtown Air-Taxi Rotor'],
       sf: ['Executive Bay Chopper', 'Financial District Heli', 'Transbay Air-Taxi Rotor'],
-      stadium: ['VIP Dispatch Chopper', 'Arena Orbiting Chopper']
+      stadium: ['VIP Dispatch Chopper', 'Arena Orbiting Chopper'],
+      pune: ['Hinjewadi Executive Chopper', 'Yerawada Orbiting Chopper', 'Deccan Air-Taxi Rotor']
     },
     trustDelta: -0.01,
     demandPulse: 0.15
@@ -132,7 +140,8 @@ const KIND_DEFAULTS = Object.freeze({
     labels: {
       nyc: ['East River Harbor Yacht', 'Midtown Slip Cruiser', 'DUMBO Marina Yacht', 'Sunset Ferry Yacht'],
       sf: ['SF Bay Harbor Yacht', 'Pier 3 Catamaran Yacht', 'Embarcadero Cruiser', 'Golden Gate Regatta Yacht'],
-      stadium: ['Harbor Cove Yacht', 'Dockside VIP Cruiser']
+      stadium: ['Harbor Cove Yacht', 'Dockside VIP Cruiser'],
+      pune: ['Mutha River Barge', 'Sangam Ferry Cruiser', 'Mula Riverfront Boat']
     },
     trustDelta: 0.01,
     demandPulse: 0.11
@@ -144,14 +153,56 @@ const KIND_DEFAULTS = Object.freeze({
     labels: {
       nyc: ['Holographic Neon Arch', 'Cyber Bridge Portal', 'Midtown Laser Gateway', 'DUMBO Holo Billboard Arch'],
       sf: ['SoMa Holographic Arch', 'Embarcadero Neon Portal', 'Cyber Fog Gateway', 'Mission Light Arch'],
-      stadium: ['Arena Hologram Arch', 'Concourse Neon Portal']
+      stadium: ['Arena Hologram Arch', 'Concourse Neon Portal'],
+      pune: ['Deccan Holographic Arch', 'Metro Neon Portal', 'Peth Light Gateway', 'Baner Holo Billboard Arch']
     },
     trustDelta: 0.0,
     demandPulse: 0.2
   })
 });
 
+// Pune slots are real places (lon/lat → world) so spawned scenery lands on dry ground; river/bank slots are sampled from
+// the baked river centre lines when present (the fallback anchors are the Sangam confluence and the Mula/Mutha banks).
+const PUNE_LAND_ANCHORS = Object.freeze([
+  [73.8075, 18.5580], [73.7868, 18.5590], [73.7743, 18.5707], [73.8077, 18.5074],
+  [73.8938, 18.5362], [73.9143, 18.5679], [73.9030, 18.5463], [73.8780, 18.5560],
+  [73.8780, 18.5150], [73.8636, 18.5018], [73.8409, 18.5167], [73.7900, 18.5410],
+  [73.9260, 18.5089], [73.7600, 18.5975], [73.8000, 18.6000], [73.7790, 18.5130],
+  [73.8300, 18.5330], [73.7700, 18.5440]
+]);
+const PUNE_RIVER_FALLBACK = Object.freeze([[73.8590, 18.5300], [73.8830, 18.5390], [73.8570, 18.5200], [73.8110, 18.5640]]);
+
+function buildPuneSlots() {
+  const toWorld = ([lon, lat]) => lonLatToWorld(lon, lat);
+  const round = p => ({ x: Number(p.x.toFixed(2)), z: Number(p.z.toFixed(2)) });
+  const land = PUNE_LAND_ANCHORS.map(a => round(toWorld(a)));
+  const water = [];
+  const shore = [];
+  for (const river of PUNE_SIM_DATA.rivers) {
+    const pts = river.pts;
+    const step = Math.max(2, Math.floor(pts.length / 6));
+    for (let i = step; i + 1 < pts.length; i += step) {
+      const wx = (pts[i][0] / GRID_SIZE - 0.5) * WORLD_SPAN;
+      const wz = (pts[i][1] / GRID_SIZE - 0.5) * WORLD_SPAN;
+      const dx = pts[i + 1][0] - pts[i - 1][0];
+      const dy = pts[i + 1][1] - pts[i - 1][1];
+      const len = Math.hypot(dx, dy) || 1;
+      water.push(round({ x: wx, z: wz }));
+      shore.push(round({ x: wx - (dy / len) * 0.12, z: wz + (dx / len) * 0.12 }));
+    }
+  }
+  if (!water.length) {
+    for (const a of PUNE_RIVER_FALLBACK) {
+      const p = toWorld(a);
+      water.push(round(p));
+      shore.push(round({ x: p.x + 0.12, z: p.z }));
+    }
+  }
+  return Object.freeze({ land: Object.freeze(land), water: Object.freeze(water), shore: Object.freeze(shore) });
+}
+
 const MAP_SLOTS = Object.freeze({
+  pune: buildPuneSlots(),
   nyc: Object.freeze({
     land: Object.freeze([
       // Interleaved Manhattan (x ∈ [-5.6..-1.5]) and DUMBO/Brooklyn (x ∈ [1.6..5.4]) lots
@@ -411,7 +462,7 @@ function buildSummary(mapKey, atmosphere, rain, spawns) {
   }
 
   const spawnLabels = spawns.map(s => s.label).join(', ');
-  const cityTag = mapKey === 'sf' ? 'San Francisco' : mapKey === 'stadium' ? 'Stadium Arena' : 'NYC';
+  const cityTag = mapKey === 'sf' ? 'San Francisco' : mapKey === 'stadium' ? 'Stadium Arena' : mapKey === 'pune' ? 'Pune' : 'NYC';
   if (parts.length > 0) {
     return `${parts.join('; ')} and added ${spawnLabels} in ${cityTag}.`;
   }

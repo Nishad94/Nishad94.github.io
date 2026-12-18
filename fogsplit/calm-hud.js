@@ -1,0 +1,77 @@
+// Calm HUD: the dock keeps four everyday buttons; everything else lives in a "More" menu and a Ctrl/⌘+K command palette.
+// Every original button keeps its id and handler (the menu only changes where it sits), so no game logic moves.
+const dock = document.querySelector('.hud-dock');
+const moreBtn = document.getElementById('btn-more');
+const moreMenu = document.getElementById('dock-more');
+if (dock && moreBtn && moreMenu) {
+  const setOpen = open => {
+    moreMenu.hidden = !open;
+    moreBtn.setAttribute('aria-expanded', String(open));
+    if (open) moreMenu.querySelector('button:not([hidden])')?.focus();
+  };
+  moreBtn.addEventListener('click', () => setOpen(moreMenu.hidden));
+  document.addEventListener('pointerdown', e => {
+    if (!moreMenu.hidden && !moreMenu.contains(e.target) && e.target !== moreBtn) setOpen(false);
+  });
+  // Selecting a tool closes the menu; toggles (aria-pressed) stay reachable in the palette too.
+  moreMenu.addEventListener('click', e => { if (e.target.closest('button')) setOpen(false); });
+
+  const palette = document.createElement('div');
+  palette.className = 'cmd-palette';
+  palette.hidden = true;
+  palette.innerHTML = `
+    <div class="cmd-card" role="dialog" aria-modal="true" aria-label="Command palette">
+      <input type="text" class="cmd-input" placeholder="Type a command… (map, camera, sound, room, economy)" aria-label="Command" autocomplete="off" spellcheck="false">
+      <ul class="cmd-list" role="listbox" aria-label="Commands"></ul>
+      <p class="cmd-hint">↑↓ choose · Enter run · Esc close</p>
+    </div>`;
+  document.body.appendChild(palette);
+  const input = palette.querySelector('.cmd-input');
+  const list = palette.querySelector('.cmd-list');
+  let items = [], shown = [], active = 0;
+
+  const label = btn => (btn.textContent || btn.title || btn.id).trim().replace(/\s+/g, ' ');
+  function collect() {
+    const out = [];
+    for (const btn of dock.querySelectorAll('.util-btn[id]')) {
+      if (btn.id === 'btn-more' || btn.hidden) continue;
+      out.push({ text: label(btn), hint: btn.title || '', run: () => btn.click() });
+    }
+    for (const [id, name] of [['sf', 'San Francisco'], ['nyc', 'Rainy NYC Bridges'], ['stadium', 'Stadium Exit Surge'], ['pune', 'Pune Monsoon Crossings']]) {
+      out.push({ text: `Switch map: ${name}`, hint: 'Loads the map (Pune shows a progress bar)', run: () => window.__FOGSPLIT__?.loadMap?.(id) });
+    }
+    return out;
+  }
+  function render() {
+    const q = input.value.trim().toLowerCase();
+    shown = items.filter(i => !q || i.text.toLowerCase().includes(q) || i.hint.toLowerCase().includes(q));
+    active = Math.min(active, Math.max(0, shown.length - 1));
+    list.textContent = '';
+    shown.forEach((item, i) => {
+      const li = document.createElement('li');
+      li.setAttribute('role', 'option');
+      li.setAttribute('aria-selected', String(i === active));
+      li.textContent = item.text;
+      li.addEventListener('click', () => run(item));
+      list.appendChild(li);
+    });
+  }
+  function run(item) { close(); item.run(); }
+  function open() {
+    items = collect(); active = 0; input.value = ''; render();
+    palette.hidden = false; input.focus();
+  }
+  function close() { palette.hidden = true; }
+  input.addEventListener('input', () => { active = 0; render(); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') { active = Math.min(shown.length - 1, active + 1); render(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { active = Math.max(0, active - 1); render(); e.preventDefault(); }
+    else if (e.key === 'Enter' && shown[active]) { run(shown[active]); e.preventDefault(); }
+    else if (e.key === 'Escape') { close(); e.preventDefault(); }
+  });
+  palette.addEventListener('pointerdown', e => { if (e.target === palette) close(); });
+  document.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette.hidden ? open() : close(); }
+    else if (e.key === 'Escape' && !moreMenu.hidden) setOpen(false);
+  });
+}

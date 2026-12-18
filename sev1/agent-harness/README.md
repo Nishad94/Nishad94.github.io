@@ -20,5 +20,6 @@ The roster includes nine independent creative studios (27 initial seeds in full 
 - [RUN_BRIEF](templates/RUN_BRIEF.md), [FINAL_DOSSIER](templates/FINAL_DOSSIER.md): reusable templates
 - [FIRST_RUN](FIRST_RUN.md): proposed initial experiment and manual launch prompt
 - [VALIDATION](VALIDATION.md): player and buyer experiments
+- [DEV_LOOP](DEV_LOOP.md): fast, repeatable GPU-first verification for implementation workers
 
 All prompts here are public because this is a public repository. Keep raw playtest data, keys, unreleased commercial strategy, model logs and run artifacts outside the checkout (e.g. a private local directory). The current Pages build filters Markdown; do not assume non-Markdown additions are excluded. Before adding executable tooling or generated artifacts here, explicitly exclude the whole agent-harness directory from the site copy. No publishing or deployment without owner approval. Follow [repository contributor instructions](../../AGENTS.md).

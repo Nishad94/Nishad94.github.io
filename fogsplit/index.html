@@ -8,6 +8,8 @@
   <meta name="description" content="Tap to slice crowded city traffic, merge quiet blocks, and hold 2 seconds to batch steep hillside pickups. Play the Uber & DoorDash spatial indexing architecture live.">
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./subway.css">
+  <link rel="stylesheet" href="./pune/pune.css">
+  <link rel="stylesheet" href="./calm-hud.css">
   <script type="importmap">
   {
     "imports": {
@@ -94,17 +96,21 @@
 
     <div class="dock-right">
       <button type="button" class="util-btn" id="btn-subway" hidden>NYC Subway</button>
+      <button type="button" class="util-btn" id="btn-people" title="People mode (P): tap a person to talk to them" aria-pressed="false" hidden>👥 People (P)</button>
+      <button type="button" class="util-btn" id="btn-camera" title="Switch between Aerial Dispatch & Sunset Skyline view (V)">Skyline (V)</button>
+      <button type="button" class="util-btn" id="btn-maps" title="Switch city map">Maps</button>
+      <button type="button" class="util-btn" id="btn-help" title="How to play & visual legend">? Guide</button>
+      <button type="button" class="util-btn util-more" id="btn-more" title="More tools · Ctrl/⌘+K opens the command palette" aria-haspopup="true" aria-expanded="false" aria-controls="dock-more">⋯ More</button>
+      <div class="dock-more" id="dock-more" role="menu" aria-label="More tools" hidden>
       <button type="button" class="util-btn util-sentinel" id="btn-sentinel" title="Super-Admin Only Monitoring Pipeline &amp; Self-Improvement Observatory" aria-pressed="false">🛡️ Sentinel (Admin)</button>
       <button type="button" class="util-btn util-evolve" id="btn-evolve-city" title="Evolve the live 3D city with human &amp; AI agent prompts" aria-pressed="false">🏙️ Evolve City</button>
       <button type="button" class="util-btn util-mp" id="btn-multiplayer" title="Cross-device Laptop &amp; Phone Multiplayer + Cloud World Saves" aria-pressed="false">🌐 Room · Save</button>
       <button type="button" class="util-btn util-accent" id="btn-economy" title="Open AI Agent Customer & Multi-Rail Token Payment Desk" aria-pressed="false">⚡ Agent Economy</button>
-      <button type="button" class="util-btn" id="btn-camera" title="Switch between Aerial Dispatch & Sunset Skyline view (V)">Skyline (V)</button>
-      <button type="button" class="util-btn" id="btn-help" title="How to play & visual legend">? Guide</button>
       <button type="button" class="util-btn" id="btn-tap-latch" title="Toggle Tap-Latch Batch (single tap instead of holding)" aria-pressed="false">Tap-Latch</button>
       <button type="button" class="util-btn" id="btn-mute" title="Toggle audio" aria-pressed="false">Sound On</button>
       <button type="button" class="util-btn" id="btn-motion" title="Toggle reduced motion" aria-pressed="false">Motion</button>
-      <button type="button" class="util-btn" id="btn-maps" title="Switch city map">Maps</button>
       <button type="button" class="util-btn" id="btn-restart" title="Restart shift">Restart</button>
+      </div>
     </div>
   </footer>
   <aside id="subway" hidden aria-label="NYC subway"></aside>
@@ -170,6 +176,10 @@
         <button type="button" class="map-option" data-map="stadium">
           <strong>Stadium Exit Surge</strong>
           <span>Transfer challenge</span>
+        </button>
+        <button type="button" class="map-option" data-map="pune">
+          <strong>Pune Monsoon Crossings</strong>
+          <span>New · real OSM &amp; SRTM data</span>
         </button>
       </div>
 
@@ -592,5 +602,6 @@
     <div id="stream-surface" hidden></div>
   </main>
   <script type="module" src="./stream.js"></script>
+  <script type="module" src="./calm-hud.js"></script>
 </body>
 </html>

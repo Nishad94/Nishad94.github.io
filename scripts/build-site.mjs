@@ -333,12 +333,12 @@ export async function buildSite() {
   const { stdout } = await execFileAsync('git', ['log', '-1', '--format=%H%n%s']);
   const [head, subject] = stdout.trim().split(/\r?\n/);
   // A new entrypoint must not import a cached module from an older Pages release.
-  for (const directory of ['studio', 'studio/boards', 'fogsplit']) {
+  for (const directory of ['studio', 'studio/boards', 'fogsplit', 'fogsplit/pune']) {
     for (const name of await readdir(join(output, directory))) {
       if (!/\.(html|js)$/.test(name)) continue;
       const file = join(output, directory, name);
       const source = await readFile(file, 'utf8');
-      const versioned = source.replace(/((?:src=|href=|from\s+|import\()['"]\.\/[\w-]+\.(?:js|css))(?=['"])/g,
+      const versioned = source.replace(/((?:src=|href=|from\s+|import\()['"]\.{1,2}\/(?:[\w-]+\/)*[\w-]+\.(?:js|css))(?=['"])/g,
         `$1?v=${head.slice(0, 12)}`);
       if (versioned !== source) await writeFile(file, versioned);
     }

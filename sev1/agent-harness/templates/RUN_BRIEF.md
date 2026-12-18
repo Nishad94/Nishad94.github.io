@@ -9,6 +9,7 @@
 - Concepts to teach (one per candidate):
 - Target experience: first action <=90s, 3–5 min slice
 - Device/browser targets:
+- Verification environment (renderer used for evidence, e.g. real GPU via ANGLE; see [DEV_LOOP](../DEV_LOOP.md)):
 - Current observed evidence (source, date, limitations):
 - Constraints: existing engine, asset licenses, no public runtime modifications
 - Prototype capacity (hours/days; owner supplied):
