@@ -17,6 +17,7 @@ import {
   isWaterPoint
 } from './sim.js';
 import { SUBWAY_STATIONS } from './subway.js';
+import { createSurfaceDetailController, createMultisampledComposerTarget } from './surface-detail.js';
 
 const WORLD_SPAN = 14; // Generous real-scale peninsula span [-7..+7]
 const MAX_DRIVERS = 48;
@@ -746,8 +747,21 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   container.appendChild(renderer.domElement);
 
   // Real Cinematic PerspectiveCamera with smooth OrbitControls + Succession Helicopter Flyover!
+  const surfaceDetail = createSurfaceDetailController({
+    THREE,
+    renderer,
+    width: container.clientWidth || window.innerWidth,
+    dpr: window.devicePixelRatio || 1
+  });
   const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.15, 200);
-  const composer = new EffectComposer(renderer);
+  const composerTarget = createMultisampledComposerTarget({
+    THREE,
+    renderer,
+    width: container.clientWidth || window.innerWidth,
+    height: container.clientHeight || window.innerHeight,
+    samples: surfaceDetail.budget.msaaSamples
+  });
+  const composer = new EffectComposer(renderer, composerTarget);
   const renderPass = new RenderPass(scene, camera);
   const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.34, 0.55, 0.78);
   const outputPass = new OutputPass();
@@ -904,11 +918,7 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   const texLoader = new THREE.TextureLoader();
   const loadTile = (url, rx, ry, srgb = false) => {
     const t = texLoader.load(url);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(rx, ry);
-    t.anisotropy = 8;
-    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
-    return t;
+    return surfaceDetail.configureTexture(t, { repeatX: rx, repeatY: ry, srgb });
   };
   const asphaltDiff = loadTile('/sev1/assets/textures/asphalt_diff.jpg', 24, 24, true);
   const asphaltNor = loadTile('/sev1/assets/textures/asphalt_nor.jpg', 24, 24, false);
@@ -1558,7 +1568,11 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       if (obj.geometry && !obj.userData?.sharedGeo) obj.geometry.dispose();
       if (obj.material) {
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        mats.forEach(m => { if (m && !m.userData?.sharedMat) m.dispose(); });
+        mats.forEach(m => {
+          if (!m || m.userData?.sharedMat) return;
+          if (m.map?.userData?.mapOwned) m.map.dispose();
+          m.dispose();
+        });
       }
     });
     group.clear();
@@ -1691,16 +1705,17 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     }
     marinGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     marinGeo.computeVertexNormals();
-    const marin = new THREE.Mesh(
-      marinGeo,
+    const marinMat = surfaceDetail.enhanceGroundMaterial(
       new THREE.MeshStandardMaterial({
         vertexColors: true,
         map: cliffDiff,
         normalMap: cliffNor,
         normalScale: new THREE.Vector2(0.85, 0.85),
         roughness: 0.92
-      })
+      }),
+      { baseScale: 0.65, grassStrength: 0.9, grainStrength: 0.25, slopeRelief: 0.8, bumpStrength: 0.36 }
     );
+    const marin = new THREE.Mesh(marinGeo, marinMat);
     marin.position.set(-5.8, 0.0, -16.8);
     marin.receiveShadow = true;
     parent.add(marin);
@@ -2671,7 +2686,10 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     }
 
     // 4. LUSH CENTRAL PARK (Reservoir, Stone Rim, Winding Pathways, Footbridge) + BATTERY PARK + BROOKLYN BRIDGE PARK + STATUE OF LIBERTY
-    const parkGrassMat = new THREE.MeshStandardMaterial({ color: '#275935', roughness: 0.9 });
+    const parkGrassMat = surfaceDetail.enhanceGroundMaterial(
+      new THREE.MeshStandardMaterial({ color: '#275935', roughness: 0.9 }),
+      { baseScale: 1.15, grassStrength: 1.05, grainStrength: 0.14, bumpStrength: 0.42 }
+    );
     const pathStoneMat = new THREE.MeshStandardMaterial({ color: '#c4b8a3', roughness: 0.85 });
     const cpLawn = new THREE.Mesh(new THREE.BoxGeometry(3.35, 0.08, 3.8), parkGrassMat);
     cpLawn.position.set(-4.58, 0.22, -4.15);
@@ -3125,7 +3143,10 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         curb.position.y = 0.03;
         const grass = new THREE.Mesh(
           new THREE.BoxGeometry(1.06, 0.068, 1.06),
-          new THREE.MeshStandardMaterial({ color: '#2b6a3c', roughness: 0.88 })
+          surfaceDetail.enhanceGroundMaterial(
+            new THREE.MeshStandardMaterial({ color: '#2b6a3c', roughness: 0.88 }),
+            { baseScale: 1.2, grassStrength: 1.05, grainStrength: 0.12, bumpStrength: 0.4 }
+          )
         );
         grass.position.y = 0.036;
         const fountain = new THREE.Mesh(
@@ -3374,9 +3395,9 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   }
 
   function buildMapGeometry(mapId) {
-    disposeGroup(mapGroup);
     puneScene?.dispose();
     puneScene = null;
+    disposeGroup(mapGroup);
     puneHeightAt = null;
     restoreOrbitLimits = false;
     streetMode = false;
@@ -3413,24 +3434,32 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       tPos.setY(i, getTerrainHeight(mapId, wx, wz));
     }
     tGeo.computeVertexNormals();
+    const sfGroundTex = isNyc ? null : surfaceDetail.configureTexture(createSfGroundMapTexture(mapId), { srgb: true, clamp: true });
+    if (sfGroundTex) sfGroundTex.userData = { ...(sfGroundTex.userData || {}), mapOwned: true };
     const terrainMat = isNyc
-      ? new THREE.MeshStandardMaterial({
-          color: '#28303e',
-          map: asphaltDiff,
-          normalMap: asphaltNor,
-          normalScale: new THREE.Vector2(0.55, 0.55),
-          roughnessMap: asphaltRough,
-          roughness: 0.34,
-          metalness: 0.18,
-          envMapIntensity: 1.4
-        })
-      : new THREE.MeshStandardMaterial({
-          map: createSfGroundMapTexture(mapId),
-          normalMap: asphaltNor,
-          normalScale: new THREE.Vector2(0.32, 0.32),
-          roughness: 0.86,
-          metalness: 0.05
-        });
+      ? surfaceDetail.enhanceGroundMaterial(
+          new THREE.MeshStandardMaterial({
+            color: '#28303e',
+            map: asphaltDiff,
+            normalMap: asphaltNor,
+            normalScale: new THREE.Vector2(0.55, 0.55),
+            roughnessMap: asphaltRough,
+            roughness: 0.34,
+            metalness: 0.18,
+            envMapIntensity: 1.4
+          }),
+          { baseScale: 1.0, grassStrength: 0.8, grainStrength: 0.16, slopeRelief: 0.3, bumpStrength: 0.25 }
+        )
+      : surfaceDetail.enhanceGroundMaterial(
+          new THREE.MeshStandardMaterial({
+            map: sfGroundTex,
+            normalMap: asphaltNor,
+            normalScale: new THREE.Vector2(0.32, 0.32),
+            roughness: 0.86,
+            metalness: 0.05
+          }),
+          { baseScale: 1.05, grassStrength: 1.05, grainStrength: 0.2, slopeRelief: 0.65, bumpStrength: 0.4 }
+        );
     activeTerrainMat = terrainMat;
     const terrain = new THREE.Mesh(tGeo, terrainMat);
     terrain.receiveShadow = true;
@@ -3441,8 +3470,18 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
     if (isPune) {
       activeTerrainMat = null;
       setRain(0);
+      glbPropsGroup.clear();
       puneHeightAt = punePrepared.field.heightAt;
-      puneScene = puneBuild.buildPuneScene({ prepared: punePrepared, group: mapGroup, anisotropy: Math.min(8, renderer.capabilities.getMaxAnisotropy?.() || 4), camera, dom: renderer.domElement, focusCamera: focusPerson, streetLevel: setStreetLevel });
+      puneScene = puneBuild.buildPuneScene({
+        prepared: punePrepared,
+        group: mapGroup,
+        anisotropy: surfaceDetail.budget.anisotropy,
+        surfaceDetail,
+        camera,
+        dom: renderer.domElement,
+        focusCamera: focusPerson,
+        streetLevel: setStreetLevel
+      });
     } else if (mapId === 'sf') {
       setRain(0);
       addSanFranciscoArchitecture(mapGroup);
@@ -3710,11 +3749,14 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
   function resize() {
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    renderer.setSize(w, h, false);
-    composer.setSize(w, h);
-    bloomPass.setSize(w, h);
-    camera.aspect = w / Math.max(1, h);
-    camera.updateProjectionMatrix();
+    surfaceDetail.syncViewport({
+      composer,
+      bloomPass,
+      camera,
+      width: w,
+      height: h,
+      dpr: window.devicePixelRatio || 1
+    });
   }
 
   function hitTestGrid(clientX, clientY) {
@@ -3782,6 +3824,8 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
 
   renderer.domElement.addEventListener('contextmenu', e => e.preventDefault());
   window.addEventListener('resize', resize);
+  const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => resize()) : null;
+  resizeObserver?.observe(container);
   resize();
 
   const dummy = new THREE.Object3D();
@@ -3793,7 +3837,9 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
       buildMapGeometry(state.mapId);
       lastGridSignature = '';
     }
-    if (puneScene && state.mapId === 'pune') puneScene.animate(timeSec, controls.target, camera.position.distanceTo(controls.target));
+    const camDist = camera.position.distanceTo(controls.target);
+    surfaceDetail.update(camDist);
+    if (puneScene && state.mapId === 'pune') puneScene.animate(timeSec, controls.target, camDist);
 
     // Smooth Succession Helicopter Orbit Flyover when cameraPreset === 'flyover'
     if (cameraPreset === 'flyover' && !manualView && !reducedMotion) {
@@ -4305,7 +4351,18 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
           if (!Number.isFinite(a[i])) { bad.push({ type: o.geometry.type, verts: pos.count, parent: o.parent?.name || o.parent?.type, material: o.material?.type, at: i }); break; }
         }
       });
-      return { meshes, bad, camera: camera.position.toArray(), target: controls.target.toArray(), translucent };
+      return {
+        meshes,
+        bad,
+        camera: camera.position.toArray(),
+        target: controls.target.toArray(),
+        translucent,
+        memory: {
+          textures: renderer.info.memory.textures,
+          geometries: renderer.info.memory.geometries
+        },
+        surfaceDetail: surfaceDetail.getStats()
+      };
     },
     selectPerson(id) {
       const people = puneScene?.people;
@@ -4339,14 +4396,21 @@ export function createFogsplitWorld({ container, overlayLayer, onSliceCell, onMe
         resolution: `${gl.drawingBufferWidth} × ${gl.drawingBufferHeight}`
       };
     },
+    getSurfaceDetailInfo() { return surfaceDetail.getStats(); },
     dispose() {
       window.removeEventListener('resize', resize);
+      resizeObserver?.disconnect();
       controls.dispose();
+      puneScene?.dispose();
+      puneScene = null;
       disposeGroup(mapGroup);
       disposeGroup(gridGroup);
       disposeGroup(evolutionGroup);
       rainGeo.dispose();
       rainMat.dispose();
+      surfaceDetail.dispose();
+      composerTarget.dispose();
+      composer.dispose?.();
       renderer.dispose();
     }
   };

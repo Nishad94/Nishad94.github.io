@@ -1,0 +1,352 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DETAIL_TIERS,
+  GROUND_DETAIL_CACHE_KEY,
+  FOLIAGE_DETAIL_CACHE_KEY,
+  clampAnisotropy,
+  computeEffectivePixelRatio,
+  resolveDeviceDetailBudget,
+  computeZoomLodWeights,
+  paintSeamlessGrassDetail,
+  paintSeamlessLeafDetail,
+  planFoliageCrownGeometryData,
+  configureCrispTexture,
+  createMultisampledComposerTarget,
+  syncRendererResolution,
+  createSurfaceDetailController
+} from '../fogsplit/surface-detail.js';
+
+function createMockThree() {
+  let textureCount = 0;
+  let activeTextures = 0;
+  let activeGeometries = 0;
+  let activeMaterials = 0;
+
+  class Vector4 {
+    constructor(x = 0, y = 0, z = 0, w = 0) { this.set(x, y, z, w); }
+    set(x, y, z, w) { this.x = x; this.y = y; this.z = z; this.w = w; return this; }
+  }
+  class Vector3 {
+    constructor(x = 0, y = 0, z = 0) { this.set(x, y, z); }
+    set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; }
+  }
+  class Euler {
+    constructor(x = 0, y = 0, z = 0) { this.set(x, y, z); }
+    set(x, y, z) { this.x = x; this.y = y; this.z = z; return this; }
+  }
+  class Quaternion {
+    setFromEuler(e) { this.euler = { ...e }; return this; }
+  }
+  class Matrix4 {
+    compose(p, q, s) { this.p = { ...p }; this.q = q; this.s = { ...s }; return this; }
+    clone() { return Object.assign(new Matrix4(), this); }
+  }
+  class Color {
+    set(hex) { this.hex = hex; return this; }
+    clone() { return Object.assign(new Color(), this); }
+  }
+  class BufferAttribute {
+    constructor(array, itemSize) { this.array = array; this.itemSize = itemSize; this.count = array.length / itemSize; }
+  }
+  class BufferGeometry {
+    constructor() { this.attributes = {}; this.disposed = false; activeGeometries++; }
+    setAttribute(name, attr) { this.attributes[name] = attr; }
+    setIndex(idx) { this.index = idx; }
+    computeBoundingSphere() { this.boundingSphere = { radius: 1 }; }
+    dispose() { if (!this.disposed) { this.disposed = true; activeGeometries--; } }
+  }
+  class CylinderGeometry extends BufferGeometry {
+    constructor(...args) { super(); this.args = args; }
+  }
+  class MeshStandardMaterial {
+    constructor(opts = {}) { Object.assign(this, opts); this.disposed = false; activeMaterials++; }
+    dispose() { if (!this.disposed) { this.disposed = true; activeMaterials--; } }
+  }
+  class DataTexture {
+    constructor(data, width, height, format) {
+      this.data = data; this.width = width; this.height = height; this.format = format;
+      this.disposed = false; textureCount++; activeTextures++;
+    }
+    dispose() { if (!this.disposed) { this.disposed = true; activeTextures--; } }
+  }
+  class WebGLRenderTarget {
+    constructor(width, height, opts = {}) { this.width = width; this.height = height; this.opts = opts; this.disposed = false; }
+    dispose() { this.disposed = true; }
+  }
+  class Group {
+    constructor() { this.children = []; }
+    add(...items) { this.children.push(...items); }
+  }
+  class InstancedMesh {
+    constructor(geometry, material, maxCount) {
+      this.geometry = geometry;
+      this.material = material;
+      this.maxCount = maxCount;
+      this.count = maxCount;
+      this.matrices = [];
+      this.colors = [];
+      this.instanceMatrix = { needsUpdate: false };
+      this.instanceColor = { needsUpdate: false };
+    }
+    setMatrixAt(i, m) { this.matrices[i] = m.clone(); }
+    setColorAt(i, c) { this.colors[i] = c.clone(); }
+    computeBoundingSphere() { this.boundingSphere = { radius: 1 }; }
+  }
+
+  const THREE = {
+    Vector4, Vector3, Euler, Quaternion, Matrix4, Color,
+    BufferAttribute, BufferGeometry, CylinderGeometry,
+    MeshStandardMaterial, DataTexture, WebGLRenderTarget, Group, InstancedMesh,
+    RGBAFormat: 1023,
+    HalfFloatType: 1016,
+    RepeatWrapping: 1000,
+    ClampToEdgeWrapping: 1001,
+    LinearFilter: 1006,
+    LinearMipmapLinearFilter: 1008,
+    SRGBColorSpace: 'srgb',
+    NoColorSpace: ''
+  };
+  return {
+    THREE,
+    counts: () => ({ textureCount, activeTextures, activeGeometries, activeMaterials })
+  };
+}
+
+function sampleMeshStandardShader() {
+  return {
+    uniforms: {},
+    vertexShader: '#include <common>\nvoid main() {\n#include <beginnormal_vertex>\n#include <begin_vertex>\n}',
+    fragmentShader: '#include <common>\nvoid main() {\n#include <color_fragment>\n#include <roughnessmap_fragment>\n#include <normal_fragment_maps>\n}'
+  };
+}
+
+test('zoom LOD weights: fade cleanly to zero at city-wide overview and sharpen monotonically as camera zooms in', () => {
+  const far = computeZoomLodWeights(26);
+  assert.equal(far.macro, 0);
+  assert.equal(far.mid, 0);
+  assert.equal(far.micro, 0);
+  assert.equal(far.foliageMid, 0);
+  assert.equal(far.foliageMicro, 0);
+  assert.equal(far.detailScale, 0);
+
+  const midAir = computeZoomLodWeights(12);
+  const district = computeZoomLodWeights(4.0);
+  const closeOrbit = computeZoomLodWeights(2.1);
+  const street = computeZoomLodWeights(0.08);
+
+  assert.ok(midAir.macro > 0.5 && midAir.micro === 0, 'mid-aerial wakes macro meadow variation without micro noise');
+  assert.ok(district.mid > 0.9 && district.foliageMid > 0.9, 'district zoom (~Pune Junction) enables strong grass tuft & leaf detail');
+  assert.ok(closeOrbit.micro > 0.7 && closeOrbit.foliageMicro > 0.7, 'close orbit activates fine grass blades & leaf micro-relief');
+  assert.ok(street.micro === 1 && street.foliageMicro === 1 && street.detailScale === 1, 'street-level zoom holds full micro detail');
+  assert.ok(street.zoomOctave > closeOrbit.zoomOctave && closeOrbit.zoomOctave > district.zoomOctave && district.zoomOctave > far.zoomOctave,
+    'continuous zoomOctave climbs smoothly across aerial -> district -> close orbit -> street level');
+  assert.ok(street.foliageZoomBoost > 1.8 && district.foliageZoomBoost === 1, 'street-level zoom boosts leaf frequency without over-tiling district views');
+
+  // Monotonic non-increasing overall detail envelope & micro cascades with increasing distance
+  const distances = [0.05, 0.5, 1.5, 2.5, 4.0, 8.0, 14.0, 22.0, 30.0];
+  for (let i = 1; i < distances.length; i++) {
+    const prev = computeZoomLodWeights(distances[i - 1]);
+    const curr = computeZoomLodWeights(distances[i]);
+    assert.ok(curr.detailScale <= prev.detailScale + 1e-12, `detailScale must not rise from d=${distances[i - 1]} to ${distances[i]}`);
+    assert.ok(curr.micro <= prev.micro + 1e-12, `micro must not rise from d=${distances[i - 1]} to ${distances[i]}`);
+    assert.ok(curr.foliageMid <= prev.foliageMid + 1e-12);
+    assert.ok(curr.foliageMicro <= prev.foliageMicro + 1e-12);
+  }
+
+  // Non-finite / negative distance guards
+  assert.equal(computeZoomLodWeights(NaN).detailScale, 0);
+  assert.equal(computeZoomLodWeights(-5).detailScale, 0);
+});
+
+test('device budgets, anisotropy clamping, and DPR resize cap protect mobile and 4K displays', () => {
+  assert.equal(clampAnisotropy(16, 8), 8);
+  assert.equal(clampAnisotropy(4, 16), 4);
+  assert.equal(clampAnisotropy(0, 8), 1);
+  assert.equal(clampAnisotropy(8, 0), 1);
+  assert.equal(clampAnisotropy(NaN, NaN), 1);
+
+  assert.equal(computeEffectivePixelRatio({ dpr: 3, maxDpr: 2.0, width: 1440, height: 900 }), 2.0);
+  assert.equal(computeEffectivePixelRatio({ dpr: 1.5, maxDpr: 2.0, width: 390, height: 844 }), 1.5);
+  // Ultrawide viewport at 2.5x DPR gets capped to avoid exceeding 4K backing pixels
+  const capped = computeEffectivePixelRatio({ dpr: 2.5, maxDpr: 2.5, width: 3440, height: 1440 });
+  assert.ok(capped < 2.5 && capped >= 1, `expected ultrawide DPR cap < 2.5, got ${capped}`);
+  assert.ok(3440 * 1440 * capped * capped <= 3840 * 2160 * 1.03);
+
+  const low = resolveDeviceDetailBudget({ quality: 'low', maxAnisotropy: 16, maxSamples: 8, isWebGL2: true });
+  const high = resolveDeviceDetailBudget({ quality: 'high', maxAnisotropy: 16, maxSamples: 8, isWebGL2: true });
+  const gl1 = resolveDeviceDetailBudget({ quality: 'high', maxAnisotropy: 4, maxSamples: 8, isWebGL2: false });
+
+  assert.equal(low.detailTexSize, DETAIL_TIERS.low.detailTexSize);
+  assert.equal(low.anisotropy, 4);
+  assert.equal(low.msaaSamples, 2);
+  assert.equal(high.detailTexSize, DETAIL_TIERS.high.detailTexSize);
+  assert.equal(high.anisotropy, 16);
+  assert.equal(high.msaaSamples, 4);
+  assert.equal(gl1.anisotropy, 4, 'clamped to hardware max anisotropy');
+  assert.equal(gl1.msaaSamples, 0, 'WebGL1 disables MSAA render target samples');
+});
+
+test('procedural seamless grass and leaf detail maps are deterministic, varied, and toroidally continuous', () => {
+  const size = 64;
+  const grassA = paintSeamlessGrassDetail(size, 202678);
+  const grassB = paintSeamlessGrassDetail(size, 202678);
+  assert.equal(grassA.length, size * size * 4);
+  assert.deepEqual(grassA, grassB, 'grass detail generator must be deterministic');
+
+  const leaf = paintSeamlessLeafDetail(size, 202699);
+  assert.equal(leaf.length, size * size * 4);
+
+  for (const [label, buf] of [['grass', grassA], ['leaf', leaf]]) {
+    for (let ch = 0; ch < 4; ch++) {
+      let min = 255, max = 0;
+      for (let i = ch; i < buf.length; i += 4) {
+        if (buf[i] < min) min = buf[i];
+        if (buf[i] > max) max = buf[i];
+      }
+      assert.ok(max - min >= 40, `${label} channel ${ch} range ${min}..${max} should carry visible contrast`);
+    }
+  }
+
+  // Toroidal macro continuity across the left/right seam (channel R of grass detail)
+  let edgeDiffSum = 0;
+  for (let y = 0; y < size; y++) {
+    const left = grassA[(y * size + 0) * 4];
+    const right = grassA[(y * size + (size - 1)) * 4];
+    edgeDiffSum += Math.abs(left - right);
+  }
+  assert.ok(edgeDiffSum / size < 18, `expected smooth toroidal wrap seam, got mean diff ${(edgeDiffSum / size).toFixed(2)}`);
+});
+
+test('multi-lobe foliage crown geometry has valid finite buffers, unit normals, baked AO, and tiered triangle budgets', () => {
+  const low = planFoliageCrownGeometryData('low');
+  const med = planFoliageCrownGeometryData('medium');
+  const high = planFoliageCrownGeometryData('high');
+
+  assert.ok(low.lobeCount < med.lobeCount && med.lobeCount < high.lobeCount);
+  assert.ok(low.triangleCount < med.triangleCount && med.triangleCount < high.triangleCount);
+  assert.ok(high.triangleCount <= 260, `high crown triangle count ${high.triangleCount} stays mobile-conscious`);
+
+  for (const crown of [low, med, high]) {
+    const verts = crown.positions.length / 3;
+    assert.equal(crown.normals.length, crown.positions.length);
+    assert.equal(crown.colors.length, crown.positions.length);
+    for (let i = 0; i < crown.positions.length; i++) {
+      assert.ok(Number.isFinite(crown.positions[i]));
+      assert.ok(Number.isFinite(crown.normals[i]));
+      assert.ok(Number.isFinite(crown.colors[i]));
+    }
+    for (let v = 0; v < verts; v++) {
+      const len = Math.hypot(crown.normals[v * 3], crown.normals[v * 3 + 1], crown.normals[v * 3 + 2]);
+      assert.ok(Math.abs(len - 1) < 1e-4, `normal ${v} should be unit length (got ${len})`);
+      assert.ok(crown.colors[v * 3] >= 0.5 && crown.colors[v * 3] <= 1.2, 'baked canopy AO stays in valid tint range');
+    }
+    for (const idx of crown.indices) assert.ok(idx < verts);
+  }
+});
+
+test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shaders, and disposes with zero leaks across map switches', () => {
+  const { THREE, counts } = createMockThree();
+  const calls = { dpr: [], size: [], compDpr: [], compSize: [], bloomSize: [], proj: 0 };
+  const renderer = {
+    capabilities: { isWebGL2: true, maxSamples: 4, getMaxAnisotropy: () => 8 },
+    getPixelRatio: () => calls.dpr.at(-1) || 1,
+    setPixelRatio: v => calls.dpr.push(v),
+    setSize: (w, h, style) => calls.size.push([w, h, style])
+  };
+  const composer = {
+    setPixelRatio: v => calls.compDpr.push(v),
+    setSize: (w, h) => calls.compSize.push([w, h])
+  };
+  const bloomPass = { setSize: (w, h) => calls.bloomSize.push([w, h]) };
+  const camera = { aspect: 1, updateProjectionMatrix: () => { calls.proj++; } };
+
+  const ctrl = createSurfaceDetailController({ THREE, renderer, quality: 'high', width: 1440, dpr: 2 });
+  assert.equal(ctrl.budget.anisotropy, 8, 'clamps high tier 16x request to 8x hardware capability');
+  assert.equal(ctrl.budget.msaaSamples, 4);
+
+  const rt = createMultisampledComposerTarget({ THREE, renderer, width: 1440, height: 900, samples: ctrl.budget.msaaSamples });
+  assert.equal(rt.opts.samples, 4);
+  assert.equal(rt.opts.type, THREE.HalfFloatType);
+
+  // Resize across display DPR changes updates renderer, composer, bloom, and camera cleanly
+  const r1 = ctrl.syncViewport({ composer, bloomPass, camera, width: 1440, height: 900, dpr: 1 });
+  const r2 = ctrl.syncViewport({ composer, bloomPass, camera, width: 1280, height: 720, dpr: 2.5 });
+  const r3 = ctrl.syncViewport({ composer, bloomPass, camera, width: 1920, height: 1080, dpr: 2.5 });
+  assert.equal(r1.pixelRatio, 1);
+  assert.equal(r2.pixelRatio, 2.5);
+  assert.equal(r3.pixelRatio, 2, '1080p viewport caps DPR at 2.0 (exact 4K backing buffer)');
+  assert.deepEqual(calls.compDpr, [1, 2.5, 2]);
+  assert.deepEqual(calls.compSize, [[1440, 900], [1280, 720], [1920, 1080]]);
+  assert.equal(calls.proj, 3);
+
+  // Texture helper applies trilinear mipmapping + hardware-clamped anisotropy, and skips needsUpdate on unloaded async textures
+  const asyncTex = { repeat: { set(x, y) { this.x = x; this.y = y; } } };
+  configureCrispTexture(asyncTex, { THREE, anisotropy: 16, hardwareMaxAnisotropy: 8, repeatX: 4, repeatY: 4, srgb: true });
+  assert.equal(asyncTex.generateMipmaps, true);
+  assert.equal(asyncTex.minFilter, THREE.LinearMipmapLinearFilter);
+  assert.equal(asyncTex.magFilter, THREE.LinearFilter);
+  assert.equal(asyncTex.anisotropy, 8);
+  assert.equal(asyncTex.colorSpace, THREE.SRGBColorSpace);
+  assert.equal(asyncTex.needsUpdate, undefined, 'does not warn by setting needsUpdate before async image loads');
+
+  const readyTex = { image: { width: 64, height: 64 } };
+  configureCrispTexture(readyTex, { THREE, anisotropy: 8, hardwareMaxAnisotropy: 8 });
+  assert.equal(readyTex.needsUpdate, true, 'marks already-populated Canvas/DataTexture for GPU upload');
+
+  // Simulate repeated Pune -> SF -> NYC -> Pune map switches: shared detail textures are created ONCE and never leak!
+  const treeData = Float32Array.from([
+    0.5, 0.2, -0.3, 0.03, 0.06, 0.2,
+    -1.2, 0.3, 0.8, 0.04, 0.09, 0.8
+  ]);
+  for (let cycle = 0; cycle < 4; cycle++) {
+    let prevHookCalled = false;
+    const groundMat = new THREE.MeshStandardMaterial({ roughness: 0.9 });
+    groundMat.onBeforeCompile = () => { prevHookCalled = true; };
+    ctrl.enhanceGroundMaterial(groundMat, { baseScale: cycle % 2 === 0 ? 1.0 : 0.5 });
+    assert.equal(groundMat.customProgramCacheKey(), GROUND_DETAIL_CACHE_KEY);
+
+    const gShader = sampleMeshStandardShader();
+    groundMat.onBeforeCompile(gShader, renderer);
+    assert.equal(prevHookCalled, true, 'existing onBeforeCompile hook is preserved');
+    assert.ok(gShader.uniforms.uSdDetailMap.value, 'ground detail texture bound');
+    assert.match(gShader.fragmentShader, /fwidth\( sdCoord \)/, 'Nyquist fwidth anti-aliasing injected');
+    assert.match(gShader.fragmentShader, /sdPerturbNormal/, 'scale-invariant normal relief injected');
+
+    const foliage = ctrl.createFoliageInstancedGroup({ data: treeData, count: 2, stride: 6 });
+    assert.equal(foliage.crownMesh.customProgramCacheKey, undefined);
+    assert.equal(foliage.crownMesh.material.customProgramCacheKey(), FOLIAGE_DETAIL_CACHE_KEY);
+    assert.equal(foliage.crownMesh.count, 2);
+    assert.equal(foliage.trunkMesh.count, 2);
+
+    const fShader = sampleMeshStandardShader();
+    foliage.crownMesh.material.onBeforeCompile(fShader, renderer);
+    assert.ok(fShader.uniforms.uSdLeafMap.value, 'leaf detail texture bound');
+    assert.match(fShader.fragmentShader, /sdSampleLeafTriplanar/, 'triplanar foliage sampling injected');
+
+    // Camera zoom update mutates shared uniforms directly
+    ctrl.update(2.2);
+    assert.ok(gShader.uniforms.uSdZoomWeights.value.z > 0.7);
+    assert.ok(gShader.uniforms.uSdZoomOctave.value > 2.5);
+    assert.ok(fShader.uniforms.uSdFoliageWeights.value.y > 0.65);
+
+    // Simulate map switch teardown
+    groundMat.dispose();
+    foliage.dispose();
+    foliage.dispose(); // idempotent
+  }
+
+  // Across all 4 map switches, only 2 shared detail textures were ever created and zero per-map geos/mats leaked!
+  assert.equal(counts().textureCount, 2);
+  assert.equal(counts().activeTextures, 2);
+  assert.equal(counts().activeGeometries, 0);
+  assert.equal(counts().activeMaterials, 0);
+  assert.equal(ctrl.getStats().activeDetailTextures, 2);
+
+  // Full world dispose frees the 2 shared detail textures and is idempotent
+  ctrl.dispose();
+  ctrl.dispose();
+  assert.equal(counts().activeTextures, 0);
+  assert.equal(ctrl.getStats().activeDetailTextures, 0);
+  assert.equal(ctrl.getStats().disposed, true);
+});

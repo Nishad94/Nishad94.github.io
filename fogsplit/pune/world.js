@@ -8,6 +8,7 @@ import { INSTANCE_STRIDE } from './buildings.js';
 import { SEGMENT_STRIDE } from './structures.js';
 import { TREE_STRIDE } from './vegetation.js';
 import { createPeople } from './people.js';
+import { createSurfaceDetailController } from '../surface-detail.js';
 
 function facadeTextures() {
   // One tile = 4 floors x 8 bays: pale RCC wall, slab lines, continuous glazed bays (modern apartment / curtain-wall look).
@@ -134,31 +135,21 @@ function pierInstances(data, count, material) {
   return mesh;
 }
 
-function treeInstances(data, count) {
-  const geo = new THREE.IcosahedronGeometry(1, 1);
-  const mesh = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 }), Math.max(1, count));
-  mesh.count = count;
-  const m = new THREE.Matrix4(), p = new THREE.Vector3(), s = new THREE.Vector3(), q = new THREE.Quaternion(), c = new THREE.Color();
-  const greens = ['#2f6a35', '#3d7a3a', '#4a8a40', '#5c8f3d', '#2a5a30'];
-  for (let i = 0; i < count; i++) {
-    const o = i * TREE_STRIDE;
-    p.set(data[o], data[o + 1] + data[o + 4] * 0.55, data[o + 2]);
-    s.set(data[o + 3], data[o + 4] * 0.6, data[o + 3]);
-    m.compose(p, q, s);
-    mesh.setMatrixAt(i, m);
-    mesh.setColorAt(i, c.set(greens[Math.floor(data[o + 5] * greens.length) % greens.length]));
-  }
-  mesh.instanceMatrix.needsUpdate = true;
-  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-  mesh.castShadow = false;
-  mesh.computeBoundingSphere();
-  return mesh;
+function treeInstances(data, count, detail, quality) {
+  return detail.createFoliageInstancedGroup({
+    data,
+    count,
+    stride: TREE_STRIDE,
+    quality
+  });
 }
 
-export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, focusCamera, streetLevel }) {
+export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail = null, camera, dom, focusCamera, streetLevel }) {
   const { field, ground, terrain, region, buildings, towers, bridges, metro, trees, quality } = prepared;
   const disposables = [];
   const track = o => { disposables.push(o); return o; };
+  const ownsDetail = !surfaceDetail;
+  const detail = surfaceDetail || track(createSurfaceDetailController({ THREE, quality }));
 
   // --- core terrain (heights precomputed in prepare.js) ---
   const seg = terrain.seg;
@@ -167,11 +158,12 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
   const pos = tGeo.attributes.position;
   for (let i = 0; i < pos.count; i++) pos.setY(i, terrain.heights[i]);
   tGeo.computeVertexNormals();
-  const groundTex = track(new THREE.CanvasTexture(ground));
-  groundTex.colorSpace = THREE.SRGBColorSpace;
-  groundTex.anisotropy = anisotropy;
-  groundTex.generateMipmaps = true;
-  const terrainMesh = new THREE.Mesh(tGeo, new THREE.MeshStandardMaterial({ map: groundTex, roughness: 0.93, metalness: 0.02 }));
+  const groundTex = detail.configureTexture(track(new THREE.CanvasTexture(ground)), { srgb: true, clamp: true, anisotropy });
+  const terrainMat = detail.enhanceGroundMaterial(
+    new THREE.MeshStandardMaterial({ map: groundTex, roughness: 0.93, metalness: 0.02 }),
+    { baseScale: 1.0, grassStrength: 1.32, grainStrength: 0.44, slopeRelief: 0.88, bumpStrength: 0.84 }
+  );
+  const terrainMesh = new THREE.Mesh(tGeo, terrainMat);
   terrainMesh.receiveShadow = true;
   group.add(terrainMesh);
 
@@ -190,10 +182,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
     const c2d = canvas.getContext('2d');
     c2d.drawImage(sat.north, 0, 0);
     c2d.drawImage(sat.south, 0, sat.north.height);
-    const tex = track(new THREE.CanvasTexture(canvas));
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = anisotropy;
-    tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+    const tex = detail.configureTexture(track(new THREE.CanvasTexture(canvas)), { srgb: true, clamp: true, anisotropy });
     const count = region.positions.length / 3;
     const uv = new Float32Array(count * 2);
     const { west, east, south, north } = FRONTIER_IMAGE_BBOX;
@@ -203,9 +192,15 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
       uv[i * 2 + 1] = Math.min(1, Math.max(0, (lat - south) / (north - south)));
     }
     rGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    frontierMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 });
+    frontierMat = detail.enhanceGroundMaterial(
+      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 }),
+      { baseScale: 0.45, grassStrength: 1.05, grainStrength: 0.36, slopeRelief: 0.9, bumpStrength: 0.65 }
+    );
   } else {
-    frontierMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
+    frontierMat = detail.enhanceGroundMaterial(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }),
+      { baseScale: 0.45, grassStrength: 1.05, grainStrength: 0.36, slopeRelief: 0.9, bumpStrength: 0.65 }
+    );
   }
   rGeo.computeVertexNormals();
   const frontier = new THREE.Mesh(rGeo, frontierMat);
@@ -245,7 +240,10 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
   }
 
   // --- trees ---
-  if (trees.count) group.add(treeInstances(trees.instances, trees.count));
+  if (trees.count) {
+    const foliage = track(treeInstances(trees.instances, trees.count, detail, quality));
+    group.add(foliage.group);
+  }
 
   // --- landmarks ---
   const landmarks = buildLandmarkModels({ landmarks: LANDMARKS, worldOf, heightAt: field.heightAt, headingAt: prepared.headingAt });
@@ -280,6 +278,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
   function animate(t, focus, camDist) {
     const dt = lastT == null ? 0.016 : Math.min(0.1, Math.max(0, t - lastT));
     lastT = t;
+    if (ownsDetail && Number.isFinite(camDist)) detail.update(camDist);
     people?.update(dt, t, focus || { x: 0, z: 0 }, camDist);
     for (const tr of trains) {
       const span = tr.length * 2;
