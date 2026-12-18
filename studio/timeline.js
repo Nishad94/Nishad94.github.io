@@ -112,6 +112,14 @@ export function summarizeCatalog(data) {
   return { total: data.agents.length, categories };
 }
 
+export function summarizeSkillsCatalog(data) {
+  if (!isPlainObject(data) || !Array.isArray(data.skills)) return null;
+  for (const skill of data.skills) {
+    if (!isPlainObject(skill) || !isSafeKey(skill.id) || typeof skill.name !== 'string' || !skill.name.trim()) return null;
+  }
+  return { total: data.skills.length };
+}
+
 export function summarizeMetrics(data) {
   if (!data || data.schema !== 'nishad.inference-operations.v1') return null;
   const service = name => {
@@ -135,10 +143,11 @@ export async function loadTelemetry({ metricsUrl, fetchImpl = fetch, timeoutMs =
     if (!res.ok) throw new Error(`Telemetry request failed (${res.status}).`);
     return res.json();
   };
-  const [release, catalog, metrics] = await Promise.allSettled([
+  const [release, catalog, metrics, skills] = await Promise.allSettled([
     get(`./data/releases.json?check=${now()}`),
     get('./data/agents-catalog.json'),
-    metricsUrl ? get(metricsUrl) : Promise.reject(new Error('Metrics disabled.'))
+    metricsUrl ? get(metricsUrl) : Promise.reject(new Error('Metrics disabled.')),
+    get('./data/skills-catalog.json')
   ]);
   const value = (result, summarize) => {
     if (result.status !== 'fulfilled') return null;
@@ -148,6 +157,7 @@ export async function loadTelemetry({ metricsUrl, fetchImpl = fetch, timeoutMs =
     release: value(release, data => summarizeRelease(data, now())),
     catalog: value(catalog, summarizeCatalog),
     metrics: value(metrics, summarizeMetrics),
+    skills: value(skills, summarizeSkillsCatalog),
     checkedAt: now()
   };
 }
