@@ -1747,6 +1747,16 @@ table.studio-table {
   padding: 4px 8px;
   font-size: 0.74rem;
 }
+.orch-add-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.orch-cap-note {
+  flex: 1 0 100%;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  color: var(--yellow);
+}
 .orch-details-list {
   display: flex;
   flex-direction: column;
