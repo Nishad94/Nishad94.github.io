@@ -585,6 +585,78 @@ function quadBezier2D(p0, p1, p2, t) {
   };
 }
 
+// Adaptively refines straight 3D path segments over a terrain sampler (including exact region-grid cell & diagonal
+// triangle crossings when `heightAt.region` is present) so no chord ever dips below rendered hills.
+export function refineTerrainPath(basePts, heightAt, { lift = 0.045, minClearance = 0.015, maxStep = 0.12, maxDepth = 10 } = {}) {
+  if (!basePts?.length) return [];
+  const reg = heightAt?.region || null;
+  const out = [basePts[0]];
+
+  function collectCrossings(a, b) {
+    const us = [];
+    const dx = b.x - a.x, dz = b.z - a.z;
+    const segLen = Math.hypot(dx, dz);
+    const uniformCount = Math.max(5, Math.ceil(segLen / maxStep));
+    for (let k = 1; k < uniformCount; k++) us.push(k / uniformCount);
+
+    if (reg && reg.cell > 0) {
+      const { x0, z0, cell } = reg;
+      const pushAxis = (start, delta) => {
+        if (Math.abs(delta) < 1e-7) return;
+        const s0 = start / cell, s1 = (start + delta) / cell;
+        const lo = Math.floor(Math.min(s0, s1)) + 1;
+        const hi = Math.ceil(Math.max(s0, s1)) - 1;
+        for (let k = lo; k <= hi; k++) {
+          const u = (k - s0) / (s1 - s0);
+          if (u > 1e-5 && u < 1 - 1e-5) us.push(u);
+        }
+      };
+      // Vertical (x = x0 + i*cell), horizontal (z = z0 + j*cell), and triangle diagonal (u + v = 1) crossings.
+      pushAxis(a.x - x0, dx);
+      pushAxis(a.z - z0, dz);
+      pushAxis((a.x - x0) + (a.z - z0), dx + dz);
+    }
+    return us;
+  }
+
+  function refineSegment(a, b, depth) {
+    const dx = b.x - a.x, dz = b.z - a.z, dy = b.y - a.y, dt = b.t - a.t;
+    let bestDeficit = 0;
+    let bestU = -1;
+    let bestGround = 0;
+    const us = collectCrossings(a, b);
+    for (let k = 0; k < us.length; k++) {
+      const u = us[k];
+      const x = a.x + dx * u, z = a.z + dz * u;
+      const ground = heightAt(x, z);
+      const chordY = a.y + dy * u;
+      const deficit = (ground + minClearance) - chordY;
+      if (deficit > bestDeficit) {
+        bestDeficit = deficit;
+        bestU = u;
+        bestGround = ground;
+      }
+    }
+    if (bestU > 0 && depth < maxDepth) {
+      const mid = {
+        x: a.x + dx * bestU,
+        y: bestGround + lift,
+        z: a.z + dz * bestU,
+        t: a.t + dt * bestU
+      };
+      refineSegment(a, mid, depth + 1);
+      refineSegment(mid, b, depth + 1);
+      return;
+    }
+    out.push(b);
+  }
+
+  for (let i = 0; i < basePts.length - 1; i++) {
+    refineSegment(basePts[i], basePts[i + 1], 0);
+  }
+  return out;
+}
+
 function seeded(seed) {
   let s = seed >>> 0;
   return () => {
@@ -631,12 +703,13 @@ export function planContrastConnectors(field, connectors = CONTRAST_CONNECTORS) 
     };
 
     const steps = 28;
-    const path = [];
+    const basePath = [];
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       const p = quadBezier2D(fromW, ctrlW, toW, t);
-      path.push({ x: p.x, y: heightAt(p.x, p.z) + 0.045, z: p.z, t });
+      basePath.push({ x: p.x, y: heightAt(p.x, p.z) + 0.045, z: p.z, t });
     }
+    const path = refineTerrainPath(basePath, heightAt, { lift: 0.045, minClearance: 0.015 });
 
     // Urban-edge warm amber markers (city side of gateway, t in [0.16, 0.44])
     const urbanMarkers = [];

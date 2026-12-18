@@ -95,7 +95,7 @@ export function createRenderedTerrainSampler({ field, region, yOffset = 0 }) {
   const { positions, segX, segZ, x0, z0, cell } = region;
   const cols = segX + 1;
   const half = WORLD_SPAN / 2;
-  return function renderedHeightAt(wx, wz) {
+  function renderedHeightAt(wx, wz) {
     if (Math.abs(wx) <= half && Math.abs(wz) <= half) return baseHeightAt(wx, wz);
     const fx = (wx - x0) / cell;
     const fz = (wz - z0) / cell;
@@ -110,5 +110,7 @@ export function createRenderedTerrainSampler({ field, region, yOffset = 0 }) {
       ? ya + u * (yb - ya) + v * (yc - ya)
       : yd + (1 - u) * (yc - yd) + (1 - v) * (yb - yd);
     return y + yOffset;
-  };
+  }
+  renderedHeightAt.region = Object.freeze({ x0, z0, cell, segX, segZ });
+  return renderedHeightAt;
 }

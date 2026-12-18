@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
+import { inflateSync } from 'node:zlib';
 import { createLoadTracker, formatEta, describeSnapshot, failedSnapshot, IDLE_SNAPSHOT } from '../fogsplit/pune/loader.js';
 import { GRID_SIZE, WORLD_SPAN, lonLatToGrid, gridToLonLat, lonLatToWorld, worldToLonLat, inCore, REGION_BBOX, encodeTerrarium, decodeTerrarium, elevationToWorldY } from '../fogsplit/pune/geo.js';
 import { LANDMARKS, ZONES, inGrid } from '../fogsplit/pune/landmarks.js';
@@ -527,8 +528,8 @@ test('contrast connectors: gateway curves interpolate each Ghat Gateway arch at 
     waterMask: null
   });
   for (const conn of planContrastConnectors(ridgeField)) {
-    const mid = conn.path[Math.floor(conn.path.length / 2)];
-    assert.equal(mid.t, 0.5);
+    const mid = conn.path.find(p => Math.abs(p.t - 0.5) < 1e-9);
+    assert.ok(mid, `${conn.id} path must include exact t=0.5 vertex`);
     assert.ok(Math.hypot(mid.x - conn.gateway.x, mid.z - conn.gateway.z) < 1e-6, `${conn.id} curve must pass through its arch`);
   }
 
@@ -736,4 +737,77 @@ test('region & satellite shader: planRegionMesh emits aConnectorTint attribute w
   const worldSrc = readFileSync(new URL('../fogsplit/pune/world.js', import.meta.url), 'utf8');
   assert.match(worldSrc, /setAttribute\('aConnectorTint'/, 'frontier BufferGeometry must attach aConnectorTint for both satellite and fallback materials');
   assert.match(worldSrc, /vConnectorTint\.a/, 'enhanceSahyadriFrontierMaterial must blend vConnectorTint after #include <color_fragment>');
+});
+
+// Pure Node Terrarium PNG decoder (zero deps) for baked-DEM terrain clearance verification.
+function decodeBakedTerrariumPng(fileUrl) {
+  const buf = readFileSync(fileUrl);
+  let pos = 8, w = 0, h = 0, ct = 0;
+  const idat = [];
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const tag = buf.toString('ascii', pos + 4, pos + 8);
+    const chunk = buf.subarray(pos + 8, pos + 8 + len);
+    pos += 12 + len;
+    if (tag === 'IHDR') { w = chunk.readUInt32BE(0); h = chunk.readUInt32BE(4); ct = chunk[9]; }
+    else if (tag === 'IDAT') idat.push(chunk);
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const bpp = ct === 2 ? 3 : 4;
+  const stride = w * bpp;
+  const out = new Uint8Array(h * stride);
+  for (let y = 0; y < h; y++) {
+    const ft = raw[y * (stride + 1)];
+    const rowOff = y * (stride + 1) + 1;
+    const o = y * stride;
+    for (let i = 0; i < stride; i++) {
+      const a = i >= bpp ? out[o + i - bpp] : 0;
+      const b = y > 0 ? out[o - stride + i] : 0;
+      const c = (y > 0 && i >= bpp) ? out[o - stride + i - bpp] : 0;
+      const v = raw[rowOff + i];
+      let val = v;
+      if (ft === 1) val = (v + a) & 255;
+      else if (ft === 2) val = (v + b) & 255;
+      else if (ft === 3) val = (v + ((a + b) >> 1)) & 255;
+      else if (ft === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+        val = (v + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 255;
+      }
+      out[o + i] = val;
+    }
+  }
+  const elev = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) elev[i] = decodeTerrarium(out[i * bpp], out[i * bpp + 1], out[i * bpp + 2]);
+  return { w, h, elev };
+}
+
+test('contrast connectors: every chord segment clears the baked DEM rendered terrain at low (0.56) and medium (0.35) tiers', { skip: !existsSync(new URL('height-region.png', DATA_DIR)) }, async () => {
+  const { createElevationSampler } = await import('../fogsplit/pune/data.js');
+  const core = decodeBakedTerrariumPng(new URL('height-core.png', DATA_DIR));
+  const regMap = decodeBakedTerrariumPng(new URL('height-region.png', DATA_DIR));
+  const elevationM = createElevationSampler(core, regMap);
+  const field = createTerrainField({ elevationM, waterMask: null });
+
+  for (const tier of ['low', 'medium']) {
+    const region = planRegionMesh({ field, elevationM, cell: QUALITY[tier].regionCell });
+    const renderedHeightAt = createRenderedTerrainSampler({ field, region });
+    const planned = planContrastConnectors(renderedHeightAt);
+    for (const conn of planned) {
+      assert.ok(conn.path.length > 29, `${conn.id} (${tier}) should adaptively refine segments over hills`);
+      const mid = conn.path.find(p => Math.abs(p.t - 0.5) < 1e-9);
+      assert.ok(mid && Math.hypot(mid.x - conn.gateway.x, mid.z - conn.gateway.z) < 1e-6, `${conn.id} (${tier}) keeps exact arch vertex`);
+      for (let i = 0; i < conn.path.length - 1; i++) {
+        const a = conn.path[i], b = conn.path[i + 1];
+        for (let s = 0; s <= 16; s++) {
+          const u = s / 16;
+          const x = a.x + (b.x - a.x) * u;
+          const z = a.z + (b.z - a.z) * u;
+          const chordY = a.y + (b.y - a.y) * u;
+          const groundY = renderedHeightAt(x, z);
+          assert.ok(chordY > groundY + 0.008, `${conn.id} (${tier}) seg ${i} u=${u.toFixed(2)} clipped terrain: chordY=${chordY.toFixed(4)} <= groundY=${groundY.toFixed(4)}`);
+        }
+      }
+    }
+  }
 });
