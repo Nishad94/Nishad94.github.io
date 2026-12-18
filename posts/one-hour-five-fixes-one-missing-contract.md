@@ -448,7 +448,7 @@ The homepage now exposes:
 - the live Cloudflare → Mac gateway → Ollama/Gemma path;
 - the in-browser WebGPU fallback;
 - the private Go/PostgreSQL analytics system;
-- highlighted CMU, Twitter, Microsoft, and independent-build milestones;
+- highlighted Twitter, AI-platform, and independent-build milestones;
 - direct links to the technical build notes.
 
 The terminal also gained a deterministic command:

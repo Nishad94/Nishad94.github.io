@@ -450,8 +450,8 @@ test('existing deterministic commands, palette, local failure, BYOK streaming an
   await page.goto('/');
   for (const [cmd, output] of [
     ['help', 'AI-powered fun modes'], ['whoami', 'guest'], ['pwd', '/home/nishad/multiverse/main'],
-    ['cat about.txt', 'Carnegie Mellon'], ['git status', 'On branch main'], ['git branch', 'msft-2020'],
-    ['git log', '2015  init'], ['conspiracy', 'GMAIL BRANCHING HYPOTHESIS'],
+    ['cat about.txt', 'ex-Twitter'], ['git status', 'On branch main'], ['git branch', 'cloud-offer'],
+    ['git log', 'init: fly high, dream big'], ['conspiracy', 'GMAIL BRANCHING HYPOTHESIS'],
     ['echo regression', 'regression'], ['roulette', 'branch generated'], ['chaos', 'chaos mode toggled'],
     ['toffee', 'Toffee deployed'], ['history', 'whoami']
   ]) {
@@ -459,8 +459,8 @@ test('existing deterministic commands, palette, local failure, BYOK streaming an
     await expect(page.locator('#term-output')).toContainText(output);
   }
   await command(page, 'vc');
-  await expect(page.locator('#term-output')).toContainText('NISHAD DAWKHAR // BUILDER NOTES');
-  await expect(page.locator('#term-output')).toContainText('Twitter Kafka platform -> Microsoft Azure Edge');
+  await expect(page.locator('#term-output')).toContainText('NISHAD // BUILDER NOTES');
+  await expect(page.locator('#term-output')).toContainText('Twitter Kafka platform -> cloud/edge platforms');
   await command(page, '--mode vc');
   await command(page, 'founder');
   await command(page, 'projects');
@@ -468,7 +468,10 @@ test('existing deterministic commands, palette, local failure, BYOK streaming an
   await command(page, 'architecture');
   await expect(page.locator('#term-output')).toContainText('Cloudflare Worker adapter');
   await command(page, 'contact');
-  await expect(page.locator('#term-output')).toContainText('nishad.dawkhar94@gmail.com');
+  await expect(page.locator('#term-output')).toContainText('Issue tracker: https://github.com/Nishad94/Nishad94.github.io/issues');
+  await expect(page.locator('#term-output')).not.toContainText(/Email:|LinkedIn:/);
+  await command(page, 'linkedin');
+  await expect(page.locator('#term-output')).toContainText('no LinkedIn link here');
   await command(page, 'palette');
   await page.locator('#palette-input').fill('Spotify');
   await expect(page.locator('.palette-item')).toHaveCount(5);

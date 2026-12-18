@@ -1,5 +1,5 @@
 import {
-  PROFILE, CAREER, EDUCATION, LOCATION_HISTORY, SKILLS, PROJECTS, AWARDS, BRANCHES, LORE,
+  PROFILE, CAREER, EDUCATION, LOCATION_HISTORY, SKILLS, PROJECTS, BRANCHES, LORE,
   ARCHITECTURE_RECEIPTS, buildChatSystemPrompt, buildGeneralChatSystemPrompt
 } from '../ontology.js';
 
@@ -73,20 +73,18 @@ function document(id, title, description, url, rows) {
 
 export function ontologyDocuments() {
   return [
-    document('identity', 'Public profile', 'Name, location, public contact links and languages.', '/', [
-      ['Profile', `${PROFILE.name}. ${PROFILE.headline}. ${PROFILE.location}. Email ${PROFILE.email}. LinkedIn ${PROFILE.linkedin}. GitHub ${PROFILE.github}. Languages: ${PROFILE.languages.join(', ')}.`]
+    document('identity', 'Public profile', 'First name, country, public project links and languages. Surname, email and social profiles are intentionally not published.', '/', [
+      ['Profile', `${PROFILE.name} (first name only). ${PROFILE.headline}. ${PROFILE.location}. GitHub ${PROFILE.github}. Contact via ${PROFILE.contact}. Languages: ${PROFILE.languages.join(', ')}.`]
     ]),
-    document('career', 'Complete resume and employment evidence', 'Dated Autodesk, Symantec, Lecida, Twitter, Cisco and Microsoft roles, projects, responsibilities, mentoring and incidents.', '/#story',
+    document('career', 'Employment evidence', 'Coarse employment history: Twitter, a short AI-platform stint, the current cloud/edge role and earlier internships and roles, with durations only (employer names other than Twitter and Moveworks, and calendar dates, are intentionally private).', '/#story',
       CAREER.map(role => [role.company, `${role.company}: ${role.title}; ${role.dates}; ${role.location}. ${role.notes.join(' ')}`])),
-    document('education', 'Education and awards', 'PICT undergraduate degree, Carnegie Mellon MIIS graduate degree and documented awards.', '/#story', [
-      ...EDUCATION.map(item => [item.school, `${item.school}: ${item.degree}; ${item.dates}; ${item.location}.`]),
-      ['Awards', AWARDS.join('; ')]
-    ]),
-    document('geography', 'Residence and relocation timeline', 'Documented Pune, United States and Bengaluru residence periods, including the complete US chapter and relocation timing.', '/#story',
-      LOCATION_HISTORY.map(item => [item.location, `${item.dates}: ${item.location}. ${item.notes}`])),
+    document('education', 'Education', 'MS in AI/NLP (United States) and an undergraduate engineering degree in information technology (India). School names and dates are intentionally private.', '/#story',
+      EDUCATION.map(item => [item.degree, `${item.degree}; ${item.location}.`])),
+    document('geography', 'Residence and relocation timeline', 'Documented India and United States residence phases, including the roughly six-year US chapter. Cities and calendar dates are intentionally private.', '/#story',
+      LOCATION_HISTORY.map(item => [`${item.location}: ${item.dates}`, `${item.dates}: ${item.location}. ${item.notes}`])),
     document('skills', 'Technical skills', 'Languages, distributed systems, cloud, frameworks and engineering focus.', '/#recruiter',
       Object.entries(SKILLS).map(([name, values]) => [name, `${name}: ${values.join(', ')}.`])),
-    document('projects', 'Shipped projects', 'Kafka Observer, Kafka tenant rate limiting, RBAC sync, SEPC reports, Fusion 360 and this site.', '/#recruiter',
+    document('projects', 'Shipped projects', 'Kafka Observer, Kafka tenant rate limiting, streaming ML ingestion, a reporting framework, command search, this site and its games.', '/#recruiter',
       PROJECTS.map(project => [project.name, project.blurb])),
     document('site', 'Website architecture', 'Static GitHub Pages website, model gateway, browser fallback, blog and private analytics architecture; published configuration may differ from a local preview.', '/#architecture', [
       ['Architecture', `${LORE.siteFacts}\n${ARCHITECTURE_RECEIPTS.join('\n')}`]

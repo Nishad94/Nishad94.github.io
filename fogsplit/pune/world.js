@@ -294,7 +294,7 @@ function addStreetlamps(group, field, track) {
   pushRing(mall, 0.21, 14, 0.35);
   pushBoulevard(mall ? { x: mall.x + 0.14, z: mall.z + 0.14 } : null, 0.85, 0.52, 0.32, 5, 0.038);
 
-  const campus = byId('microsoft-yerawada');
+  const campus = byId('commerzone-yerawada');
   pushRing(campus, 0.19, 12, 0.1);
   pushBoulevard(campus ? { x: campus.x, z: campus.z + 0.16 } : null, 1, 0, 0.26, 4, 0.034);
 

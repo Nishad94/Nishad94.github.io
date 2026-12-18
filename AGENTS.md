@@ -8,6 +8,9 @@ built so that AI agents and human contributors can work on it safely and quickly
 - Static site, **no backend**. The homepage stays buildless; `npm run build`
   copies public files and generates blog HTML from Markdown into `_site/`.
 - To change **what the AI knows/says**, edit **`ontology.js`** (not `index.html`).
+- **Anonymity:** the owner is "Nishad" only on this site. Never publish the surname,
+  LinkedIn, emails or other identifiers; `npm run build` enforces it (see the
+  [Anonymity rule](#updating-what-the-ai-knows)).
 - To change **UI/behavior**, edit the inline `<script type="module">` in `index.html`.
 - **Staging = loopback.** "Push to staging" means make and verify local changes
   only. Do not push to a remote or deploy.
@@ -35,7 +38,7 @@ Use `window.history` (a local `history` variable shadows the global). Tests must
 | file | purpose |
 | --- | --- |
 | `index.html` | The entire UI + terminal + AI wiring (HTML, CSS, JS all inline). |
-| `ontology.js` | **Single source of truth** about Nishad: profile, career, education, skills, projects, awards, fictional branches, lore, persona, and full/compact prompt builders. |
+| `ontology.js` | **Single source of truth** about Nishad: coarse profile, career, education, skills, projects, fictional branches, lore, persona, privacy rule, and full/compact prompt builders. |
 | `README.md` | Human-facing overview and feature docs. |
 | `AGENTS.md` | This file. |
 | `MEMORY.md` | Inference hosting operational memory and software-factory backlog tracking pointer. |
@@ -100,29 +103,46 @@ reports use their own strict prompt/schema in `spotify-ui.js`.
 
 Edit the exported data objects in `ontology.js`:
 
-- `PROFILE`, `CAREER`, `EDUCATION`, `SKILLS`, `PROJECTS`, `AWARDS` — **real facts**.
-  Keep them accurate (sourced from résumé/LinkedIn).
+- `PROFILE`, `CAREER`, `EDUCATION`, `SKILLS`, `PROJECTS` — **real facts**, kept
+  deliberately coarse (see the Anonymity rule below). Vague is fine; false is not.
 - `BRANCHES` — **fictional** what-if timelines. Always clearly fiction; the persona
   is instructed never to present them as real.
-- `LORE`, `PERSONA` — tone, jokes, and voice.
+- `LORE`, `PERSONA`, `PRIVACY_RULE` — tone, jokes, voice and identity deflection.
 
 Update the structured facts and the concise chat highlights in `ontology.js`
 together when career evidence changes.
-`buildChatSystemPrompt()` derives the complete dated employment and education
-timelines from those objects for every personal/site query. Preserve chronological order,
-internship/full-time distinctions, and year-only education precision; do not
-remove dates to optimize latency.
+`buildChatSystemPrompt()` derives the coarse employment and education
+timelines (durations and countries only) from those objects for every
+personal/site query. Preserve the oldest-to-newest order and the
+internship/full-time distinctions; do not add calendar dates to optimize latency.
 
-**Privacy rule:** do NOT add Nishad's phone number. Email is intentionally public
-(owner consent). Don't add other people's private data.
+**Anonymity rule (founder mode):** the owner builds in public under a **first
+name only**. Never add to any public file, commit, issue, PR or comment: the
+surname, a LinkedIn or other social-profile link, an email address (personal or
+corporate) or phone number, school names, awards, city-level locations of his
+life, calendar dates for career or education, or employers other than the ones
+already named in `ontology.js` (Twitter and Moveworks; the current employer is
+deliberately undisclosed). Contact is the public GitHub issue tracker. Commit
+with the noreply identity (`Nishad94`,
+`3217807+Nishad94@users.noreply.github.com`), not a personal or corporate email.
+`scripts/privacy-guard.mjs` enforces this: `npm run build` fails when `_site/`
+contains the surname (salted-hash match, not stored in plaintext), a LinkedIn
+profile link, or a consumer/corporate email, and `tests/privacy-guard.test.mjs`
+scans every tracked file. Hashes are obfuscation, not secrecy; set the
+`PRIVACY_GUARD_EXTRA_TOKENS` env var (comma-separated) or a CI secret for extra
+private tokens. The Cloudflare `workers.dev` account subdomain currently
+contains the owner's name and is tolerated only through the deferred-hash entry
+in the guard; remove that entry after renaming the account subdomain. Don't add
+other people's private data.
 
 ## Terminal commands
 
 Deterministic (no model): `help`, `conspiracy`/`gmail`, `whoami`, `pwd`, `ls`,
 `cat <file>`, `git status|branch|log`, `timeline`, `branches`, `recruiter`,
-`linkedin`, `github`, `blog`, `open`, `echo`, `date`, `history`, `clear`, `forget`, `sudo`, `rm`,
+`github`, `blog`, `open`, `echo`, `date`, `history`, `clear`, `forget`, `sudo`, `rm`,
 `ssh`, `roulette`, `chaos`, `toffee`, `palette`, `matrix`, `brief`/`summary`,
-`vc`/`founder`/`investor`, `--mode vc`, `projects`, `architecture`, `contact`,
+`vc`/`founder`/`investor`, `--mode vc`, `projects`, `architecture`, `contact`
+(GitHub and issue tracker only), `linkedin` (explains there is no public link),
 `exit`/`logout`.
 
 BYOK: `multiverse` (unlock), `lockdown`/`clearkey` (exit + reset spend).

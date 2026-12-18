@@ -46,7 +46,7 @@ test('the model can choose no additional data for general queries', async () => 
   assert.equal(result.intent, 'general');
   assert.equal(result.search_context, '');
   assert.match(result.systemPrompt, /general-purpose assistant/);
-  for (const personal of [PROFILE.name, PROFILE.email, 'Career timeline', 'Education timeline', 'Residence timeline', 'Microsoft', 'Twitter']) {
+  for (const personal of [PROFILE.name, PROFILE.contact, 'Career timeline', 'Education (oldest to newest)', 'Residence timeline', 'Twitter', 'PRIVACY:']) {
     assert.ok(!result.systemPrompt.includes(personal), personal);
   }
 });
@@ -55,8 +55,8 @@ test('personal chronology keeps complete grounding even without additional sourc
   const result = await createSiteKnowledge({ fetchImpl }).prepare('Where did Nishad work before Twitter?', async () => plan());
   assert.equal(result.intent, 'answer');
   assert.equal(result.sources.length, 0);
-  assert.match(result.systemPrompt, /Career timeline \(complete documented employment, oldest to newest\)/);
-  assert.match(result.systemPrompt, /Education timeline \(oldest to newest\)/);
+  assert.match(result.systemPrompt, /Career timeline \(complete documented employment, oldest to newest; durations only\)/);
+  assert.match(result.systemPrompt, /Education \(oldest to newest\)/);
   assert.match(result.systemPrompt, /Residence timeline/);
   assert.ok(result.systemPrompt.includes(PROFILE.name));
 });
@@ -150,7 +150,7 @@ test('broad future-company scenarios can combine career, skills and projects', a
   );
   assert.equal(sourceSchema.properties.source_ids.maxItems, 3);
   assert.equal(result.intent, 'career_scenarios');
-  assert.match(result.search_context, /Twitter|Microsoft/);
+  assert.match(result.search_context, /Twitter|Moveworks/);
   assert.match(result.search_context, /Languages|Backend|Kafka|nishad/);
   assert.match(result.search_context, /Published technical writing/);
   assert.match(result.search_context, /LLM|Qwen|inference|AI/);
@@ -170,6 +170,6 @@ test('conversation context influences routing without contaminating query-specif
     { routingQuery: 'Earlier: Which employer came immediately after Twitter? Current: Which documented employers came after Twitter?' }
   );
   assert.match(routedQuery, /immediately after Twitter/);
-  assert.match(result.systemPrompt, /All documented employers after Twitter: Cisco .*; Microsoft /);
-  assert.doesNotMatch(result.systemPrompt, /Immediately after Twitter: Cisco/);
+  assert.match(result.systemPrompt, /All documented employers after Twitter: Moveworks .*; Current employer \(undisclosed\) /);
+  assert.doesNotMatch(result.systemPrompt, /Immediately after Twitter: Moveworks/);
 });

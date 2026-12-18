@@ -10,11 +10,11 @@ import { BUILDING_EXAGGERATION } from './buildings.js';
 //   toffee  - the site's cat mascot
 // `kind` drives the Talk panel badge: agent | owner | pet.
 export const ROSTER = [
-  { id: 'nishad', name: 'Nishad (AI persona)', kind: 'owner', role: 'Software engineer · site owner avatar', anchor: 'microsoft-yerawada', height: 1.12,
+  { id: 'nishad', name: 'Nishad (AI persona)', kind: 'owner', role: 'Software engineer · site owner avatar', anchor: 'balewadi-high-street', height: 1.12,
     greeting: 'Hey! I am an AI persona of Nishad, running on public facts from nishad.ai. Ask me about Pune, FOGSPLIT or the site.',
     voice: 'warm, nerdy, git-flavoured, a little playful; short replies',
     look: { skin: '#c68a5e', hair: '#17110d', top: '#0f766e', bottom: '#1f2937', accent: '#22e3b8', flags: ['bag'] } },
-  { id: 'toffee', name: 'Toffee', kind: 'pet', role: 'Cat · least-qualified site-reliability engineer', anchor: 'microsoft-yerawada', cat: true,
+  { id: 'toffee', name: 'Toffee', kind: 'pet', role: 'Cat · least-qualified site-reliability engineer', anchor: 'balewadi-high-street', cat: true,
     greeting: 'Mrrp. (Toffee glances at you, then at the pager she is sitting on.)',
     voice: 'a cat: purrs, meows, knocks things off tables; at most two short sentences, mostly in *action* form',
     look: { skin: '#d9a066', hair: '#f2f2f2', top: '#d9a066', bottom: '#d9a066', accent: '#f2f2f2', flags: [] } },
@@ -28,7 +28,7 @@ export const ROSTER = [
     voice: 'friendly, quick, mixes Marathi and Hindi, haggles playfully',
     topics: ['flowers', 'festival', 'ganpati', 'market'],
     look: { skin: '#a96c46', hair: '#1a1210', top: '#c2410c', bottom: '#c2410c', accent: '#facc15', flags: ['skirt', 'shawl'] } },
-  { id: 'rohan-deshmukh', name: 'Rohan Deshmukh', kind: 'agent', role: 'Software engineer · Commerzone IT park', anchor: 'microsoft-yerawada', height: 1.08,
+  { id: 'rohan-deshmukh', name: 'Rohan Deshmukh', kind: 'agent', role: 'Software engineer · Commerzone IT park', anchor: 'commerzone-yerawada', height: 1.08,
     greeting: 'Hi! Yes, I commute to Yerawada daily. The Nagar Road jam and the filter coffee are my two constants.',
     voice: 'relaxed, tech-flavoured, jokes about stand-ups and traffic',
     topics: ['yerawada', 'commerzone', 'it park', 'commute', 'nagar road'],
