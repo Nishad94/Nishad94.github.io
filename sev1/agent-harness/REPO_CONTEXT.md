@@ -32,4 +32,4 @@ From repository root with Node 22+ and dependencies installed:
     npx playwright test tests/sev1.spec.js
     npm run build
     npm test
-Check a real browser on desktop and phone for frame time, input latency, readability, audio, initial load and screenshot evidence; stubs cannot prove those properties. No deployment without explicit authorization.
+Check a real browser on desktop and phone for frame time, input latency, readability, audio, initial load and screenshot evidence; stubs cannot prove those properties. For fast, repeatable browser evidence on the real GPU follow [DEV_LOOP](DEV_LOOP.md) (`node scripts/dev/verify-page.mjs ...`; set `PLAYWRIGHT_GL=d3d11` or `metal` to run Playwright on the GPU). No deployment without explicit authorization.

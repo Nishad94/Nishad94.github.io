@@ -1,33 +1,23 @@
 // Browser verification for the Pune map: desktop + mobile, loading overlay, map switching, console errors, screenshots.
-// Usage: node scripts/pune/verify-browser.mjs [--out <dir>] [--desktop-quality high|medium|low]
-// Serves the repo root statically (no Pages build needed) and loads real three.js from the CDN the game already uses.
-import { createServer } from 'node:http';
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
-import { extname, join, normalize, dirname } from 'node:path';
+// Usage: node scripts/pune/verify-browser.mjs [--out <dir>] [--desktop-quality high|medium|low] [--root <dir>] [--only desktop|mobile]
+// Serves the repo root statically (no Pages build needed; --root _site verifies the built site) and loads three.js from the game's CDN.
+// Launches on the real GPU via scripts/dev/gl-browser.mjs (falls back to SwiftShader; DEV_GL=swiftshader forces software).
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchBrowser } from './browser.mjs';
+import { launchBrowser } from '../dev/gl-browser.mjs';
+import { startStaticServer } from '../dev/static-server.mjs';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const args = process.argv.slice(2);
 const arg = (name, fallback) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : fallback; };
-const outDir = arg('--out', join(root, '.pune-verify'));
+const root = resolve(arg('--root', repoRoot));
+const outDir = arg('--out', join(repoRoot, '.pune-verify'));
 const desktopQuality = arg('--desktop-quality', 'medium');
 await mkdir(outDir, { recursive: true });
 
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.glb': 'model/gltf-binary', '.hdr': 'application/octet-stream' };
-const server = createServer(async (req, res) => {
-  try {
-    let path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    if (path.endsWith('/')) path += 'index.html';
-    const file = normalize(join(root, path));
-    if (!file.startsWith(root)) { res.writeHead(403); return res.end(); }
-    const body = await readFile(file);
-    res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
-    res.end(body);
-  } catch { res.writeHead(404); res.end('not found'); }
-});
-await new Promise(r => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+const server = await startStaticServer({ root });
+const base = server.base;
 
 const report = { base, runs: [] };
 const { browser, gl: glProfile, renderer: glRenderer } = await launchBrowser();
@@ -205,6 +195,6 @@ try {
 } finally {
   await writeFile(join(outDir, 'report.json'), JSON.stringify(report, null, 2));
   await browser.close();
-  server.close();
+  await server.close();
 }
 console.log(JSON.stringify(report, null, 2));

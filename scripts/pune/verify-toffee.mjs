@@ -1,29 +1,18 @@
-// Focused Toffee check: loads Pune (low tier), selects Toffee, hides DOM chrome and captures the close-up plus the cat pose.
-// Usage: node scripts/pune/verify-toffee.mjs --out <dir>
-import { createServer } from 'node:http';
-import { readFile, mkdir, writeFile } from 'node:fs/promises';
-import { extname, join, normalize, dirname } from 'node:path';
+// Focused character check: loads Pune (low tier), selects one character (default Toffee), hides DOM chrome and captures the close-up.
+// Usage: node scripts/pune/verify-toffee.mjs --out <dir> [--who <person-id>] [--root <dir>]
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchBrowser } from './browser.mjs';
+import { launchBrowser } from '../dev/gl-browser.mjs';
+import { startStaticServer } from '../dev/static-server.mjs';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const args = process.argv.slice(2);
-const outDir = args.includes('--out') ? args[args.indexOf('--out') + 1] : join(root, '.pune-verify');
+const arg = (name, fallback) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : fallback; };
+const outDir = arg('--out', join(repoRoot, '.pune-verify'));
 await mkdir(outDir, { recursive: true });
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.glb': 'model/gltf-binary' };
-const server = createServer(async (req, res) => {
-  try {
-    let path = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-    if (path.endsWith('/')) path += 'index.html';
-    const file = normalize(join(root, path));
-    if (!file.startsWith(root)) { res.writeHead(403); return res.end(); }
-    const body = await readFile(file);
-    res.writeHead(200, { 'content-type': TYPES[extname(file)] || 'application/octet-stream' });
-    res.end(body);
-  } catch { if (!res.headersSent) { res.writeHead(404); res.end('nf'); } else res.end(); }
-});
-await new Promise(r => server.listen(0, '127.0.0.1', r));
-const base = `http://127.0.0.1:${server.address().port}`;
+const server = await startStaticServer({ root: resolve(arg('--root', repoRoot)) });
+const base = server.base;
 const { browser, gl: glProfile } = await launchBrowser();
 console.error(`[gl] ${glProfile}`);
 const page = await (await browser.newContext({ viewport: { width: 900, height: 600 }, deviceScaleFactor: 2 })).newPage();
@@ -50,4 +39,4 @@ await page.screenshot({ path: join(outDir, `${who}-zoom.png`), timeout: 240000, 
 const result = { who, pose, view: await page.evaluate(() => window.__FOGSPLIT__.getView()), errors: [...new Set(errors)] };
 await writeFile(join(outDir, `${who}.json`), JSON.stringify(result, null, 2));
 console.log(JSON.stringify(result, null, 2));
-await browser.close(); server.close();
+await browser.close(); await server.close();

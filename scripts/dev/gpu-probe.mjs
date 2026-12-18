@@ -1,15 +1,10 @@
 // Picks the fastest headless WebGL backend on this machine so browser verification does not default to slow software GL.
-// Usage: node scripts/pune/gpu-probe.mjs [--json]
+// Usage: node scripts/dev/gpu-probe.mjs [--json]
 // Prints, per candidate flag set: the WebGL renderer string, a fill-rate benchmark (frames/s on a full-viewport shader) and launch time.
 import { chromium } from '@playwright/test';
+import { GL_PROFILES } from './gl-profiles.mjs';
 
-export const GL_PROFILES = Object.freeze({
-  swiftshader: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
-  d3d11: ['--use-gl=angle', '--use-angle=d3d11', '--ignore-gpu-blocklist', '--enable-gpu-rasterization'],
-  warp: ['--use-gl=angle', '--use-angle=d3d11-warp', '--ignore-gpu-blocklist'],
-  d3d12: ['--use-gl=angle', '--use-angle=d3d12', '--ignore-gpu-blocklist', '--enable-unsafe-webgpu'],
-  default: ['--ignore-gpu-blocklist'],
-});
+export { GL_PROFILES };
 
 const BENCH = () => {
   const canvas = document.createElement('canvas');
@@ -51,7 +46,8 @@ export async function probe(name, args) {
 
 if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) {
   const results = [];
-  for (const [name, args] of Object.entries(GL_PROFILES)) results.push(await probe(name, args));
+  const onlyHere = { d3d11: 'win32', warp: 'win32', d3d12: 'win32', metal: 'darwin' };
+  for (const [name, args] of Object.entries(GL_PROFILES)) if (!onlyHere[name] || onlyHere[name] === process.platform) results.push(await probe(name, args));
   if (process.argv.includes('--json')) console.log(JSON.stringify(results, null, 2));
   else for (const r of results) console.log(r.error ? `${r.name.padEnd(12)} ERROR ${r.error}` : `${r.name.padEnd(12)} ${String(r.fps).padStart(7)} fps  ${r.renderer}`);
 }

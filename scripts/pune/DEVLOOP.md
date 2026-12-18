@@ -42,7 +42,7 @@ one 15–20 min round trip per hypothesis, and several were found only by lookin
 
 ## Root cause and fix
 
-`scripts/pune/gpu-probe.mjs` benchmarks headless backends on this machine (Snapdragon X, Adreno X1-85):
+`scripts/dev/gpu-probe.mjs` benchmarks headless backends on this machine (Snapdragon X, Adreno X1-85):
 
 | backend | fill-rate benchmark |
 | --- | ---: |
@@ -51,9 +51,11 @@ one 15–20 min round trip per hypothesis, and several were found only by lookin
 | `--use-angle=d3d11-warp` | 8.4 fps |
 | **`--use-angle=d3d11` (real GPU)** | **305 fps (39x)** |
 
-`scripts/pune/browser.mjs` now launches on the real GPU by default, verifies the reported renderer is not software,
-and falls back to SwiftShader automatically (CI/no GPU). `PUNE_GL=swiftshader` forces software.
-Both `verify-browser.mjs` and `verify-toffee.mjs` use it and record the renderer in `report.json`.
+`scripts/dev/gl-browser.mjs` now launches on the real GPU by default, verifies the reported renderer is not software,
+and falls back to SwiftShader automatically (CI/no GPU). `DEV_GL=swiftshader` (or `PUNE_GL`) forces software.
+Both `verify-browser.mjs` and `verify-toffee.mjs` use it and record the renderer in `report.json`. The generic, reusable
+version for any page is `scripts/dev/verify-page.mjs`; the playbook for future feature loops is
+[`sev1/agent-harness/DEV_LOOP.md`](../../sev1/agent-harness/DEV_LOOP.md).
 
 ## Measured result (same checks, same machine)
 
