@@ -205,7 +205,21 @@
 .pune-person-chip.kind-owner { border-color: #f5b942; }
 .pune-person-chip.kind-owner .chip-badge { background: #f5b942; color: #261a04; }
 .pune-person-chip.kind-pet .chip-badge { background: #fb923c; color: #2a1200; }
+.pune-person-chip.kind-human {
+  pointer-events: auto;
+  border-color: rgba(244, 114, 182, 0.88);
+  background: rgba(28, 10, 32, 0.88);
+  box-shadow: 0 0 12px rgba(244, 114, 182, 0.34);
+}
+.pune-person-chip.kind-human .chip-badge {
+  background: linear-gradient(135deg, #f472b6, #c084fc);
+  color: #1f0618;
+}
 .pune-person-chip.is-selected { border-color: #fff; box-shadow: 0 0 0 2px rgba(34, 227, 184, 0.5); }
+.pune-person-chip.kind-human.is-selected {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px rgba(244, 114, 182, 0.68), 0 0 16px rgba(244, 114, 182, 0.45);
+}
 body.people-mode canvas { cursor: crosshair; }
 
 .pune-talk {
