@@ -107,6 +107,27 @@ export function createAudioEngine({ onCaption } = {}) {
       [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
         tone({ freq: f, type: 'triangle', duration: 0.35, gain: 0.14, delay: i * 0.08 });
       });
+    },
+    playOddity(kind = 'quirk') {
+      if (kind === 'police-chase') {
+        tone({ freq: 620, endFreq: 860, type: 'triangle', duration: 0.13, gain: 0.11 });
+        tone({ freq: 860, endFreq: 600, type: 'triangle', duration: 0.15, gain: 0.09, delay: 0.12 });
+      } else if (kind === 'cat-rub') {
+        tone({ freq: 440, endFreq: 590, type: 'sine', duration: 0.18, gain: 0.11 });
+        tone({ freq: 220, endFreq: 260, type: 'sine', duration: 0.24, gain: 0.07, delay: 0.06 });
+      } else {
+        tone({ freq: 587.33, type: 'sine', duration: 0.14, gain: 0.11 });
+        tone({ freq: 880.0, type: 'triangle', duration: 0.18, gain: 0.09, delay: 0.08 });
+      }
+    },
+    playInteriorEnter() {
+      [293.66, 369.99, 440.0, 587.33].forEach((f, i) => {
+        tone({ freq: f, type: i < 2 ? 'sine' : 'triangle', duration: 0.42, gain: 0.09, delay: i * 0.055 });
+      });
+    },
+    playInteriorChime() {
+      tone({ freq: 659.25, type: 'sine', duration: 0.18, gain: 0.1 });
+      tone({ freq: 987.77, type: 'triangle', duration: 0.22, gain: 0.06, delay: 0.06 });
     }
   };
 }

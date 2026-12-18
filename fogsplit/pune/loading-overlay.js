@@ -43,6 +43,8 @@ export function createLoadingOverlay({ title = 'Loading Pune', subtitle = '', on
   let builtPhases = false;
 
   function buildPhases(snap) {
+    // The idle/failed-before-manifest snapshot has no phases yet; clear any stale rows and wait for real manifest phases.
+    if (!snap.phases.length) { phasesEl.textContent = ''; return; }
     phasesEl.textContent = '';
     for (const p of snap.phases) {
       const li = document.createElement('li');
@@ -88,6 +90,7 @@ export function createLoadingOverlay({ title = 'Loading Pune', subtitle = '', on
     update,
     reset() {
       builtPhases = false;
+      phasesEl.textContent = '';
       retryBtn.hidden = true;
     }
   };

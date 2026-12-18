@@ -99,6 +99,7 @@ export function attachPeopleUi({ people, endpoint = INFERENCE_CHAT_ENDPOINT, ask
   }
   function close() {
     activeAbort?.abort();
+    input.blur();
     panel.hidden = true;
     if (current) { current = null; people.select(null); }
   }
@@ -121,6 +122,7 @@ export function attachPeopleUi({ people, endpoint = INFERENCE_CHAT_ENDPOINT, ask
   const onButton = () => setMode(!people.peopleMode);
   button?.addEventListener('click', onButton);
   const onKey = e => {
+    if (people.suspended || document.body.classList.contains('interior-active')) return;
     if (e.target?.closest?.('input, textarea, select, [contenteditable]')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'p' || e.key === 'P') { e.preventDefault(); onButton(); }
@@ -129,7 +131,7 @@ export function attachPeopleUi({ people, endpoint = INFERENCE_CHAT_ENDPOINT, ask
 
   return {
     open, close, setMode,
-    handleSelect(w) { if (w) open(w); else if (current) { activeAbort?.abort(); panel.hidden = true; current = null; } },
+    handleSelect(w) { if (w) open(w); else if (current) { activeAbort?.abort(); input.blur(); panel.hidden = true; current = null; } },
     dispose() {
       button?.removeEventListener('click', onButton);
       window.removeEventListener('keydown', onKey);

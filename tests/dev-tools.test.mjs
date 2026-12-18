@@ -5,7 +5,43 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GL_PROFILES, SOFTWARE_RENDERER, profileOrder } from '../scripts/dev/gl-profiles.mjs';
 import { resolveInside, startStaticServer } from '../scripts/dev/static-server.mjs';
-import { parseArgs, VIEWPORTS } from '../scripts/dev/verify-page.mjs';
+import { parseArgs, VIEWPORTS, main as verifyPageMain } from '../scripts/dev/verify-page.mjs';
+import { launchBrowser } from '../scripts/dev/gl-browser.mjs';
+import { isMain } from '../scripts/dev/is-main.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+test('isMain: matches the launched script by real file URL, never by a hand-built file:/// string', () => {
+  const self = fileURLToPath(import.meta.url);
+  assert.equal(isMain(import.meta.url, self), true);
+  assert.equal(isMain(import.meta.url, join(self, '..', 'other.mjs')), false);
+  assert.equal(isMain(import.meta.url, null), false, 'no argv[1] (REPL, -e) is never "main"');
+  // A POSIX absolute path already starts with "/", so prefixing "file:///" yields four slashes and never matches.
+  const posix = '/home/dev/scripts/pune/dem.mjs';
+  assert.equal(pathToFileURL(posix, { windows: false }).href, 'file:///home/dev/scripts/pune/dem.mjs');
+  assert.notEqual(`file:///${posix}`, pathToFileURL(posix, { windows: false }).href);
+});
+
+test('launchBrowser: falls back past throwing, software-only and WebGL-less backends, closing each unusable browser', async () => {
+  const closed = [];
+  const fake = (label, renderer) => ({ label, close: async () => { closed.push(label); }, renderer });
+  const launched = [];
+  const launch = args => {
+    const n = launched.length;
+    launched.push(args);
+    if (n === 0) throw new Error('chrome failed to start');
+    return Promise.resolve(fake(`b${n}`, ['', 'none', 'ANGLE (Microsoft, Basic Render Driver)', 'ANGLE (Qualcomm, Adreno, D3D11)'][n]));
+  };
+  const probe = async b => b.renderer;
+  const result = await launchBrowser({ names: ['d3d11', 'warp', 'default', 'swiftshader'], launch, probe });
+  assert.equal(result.gl, 'swiftshader');
+  assert.equal(result.software, false, 'the last profile here reports a non-software renderer string');
+  assert.deepEqual(closed, ['b1', 'b2'], 'WebGL-less and software "hardware" browsers are closed before falling back');
+  assert.equal(launched.length, 4);
+  await assert.rejects(
+    launchBrowser({ names: ['swiftshader'], launch: async () => fake('x', 'none'), probe }),
+    /no usable WebGL backend \(swiftshader: no WebGL2 context\)/
+  );
+});
 
 test('gl profiles: hardware requests always fall back to SwiftShader, software stays software, platform defaults differ', () => {
   assert.deepEqual(profileOrder('swiftshader', 'win32'), ['swiftshader']);
@@ -69,4 +105,21 @@ test('verify-page: argument parsing validates viewports and numbers and keeps de
   assert.throws(() => parseArgs(['--path']), /needs a value/);
   assert.throws(() => parseArgs(['--nope']), /unknown argument/);
   assert.ok(VIEWPORTS.mobile.isMobile && VIEWPORTS.mobile.hasTouch && !VIEWPORTS.desktop.isMobile);
+});
+
+test('verify-page: closes the static server when browser launch throws so the process never hangs', async () => {
+  const out = await mkdtemp(join(tmpdir(), 'verify-page-err-'));
+  let closed = false;
+  try {
+    await assert.rejects(
+      verifyPageMain(['--out', out, '--viewports', 'desktop'], {
+        serve: async () => ({ base: 'http://127.0.0.1:1', close: async () => { closed = true; } }),
+        launch: async () => { throw new Error('simulated launch failure'); }
+      }),
+      /simulated launch failure/
+    );
+    assert.equal(closed, true, 'static server must be closed in finally when launch() throws');
+  } finally {
+    await rm(out, { recursive: true, force: true });
+  }
 });

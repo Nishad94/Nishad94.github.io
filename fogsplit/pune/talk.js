@@ -3,7 +3,7 @@
 // (the panel hands off to the existing room chat); everyone you can tap in the street is an AI persona and is labelled so.
 import { PROFILE, LORE } from '../../ontology.js';
 
-export const MAX_HISTORY_TURNS = 6;   // user+assistant pairs kept per conversation
+export const MAX_HISTORY_TURNS = 4;   // user+assistant pairs kept per conversation (the gateway accepts at most 10 messages: system + 8 history + 1 prompt)
 export const MAX_USER_CHARS = 280;
 export const MAX_REPLY_CHARS = 520;
 
