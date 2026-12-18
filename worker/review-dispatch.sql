@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS dispatch_jobs (
   attempts INTEGER NOT NULL DEFAULT 0,
   revision TEXT NOT NULL DEFAULT '',
   generation INTEGER NOT NULL DEFAULT 0,
+  dirty INTEGER NOT NULL DEFAULT 0,
   stage TEXT NOT NULL DEFAULT 'new',
   progress TEXT NOT NULL DEFAULT '{}'
 );

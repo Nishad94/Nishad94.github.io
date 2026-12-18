@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { commitFix, planFix } from '../worker/review-patch.js';
+import { blobAt, commitFix, planFix } from '../worker/review-patch.js';
 
 const [parent, root, dir, blob, tree, commit, other] = 'abcdef0'.split('').map(c => c.repeat(40));
 const path = 'studio/list.js';
@@ -8,6 +8,7 @@ const clear = { decision: 'clear', lines: 2 };
 const edit = { before: '  return n;', after: '  return n + 1;' };
 const source = `function count(n) {\n${edit.before}\n}\n`;
 const fallback = { kind: 'copilot' };
+const hold = { kind: 'hold' };
 
 function fixture({ text = source, mode = '100644', label = clear, change = edit, finding, ...options } = {}) {
   const messages = [], reads = [];
@@ -121,7 +122,7 @@ test('without classification, only explicit requests or inline findings go to Co
     }
   }
   const rejected = fixture({ finding: { kind: 'inline' }, change: { ...edit, after: 'deploy()' } });
-  assert.deepEqual(await rejected.plan(), fallback);
+  assert.deepEqual(await rejected.plan(), hold);
   assert.equal(rejected.messages.length, 2);
 });
 
@@ -152,6 +153,23 @@ test('merged fixes require the original blob at the same path before fetching te
   assert.equal(invalid.reads.length, 0);
 });
 
+test('blobAt validates the file identity without downloading text or masking transient failures', async () => {
+  const f = fixture({ mode: '100755' });
+  const reads = [];
+  const api = async route => { reads.push(route); return f.files[route]; };
+  assert.equal(await blobAt(api, 'bad', path), null);
+  assert.equal(await blobAt(api, parent, 'scripts/dispatcher-probe.mjs'), null);
+  assert.equal(reads.length, 0);
+  assert.equal(await blobAt(api, parent, path), blob);
+  assert.ok(!reads.some(route => route.startsWith('git/blobs/')));
+  assert.equal(await blobAt(api, parent, 'studio/missing.js'), null);
+  f.files[`git/trees/${dir}`].tree[0].mode = '120000';
+  assert.equal(await blobAt(api, parent, path), null);
+  const fail = status => async () => { throw Object.assign(new Error('API error'), { status }); };
+  assert.equal(await blobAt(fail(404), parent, path), null);
+  await assert.rejects(blobAt(fail(503), parent, path), { status: 503 });
+});
+
 test('rejects unsafe input before it reaches either GitHub or the model', async () => {
   const paths = ['.github/workflows/test.yml', 'worker/tool.js', 'dashboard/app.js', 'inference/api.py',
     'index.html', 'tests/../worker/tool.js', 'studio/%2e%2e/a.js', 'blog\\a.md', 'studio/.hidden.js',
@@ -179,14 +197,47 @@ test('declines symlinks, incomplete trees, oversized, invalid and sensitive blob
   }
 });
 
-test('requires exact unique whole-line edits at the finding, not extra fields, unrelated or hazardous output', async () => {
-  for (const change of [null, {}, 'not-json', { ...edit, path: 'tests/other.js' }, { ...edit, after: 22 },
+test('holds unverifiable edits for the owner while model unavailability and abstention still fall back', async () => {
+  for (const change of [null, { before: '', after: '' }]) assert.deepEqual(await fixture({ change }).plan(), fallback);
+  for (const change of [{}, 'not-json', { ...edit, path: 'tests/other.js' }, { ...edit, after: 22 },
     { ...edit, before: edit.before.trim() }, { ...edit, before: '}' }, { ...edit, after: edit.before },
     { ...edit, after: 'bad\r\nline' }, { ...edit, after: 'fetch(url)' }, { ...edit, after: 'deploy()' },
     { ...edit, after: 'readToken()' }, { ...edit, after: 'a'.repeat(4097) }]) {
-    assert.deepEqual(await fixture({ change, changedLines: 500 }).plan(), fallback);
+    assert.deepEqual(await fixture({ change, changedLines: 500 }).plan(), hold);
   }
-  assert.deepEqual(await fixture({ text: source + 'other\n'.repeat(12) + edit.before }).plan(), fallback);
+  assert.deepEqual(await fixture({ text: source + 'other\n'.repeat(12) + edit.before }).plan(), hold);
+});
+
+test('only narrow return adjustments pass; calls, side effects and changes of scope need owner review', async () => {
+  for (const after of ['  return doWork();', '  return n.value;', '  return other + 1;', '  return n++;',
+    '  return n = 2;', '  return n + 1; run();', '  return n + 1;\n  run();', '  return n + 1;\r',
+    '  return n + 1; // ok', '  return n + 1; /*', '  return n + 1', 'return n + 1;', '']) {
+    assert.deepEqual(await fixture({ change: { ...edit, after } }).plan(), hold, after);
+  }
+  const mutation = { ...edit, after: '  n++;\n  return n;' };
+  assert.deepEqual(await fixture({ change: mutation, changedLines: 30, text: source.replace('(n)', '()') }).plan(), hold);
+  const before = '  if (n) return;';
+  assert.deepEqual(await fixture({ text: source.replace(edit.before, before), change: { before, after: edit.after } }).plan(), hold);
+  const n = fixture({ text: source.replace('return n;', 'return 0;'), change: { before: '  return 0;', after: '  return 1;' } });
+  assert.equal((await n.plan()).kind, 'patch');
+});
+
+test('Python allows numeric return adjustments without accepting command execution or new statements', async () => {
+  const before = '    return total';
+  const text = `def count(total):\n${before}\n`;
+  const plan = after => {
+    const f = fixture({ text, finding: { path: 'studio/list.py' }, change: { before, after } });
+    f.files[`git/trees/${dir}`].tree[0].path = 'list.py';
+    return f.plan();
+  };
+  assert.deepEqual(await plan('    return total - 1'), {
+    kind: 'patch', path: 'studio/list.py', mode: '100644', content: 'def count(total):\n    return total - 1\n', lines: 2
+  });
+  for (const after of ['    os.system(command)', '    return run(command)', '    return total; action()',
+    '    return total + 1\n    log()', '    return total[0]', '    return total + f"{action()}"',
+    '    import os', '    return total + 1\\', 'return total - 1']) {
+    assert.deepEqual(await plan(after), hold, after);
+  }
 });
 
 test('measures removals plus additions against both limits, including at the floor of ten percent', async () => {

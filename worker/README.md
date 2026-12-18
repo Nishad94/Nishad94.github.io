@@ -65,7 +65,9 @@ cannot undo an external write: inspect the recorded marker and ref first.
   `UPDATE dispatch_jobs SET state='queued',attempts=0,due=0 WHERE state='dead' AND id='<job-id>';`
 - The dispatcher rechecks the PR, waits 15 minutes after observing a new open
   head and skips drafts, protected work and forks. Inline patches must replace
-  unique complete lines in one allowed regular file. The smaller of 20 lines
+  unique complete lines in one allowed regular file. Direct code generation
+  is deliberately limited to simple numeric returns in JS/TS and Python;
+  unverified substitutions go to the owner. The smaller of 20 lines
   and 10% of the original diff applies, counting additions plus deletions.
   After the pilot review the nearest-rank P75 before changing
   `SMALL_FIX_MAX_LINES`:
@@ -76,12 +78,19 @@ cannot undo an external write: inspect the recorded marker and ref first.
   Never resolve an untrusted thread. Protected-branch landing uses the
   [shared review gate](../sev1/agent-harness/PR_REVIEW.md); stacked agent
   children target their parent branch, where the Pages workflow does not run.
-  A non-draft, clean, matching agent child can squash into that branch only.
+  A non-draft, clean, matching agent child can squash into that branch only
+  after conversation and review feedback is accounted for. The Worker checks
+  the entire batch before merging, and checks each result again before
+  resolving. Small fix PRs must retain the accepted file blobs at landing.
   The resulting parent SHA must pass Pages and get a fresh Copilot review
   before resolving any original finding. Agent repairs require a per-finding
   `Fixed FINDING_ID at HEAD_SHA` line in the child body and changed-file
   evidence for inline findings. Missing evidence or a 24-hour wait goes to
   the owner, not an automatic resolution.
+- For visual and game repairs, record actual desktop and phone checks per the
+  review guide. Only the owner can attest to those checks with the exact
+  comment `Visual verification passed <full-head-sha>` on the repaired PR.
+  Without that attestation, the dispatcher hands off instead of resolving.
 - Cloudflare manages processes; there is no host restart or plan upgrade.
   Fan-out starts at two and caps at six. Slow down at 70% estimated usage;
   at 90% pause backfill and non-urgent work, sending urgent generation to

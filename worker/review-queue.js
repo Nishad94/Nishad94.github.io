@@ -1,21 +1,50 @@
 import { processJob } from './review-actions.js';
+import { marker, PREFIX, readPR } from './review-data.js';
 import { ownerHeld } from './review-gate.js';
 import { analytics, health } from './review-metrics.js';
 import { DAY, enabled, REPO, runtime, TICK } from './review-runtime.js';
 
 const LEASE = 120_000;
 
+function authority(pr) {
+  const revision = c => [c.fullDatabaseId, c.updatedAt, c.isMinimized, c.state];
+  return JSON.stringify([pr.number, pr.state, pr.headRefName, pr.headRefOid, pr.baseRefName, pr.baseRef?.target?.oid, pr.title, pr.body,
+    pr.author?.login, pr.reviewDecision, pr.reviewRequests?.totalCount, pr.reviews.map(revision),
+    pr.comments.filter(c => !(c.author?.login === 'Nishad94' && c.body.startsWith(PREFIX) &&
+      c.body.includes('<!-- review-dispatch:v1 '))).map(revision),
+    pr.linked, pr.threads.map(t => [t.id, t.isResolved]), [...pr.findings].map(([id, f]) => [id, f.revision])]);
+}
+
 export async function runOne(env, id, now = Date.now()) {
   if (!enabled(env) || !env.GITHUB_DISPATCH_TOKEN) return;
   const ctx = await runtime(env, now).load();
   if (ctx.control.github_until > now || ctx.control.d1_until > now) return;
-  const job = await ctx.one(`UPDATE dispatch_jobs SET state='leased',lease=?,attempts=attempts+1
+  const job = await ctx.one(`UPDATE dispatch_jobs SET state='leased',dirty=0,lease=?,attempts=attempts+1
     WHERE id=? AND state='queued' AND due<=? AND NOT EXISTS
       (SELECT 1 FROM dispatch_jobs j WHERE j.pr=dispatch_jobs.pr AND j.state='leased')
     RETURNING *`, now + LEASE, id, now);
   if (!job) return;
   const fence = ` WHERE id=? AND state='leased' AND lease=? RETURNING id`;
-  ctx.guard = async () => {
+  const targets = new Map();
+  ctx.watch = pr => targets.set(pr.number, authority(pr));
+  ctx.guard = async path => {
+    // Generation and Git Data writes can take several network round trips.
+    // Refresh the source and any repair PR, including non-closing issue holds.
+    for (const [number, initial] of targets) {
+      const current = await readPR(ctx, number);
+      if (!current?.findings || authority(current) !== initial ||
+          (path === `pulls/${number}/merge` && (current.mergeable !== 'MERGEABLE' || current.mergeStateStatus !== 'CLEAN'))) {
+        throw Object.assign(new Error('Authorization changed'), { deferred: true });
+      }
+    }
+    const issueNumber = Number(path.match(/^issues\/(\d+)(?:\/|$)/)?.[1]);
+    if (issueNumber && !targets.has(issueNumber)) {
+      const issue = await ctx.api(`issues/${issueNumber}`);
+      if (issue.number !== issueNumber || issue.pull_request || issue.state !== 'open' || ownerHeld(issue) ||
+          issue.user?.login !== 'Nishad94' || !ctx.issueKey || !issue.body?.includes(marker(ctx.issueKey))) {
+        throw Object.assign(new Error('Follow-up changed'), { deferred: true });
+      }
+    }
     if (Date.now() >= job.lease || !await ctx.one(`SELECT id FROM dispatch_jobs WHERE id=? AND lease=? AND state='leased'`, id, job.lease)) {
       throw new Error('Expired lease');
     }
@@ -29,10 +58,17 @@ export async function runOne(env, id, now = Date.now()) {
     job.progress = JSON.parse(job.progress);
     const next = await processJob(ctx, job);
     const state = next?.preview ? 'preview' : next && !next.done ? 'queued' : 'done';
-    await ctx.sql(`UPDATE dispatch_jobs SET state=?,due=?,stage=?,progress=?,attempts=0,lease=0${fence}`,
-      state, now + (next?.delay ?? 0), next?.stage ?? job.stage, JSON.stringify(next?.progress ?? job.progress), id, job.lease);
+    await ctx.sql(`UPDATE dispatch_jobs SET state=CASE WHEN dirty THEN 'queued' ELSE ? END,
+      due=CASE WHEN dirty THEN ? ELSE ? END,dirty=0,stage=?,progress=?,revision=COALESCE(?,revision),attempts=0,lease=0${fence}`,
+      state, now, now + (next?.delay ?? 0), next?.stage ?? job.stage,
+      JSON.stringify(next?.progress ?? job.progress), next?.revision ?? null, id, job.lease);
     ctx.count(`jobs.${state}`);
   } catch (error) {
+    if (error.deferred) {
+      await ctx.sql(`UPDATE dispatch_jobs SET state='queued',due=?,attempts=0,lease=0${fence}`, now + TICK, id, job.lease);
+      ctx.count('jobs.deferred');
+      return;
+    }
     const state = job.attempts >= 5 ? 'dead' : 'queued';
     const backoff = (2 ** (job.attempts - 1) + Math.random()) * 60_000;
     await ctx.sql(`UPDATE dispatch_jobs SET state=?,due=?,lease=0${fence}`, state, Math.ceil(now + backoff), id, job.lease);

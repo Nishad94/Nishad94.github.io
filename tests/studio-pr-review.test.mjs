@@ -139,7 +139,8 @@ test('closing and non-closing issues are normalized, deduplicated and checked fo
 });
 
 test('CLI and Worker hold on a related issue title or label, even without closing links', async () => {
-  for (const body of ['Relates to #9', `See [context](https://github.com/${repo}/issues/9)`]) {
+  for (const body of ['Relates to #9', 'Refs #9', 'Part of #9', 'See #9',
+    `See [context](https://github.com/${repo}/issues/9)`]) {
     const { pr, run } = fixture();
     pr.body = body;
     const issue = { number: 9, title: 'Ordinary issue', labels: [] };
@@ -164,6 +165,35 @@ test('CLI and Worker hold on a related issue title or label, even without closin
   }
 });
 
+test('explicit references include qualified names and lists, but not generated prose or example numbers', async () => {
+  const { pr } = fixture();
+  pr.body = [
+    '**REFS:** #8 #9, and #10', `Part of epic ${repo.toLowerCase()}#11`,
+    `See also: [issue](https://github.com/${repo}/issues/12) & #13`,
+    'Related issues: #14; issue #15', 'References: issue #16', 'Related to (#17)',
+    'Review follow-up for #62. See PR #63, issue #64 and build #65.',
+    `#66\nSee [#67](https://github.com/${repo}/pull/67)`,
+    '<!-- Refs #68 -->', 'Usage: `See #69`', '```text\nPart of #70\n```'
+  ].join('\n');
+  const calls = [];
+  const result = await linkedIssues(pr, async path => {
+    const number = Number(path.split('/')[1]);
+    calls.push(number);
+    return { number, title: 'Related', labels: [] };
+  });
+  assert.deepEqual(calls.sort((a, b) => a - b), [8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+  assert.equal(result.length, calls.length);
+});
+
+test('unknown ownership or too many unique non-closing refs hold before any API request', async () => {
+  const { pr } = fixture();
+  for (const body of ['See #8, other/repo#9', 'Refs: other/repo#9', 'Part of #94', 'References #0']) {
+    await assert.rejects(linkedIssues({ ...pr, body }, assert.fail), /Unknown/);
+  }
+  pr.body = 'Refs: ' + Array.from({ length: 21 }, (_, i) => `#${i + 1}`).join(', ');
+  await assert.rejects(linkedIssues(pr, assert.fail), /Too many/);
+});
+
 test('unknown, truncated or mismatched issue provenance cannot clear inspection', async () => {
   const { pr } = fixture();
   const partial = { nodes: [], pageInfo: { hasNextPage: true } };
@@ -176,7 +206,8 @@ test('unknown, truncated or mismatched issue provenance cannot clear inspection'
   pr.body = 'Relates to #8';
   const issue = { number: 8, title: 'Task', labels: [] };
   for (const bad of [null, { ...issue, number: 9 }, { ...issue, title: null }, { ...issue, labels: [{}] },
-    { ...issue, pull_request: {} }, { ...issue, repository_url: 'https://api.github.com/repos/another/repo' }]) {
+    { ...issue, pull_request: {} }, { ...issue, repository_url: null },
+    { ...issue, repository_url: 'https://api.github.com/repos/another/repo' }]) {
     await assert.rejects(linkedIssues(pr, async () => bad), /Incomplete|Unexpected/);
   }
   await assert.rejects(linkedIssues(pr, async () => { throw new Error('unavailable'); }), /unavailable/);

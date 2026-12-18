@@ -88,6 +88,41 @@ function issueMetadata(number, issue, labels) {
   return { number, title: issue.title, labels: labels.map(({ name }) => ({ name })) };
 }
 
+function relatedIssueNumbers(body, closing) {
+  const refs = new Set();
+  function add(repository, id) {
+    const number = issueNumber(repository ?? repo, Number(id));
+    if (!closing.has(number)) refs.add(number);
+    if (refs.size > 20) throw new Error('Too many related issues; inspect provenance manually.');
+    return `#${number}`;
+  }
+
+  // Ignore generated markers and code examples. An issue URL is explicit even
+  // without a keyword; normalize it so a following list item is still checked.
+  const text = body.replace(/<!--[\s\S]*?-->|```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`/g, ' ')
+    .replace(/\*\*/g, '')
+    .replace(/\bhttps?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\b(?:[?#][^\s,;)>]*)?/gi,
+      (_, repository, id) => add(repository, id))
+    .replace(/\[[^[\]\n]*\]\((#\d+)\)/g, '$1');
+
+  // Only consume a contiguous list after a relationship phrase. Never sweep
+  // arbitrary #numbers, PR mentions or review links for issue ownership.
+  const keyword = /\b(?:relate[sd]\s+to|refs?|references?|part\s+of|see(?:\s+also)?|addresses|implements|tracks|requested\s+in|related(?=\s+(?:issues?|epics?)\b))\b(?:\s*:\s*|\s+|(?=#))/gi;
+  const item = /(?:issues?\b|epics?\b)?(?:\s*:\s*|\s+)?\(?(?:([\w.-]+\/[\w.-]+))?#(\d+)\b/iy;
+  const separator = /(?:\s*[,;]\s*(?:(?:and\b|&)\s*)?|\s*(?:and\b|&)\s*|[ \t]+)/iy;
+  for (const phrase of text.matchAll(keyword)) {
+    item.lastIndex = phrase.index + phrase[0].length;
+    let match;
+    while ((match = item.exec(text))) {
+      add(match[1], match[2]);
+      separator.lastIndex = item.lastIndex;
+      if (!separator.test(text)) break;
+      item.lastIndex = separator.lastIndex;
+    }
+  }
+  return refs;
+}
+
 export async function linkedIssues(pr, api) {
   if (typeof pr.body !== 'string') throw new Error('Missing PR body for issue inspection.');
   const issues = new Map();
@@ -96,23 +131,10 @@ export async function linkedIssues(pr, api) {
     issues.set(number, issueMetadata(number, issue, complete(issue.labels)));
   }
 
-  // Closing references omit non-closing links. Only ever fetch a validated local issue number.
-  const refs = new Set();
-  const related = /\brelates\s+to\b(?:\s*:)?\s*((?:(?:[\w.-]+\/[\w.-]+)?#\d+\b(?:\s*(?:,|and\b)\s*)?)+)/gi;
-  for (const [, list] of pr.body.matchAll(related)) {
-    for (const [, repository, id] of list.matchAll(/(?:([\w.-]+\/[\w.-]+))?#(\d+)/g)) {
-      refs.add(issueNumber(repository ?? repo, Number(id)));
-    }
-  }
-  for (const [, repository, id] of pr.body.matchAll(/\bhttps?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\b/gi)) {
-    refs.add(issueNumber(repository, Number(id)));
-  }
-  // Bound API fan-out on untrusted bodies without silently dropping any reference.
-  for (const number of issues.keys()) refs.delete(number);
-  if (refs.size > 20) throw new Error('Too many related issues; inspect provenance manually.');
-  for (const number of refs) {
+  for (const number of relatedIssueNumbers(pr.body, issues)) {
     const issue = await api(`issues/${number}`);
-    if (issue?.repository_url && issue.repository_url.toLowerCase() !== `https://api.github.com/repos/${repo}`.toLowerCase()) {
+    if (issue && Object.hasOwn(issue, 'repository_url') &&
+        issue.repository_url?.toLowerCase() !== `https://api.github.com/repos/${repo}`.toLowerCase()) {
       throw new Error('Unexpected linked issue repository.');
     }
     issues.set(number, issueMetadata(number, issue, issue?.labels));

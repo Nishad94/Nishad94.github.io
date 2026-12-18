@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import worker from '../worker/studio-webhook.js';
-import { enqueue, marker, observe } from '../worker/review-data.js';
+import { enqueue, marker, needsTriage, observe } from '../worker/review-data.js';
 import { parallelism, runOne, sweep } from '../worker/review-queue.js';
 import { REPO, runtime, TICK } from '../worker/review-runtime.js';
 import { readMetrics } from '../scripts/studio-ops.mjs';
@@ -122,10 +122,12 @@ test('read-only scan filters live PRs, verifies the reviewer and discovers misse
   source.reviews.nodes.push({ ...finding(22), comments: { totalCount: 0 }, isCopilotCodeReview: true,
     submittedAt: '2026-01-01', state: 'COMMENTED', body: '<!-- ccr-overview-v2 -->\nNo findings' });
   source.comments.nodes.push({ ...finding(21), author: { login: owner } });
+  source.reviews.nodes.push({ ...finding(23), author: { login: owner }, isCopilotCodeReview: false,
+    submittedAt: '2026-01-01', state: 'APPROVED', body: 'LGTM', comments: { totalCount: 1 } });
   await scan();
   await scan();
   assert.deepEqual(db.prepare('SELECT id FROM dispatch_jobs ORDER BY id').all().map(j => j.id),
-    ['7:inline:17','7:scan','7:talk:21']);
+    ['7:inline:17','7:review:23','7:scan','7:talk:21']);
 });
 
 test('a hold preserves CI progress, and rescanning only requeues new revisions or reopened findings', async t => {
@@ -170,6 +172,125 @@ test('dry-run records decisions without a write and sweep requeues previews only
   assert.equal(job().state, 'queued');
 });
 
+test('both overview formats exempt only non-actionable summaries, not owner or independent feedback', () => {
+  const review = { state: 'COMMENTED', isCopilotCodeReview: true, submittedAt: '2026-01-01', comments: { totalCount: 1 } };
+  for (const prefix of ['<!-- ccr-overview-v2 -->','## Pull request overview']) {
+    assert.equal(needsTriage({ ...review, body: `${prefix}\nNo comments.` }), false);
+    assert.equal(needsTriage({ ...review, body: `${prefix}\nNo comments.\nBut check the failure case.` }), true);
+  }
+  assert.equal(needsTriage({ ...review, isCopilotCodeReview: false, state: 'APPROVED', body: 'LGTM' }), true);
+});
+
+test('an owner reply before planning can stop the original request without a model call', async t => {
+  const { seed, run, job, source, route, env, calls } = fixture(t);
+  await seed();
+  source.reviewThreads.nodes[0].comments.nodes.push({ ...finding(27), author: { login: owner },
+    updatedAt: 'revision', body: 'Keep the existing behavior' });
+  let ai = 0;
+  env.AI = { run: async () => { ai++; } };
+  route.handler = () => ({});
+  await run();
+  assert.equal(ai, 0);
+  assert.equal(job().stage, 'handoff');
+  assert.match(calls.at(-1).body.body, /conflicts/);
+  assert.match(job().revision, /revision/);
+});
+
+test('generation-specific top-level clarifications are tracked on the originating job, never dispatched twice', async t => {
+  const { seed, source, env, ctx, db } = fixture(t);
+  await seed();
+  const root = { ...finding(10), author: { login: owner }, updatedAt: 'v1', body: 'Please fix the count.' };
+  source.comments.nodes.push(root,
+    { ...root, fullDatabaseId: '11', body: marker('ask:7:talk:10:r1') },
+    { ...root, fullDatabaseId: '12', body: '7:talk:10:r1 count from zero', updatedAt: 'answer1' });
+  await enqueue(ctx, 7, 'talk:10');
+  db.exec(`UPDATE dispatch_jobs SET stage='ask',generation=1,revision='v1' WHERE id='7:talk:10'`);
+  await enqueue(ctx, 7, 'scan');
+  await runOne(env, '7:scan');
+  assert.deepEqual(db.prepare(`SELECT id FROM dispatch_jobs WHERE id LIKE '%:talk:%'`).all().map(j => j.id), ['7:talk:10']);
+  env.AI = { run: async () => ({ response: { decision: 'none', lines: 0 } }) };
+  await runOne(env, '7:talk:10');
+  const job = db.prepare(`SELECT * FROM dispatch_jobs WHERE id='7:talk:10'`).get();
+  assert.equal(job.generation, 1);
+  assert.equal(job.stage, 'accounted');
+  assert.match(job.revision, /answer1/);
+  source.comments.nodes.at(-1).updatedAt = 'answer2';
+  await enqueue(ctx, 7, 'scan', true);
+  await runOne(env, '7:scan');
+  await runOne(env, '7:talk:10');
+  await enqueue(ctx, 7, 'scan', true);
+  await runOne(env, '7:scan');
+  const revised = db.prepare(`SELECT * FROM dispatch_jobs WHERE id LIKE '%:talk:%'`).all();
+  assert.equal(revised.length, 1);
+  assert.equal(revised[0].generation, 2);
+  assert.equal(revised[0].stage, 'accounted');
+  assert.match(revised[0].revision, /answer2/);
+});
+
+test('a webhook refresh while leased requeues a scan immediately and a closed draft is terminal', async t => {
+  const { source, ctx, db, env } = fixture(t);
+  await enqueue(ctx, 7, 'scan');
+  const prepare = env.RECEIPTS.prepare;
+  let injected = false;
+  env.RECEIPTS.prepare = sql => {
+    if (sql.startsWith('SELECT id,generation FROM dispatch_jobs') && !injected) {
+      injected = true;
+      void enqueue(ctx, 7, 'scan', true);
+    }
+    return prepare(sql);
+  };
+  await runOne(env, '7:scan');
+  const scan = db.prepare(`SELECT state FROM dispatch_jobs WHERE id='7:scan'`);
+  assert.equal(scan.get().state, 'queued');
+  source.isDraft = true;
+  source.state = 'CLOSED';
+  await runOne(env, '7:scan');
+  assert.equal(scan.get().state, 'done');
+});
+
+test('a mid-generation draft transition defers the write and preserves remaining retry budget', async t => {
+  const { seed, run, source, env, job, calls } = fixture(t);
+  await seed();
+  env.AI = { run: async () => {
+    source.isDraft = true;
+    return { response: { decision: 'ambiguous', lines: 0 } };
+  } };
+  await run();
+  assert.equal(job().state, 'queued');
+  assert.equal(job().attempts, 0);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(c => c.body.query.startsWith('query ')));
+});
+
+test('an active stacked repair prevents a second job from advancing the parent', async t => {
+  const { seed, run, ctx, db, env, job } = fixture(t);
+  await seed();
+  await enqueue(ctx, 7, 'inline:18');
+  db.exec(`UPDATE dispatch_jobs SET stage='agent' WHERE id='7:inline:18'`);
+  let ai = 0;
+  env.AI = { run: async () => { ai++; } };
+  await run();
+  assert.equal(ai, 0);
+  assert.equal(job().state, 'queued');
+});
+
+test('a linked issue hold set during classification blocks the write without a failed attempt', async t => {
+  const { seed, run, source, env, route, job, calls } = fixture(t);
+  await seed();
+  source.body = 'Part of #10';
+  const issue = { number: 10, title: 'Related work', labels: [] };
+  route.handler = () => issue;
+  env.AI = { run: async () => {
+    issue.labels.push({ name: 'uber-feature' });
+    return { response: { decision: 'ambiguous', lines: 0 } };
+  } };
+  await run();
+  assert.equal(job().state, 'queued');
+  assert.equal(job().attempts, 0);
+  assert.equal(calls.filter(c => c.path === 'issues/10').length, 2);
+  assert.ok(!calls.some(c => c.path.endsWith('/replies')));
+});
+
 test('clarification uses a marked thread reply, waits and resumes from the owner only', async t => {
   const { env, seed, run, job, source, route } = fixture(t);
   await seed();
@@ -187,7 +308,7 @@ test('clarification uses a marked thread reply, waits and resumes from the owner
   replies.push({ ...finding(89), author: { login: 'other' } });
   await run();
   assert.equal(job().stage, 'ask');
-  replies.push({ ...finding(90), author: { login: owner }, body: 'Keep current behavior' });
+  replies.push({ ...finding(90), author: { login: owner }, body: 'Count all items' });
   await run();
   assert.equal(job().stage, 'batch');
   assert.equal(replies.length, 4);
@@ -221,7 +342,7 @@ test('quota exhaustion uses one Copilot request per round, never repeats a marke
 });
 
 test('a failed build reverts only the dispatcher tip after a passing parent and routes to Copilot', async t => {
-  const { seed, run, job, route, calls } = fixture(t);
+  const { seed, run, job, route, calls, source } = fixture(t);
   await seed('ci', { sha, parent });
   route.handler = (path, method, body) => {
     if (path.startsWith('actions/')) {
@@ -233,6 +354,7 @@ test('a failed build reverts only the dispatcher tip after a passing parent and 
     if (path === `git/commits/${parent}`) return { tree: { sha: tree } };
     if (path === `git/commits/${sha}`) return { message: marker('patch:7:inline:17'), tree: { sha }, parents: [{ sha: parent }] };
     if (path === 'git/ref/heads/feature') return { object: { sha } };
+    if (method === 'PATCH') source.headRefOid = body.sha;
     if (path === 'git/commits') {
       assert.deepEqual(body.parents, [sha]);
       assert.equal(body.tree, tree);
@@ -248,7 +370,8 @@ test('a failed build reverts only the dispatcher tip after a passing parent and 
 });
 
 test('passing CI replies with the exact SHA and resolves the original thread', async t => {
-  const { seed, run, job, route, calls } = fixture(t);
+  const { seed, run, job, route, calls, source } = fixture(t);
+  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.mjs';
   await seed('ci', { sha, parent });
   route.handler = path => path.startsWith('actions/') ? { workflow_runs: [{ status: 'completed', conclusion: 'success',
     head_sha: sha, event: 'pull_request', path: '.github/workflows/pages.yml',
@@ -256,8 +379,49 @@ test('passing CI replies with the exact SHA and resolves the original thread', a
     { data: { resolveReviewThread: { thread: { isResolved: true } } } };
   await run();
   assert.equal(job().state, 'done');
-  assert.ok(calls.at(-2).body.body.includes(sha));
+  assert.ok(calls.find(c => c.path.endsWith('/replies')).body.body.includes(sha));
   assert.equal(calls.at(-1).body.variables.thread, 'thread-17');
+});
+
+test('an edited finding retains pending CI recovery and starts a fresh generation only after verified success', async t => {
+  const { seed, run, route, source, job, calls, db } = fixture(t);
+  await seed('ci', { sha, parent });
+  db.exec(`UPDATE dispatch_jobs SET revision='first'`);
+  source.reviewThreads.nodes[0].comments.nodes[0].updatedAt = 'second';
+  route.handler = () => ({ workflow_runs: [] });
+  await run();
+  assert.equal(job().stage, 'ci');
+  assert.equal(JSON.parse(job().progress).parent, parent);
+  route.handler = () => ({ workflow_runs: [{ head_sha: sha, event: 'pull_request', path: '.github/workflows/pages.yml',
+    status: 'completed', conclusion: 'success', pull_requests: [{ number: 7 }] }] });
+  await run();
+  assert.equal(job().stage, 'new');
+  assert.equal(job().generation, 1);
+  assert.equal(job().revision, 'second');
+  assert.ok(!calls.some(c => c.body?.query?.startsWith('mutation')));
+});
+
+test('an edited request recovers the already accepted ref write before replanning', async t => {
+  const { seed, run, route, job, db, source } = fixture(t);
+  await seed('apply', { parent });
+  db.exec(`UPDATE dispatch_jobs SET revision='original'`);
+  source.reviewThreads.nodes[0].comments.nodes[0].updatedAt = 'edited';
+  route.handler = path => path === `git/commits/${sha}` ?
+    { message: marker('patch:7:inline:17'), parents: [{ sha: parent }] } : {};
+  await run();
+  assert.equal(job().stage, 'ci');
+  assert.deepEqual(JSON.parse(job().progress), { parent, sha });
+  assert.equal(job().revision, 'original');
+});
+
+test('a successful build alone never resolves an unverified visual fix', async t => {
+  const { seed, run, route, job, calls } = fixture(t);
+  await seed('ci', { sha, parent });
+  route.handler = () => ({ workflow_runs: [{ head_sha: sha, event: 'pull_request', path: '.github/workflows/pages.yml',
+    status: 'completed', conclusion: 'success', pull_requests: [{ number: 7 }] }] });
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.match(calls.at(-1).body.body, /rendered desktop and phone/);
 });
 
 test('merged-source small edit creates a dedicated fix branch at master and never patches master', async t => {
@@ -302,6 +466,7 @@ test('merged-source escalation reuses a marked issue on retry and assigns the ag
   route.handler = (path, method, body) => {
     if (path === 'git/ref/heads/master') return { object: { sha: parent } };
     if (path.startsWith('issues?')) return issue ? [issue] : Array(50).fill({ created_at: '2026-01-01T00:00:00Z' });
+    if (path === 'issues/81') return issue;
     if (path === 'issues') {
       issue = { number: 81, ...body, state: 'open', user: { login: owner }, assignees: [] };
       return issue;
@@ -327,10 +492,12 @@ test('merged-source escalation reuses a marked issue on retry and assigns the ag
 
 test('only the tagged, ready, agent-authored child can be squash merged into the original branch', async t => {
   const { seed, ctx, run, job, source, route, calls, db } = fixture(t);
-  const data = { tag: 'dispatch-7-1', key: 'agent:7:1', parent: sha, base: 'feature' };
+  const data = { tag: 'dispatch-7-1', key: 'agent:7:1', parent: sha, base: 'feature', items: ['7:inline:17'],
+    revisions: { '7:inline:17': '' } };
   await seed('agent', data);
+  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.mjs';
   source.comments.nodes.push({ author: { login: owner }, body: marker(data.key) });
-  const fix = { ...pr(8), body: '`dispatch-7-1`', author: { login: 'copilot-swe-agent' },
+  const fix = { ...pr(8), body: `\`dispatch-7-1\`\nFixed 7:inline:17 at ${sha}`, author: { login: 'copilot-swe-agent' },
     headRefName: 'copilot/repair', baseRefName: 'feature', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE',
     reviewThreads: page(), reviewDecision: null, reviewRequests: { totalCount: 0 } };
   const result = { number: 8, body: fix.body, user: { login: owner }, draft: false,
@@ -339,7 +506,9 @@ test('only the tagged, ready, agent-authored child can be squash merged into the
   db.prepare('UPDATE dispatch_heads SET observed=?').run(ctx.now - 4 * TICK);
   route.handler = (path, method, body) => {
     if (path.startsWith('pulls?')) return [result];
+    if (path.startsWith('pulls/8/files')) return [{ filename: 'tests/list.test.mjs', changes: 2 }];
     if (body?.variables?.number === 8) return { data: { repository: { pullRequest: fix } } };
+    if (path.endsWith('/replies')) return {};
     if (method === 'PUT') return { merged: true };
     throw new Error('Unexpected request');
   };
@@ -350,11 +519,61 @@ test('only the tagged, ready, agent-authored child can be squash merged into the
   await run();
   assert.equal(calls.filter(c => c.method === 'PUT').length, 0);
   result.draft = false;
+  await seed('agent', { ...data, items: [...data.items, '7:inline:19'] });
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.equal(calls.filter(c => c.method === 'PUT').length, 0);
+  await seed('agent', data);
+  fix.comments.nodes.push({ ...finding(33), author: { login: owner }, body: 'This needs another change' });
+  await run();
+  assert.equal(calls.filter(c => c.method === 'PUT').length, 0);
+  fix.comments.nodes = [];
+  fix.reviews.nodes.push({ ...finding(30), author: { login: owner }, submittedAt: '2026-01-01',
+    state: 'COMMENTED', body: 'Please wait.' });
+  await run();
+  assert.equal(calls.filter(c => c.method === 'PUT').length, 0);
+  fix.reviews.nodes = [];
+  const root = { ...finding(41), author: { login: owner }, updatedAt: 'v1' };
+  fix.comments.nodes = [root, { ...root, fullDatabaseId: '42', body: `🤖 Review dispatcher ${marker('ask:8:talk:41')}` },
+    { ...root, fullDatabaseId: '43', updatedAt: 'v2', body: '8:talk:41 as described' }];
+  await enqueue(ctx, 8, 'talk:41');
+  const account = db.prepare(`UPDATE dispatch_jobs SET state='done',stage='accounted',revision=? WHERE id='8:talk:41'`);
+  account.run('v1');
+  await run();
+  assert.equal(calls.filter(c => c.method === 'PUT').length, 0);
+  account.run(JSON.stringify(['v1', ['43', 'v2']]));
   await run();
   const merges = calls.filter(c => c.method === 'PUT');
   assert.equal(merges.length, 1);
   assert.equal(merges[0].path, 'pulls/8/merge');
   assert.deepEqual(merges[0].body, { sha, merge_method: 'squash', commit_message: marker('merge:8') });
+});
+
+test('an altered small patch blocks both landing and post-merge resolution', async t => {
+  const { seed, run, source, route, job, calls, ctx, db } = fixture(t);
+  source.state = 'MERGED';
+  const fix = { ...pr(8), headRefName: 'review-dispatch/fix-7', author: { login: owner },
+    body: marker('fix:7'), mergeCommit: { oid: sha } };
+  await observe(ctx, 8, sha);
+  route.handler = (path, method, body) => {
+    if (body?.variables?.number === 8) return { data: { repository: { pullRequest: fix } } };
+    if (path === `git/commits/${parent}`) return { tree: { sha: tree } };
+    if (path === `git/commits/${sha}`) return { tree: { sha: revert } };
+    if (path === `git/trees/${tree}` || path === `git/trees/${revert}`) return { tree: [
+      { path: 'studio', mode: '040000', type: 'tree', sha: path.endsWith(tree) ? parent : sha }] };
+    if (path.startsWith('git/trees/')) return { tree: [
+      { path: 'list.js', mode: '100644', type: 'blob', size: 15, sha: path.endsWith(parent) ? tree : revert }] };
+    return {};
+  };
+  for (const state of ['OPEN','MERGED']) {
+    fix.state = state;
+    await seed('fix', { number: 8, sha: parent });
+    db.prepare('UPDATE dispatch_heads SET observed=?').run(ctx.now - 4 * TICK);
+    await run();
+    assert.equal(job().stage, 'handoff');
+    assert.match(calls.at(-1).body.body, /no longer matches/);
+    assert.ok(!calls.some(c => c.method === 'PUT' || c.body?.query?.startsWith('mutation')));
+  }
 });
 
 test('fourth head is held and posts a single escalation across all paths', async t => {
@@ -404,8 +623,10 @@ test('agent wait reaches a marked owner handoff even without a matching repair',
 
 test('stacked outcomes require the actual squash build, fresh parent review and evidence per finding', async t => {
   const { seed, run, source, route, job, calls } = fixture(t);
-  const data = { key: 'agent:7:1', tag: 'dispatch-7-1', parent, base: 'feature', squash: sha, items: ['7:inline:17'] };
+  const data = { key: 'agent:7:1', tag: 'dispatch-7-1', parent, base: 'feature', squash: sha, items: ['7:inline:17'],
+    revisions: { '7:inline:17': '' } };
   await seed('agent', data);
+  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.mjs';
   source.comments.nodes.push({ author: { login: owner }, body: marker(data.key) });
   const fix = { ...pr(8), state: 'MERGED', body: '`dispatch-7-1`', author: { login: 'copilot-swe-agent' },
     headRefName: 'copilot/repair', headRefOid: tree, baseRefName: 'feature', mergeCommit: { oid: sha } };
@@ -417,7 +638,7 @@ test('stacked outcomes require the actual squash build, fresh parent review and 
     if (path.startsWith('git/ref/')) return new Response(null, { status: 404 });
     if (path.startsWith('actions/')) return { workflow_runs: green ? [{ head_sha: sha, event: 'pull_request',
       status: 'completed', conclusion: 'success', path: '.github/workflows/pages.yml', pull_requests: [{ number: 7 }] }] : [] };
-    if (path.startsWith('pulls/8/files')) return [{ filename: 'studio/list.js', changes: 2 }];
+    if (path.startsWith('pulls/8/files')) return [{ filename: 'tests/list.test.mjs', changes: 2 }];
     if (body?.query?.startsWith('mutation')) return { data: { resolveReviewThread: { thread: { isResolved: true } } } };
     return {};
   };

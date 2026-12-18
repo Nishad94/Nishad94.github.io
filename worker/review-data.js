@@ -12,8 +12,9 @@ const valid = n => Number.isSafeInteger(n) && n > 0 && n !== 94;
 export async function enqueue(ctx, pr, key = 'scan', refresh = false) {
   if (!valid(pr)) return;
   await ctx.sql(`INSERT INTO dispatch_jobs(id,pr,created,due) VALUES (?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET state='queued',due=excluded.due,created=excluded.created
-    WHERE ? AND state IN ('queued','done') AND (? OR due<?)`,
+    ON CONFLICT(id) DO UPDATE SET state=CASE WHEN state='leased' THEN state ELSE 'queued' END,
+      dirty=(state='leased'),due=excluded.due,created=excluded.created
+    WHERE ? AND state IN ('queued','done','leased') AND (? OR due<?)`,
   `${pr}:${key}`, pr, ctx.now, ctx.now, Number(key === 'scan'), Number(refresh), ctx.now - 12 * TICK);
 }
 
@@ -62,7 +63,7 @@ const query = `query DispatchReview($number:Int!) {
   repository(owner:"Nishad94",name:"Nishad94.github.io") {
     pullRequest(number:$number) {
       number title body state isDraft author { login } createdAt mergedAt mergeCommit { oid }
-      baseRefName headRefName headRefOid headRepository { nameWithOwner }
+      baseRefName baseRef { target { oid } } headRefName headRefOid headRepository { nameWithOwner }
       additions deletions mergeable mergeStateStatus reviewDecision reviewRequests(first:1){ totalCount }
       labels(first:100){ nodes { name } pageInfo { hasNextPage } }
       closingIssuesReferences(first:20) {
@@ -94,15 +95,29 @@ function nodes(page) {
   return page.nodes;
 }
 
+export function needsTriage(review) {
+  if (!review.submittedAt || review.isMinimized || !review.body?.trim() ||
+      !['COMMENTED','APPROVED','CHANGES_REQUESTED'].includes(review.state)) return false;
+  if (!review.isCopilotCodeReview) return true;
+  const body = review.body.trim();
+  if (!/^(?:## Pull request overview|<!-- ccr-overview-)/i.test(body)) return true;
+  const overview = body.replace(/^<!-- ccr-overview-[^>]+-->/i, '').trim().replace(/^## Pull request overview/i, '').trim();
+  const summary = overview.replace(/^#+\s*(?:🟢\s*)?Approval recommended\s*$/gim, '').trim();
+  if (!summary && overview) return false;
+  return !/^(?:No (?:active review issues|comments|issues|findings)(?: (?:were |are )?(?:reported|found|remain))?|Copilot reviewed \d+(?: out of \d+)? (?:changed )?files? and generated (?:no|0) comments?)[.!]?$/i.test(summary);
+}
+
+export const findingKey = job => job.generation ? `${job.id}:r${job.generation}` : job.id;
+
 export async function readPR(ctx, number) {
   if (!valid(number)) return null;
   const result = await ctx.api('graphql', { query, variables: { number } });
   const p = result.data.repository.pullRequest;
+  if (p?.number === number && p.state === 'CLOSED') return { closed: true };
   if (!p || p.number !== number || p.headRepository?.nameWithOwner !== REPO ||
       !p.headRefName || p.headRefName === 'master' || !/^[a-f0-9]{40}$/.test(p.headRefOid)) return null;
   if (p.isDraft !== false || ownerHeld({ ...p, labels: nodes(p.labels),
     head: { ref: p.headRefName }, base: { ref: p.baseRefName } })) return { held: true };
-  if (p.state === 'CLOSED') return { closed: true };
   if (!['OPEN','MERGED'].includes(p.state)) return null;
   const linked = await linkedIssues(p, ctx.api);
   if (linked.some(i => ownerHeld(i))) return { held: true };
@@ -112,7 +127,7 @@ export async function readPR(ctx, number) {
   const findings = new Map();
   function add(kind, root, thread, copilot) {
     if (!root || root.isMinimized !== false || !root.body?.trim() || generated(root.body) ||
-        (kind === 'talk' && /@copilot\b/i.test(root.body)) ||
+        (kind === 'talk' && (/@copilot\b/i.test(root.body) || /^Visual verification passed [0-9a-f]{40}$/.test(root.body.trim()))) ||
         !(root.author?.login === owner || (root.author?.login === reviewer && copilot === true))) return;
     if (!/^\d+$/.test(root.fullDatabaseId)) throw new Error('Missing finding identifier');
     const id = `${number}:${kind}:${root.fullDatabaseId}`;
@@ -127,27 +142,37 @@ export async function readPR(ctx, number) {
   }
   for (const c of comments) add('talk', c);
   for (const r of reviews) {
-    if (r.submittedAt && r.comments.totalCount === 0 && ['COMMENTED','CHANGES_REQUESTED'].includes(r.state) &&
-        !/^(?:## Pull request overview|<!-- ccr-overview-)/i.test(r.body.trim())) add('review', r, null, r.isCopilotCodeReview);
+    if (needsTriage(r)) add('review', r, null, r.isCopilotCodeReview);
   }
-  return { ...p, linked, comments, reviews, threads, findings };
-}
-
-export function answerFor(p, finding) {
-  const list = finding.thread?.comments || p.comments;
-  const at = list.findIndex(c => c.author?.login === owner && c.body.includes(marker(`ask:${finding.id}`)));
-  if (at < 0) return null;
-  return list.slice(at + 1).find(c => c.author?.login === owner && !c.isMinimized && !generated(c.body) &&
-    (finding.thread || c.body.includes(finding.id))) || null;
+  const jobs = await ctx.sql('SELECT id,generation FROM dispatch_jobs WHERE pr=? AND generation>0', number);
+  const clarifications = new Map();
+  for (const job of jobs) if (findings.has(job.id)) findings.get(job.id).id = findingKey(job);
+  for (const [id, f] of findings) {
+    const list = f.thread?.comments || comments;
+    const questions = new Set();
+    const replies = list.filter((c, i) => {
+      if (c.author?.login !== owner || c.isMinimized) return false;
+      if (generated(c.body)) {
+        // Keep earlier answers bound to their origin even after an edit advances its generation.
+        const key = c.body.match(/<!-- review-dispatch:v1 ask:([\w:]+) -->/)?.[1];
+        if (key?.replace(/:r\d+$/, '') === id) questions.add(key);
+        return false;
+      }
+      return f.thread ? i > 0 : questions.size && c.body.split(/[^a-z0-9:]+/i).some(key => questions.has(key));
+    });
+    if (replies.length) {
+      f.revision = JSON.stringify([f.revision, ...replies.map(c => [c.fullDatabaseId, c.updatedAt])]);
+      f.answer = replies.map(c => c.body).join('\n');
+      f.answerId = replies.at(-1).fullDatabaseId;
+      if (!f.thread) for (const c of replies) clarifications.set(`${number}:talk:${c.fullDatabaseId}`, id);
+    }
+  }
+  for (const id of clarifications.keys()) findings.delete(id);
+  return { ...p, linked, comments, reviews, threads, findings, clarifications };
 }
 
 export async function scan(ctx, p) {
-  const replies = new Set();
-  for (const f of p.findings.values()) {
-    const answer = answerFor(p, f);
-    if (answer) replies.add(`${p.number}:talk:${answer.fullDatabaseId}`);
-  }
-  const items = [...p.findings.values()].filter(f => !replies.has(f.id)).map(f => [f.id, f.revision]);
+  const items = [...p.findings].map(([id, f]) => [id, f.revision]);
   if (items.length) {
     await ctx.sql(`INSERT INTO dispatch_jobs(id,pr,created,due,revision)
       SELECT json_extract(value,'$[0]'),?,?,?,json_extract(value,'$[1]') FROM json_each(?) WHERE true

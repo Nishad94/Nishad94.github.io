@@ -94,7 +94,7 @@ export function runtime(env, now = Date.now()) {
     if (!env.GITHUB_DISPATCH_TOKEN || control.github_until > now) throw new Error('GitHub circuit open');
     if (!read) {
       if (ctx.mode !== 'on') throw new Error('GitHub writes disabled');
-      if (ctx.guard) await ctx.guard();
+      if (ctx.guard) await ctx.guard(path);
     }
     const url = graph ? 'https://api.github.com/graphql' : `https://api.github.com/repos/${REPO}/${path}`;
     count('github.attempts');

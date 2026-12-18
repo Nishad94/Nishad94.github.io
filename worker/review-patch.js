@@ -5,6 +5,7 @@ const CODER = '@cf/qwen/qwen2.5-coder-32b-instruct';
 const MAX_BYTES = 128 * 1024;
 const MAX_EXCERPT = 4096;
 const FALLBACK = Object.freeze({ kind: 'copilot' });
+const HOLD = Object.freeze({ kind: 'hold' });
 const regular = mode => mode === '100644' || mode === '100755';
 const oid = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const component = part => /^[a-z0-9_][a-z0-9_.-]*$/i.test(part) &&
@@ -55,6 +56,7 @@ const replacement = {
 
 async function generate(runAI, model, properties, task, data) {
   const required = Object.keys(properties);
+  let value;
   try {
     const result = await runAI(model, {
       temperature: 0, max_tokens: model === CLASSIFIER ? 96 : 1200,
@@ -66,22 +68,27 @@ async function generate(runAI, model, properties, task, data) {
         { role: 'user', content: JSON.stringify(data) }
       ]
     });
-    let value = result?.response;
-    if (typeof value === 'string' && value.length <= 16384) value = JSON.parse(value);
-    if (!value || typeof value !== 'object' || Array.isArray(value) ||
-        Object.keys(value).length !== required.length) return null;
-    for (const key of required) {
-      const rule = properties[key], field = value[key];
-      if (!Object.hasOwn(value, key)) return null;
-      if (rule.type === 'integer') {
-        if (!Number.isSafeInteger(field) || field < rule.minimum || field > rule.maximum) return null;
-      } else if (typeof field !== 'string' || (rule.enum ? !rule.enum.includes(field) : field.length > rule.maxLength) ||
-                 controls.test(field)) return null;
-    }
-    return value;
+    value = result?.response;
   } catch {
     return null;
   }
+  if (value == null) return null;
+  // An unavailable model supplied no edit. A malformed generated edit needs human review.
+  const invalid = model === CODER ? HOLD : null;
+  if (typeof value === 'string' && value.length <= 16384) {
+    try { value = JSON.parse(value); } catch { return invalid; }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).length !== required.length) return invalid;
+  for (const key of required) {
+    const rule = properties[key], field = value[key];
+    if (!Object.hasOwn(value, key)) return invalid;
+    if (rule.type === 'integer') {
+      if (!Number.isSafeInteger(field) || field < rule.minimum || field > rule.maximum) return invalid;
+    } else if (typeof field !== 'string' || (rule.enum ? !rule.enum.includes(field) : field.length > rule.maxLength) ||
+               controls.test(field)) return invalid;
+  }
+  return value;
 }
 
 // The Contents API can dereference symlinks and doesn't supply executable bits.
@@ -106,10 +113,20 @@ async function findBlob(api, sha, path) {
   }
 }
 
+export async function blobAt(api, sha, path) {
+  if (!oid(sha) || !allowed(path)) return null;
+  try {
+    return (await findBlob(api, sha, path))?.sha ?? null;
+  } catch (error) {
+    if (error.status === 404 || error.status === 422) return null;
+    throw error;
+  }
+}
+
 async function readFile(api, sha, path, sourceSha) {
   const entry = await findBlob(api, sha, path);
   // A line from the reviewed head is only valid on a merged target with identical file bytes.
-  if (!entry || (sourceSha !== sha && (await findBlob(api, sourceSha, path))?.sha !== entry.sha)) return null;
+  if (!entry || (sourceSha !== sha && await blobAt(api, sourceSha, path) !== entry.sha)) return null;
   const blob = await api(`git/blobs/${entry.sha}`);
   if (blob?.encoding !== 'base64' || typeof blob.content !== 'string' || blob.content.length > MAX_BYTES * 2) return null;
   const encoded = blob.content.replace(/[\r\n]/g, '');
@@ -134,24 +151,46 @@ function context(text, line) {
   return { raw, lines, terminated, bom, start, end, excerpt };
 }
 
-function applyEdit(ctx, line, { before, after }, limit) {
-  if (!before.trim() || before === after || /[\r\ufeff]/.test(before + after) || unsafe(after) ||
-      /https?:|\/\/[a-z0-9.-]+\.[a-z]+|fetch\s*\(|XMLHttpRequest|WebSocket|sendBeacon|child_process|eval\s*\(|new Function|import\s*\(|<script|\.skip\s*\(/i.test(after)) return null;
+// Validate both sides of the substitution: no new names, calls, literals containing
+// code, property access, control flow, or changes to indentation/statement boundaries.
+function safeEdit(path, lines, index, before, after) {
+  const js = /\.(?:[cm]?js|ts|tsx|jsx)$/.test(path);
+  if (!js && !path.endsWith('.py')) return false;
+  const statement = /^([ \t]*)return ([A-Za-z][A-Za-z0-9_]*|0|[1-9][0-9]{0,5})(?: [+-] (?:0|[1-9][0-9]{0,5}))?(;?)$/;
+  const old = statement.exec(before);
+  if (!old) return false;
+  const [, indent, operand, end] = old;
+  const next = statement.exec(after);
+  if (next) {
+    return next[1] === indent && next[3] === end &&
+      (operand === next[2] || (/^\d/.test(operand) && /^\d/.test(next[2])));
+  }
+  if (!js || before !== `${indent}return ${operand};`) return false;
+  if (!after) return index === lines.length - 1;
+  // Permit increment-and-return only for the sole parameter of an otherwise
+  // empty function. Never mutate an arbitrary outer binding.
+  const fn = /^([ \t]*)function [A-Za-z][A-Za-z0-9_]*\(([A-Za-z][A-Za-z0-9_]*)\) \{$/.exec(lines[index - 1]);
+  return fn?.[2] === operand && lines[index + 1] === `${fn[1]}}` && after === `${indent}${operand}++;\n${before}`;
+}
+
+function applyEdit(ctx, { path, line }, { before, after }, limit, mode) {
+  if (!before && !after) return FALLBACK;
   const removed = before.split('\n').length, added = after ? after.split('\n') : [];
   const count = removed + added.length, index = line - 1;
-  if (count > limit || index + removed > ctx.end ||
-      ctx.lines.slice(index, index + removed).join('\n') !== before) return null;
+  if (before === after || unsafe(after) || !safeEdit(path, ctx.lines, index, before, after) ||
+      index + removed > ctx.end || ctx.lines.slice(index, index + removed).join('\n') !== before) return HOLD;
   const source = `\n${ctx.lines.join('\n')}\n`, anchor = `\n${before}\n`;
-  if (source.indexOf(anchor) !== source.lastIndexOf(anchor)) return null;
+  if (source.indexOf(anchor) !== source.lastIndexOf(anchor)) return HOLD;
+  if (count > limit) return FALLBACK;
 
   // Keep untouched rows byte-for-byte, including mixed EOLs, BOM and final newline.
   const lastCR = ctx.raw[index + removed - 1].endsWith('\r');
   const localCR = ctx.raw[index].endsWith('\r') || (index === ctx.raw.length - 1 && ctx.raw[index - 1]?.endsWith('\r'));
   ctx.raw.splice(index, removed, ...added.map((row, i) => row + ((i === added.length - 1 ? lastCR : localCR) ? '\r' : '')));
-  if (!ctx.raw.length) return null;
+  if (!ctx.raw.length) return HOLD;
   if (!ctx.terminated && !added.length && index === ctx.raw.length) ctx.raw[index - 1] = ctx.raw.at(-1).replace(/\r$/, '');
   const content = ctx.bom + ctx.raw.join('\n') + (ctx.terminated ? '\n' : '');
-  return Buffer.byteLength(content) <= MAX_BYTES ? { content, lines: count } : null;
+  return Buffer.byteLength(content) <= MAX_BYTES ? { kind: 'patch', path, content, lines: count, mode } : HOLD;
 }
 
 export async function planFix({ runAI, api, finding, sha, sourceSha = sha, changedLines, maxLines = 20 }) {
@@ -182,10 +221,10 @@ export async function planFix({ runAI, api, finding, sha, sourceSha = sha, chang
   const ctx = file && context(file.text, line);
   if (!ctx) return FALLBACK;
   const edit = await generate(runAI, CODER, replacement,
-    'Make only the safe local fix. before: copy exact unique whole lines starting at the finding line (1-based). after: replacement whole lines. Preserve indentation; separate lines with LF, omit the final delimiter. Count all removed + added lines against limit. Return empty strings if unsafe or uncertain. Never add network calls, dependencies, commands or credentials.',
+    'Make only a numeric return adjustment. before: copy the exact unique return line at the finding (1-based). after: change an integer or adjust the same simple operand by adding or subtracting an unsigned integer. Preserve indentation and semicolon. No calls, new names or other statements. Count removed + added lines against limit. Return empty strings if unsafe or uncertain.',
     { ...review, limit, firstLine: ctx.start + 1, excerpt: ctx.excerpt });
-  const patch = edit && applyEdit(ctx, line, edit, limit);
-  return patch ? { kind: 'patch', path, ...patch, mode: file.mode } : FALLBACK;
+  if (!edit) return FALLBACK;
+  return edit === HOLD ? HOLD : applyEdit(ctx, review, edit, limit, file.mode);
 }
 
 function moved() {
