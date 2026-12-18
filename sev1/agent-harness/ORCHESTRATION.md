@@ -52,7 +52,7 @@ flowchart TD
 ## Cross-cultural creative comparison
 Deccan and Pacific Atlantic add independent perspectives on urban Indian and American life. Both receive the same brief but no sibling outputs at stage 1. After blind screening, the producer may identify a shared system rule with contrasting local constraints (e.g. different transit topology, connectivity, capacity or demand). In full mode, the synthesizer may use one of the existing two hybrid slots for a two-city or cross-cultural concept **if both parent concepts are shortlisted and the combination creates new gameplay**. Record lineage and what was discarded; never award an automatic finalist slot. In lean mode compare the perspectives in the decision log only (no extra hybrid). Do not reduce the contrast to national stereotypes or assume one setting is superior. Use fictional characters, not private founder biography.
 
-Use blind review by removing studio identity and scores but retaining candidate ID, content, evidence and version. Parallelism is logical; respect provider concurrency and rate limits. Never ask agents to independently modify the same file. Each role writes a separate artifact; only the synthesizer integrates idea patches, only human-approved implementation workers edit code.
+Use blind review by removing studio identity and scores but retaining candidate ID, content, evidence and version. Parallelism is logical; respect provider concurrency and rate limits. Never ask agents to independently modify the same file. Each role writes a separate artifact; only the synthesizer integrates idea patches, only human-approved implementation workers edit code. Implementation workers follow [DEV_LOOP](DEV_LOOP.md): cheapest check first, GPU-rendered evidence, one coordinator for batched verification.
 
 ## Execution model
 Suggested implementation: local Node 22 CLI (repo already ES modules), provider-neutral adapter run(rolePrompt, context, schema, budget) -> validated JSON, immutable artifacts plus manifest. Alternatively Python. Not implemented yet. Do not reuse production NPC chat endpoint. Prefer stronger creative models for ideation/synthesis, cheap fast models for initial filters, separate model families for independent critique when available. Model names are configuration, not hardcoded assumptions.
@@ -84,6 +84,15 @@ run(brief, revision):
 
 ## Lean mode
 One creative seed per studio (9 total), 3 survivors, craft roles grouped into 3 tasks per candidate (game/story/world; art/audio/physics; sim/learning/director), no hybrids, independent reviews from at least fun/learning/QA/business/novelty perspectives (group only compatible roles; no self-review). Same gates, 2–3 dossiers, one repair maximum. Use manual runs if no adapter; record which roles actually ran.
+
+## After the human gate: approved implementation only
+
+The design tournament still stops at the creative director. For separately
+authorized implementation, the PR owner follows the [PR feedback gate](PR_REVIEW.md):
+run review and CI in parallel → inspect feedback → batch fixes on the same PR →
+verify the latest commit with fresh Copilot review → check for late feedback →
+authorized merge only after the gate passes, or hold. Route findings to the
+implementer, not another round of creative judges. Skip dispatcher-owned repairs.
 
 ## Live Game AI Studio observatory (automatic)
 At Stage 0 follow the owner setup in the repository README. Launch `node scripts/studio-server.mjs --run-dir <private-run-dir> --plan-file <path> --snapshot-interval 20 --port 8787` in a visible terminal, open `http://127.0.0.1:8787/studio/` and update `<private-run-dir>/summaries.json` after every stage. Only the owner may approve sign-in. Live run and plan events stay on the authenticated loopback origin, not Pages. Add `--copilot` for optional text-only catalog conversations.

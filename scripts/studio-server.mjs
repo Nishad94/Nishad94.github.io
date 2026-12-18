@@ -11,14 +11,17 @@ import { createCopilotBridge } from './studio-copilot.mjs';
 import { createRenderPool } from './studio-render.mjs';
 import { createHistory } from './studio-history.mjs';
 import { fetchBoardsSnapshot } from './studio-boards.mjs';
+import { serveOpsMetrics } from './studio-ops.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const STUDIO_DIR = path.join(REPO_ROOT, 'studio');
 const AGENTS_ROOT = path.join(REPO_ROOT, 'sev1', 'agent-harness', 'agents');
+const SKILLS_ROOT = path.join(REPO_ROOT, '.github', 'skills');
 const PLAN_STREAM_OUT = path.join(STUDIO_DIR, 'data', 'plan-stream.json');
 const AGENTS_CATALOG_OUT = path.join(STUDIO_DIR, 'data', 'agents-catalog.json');
+const SKILLS_CATALOG_OUT = path.join(STUDIO_DIR, 'data', 'skills-catalog.json');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -640,6 +643,58 @@ export async function collectAgentCatalog(agentsRoot = AGENTS_ROOT, customDir = 
   };
 }
 
+export function parseSkillMarkdown(md, { slug = 'skill' } = {}) {
+  const text = String(md || '').replace(/^\uFEFF/, '');
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
+  const fields = {};
+  let body = text.trim();
+  if (match) {
+    for (const rawLine of match[1].split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const entry = line.match(/^([a-zA-Z0-9_-]+):\s*(.+)$/);
+      if (entry) {
+        fields[entry[1]] = entry[2].trim().replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1');
+      }
+    }
+    body = match[2].trim();
+  }
+  const id = sanitizeAgentSlug(fields.name || slug) || 'skill';
+  const headingMatch = body.match(/^#\s+(.+)$/m);
+  const title = headingMatch ? headingMatch[1].trim() : id;
+  const description = String(fields.description || title).trim().slice(0, 420);
+  return {
+    id,
+    name: fields.name || id,
+    title,
+    description,
+    path: `.github/skills/${id}/SKILL.md`,
+    body
+  };
+}
+
+export async function collectSkillCatalog(skillsRoot = SKILLS_ROOT) {
+  const skills = [];
+  let entries = [];
+  try {
+    entries = await readdir(skillsRoot, { withFileTypes: true });
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory()) continue;
+    const content = await safeReadText(path.join(skillsRoot, entry.name, 'SKILL.md'));
+    if (!content) continue;
+    skills.push(parseSkillMarkdown(content, { slug: entry.name }));
+  }
+  return {
+    schema: 'sev1.studio-skills.v1',
+    generated_at: new Date().toISOString(),
+    count: skills.length,
+    skills
+  };
+}
+
 async function readJsonBody(req, maxBytes = 64 * 1024) {
   const chunks = [];
   let total = 0;
@@ -656,8 +711,153 @@ const LOCAL_BOARDS_REDIRECTS = new Map([
   ['/', '/studio/'],
   ['/studio', '/studio/'],
   ['/studio/boards', '/studio/boards/'],
+  ['/studio/ops', '/studio/ops/'],
   ['/fogsplit', '/fogsplit/']
 ]);
+
+function createProxyAbortError() {
+  const err = new Error('Proxy request aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+export async function proxyAgentChat(messages, {
+  fetchImpl = fetch,
+  signal,
+  targets = [
+    { url: 'http://127.0.0.1:8082/v1/chat/completions', headers: { 'Content-Type': 'application/json' }, payload: { messages, stream: true, temperature: 0.7 } },
+    { url: 'http://127.0.0.1:8095/chat', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } },
+    { url: 'https://nishad-ai-laptop.nishad-ai.workers.dev', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } }
+  ]
+} = {}) {
+  for (const t of targets) {
+    if (signal?.aborted) throw createProxyAbortError();
+    try {
+      const resp = await fetchImpl(t.url, {
+        method: 'POST',
+        headers: t.headers,
+        body: JSON.stringify(t.payload),
+        ...(signal ? { signal } : {})
+      });
+      if (signal?.aborted) {
+        await resp.body?.cancel?.().catch(() => {});
+        throw createProxyAbortError();
+      }
+      if (resp.ok && resp.body) {
+        return {
+          status: 200,
+          contentType: resp.headers.get('content-type') || 'text/event-stream; charset=utf-8',
+          body: resp.body
+        };
+      }
+      if (resp.status === 429) {
+        const rawBody = await resp.text().catch(() => '');
+        if (signal?.aborted) throw createProxyAbortError();
+        const retryAfter = resp.headers.get('retry-after');
+        const contentType = rawBody
+          ? (resp.headers.get('content-type') || 'application/json; charset=utf-8')
+          : 'application/json; charset=utf-8';
+        return {
+          status: 429,
+          contentType,
+          retryAfter,
+          textBody: rawBody || JSON.stringify({ error: 'rate_limited' })
+        };
+      }
+      await resp.body?.cancel?.().catch(() => {});
+    } catch (err) {
+      if (signal?.aborted || err?.name === 'AbortError') {
+        throw err?.name === 'AbortError' ? err : createProxyAbortError();
+      }
+      // Try next target
+    }
+  }
+  return {
+    status: 503,
+    contentType: 'application/json; charset=utf-8',
+    textBody: JSON.stringify({ error: 'Local loopback LLM (8082/8095) is not running.' })
+  };
+}
+
+export async function handleAgentChatProxy(req, res, {
+  readJson = readJsonBody,
+  proxy = proxyAgentChat,
+  ownerSignal
+} = {}) {
+  const closed = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) closed.abort();
+  };
+  res.on('close', onClose);
+  const signal = ownerSignal ? AbortSignal.any([ownerSignal, closed.signal]) : closed.signal;
+
+  try {
+    if (signal.aborted) return;
+    const body = await readJson(req, 128 * 1024);
+    if (signal.aborted) return;
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    if (!messages.length) throw new Error('messages array required');
+
+    const proxied = await proxy(messages, { signal });
+    if (signal.aborted) {
+      await proxied.body?.cancel?.().catch(() => {});
+      return;
+    }
+    if (proxied.status !== 200) {
+      const headers = {
+        'Content-Type': proxied.contentType,
+        'Cache-Control': 'no-store'
+      };
+      if (proxied.retryAfter) {
+        headers['Retry-After'] = proxied.retryAfter;
+        headers['Access-Control-Expose-Headers'] = 'Retry-After';
+      }
+      res.writeHead(proxied.status, headers);
+      res.end(proxied.textBody);
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': proxied.contentType,
+      'Cache-Control': 'no-cache, no-transform'
+    });
+    if (typeof proxied.body?.getReader === 'function') {
+      const reader = proxied.body.getReader();
+      const onAbort = () => {
+        reader.cancel().catch(() => {});
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done || signal.aborted || res.destroyed) break;
+          res.write(value);
+        }
+      } finally {
+        signal.removeEventListener('abort', onAbort);
+        reader.releaseLock();
+      }
+    } else {
+      for await (const chunk of proxied.body) {
+        if (signal.aborted || res.destroyed) break;
+        res.write(chunk);
+      }
+    }
+    if (!signal.aborted && !res.destroyed) res.end();
+  } catch (err) {
+    if (signal.aborted || err?.name === 'AbortError' || res.destroyed || res.writableEnded) {
+      if (!res.destroyed && !res.writableEnded) res.destroy();
+      return;
+    }
+    if (res.headersSent) return res.destroy();
+    res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: err.message }));
+  } finally {
+    res.off('close', onClose);
+    if (signal.aborted && !res.writableEnded && !res.destroyed) {
+      res.destroy();
+    }
+  }
+}
 
 export function resolveLocalStudioAsset(pathname) {
   if (typeof pathname !== 'string') return null;
@@ -667,6 +867,9 @@ export function resolveLocalStudioAsset(pathname) {
   if (pathname === '/studio/data/boards.json') {
     return { boardsSnapshot: true };
   }
+  // Like Studio itself the shell has no data. The owner cookie is scoped to /api/.
+  if (pathname === '/studio/ops/') return { asset: '/scripts/studio-ops.html' };
+  if (pathname === '/studio/ops/ops.js') return { asset: '/scripts/studio-ops.js' };
   const asset = pathname.endsWith('/') ? `${pathname}index.html` : pathname;
   const allowed = asset === '/deployment.js'
     || /^\/(studio|fogsplit)\/[\w-]+\.(html|js|css)$/.test(asset)
@@ -679,13 +882,50 @@ export async function loadLocalBoardsSnapshot({
   repoRoot = REPO_ROOT,
   fetchSnapshot = fetchBoardsSnapshot
 } = {}) {
-  // Only read the built public Pages artifact under _site/; never read private studio/data/ files.
+  // Only read usable built public Pages artifacts under _site/; skip unavailable snapshots so local Studio retries live fetch.
   const builtPath = path.join(repoRoot, '_site', 'studio', 'data', 'boards.json');
   const built = await safeReadJson(builtPath);
-  if (built && built.schema === 'nishad.studio-boards.v1') {
+  if (built && built.schema === 'nishad.studio-boards.v1' && built.source && built.source !== 'unavailable') {
     return built;
   }
   return fetchSnapshot();
+}
+
+export function createLocalBoardsCache({
+  loadSnapshot = loadLocalBoardsSnapshot,
+  ttlMs = 60000,
+  now = () => Date.now()
+} = {}) {
+  let cached = null;
+  let cachedAt = 0;
+  let inFlight = null;
+
+  return async function getCachedLocalBoardsSnapshot() {
+    if (cached && now() - cachedAt < ttlMs) {
+      return cached;
+    }
+    if (!inFlight) {
+      let pending;
+      try {
+        pending = Promise.resolve(loadSnapshot());
+      } catch (error) {
+        return Promise.reject(error);
+      }
+      inFlight = pending.then(
+        snapshot => {
+          cached = snapshot;
+          cachedAt = now();
+          inFlight = null;
+          return snapshot;
+        },
+        error => {
+          inFlight = null;
+          throw error;
+        }
+      );
+    }
+    return inFlight;
+  };
 }
 
 async function main() {
@@ -755,6 +995,16 @@ async function main() {
   let planHistory = [];
   let latestPlanPayload = null;
   let latestAgentsCatalog = null;
+  let latestSkillsCatalog = null;
+
+  async function refreshSkillsCatalog() {
+    try {
+      latestSkillsCatalog = await collectSkillCatalog();
+    } catch (err) {
+      console.error('Skills catalog refresh error:', err.message);
+    }
+    return latestSkillsCatalog || { schema: 'sev1.studio-skills.v1', count: 0, skills: [] };
+  }
 
   async function refreshAndBroadcastAgents() {
     try {
@@ -859,9 +1109,9 @@ async function main() {
   await broadcastIfChanged(true);
   await broadcastPlanSnapshot('startup');
   await refreshAndBroadcastAgents();
+  await refreshSkillsCatalog();
 
-  let cachedLocalBoards = null;
-  let cachedLocalBoardsAt = 0;
+  const getLocalBoardsSnapshot = createLocalBoardsCache();
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -873,6 +1123,7 @@ async function main() {
     if (pathname.startsWith('/api/')) {
       ownerSignal = await authorize(req, res, pathname, readJsonBody);
       if (!ownerSignal) return;
+      if (pathname === '/api/ops') return serveOpsMetrics(req, res, ownerSignal);
       const historyRoute = {
         'GET /api/history': 'feed', 'GET /api/history/commit': 'commit', 'POST /api/history/summary': 'summary'
       }[`${req.method} ${pathname}`];
@@ -899,7 +1150,13 @@ async function main() {
       }
       if (pathname === '/api/copilot') {
         if (!copilotChat) return res.writeHead(503).end('Copilot disabled');
-        return copilotChat(req, res, { readJson: readJsonBody, agents: latestAgentsCatalog.agents, ownerSignal });
+        const skillsCatalog = req.method === 'POST' ? await refreshSkillsCatalog() : (latestSkillsCatalog || await refreshSkillsCatalog());
+        return copilotChat(req, res, {
+          readJson: readJsonBody,
+          agents: latestAgentsCatalog.agents,
+          skills: skillsCatalog.skills,
+          ownerSignal
+        });
       }
     }
 
@@ -921,6 +1178,13 @@ async function main() {
       const catalog = await refreshAndBroadcastAgents();
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(catalog));
+      return;
+    }
+
+    if (pathname === '/api/skills' && req.method === 'GET') {
+      const skillsCatalog = await refreshSkillsCatalog();
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(skillsCatalog));
       return;
     }
 
@@ -967,51 +1231,7 @@ async function main() {
     }
 
     if (pathname === '/api/agent-chat' && req.method === 'POST') {
-      try {
-        const body = await readJsonBody(req, 128 * 1024);
-        const messages = Array.isArray(body.messages) ? body.messages : [];
-        if (!messages.length) throw new Error('messages array required');
-
-        // Try local loopback llama-server (8082), local gateway (8095), and public Qwen gateway
-        const targets = [
-          { url: 'http://127.0.0.1:8082/v1/chat/completions', headers: { 'Content-Type': 'application/json' }, payload: { messages, stream: true, temperature: 0.7 } },
-          { url: 'http://127.0.0.1:8095/chat', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } },
-          { url: 'https://nishad-ai-laptop.nishad-dawkhar94.workers.dev', headers: { 'Content-Type': 'application/json', 'Origin': 'https://nishad.ai' }, payload: { mode: 'chat', messages } }
-        ];
-        let upstream = null;
-        for (const t of targets) {
-          try {
-            const resp = await fetch(t.url, {
-              method: 'POST',
-              headers: t.headers,
-              body: JSON.stringify(t.payload)
-            });
-            if (resp.ok && resp.body) {
-              upstream = resp;
-              break;
-            }
-          } catch {
-            // Try next target
-          }
-        }
-        if (!upstream) {
-          res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(JSON.stringify({ error: 'Local loopback LLM (8082/8095) is not running.' }));
-          return;
-        }
-        res.writeHead(200, {
-          'Content-Type': upstream.headers.get('content-type') || 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-cache, no-transform'
-        });
-        for await (const chunk of upstream.body) {
-          res.write(chunk);
-        }
-        res.end();
-      } catch (err) {
-        if (res.headersSent) return res.destroy();
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: err.message }));
-      }
+      await handleAgentChatProxy(req, res, { readJson: readJsonBody, proxy: proxyAgentChat, ownerSignal });
       return;
     }
 
@@ -1074,19 +1294,20 @@ async function main() {
     if (route.redirect) {
       return res.writeHead(302, { Location: route.redirect }).end();
     }
+    if (pathname.startsWith('/studio/ops/')) {
+      if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405).end();
+      res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
+    }
     if (route.boardsSnapshot) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         return res.writeHead(405).end('Method Not Allowed');
       }
-      if (!cachedLocalBoards || Date.now() - cachedLocalBoardsAt > 60000) {
-        cachedLocalBoards = await loadLocalBoardsSnapshot();
-        cachedLocalBoardsAt = Date.now();
-      }
+      const snapshot = await getLocalBoardsSnapshot();
       res.writeHead(200, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store'
       });
-      res.end(req.method === 'HEAD' ? '' : JSON.stringify(cachedLocalBoards));
+      res.end(req.method === 'HEAD' ? '' : JSON.stringify(snapshot));
       return;
     }
     try {

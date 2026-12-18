@@ -1,5 +1,6 @@
 import { createServer } from 'node:net';
 import { defineConfig } from '@playwright/test';
+import { GL_PROFILES } from './scripts/dev/gl-profiles.mjs';
 
 export const LOOPBACK_HOST = '127.0.0.1';
 
@@ -48,13 +49,15 @@ export function createPlaywrightConfig(port, env = process.env, platform = proce
   }
   const baseURL = `http://${LOOPBACK_HOST}:${validated}`;
   const python = env.PYTHON || (platform === 'win32' ? 'python' : 'python3');
+  // Opt-in: PLAYWRIGHT_GL=d3d11|metal|... runs Chromium on the real GPU; unset keeps Playwright's default flags (CI behaviour).
+  const glArgs = GL_PROFILES[env.PLAYWRIGHT_GL] || [];
   return defineConfig({
     testDir: './tests',
     testMatch: '**/*.spec.js',
     fullyParallel: true,
     workers: 3,
     projects: [
-      { name: 'chromium', use: { browserName: 'chromium' }, grepInvert: /Firefox music report/ },
+      { name: 'chromium', use: { browserName: 'chromium', ...(glArgs.length ? { launchOptions: { args: glArgs } } : {}) }, grepInvert: /Firefox music report/ },
       { name: 'firefox', use: { browserName: 'firefox' }, grep: /Firefox music report/ }
     ],
     globalTeardown: './tests/cleanup-test-site.mjs',

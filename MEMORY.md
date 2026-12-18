@@ -121,7 +121,7 @@ Start-ScheduledTask -TaskName 'Nishad Local Inference'
 
 ## Game AI failover (`/sev2/` & `/sev1/`) and macOS quick recovery
 
-- `/sev2/` (*The Sovereign Clearinghouse*) uses Cloudflare Workers AI
+- `/sev2/` (*Triple Point*) uses Cloudflare Workers AI
   (`nishad-sev1-ai`: `/sev2/chat`, `/sev2/code-review`, `/sev2/design-review`,
   `/sev2/interviewer-ask`) as primary and **automatically fails over** to
   `INFERENCE_CHAT_ENDPOINT` (the self-hosted Qwen gateway using `{ mode: "chat", messages }` SSE streaming) whenever Workers AI hits Cloudflare's
@@ -223,6 +223,28 @@ Read `inference\README.md` for detailed routing, report policy, publication,
 rollback and runtime constraints. Publishing the static site is a separate
 GitHub Pages release; installing the model is not a deployment.
 
+## 3D Graphical Fidelity Standard & Visual-Critic Loop (`/fogsplit/`, `/sev1/`, `/sev2/`)
+
+Every 3D world, shader, landmark, and terrain change must meet a **modern AAA
+WebGL2 visual bar** (not 1990s/low-poly primitives) before any PR is opened:
+
+- **Water bodies:** Derive reservoir/lake shapes from the real DEM heightfield
+  (upstream valley flood-fill) rather than coarse guessed shapes; use analytical
+  multi-directional wave/Simplex capillary normals (never separable `sin*cos` or
+  blocky finite-difference grid noise), Beer-Lambert depth absorption, Schlick
+  Fresnel reflections, and alpha-feathered shorelines.
+- **Terrain & escarpments:** Inject distance-independent world-space PBR cliff
+  stratification, canopy micro-normal relief, gentle DEM spike smoothing, and
+  height-based valley aerial perspective so satellite textures never stretch
+  blurry over spiky low-poly pyramids.
+- **Structures & atmosphere:** Use procedural PBR albedo/bump/roughness textures,
+  shaped architectural profiles (`ExtrudeGeometry` gravity dams, carved stone
+  gateways), animated translucent water-cascade shaders, and noise-faded mist
+  with zero visible plane edges.
+- **Visual-first GPU iteration:** Run real-GPU captures early, inspect actual
+  screenshots critically against modern AAA reference quality, and iterate in
+  parallel until every viewpoint looks crisp, natural, and handcrafted.
+
 ## Software factory backlog & issue tracking
 
 All repository actions—especially starting new features, triaging issues, and
@@ -243,12 +265,19 @@ repo skill at `.github/skills/issue-tracking/SKILL.md`:
   internal logs in public issues (confidential items belong in a private repo,
   not a private project over public issues). Never push directly to `master`,
   enable recurring scheduled automations, or provision paid/private
-  infrastructure without explicit owner authorization; verified, passing PRs
-  may be merged to `master` without waiting for manual owner review at this
-  stage, **except `uber-feature` / Chronicle AI-harness PRs**
-  (`.github/skills/chronicle-harness/SKILL.md`), which by **agent workflow
-  policy** must stay open in `status:needs-review` (never merged or auto-merged
-  by agents) until `@Nishad94` explicitly approves and merges them (server-side
-  enforcement requires `@Nishad94` to enable a GitHub ruleset or required
-  label-aware Actions check, as `Master Merges` currently requires `0`
-  approving reviews).
+  infrastructure without explicit owner authorization.
+- Follow the [PR feedback gate](sev1/agent-harness/PR_REVIEW.md) before any
+  authorized merge to `master`. Require Copilot review of the latest commit,
+  successful Pages CI, resolved feedback, a clean merge and a passing gate for
+  the inspected snapshot. Green checks alone are not clearance. After a stacked
+  repair is squashed into its parent, verify the new parent head.
+- Check closing and non-closing issue references. Never act on drafts, #94,
+  `uber-feature`, Chronicle harness or owner-held work. Other automations skip
+  dispatcher-owned findings, `review-followup` issues, fix PRs and stacked repairs.
+- **`uber-feature` / Chronicle AI-harness PRs**
+  (`.github/skills/chronicle-harness/SKILL.md`) are **owner-approval-only by
+  agent workflow policy**: agents must keep them open in `status:needs-review`
+  (never merged or auto-merged by agents) until `@Nishad94` explicitly approves
+  and merges them (server-side enforcement requires `@Nishad94` to enable a
+  GitHub ruleset or required label-aware Actions check, as `Master Merges`
+  currently requires `0` approving reviews).

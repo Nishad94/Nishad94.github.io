@@ -36,9 +36,9 @@ Qwen does not read the Git repository at inference time. It sees only the messag
 export const CAREER = [
   {
     company: "Twitter",
-    title: "Software Engineer → Software Engineer II",
-    dates: "Mar 2020 – Jan 2023",
-    location: "Seattle, WA, USA",
+    title: "Software Engineer",
+    dates: "about 3 years",
+    location: "United States",
     notes: [
       "Designed Kafka Observer...",
       "Implemented tenant rate limiting..."
@@ -49,16 +49,16 @@ export const CAREER = [
 
 The file also contains:
 
-- `PROFILE` for identity and public contact links;
-- `EDUCATION` for PICT and Carnegie Mellon;
-- `LOCATION_HISTORY` for residence and relocation periods;
-- `SKILLS`, `PROJECTS`, and `AWARDS`;
+- `PROFILE` for first-name identity and the public GitHub contact link;
+- `EDUCATION` for degrees (no school names or dates);
+- `LOCATION_HISTORY` for residence and relocation phases;
+- `SKILLS` and `PROJECTS`;
 - `ARCHITECTURE_RECEIPTS` for the site’s technical boundaries;
 - `BRANCHES` and `LORE` for clearly labeled fiction and personality.
 
-The separation between career and residence is intentional. Employment dates alone could not answer “How many years was Nishad in the US?” because the post-Cisco period before the January 2024 relocation was not an employment record. The dedicated residence timeline makes the six-year US chapter explicit.
+The separation between career and residence is intentional. Employment durations alone could not answer “How many years was Nishad in the US?” because the time between roles was not an employment record. The dedicated residence timeline makes the roughly six-year US chapter explicit.
 
-The ontology also carries authority rules. The current Bengaluru profile location must not replace Twitter’s historical Seattle location. Real career facts outrank narrative blog prose, and fictional branches never become résumé evidence.
+The ontology also carries authority rules. The current India profile location must not replace Twitter’s historical United States location. Real career facts outrank narrative blog prose, and fictional branches never become résumé evidence. A privacy rule keeps surname, profile links, email and other personal identifiers out of the prompt entirely, so the model deflects instead of guessing.
 
 ## Turning JavaScript objects into sources
 
@@ -68,7 +68,7 @@ The ontology also carries authority rules. The current Bengaluru profile locatio
 document(
   "geography",
   "Residence and relocation timeline",
-  "Documented Pune, United States and Bengaluru periods...",
+  "Documented India and United States residence phases...",
   "/#story",
   LOCATION_HISTORY.map(item => [
     item.location,
@@ -107,7 +107,7 @@ The router does not receive complete articles. It sees a distilled catalog:
 {
   "id": "geography",
   "title": "Residence and relocation timeline",
-  "description": "Documented Pune, United States and Bengaluru residence periods..."
+  "description": "Documented India and United States residence phases..."
 }
 ```
 
@@ -213,9 +213,9 @@ payload = {
 Qwen generates OpenAI-compatible SSE events. The gateway validates each event, removes model-server-specific fields, and forwards a smaller stream:
 
 ```text
-data: {"delta":"Cisco"}
+data: {"delta":"Twitter"}
 
-data: {"delta":" and Microsoft."}
+data: {"delta":" and Moveworks."}
 
 data: {"done":true,"finish_reason":"stop"}
 ```

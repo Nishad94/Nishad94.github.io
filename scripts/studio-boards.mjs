@@ -2,8 +2,10 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import MarkdownIt from 'markdown-it';
 
 const execFileAsync = promisify(execFile);
+const etaMarkdown = new MarkdownIt({ html: true, linkify: false });
 
 export const DEFAULT_REPO = 'Nishad94/Nishad94.github.io';
 export const SCHEMA_VERSION = 'nishad.studio-boards.v1';
@@ -57,7 +59,17 @@ export function safeIsoTimestamp(value) {
 
 export function stripFencedCodeBlocks(markdown) {
   if (typeof markdown !== 'string') return '';
-  return markdown.replace(/```[\s\S]*?```/g, ' ');
+  if (!markdown.includes('```') && !markdown.includes('~~~')) return markdown;
+  const lines = markdown.split(/\r?\n/);
+  const tokens = etaMarkdown.parse(markdown, {});
+  for (const token of tokens) {
+    if (token.type !== 'fence' || !Array.isArray(token.map)) continue;
+    const [start, end] = token.map;
+    for (let lineIdx = Math.max(0, start); lineIdx < Math.min(lines.length, end); lineIdx++) {
+      lines[lineIdx] = '';
+    }
+  }
+  return lines.join('\n');
 }
 
 export function summarizeMarkdown(raw, maxLen = 220) {
@@ -191,26 +203,758 @@ export function extractParentIssueNumber(issue, repo = DEFAULT_REPO) {
   return null;
 }
 
-function findEtaInText(text) {
-  if (typeof text !== 'string' || !text.trim()) return null;
-  const cleaned = stripFencedCodeBlocks(text);
-  for (const rawLine of cleaned.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
+function findMatchingClose(tokens, openIdx) {
+  const openType = tokens[openIdx].type;
+  const closeType = openType.replace(/_open$/, '_close');
+  let depth = 0;
+  for (let i = openIdx; i < tokens.length; i++) {
+    if (tokens[i].type === openType) depth++;
+    else if (tokens[i].type === closeType) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
 
-    const tableMatch = line.match(/^\|\s*\*{0,2}ETA\*{0,2}\s*\|\s*(.+?)\s*\|$/i);
-    if (tableMatch) {
-      const value = summarizeMarkdown(tableMatch[1], 180);
-      if (value) return value;
+function buildCloseIndexMap(tokens) {
+  const closeByOpen = new Map();
+  const stacks = new Map();
+  for (let i = 0; i < tokens.length; i++) {
+    const type = tokens[i].type;
+    if (type.endsWith('_open')) {
+      const base = type.slice(0, -5);
+      let stack = stacks.get(base);
+      if (!stack) {
+        stack = [];
+        stacks.set(base, stack);
+      }
+      stack.push(i);
+    } else if (type.endsWith('_close')) {
+      const base = type.slice(0, -6);
+      const stack = stacks.get(base);
+      if (stack && stack.length) {
+        closeByOpen.set(stack.pop(), i);
+      }
+    }
+  }
+  return closeByOpen;
+}
+
+function tokensToPlainText(tokens, start = 0, end = tokens ? tokens.length : 0, prefix = '') {
+  let out = prefix;
+  let strikeDepth = 0;
+  for (let i = start; i < end; i++) {
+    const token = tokens[i];
+    if (token.type === 's_open') {
+      strikeDepth++;
+      continue;
+    }
+    if (token.type === 's_close') {
+      strikeDepth = Math.max(0, strikeDepth - 1);
+      continue;
+    }
+    if (strikeDepth > 0) continue;
+    if (token.type === 'text' || token.type === 'code_inline') {
+      out += token.content;
+    } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
+      out += ' ';
+    } else if (token.type === 'image') {
+      out += token.children ? tokensToPlainText(token.children) : (token.content || '');
+    }
+  }
+  const cleaned = sanitizeText(out, 180);
+  if (!cleaned || /^[-*_]{3,}$/.test(cleaned)) return '';
+  return cleaned;
+}
+
+function classifyEtaLabelText(text) {
+  if (typeof text !== 'string') return null;
+  if (/^ETA\s*:$/i.test(text)) return 'with-colon';
+  if (/^ETA$/i.test(text)) return 'bare';
+  return null;
+}
+
+function extractEtaLabelKind(tokens) {
+  let out = '';
+  let strikeDepth = 0;
+  for (const token of tokens || []) {
+    if (token.type === 's_open') {
+      strikeDepth++;
+      continue;
+    }
+    if (token.type === 's_close') {
+      strikeDepth = Math.max(0, strikeDepth - 1);
+      continue;
+    }
+    if (strikeDepth > 0) return null;
+    if (token.type === 'code_inline' || token.type === 'image') return null;
+    if (token.type === 'text') {
+      out += token.content;
+    } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
+      out += ' ';
+    }
+  }
+  return classifyEtaLabelText(out.trim());
+}
+
+function getSpanEtaLabelText(tokens, start, end, closeByOpen, labelMemo) {
+  let out = '';
+  for (let i = start; i < end; i++) {
+    const t = tokens[i];
+    if (t.type === 'html_inline') continue;
+    if (t.type === 's_open' || t.type === 'code_inline' || t.type === 'image') return null;
+    if (t.type === 'strong_open' || t.type === 'em_open') {
+      const nestedClose = closeByOpen.get(i);
+      if (nestedClose === undefined || nestedClose >= end) return null;
+      let nestedText;
+      if (labelMemo.has(i)) {
+        nestedText = labelMemo.get(i);
+      } else {
+        nestedText = getSpanEtaLabelText(tokens, i + 1, nestedClose, closeByOpen, labelMemo);
+        labelMemo.set(i, nestedText);
+      }
+      if (nestedText === null) return null;
+      out += nestedText;
+      i = nestedClose;
+      if (out.replace(/\s+/g, ' ').trim().length > 5) return null;
+      continue;
+    }
+    if (t.type === 'text') {
+      out += t.content;
+      if (out.replace(/\s+/g, ' ').trim().length > 5) return null;
+    } else if (t.type === 'softbreak' || t.type === 'hardbreak') {
+      out += ' ';
+    }
+  }
+  const trimmed = out.replace(/\s+/g, ' ').trim();
+  if (!trimmed) return '';
+  if (/^ETA\s*:?$/i.test(trimmed)) return trimmed;
+  return null;
+}
+
+function getCachedSpanEtaLabelText(tokens, openPos, closePos, closeByOpen, labelMemo) {
+  if (labelMemo.has(openPos)) return labelMemo.get(openPos);
+  const labelText = getSpanEtaLabelText(tokens, openPos + 1, closePos, closeByOpen, labelMemo);
+  labelMemo.set(openPos, labelText);
+  return labelText;
+}
+
+function extractAfterColonValue(tokens, start, end) {
+  let a = start;
+  while (a < end && (tokens[a].type === 'html_inline' || (tokens[a].type === 'text' && !tokens[a].content))) {
+    a++;
+  }
+  if (a >= end || tokens[a].type !== 'text') return null;
+  const colonMatch = tokens[a].content.match(/^\s*:\s*([\s\S]*)$/);
+  if (!colonMatch) return null;
+  return tokensToPlainText(tokens, a + 1, end, colonMatch[1]) || null;
+}
+
+function extractBoundedEmphasizedEta(children, openPos, closeByOpen, etaMemo, labelMemo) {
+  if (etaMemo.has(openPos)) return etaMemo.get(openPos);
+
+  const closePos = closeByOpen.get(openPos);
+  if (closePos === undefined) {
+    etaMemo.set(openPos, null);
+    return null;
+  }
+
+  let result = null;
+  let i = openPos + 1;
+  while (i < closePos) {
+    const t = children[i];
+    if (t.type === 'html_inline' || (t.type === 'text' && !t.content.trim())) {
+      i++;
+      continue;
+    }
+    if (t.type === 'strong_open' || t.type === 'em_open') {
+      const nestedClose = closeByOpen.get(i);
+      if (nestedClose !== undefined && nestedClose < closePos) {
+        // Check the tighter nested emphasis span first so "***ETA: Unknown.** Trailing.*" stays bounded.
+        const nestedEta = extractBoundedEmphasizedEta(children, i, closeByOpen, etaMemo, labelMemo);
+        if (nestedEta) {
+          result = nestedEta;
+          break;
+        }
+        // Enclosing-span fallback when the nested span is a label-only prefix (e.g. "***ETA:** Unknown*").
+        const labelText = getCachedSpanEtaLabelText(children, i, nestedClose, closeByOpen, labelMemo);
+        const labelKind = classifyEtaLabelText(labelText);
+        if (labelKind === 'with-colon') {
+          result = tokensToPlainText(children, nestedClose + 1, closePos) || null;
+          break;
+        }
+        if (labelKind === 'bare') {
+          result = extractAfterColonValue(children, nestedClose + 1, closePos);
+          break;
+        }
+        if (labelText === '') {
+          i = nestedClose + 1;
+          continue;
+        }
+      }
+      break;
+    }
+    if (t.type === 'text') {
+      const match = t.content.match(/^\s*ETA\s*:\s*([\s\S]*)$/i);
+      if (match) {
+        result = tokensToPlainText(children, i + 1, closePos, match[1]) || null;
+      }
+    }
+    break;
+  }
+
+  etaMemo.set(openPos, result);
+  return result;
+}
+
+function extractStandalonePipeRowEta(lineTokens) {
+  const nonEmpty = lineTokens.filter(t => t.type !== 'html_inline' && !(t.type === 'text' && !t.content));
+  if (!nonEmpty.length) return null;
+  const first = nonEmpty[0];
+  const last = nonEmpty[nonEmpty.length - 1];
+  if (first.type !== 'text' || !first.content.trimStart().startsWith('|')) return null;
+  if (last.type !== 'text' || !last.content.trimEnd().endsWith('|')) return null;
+
+  // Split only text tokens on '|' so pipes inside code_inline spans stay intact.
+  const cells = [[]];
+  for (const token of lineTokens) {
+    if (token.type !== 'text') {
+      cells[cells.length - 1].push(token);
+      continue;
+    }
+    const parts = token.content.split('|');
+    for (let p = 0; p < parts.length; p++) {
+      if (p > 0) cells.push([]);
+      if (parts[p]) cells[cells.length - 1].push({ type: 'text', content: parts[p] });
+    }
+  }
+  cells.shift();
+  cells.pop();
+  if (cells.length < 2) return null;
+
+  if (!extractEtaLabelKind(cells[0])) return null;
+  const values = cells.slice(1).map(cell => tokensToPlainText(cell)).filter(Boolean);
+  return sanitizeText(values.join(' · '), 180) || null;
+}
+
+const FIELD_LABEL_STEM_RE = /^[A-Za-z][A-Za-z0-9 /&_-]{0,38}$/;
+const LEADING_METADATA_FIELD_LABELS = new Set([
+  'area',
+  'assignee',
+  'assignees',
+  'blocker',
+  'blockers',
+  'blockers / decisions needed',
+  'branch',
+  'commit',
+  'commits',
+  'decision',
+  'decisions',
+  'decisions needed',
+  'dependencies',
+  'dependency',
+  'eta',
+  'evidence',
+  'issue',
+  'issues',
+  'link',
+  'links',
+  'next',
+  'next step',
+  'next steps',
+  'open issues',
+  'owner',
+  'owners',
+  'pr',
+  'pr / commit',
+  'prs',
+  'priority',
+  'progress',
+  'reviewer',
+  'reviewers',
+  'risk',
+  'risks',
+  'scope',
+  'state',
+  'status',
+  'summary',
+  'tracking',
+  'verification'
+]);
+
+function buildFieldLabelCache(tokens, closeByOpen) {
+  const spanTextByOpen = new Map();
+  const stack = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (t.type === 'strong_open' || t.type === 'em_open') {
+      const closePos = closeByOpen.get(i);
+      if (closePos !== undefined) {
+        stack.push({ openPos: i, closePos, text: '', valid: true });
+      } else if (stack.length) {
+        stack[stack.length - 1].valid = false;
+      }
+      continue;
+    }
+    if (t.type === 'strong_close' || t.type === 'em_close') {
+      if (stack.length && stack[stack.length - 1].closePos === i) {
+        const frame = stack.pop();
+        spanTextByOpen.set(frame.openPos, frame.valid ? frame.text : null);
+        if (stack.length) {
+          const parent = stack[stack.length - 1];
+          if (!frame.valid) {
+            parent.valid = false;
+          } else if (parent.valid) {
+            if (parent.text.length + frame.text.length > 48) {
+              parent.valid = false;
+            } else {
+              parent.text += frame.text;
+            }
+          }
+        }
+      } else if (stack.length) {
+        stack[stack.length - 1].valid = false;
+      }
+      continue;
+    }
+    if (t.type === 'html_inline') continue;
+    if (!stack.length) continue;
+    const top = stack[stack.length - 1];
+    if (t.type === 'text') {
+      if (top.valid) {
+        if (top.text.length + t.content.length > 48) {
+          top.valid = false;
+        } else {
+          top.text += t.content;
+        }
+      }
+    } else {
+      top.valid = false;
+    }
+  }
+
+  const nextSignificant = new Int32Array(tokens.length);
+  let nextIdx = tokens.length;
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    nextSignificant[i] = nextIdx;
+    const t = tokens[i];
+    if (t.type !== 'html_inline' && !(t.type === 'text' && !t.content)) {
+      nextIdx = i;
+    }
+  }
+
+  return { spanTextByOpen, nextSignificant };
+}
+
+function getEmphasizedFieldLabelStem(tokens, openPos, closePos, limit, fieldLabelCache) {
+  const raw = fieldLabelCache.spanTextByOpen.get(openPos);
+  if (typeof raw !== 'string') return null;
+  const label = raw.replace(/\s+/g, ' ').trim();
+  if (!label) return null;
+  if (label.endsWith(':')) {
+    const stem = label.slice(0, -1).trim();
+    return FIELD_LABEL_STEM_RE.test(stem) ? stem : null;
+  }
+  if (!FIELD_LABEL_STEM_RE.test(label)) return null;
+  const next = fieldLabelCache.nextSignificant[closePos];
+  return next < limit && tokens[next].type === 'text' && /^\s*:/.test(tokens[next].content)
+    ? label
+    : null;
+}
+
+function stripTrailingFieldSeparator(text) {
+  let end = text.length;
+  while (end > 0) {
+    while (end > 0 && /\s/.test(text[end - 1])) end--;
+    if (end === 0) break;
+    const ch = text[end - 1];
+    if (ch === ',' || ch === ';' || ch === '·' || ch === '•' || ch === '|' || ch === '—' || ch === '–') {
+      end--;
+      continue;
+    }
+    if (ch === '-' && end >= 2 && /\s/.test(text[end - 2])) {
+      end--;
+      continue;
+    }
+    break;
+  }
+  return text.slice(0, end);
+}
+
+function scanTextForSegmentBoundary(str, parenDepth, prevEndedWithWs, atEnd) {
+  let depth = parenDepth;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '(') {
+      depth++;
+      continue;
+    }
+    if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth > 0) continue;
+    if (ch === '·' || ch === '•' || ch === '|') {
+      const prevWs = i > 0 ? /\s/.test(str[i - 1]) : prevEndedWithWs;
+      const nextWs = i + 1 < str.length ? /\s/.test(str[i + 1]) : atEnd;
+      if (prevWs && nextWs) {
+        return { text: str.slice(0, i), stopped: true, parenDepth: depth };
+      }
+    }
+  }
+  return { text: str, stopped: false, parenDepth: depth };
+}
+
+function extractFieldEtaValue(tokens, start, end, closeByOpen, fieldLabelMemo, initialText = '') {
+  let out = '';
+  let hasValue = false;
+  let strikeDepth = 0;
+  let parenDepth = 0;
+  let linkDepth = 0;
+  let prevEndedWithWs = true;
+  let stoppedAtBoundary = false;
+
+  if (initialText) {
+    const scanned = scanTextForSegmentBoundary(initialText, parenDepth, prevEndedWithWs, start >= end);
+    out += scanned.text;
+    parenDepth = scanned.parenDepth;
+    if (scanned.text) {
+      if (!hasValue && /\S/.test(scanned.text)) hasValue = true;
+      prevEndedWithWs = /\s/.test(scanned.text[scanned.text.length - 1]);
+    }
+    if (scanned.stopped) stoppedAtBoundary = true;
+  }
+
+  for (let i = start; i < end && !stoppedAtBoundary; i++) {
+    const token = tokens[i];
+    if (token.type === 's_open') {
+      strikeDepth++;
+      continue;
+    }
+    if (token.type === 's_close') {
+      strikeDepth = Math.max(0, strikeDepth - 1);
+      continue;
+    }
+    if (strikeDepth > 0) continue;
+
+    if (token.type === 'link_open') {
+      linkDepth++;
+      continue;
+    }
+    if (token.type === 'link_close') {
+      linkDepth = Math.max(0, linkDepth - 1);
+      continue;
     }
 
-    const fieldMatch = line.match(/^(?:[-*•]\s+)?(?:\*{1,2}ETA:?\*{1,2}\s*:?|\bETA\s*:)\s*(.+)$/i);
-    if (fieldMatch) {
-      const value = summarizeMarkdown(fieldMatch[1], 180);
-      if (value) return value;
+    if ((token.type === 'strong_open' || token.type === 'em_open') && parenDepth === 0 && linkDepth === 0) {
+      const closePos = closeByOpen.get(i);
+      if (closePos !== undefined && closePos < end) {
+        const lastChar = out.length ? out[out.length - 1] : '';
+        if (!lastChar || !/[A-Za-z0-9]/.test(lastChar)) {
+          if (!fieldLabelMemo.cache) {
+            fieldLabelMemo.cache = buildFieldLabelCache(tokens, closeByOpen);
+          }
+          const fieldStem = getEmphasizedFieldLabelStem(tokens, i, closePos, end, fieldLabelMemo.cache);
+          if (fieldStem && (hasValue || LEADING_METADATA_FIELD_LABELS.has(fieldStem.toLowerCase()))) {
+            stoppedAtBoundary = true;
+            break;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (token.type === 'text') {
+      if (!token.content) continue;
+      if (linkDepth > 0) {
+        out += token.content;
+        if (!hasValue && /\S/.test(token.content)) hasValue = true;
+        prevEndedWithWs = /\s/.test(token.content[token.content.length - 1]);
+        continue;
+      }
+      const scanned = scanTextForSegmentBoundary(token.content, parenDepth, prevEndedWithWs, i + 1 >= end);
+      out += scanned.text;
+      parenDepth = scanned.parenDepth;
+      if (scanned.text) {
+        if (!hasValue && /\S/.test(scanned.text)) hasValue = true;
+        prevEndedWithWs = /\s/.test(scanned.text[scanned.text.length - 1]);
+      }
+      if (scanned.stopped) {
+        stoppedAtBoundary = true;
+        break;
+      }
+    } else if (token.type === 'code_inline') {
+      out += token.content;
+      if (token.content) {
+        if (!hasValue && /\S/.test(token.content)) hasValue = true;
+        prevEndedWithWs = /\s/.test(token.content[token.content.length - 1]);
+      }
+    } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
+      out += ' ';
+      prevEndedWithWs = true;
+    } else if (token.type === 'image') {
+      const alt = token.children ? tokensToPlainText(token.children) : (token.content || '');
+      out += alt;
+      if (alt) {
+        if (!hasValue && /\S/.test(alt)) hasValue = true;
+        prevEndedWithWs = /\s/.test(alt[alt.length - 1]);
+      }
+    }
+  }
+
+  if (stoppedAtBoundary) {
+    out = stripTrailingFieldSeparator(out);
+  }
+  const cleaned = sanitizeText(out, 180);
+  if (!cleaned || /^[-*_]{3,}$/.test(cleaned)) return null;
+  return cleaned;
+}
+
+function extractAfterColonFieldEtaValue(tokens, start, end, closeByOpen, fieldLabelMemo) {
+  let a = start;
+  while (a < end && (tokens[a].type === 'html_inline' || (tokens[a].type === 'text' && !tokens[a].content))) {
+    a++;
+  }
+  if (a >= end || tokens[a].type !== 'text') return null;
+  const colonMatch = tokens[a].content.match(/^\s*:\s*([\s\S]*)$/);
+  if (!colonMatch) return null;
+  return extractFieldEtaValue(tokens, a + 1, end, closeByOpen, fieldLabelMemo, colonMatch[1]);
+}
+
+function extractMidlineEmphasizedFieldEta(children, openPos, closePos, limit, closeByOpen, labelMemo, fieldLabelMemo) {
+  if (closePos === undefined || closePos >= limit) return null;
+  const labelText = getCachedSpanEtaLabelText(children, openPos, closePos, closeByOpen, labelMemo);
+  const labelKind = classifyEtaLabelText(labelText);
+  if (!labelKind) return null;
+  if (labelKind === 'with-colon') {
+    return extractFieldEtaValue(children, closePos + 1, limit, closeByOpen, fieldLabelMemo);
+  }
+  return extractAfterColonFieldEtaValue(children, closePos + 1, limit, closeByOpen, fieldLabelMemo);
+}
+
+function extractStartOfLineFieldEta(children, start, end, closeByOpen, labelMemo, fieldLabelMemo) {
+  let idx = start;
+  let strikeDepth = 0;
+  while (idx < end) {
+    const t = children[idx];
+    if (t.type === 's_open') {
+      strikeDepth++;
+      idx++;
+      continue;
+    }
+    if (t.type === 's_close') {
+      strikeDepth = Math.max(0, strikeDepth - 1);
+      idx++;
+      continue;
+    }
+    if (t.type === 'html_inline') {
+      idx++;
+      continue;
+    }
+    if (t.type === 'text') {
+      const stripped = t.content.replace(/^\s*(?:•\s+)?/, '');
+      if (!stripped) {
+        idx++;
+        continue;
+      }
+      if (strikeDepth > 0) return null;
+      const plainMatch = stripped.match(/^ETA\s*:\s*([\s\S]*)$/i);
+      if (plainMatch) {
+        return extractFieldEtaValue(children, idx + 1, end, closeByOpen, fieldLabelMemo, plainMatch[1]);
+      }
+      return null;
+    }
+    if (strikeDepth > 0) return null;
+    if (t.type === 'strong_open' || t.type === 'em_open') {
+      const closeIdx = closeByOpen.get(idx);
+      if (closeIdx === undefined || closeIdx >= end) return null;
+      const labelText = getCachedSpanEtaLabelText(children, idx, closeIdx, closeByOpen, labelMemo);
+      const labelKind = classifyEtaLabelText(labelText);
+      if (!labelKind) return null;
+      if (labelKind === 'with-colon') {
+        return extractFieldEtaValue(children, closeIdx + 1, end, closeByOpen, fieldLabelMemo);
+      }
+      return extractAfterColonFieldEtaValue(children, closeIdx + 1, end, closeByOpen, fieldLabelMemo);
+    }
+    return null;
+  }
+  return null;
+}
+
+function findEtaInInline(inlineToken) {
+  const children = inlineToken?.children;
+  if (!Array.isArray(children) || !children.length) return null;
+
+  const closeByOpen = buildCloseIndexMap(children);
+  const etaMemo = new Map();
+  const labelMemo = new Map();
+  const fieldLabelMemo = { cache: null };
+
+  const lines = [];
+  let lineStart = 0;
+  for (let i = 0; i < children.length; i++) {
+    if (children[i].type === 'softbreak' || children[i].type === 'hardbreak') {
+      lines.push([lineStart, i]);
+      lineStart = i + 1;
+    }
+  }
+  lines.push([lineStart, children.length]);
+
+  let strikeDepth = 0;
+  const enclosingCloseStack = [];
+  for (const [start, end] of lines) {
+    if (strikeDepth === 0) {
+      const pipeEta = extractStandalonePipeRowEta(children.slice(start, end));
+      if (pipeEta) return pipeEta;
+
+      const lineLimit = enclosingCloseStack.length
+        ? Math.min(end, enclosingCloseStack[enclosingCloseStack.length - 1])
+        : end;
+      const fieldEta = extractStartOfLineFieldEta(children, start, lineLimit, closeByOpen, labelMemo, fieldLabelMemo);
+      if (fieldEta) return fieldEta;
+    }
+
+    let prevEndsWithAlnum = false;
+    for (let pos = start; pos < end; pos++) {
+      const token = children[pos];
+      if (token.type === 's_open') {
+        strikeDepth++;
+        prevEndsWithAlnum = false;
+        continue;
+      }
+      if (token.type === 's_close') {
+        strikeDepth = Math.max(0, strikeDepth - 1);
+        prevEndsWithAlnum = false;
+        continue;
+      }
+      if (token.type === 'html_inline') continue;
+      if (token.type === 'text') {
+        if (token.content) prevEndsWithAlnum = /[A-Za-z0-9]/.test(token.content[token.content.length - 1]);
+        continue;
+      }
+      if (token.type === 'strong_open' || token.type === 'em_open') {
+        const closePos = closeByOpen.get(pos);
+        if (strikeDepth === 0 && !prevEndsWithAlnum && !etaMemo.has(pos)) {
+          const value = extractBoundedEmphasizedEta(children, pos, closeByOpen, etaMemo, labelMemo);
+          if (value) return value;
+          const enclosingLimit = enclosingCloseStack.length
+            ? Math.min(end, enclosingCloseStack[enclosingCloseStack.length - 1])
+            : end;
+          const midlineValue = extractMidlineEmphasizedFieldEta(
+            children,
+            pos,
+            closePos,
+            enclosingLimit,
+            closeByOpen,
+            labelMemo,
+            fieldLabelMemo
+          );
+          if (midlineValue) return midlineValue;
+        }
+        if (closePos !== undefined) enclosingCloseStack.push(closePos);
+        continue;
+      }
+      if (token.type === 'link_open') {
+        const closePos = closeByOpen.get(pos);
+        if (closePos !== undefined) enclosingCloseStack.push(closePos);
+        prevEndsWithAlnum = false;
+        continue;
+      }
+      if (token.type === 'strong_close' || token.type === 'em_close') {
+        while (enclosingCloseStack.length && enclosingCloseStack[enclosingCloseStack.length - 1] <= pos) {
+          enclosingCloseStack.pop();
+        }
+        continue;
+      }
+      if (token.type === 'link_close') {
+        while (enclosingCloseStack.length && enclosingCloseStack[enclosingCloseStack.length - 1] <= pos) {
+          enclosingCloseStack.pop();
+        }
+        prevEndsWithAlnum = false;
+        continue;
+      }
+      prevEndsWithAlnum = false;
     }
   }
   return null;
+}
+
+function findEtaInTokens(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+
+    if (token.type === 'fence' || token.type === 'code_block') continue;
+
+    // Type-2 HTML comment blocks may carry visible trailing Markdown after '-->' on the closing line.
+    if (token.type === 'html_block') {
+      if (token.content.trimStart().startsWith('<!--')) {
+        let rest = token.content;
+        while (/^\s*<!--/.test(rest)) {
+          rest = rest.replace(/^\s*<!--[\s\S]*?(?:-->|$)/, '');
+        }
+        const trimmedRest = rest.trim();
+        if (trimmedRest && trimmedRest !== token.content.trim()) {
+          const found = findEtaInTokens(etaMarkdown.parse(trimmedRest, {}));
+          if (found) return found;
+        }
+      }
+      continue;
+    }
+
+    if (token.type === 'table_open') {
+      const tableEnd = findMatchingClose(tokens, i);
+      const limit = tableEnd === -1 ? tokens.length : tableEnd;
+      for (let r = i + 1; r < limit; r++) {
+        if (tokens[r].type !== 'tr_open') continue;
+        const rowEnd = findMatchingClose(tokens, r);
+        const rowLimit = rowEnd === -1 ? limit : rowEnd;
+        const cells = [];
+        for (let c = r + 1; c < rowLimit; c++) {
+          if (tokens[c].type === 'th_open' || tokens[c].type === 'td_open') {
+            const cellEnd = findMatchingClose(tokens, c);
+            const cellLimit = cellEnd === -1 ? rowLimit : cellEnd;
+            let cellInline = null;
+            for (let k = c + 1; k < cellLimit; k++) {
+              if (tokens[k].type === 'inline') {
+                cellInline = tokens[k];
+                break;
+              }
+            }
+            cells.push(cellInline);
+            if (cellEnd !== -1) c = cellEnd;
+          }
+        }
+        if (cells.length >= 2 && cells[0] && extractEtaLabelKind(cells[0].children)) {
+          const values = cells
+            .slice(1)
+            .map(cell => tokensToPlainText(cell?.children || []))
+            .filter(Boolean);
+          const value = sanitizeText(values.join(' · '), 180);
+          if (value) return value;
+        }
+        for (const cell of cells) {
+          if (!cell) continue;
+          const inlineEta = findEtaInInline(cell);
+          if (inlineEta) return inlineEta;
+        }
+        if (rowEnd !== -1) r = rowEnd;
+      }
+      if (tableEnd !== -1) i = tableEnd;
+      continue;
+    }
+
+    if (token.type === 'inline') {
+      const found = findEtaInInline(token);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function findEtaInText(text) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  return findEtaInTokens(etaMarkdown.parse(text, {}));
 }
 
 export function extractEta(commentBodies = [], issueBody = '') {
@@ -329,6 +1073,791 @@ function compareUpdatedDesc(a, b) {
   return tsB - tsA;
 }
 
+const MAX_LINKED_PRS_PER_ISSUE = 5;
+const MAX_PR_SCAN_CHARS = 20000;
+const ISSUE_LINK_SENTINEL = ' \u001f ';
+
+const ISSUE_LINK_KEYWORD_SRC =
+  '(?:(?:closes|closed|close|fixes|fixed|fix|resolves|resolved|resolve|' +
+  'relates[ \\t]+to|related[ \\t]+to|references|refs|addresses|' +
+  'part[ \\t]+of|implements|tracks|requested[ \\t]+in)(?:[ \\t]+(?:issues?|epics?))?|' +
+  'related[ \\t]+(?:epics?|issues?))';
+
+const ISSUE_LINK_KEYWORD_RE = new RegExp(`\\b(?:${ISSUE_LINK_KEYWORD_SRC})\\b`, 'gi');
+const LINK_KEYWORD_ONLY_RE = new RegExp(`^(?:${ISSUE_LINK_KEYWORD_SRC})[ \\t]*:?$`, 'i');
+const LINK_KEYWORD_WITH_REF_RE = new RegExp(
+  `\\b(?:${ISSUE_LINK_KEYWORD_SRC})\\b[\\s\\S]*(?:#\\d{1,7}\\b|https://github\\.com/[^\\s]+/issues/\\d{1,7}\\b)`,
+  'i'
+);
+const LINK_INNER_REF_RE = /(?:https:\/\/github\.com\/[^\s)]+\/issues\/\d{1,7}(?:[?#][^\s,;)\]}]*)?|(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#\d{1,7}\b)/gi;
+const ANY_GITHUB_ISSUE_URL_RE =
+  /^https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*)\/issues\/(\d{1,7})(?:[?#][^\s]*)?$/i;
+const STICKY_ANY_ISSUE_REF_RE =
+  /(?:https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*)\/issues\/(\d{1,7})(?:[?#][^\s,;)\]}]*)?(?=$|[\s.,;:!?)\]}])|([A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*)#(\d{1,7})\b|#(\d{1,7})\b)/iy;
+const FIRST_REF_SEP_RE = /(?:[ \t]*:[ \t]*|[ \t]+)/y;
+const LIST_REF_SEP_RE = /(?:[ \t]*,[ \t]*(?:(?:and|&)[ \t]+)?|[ \t]+(?:and|&)[ \t]+|[ \t]+)/iy;
+const NEGATION_BEFORE_KEYWORD_RE =
+  /(?:^|[^\w'])(?:no[ \t]+longer|(?:not|doesn['’]t|don['’]t|didn['’]t|won['’]t|can['’]t|cannot|shouldn['’]t|wouldn['’]t|isn['’]t|aren['’]t)(?:[ \t]+yet)?|no|never|without)[ \t]+$/i;
+const SKIP_BEFORE_BARE_TITLE_REF_RE =
+  /(?:^|[^\w'])(?:pr|pull[ \t]+request)[ \t]*:?[ \t]+$|(?:^|[^\w'])(?:no[ \t]+longer|not|unlike|excluding|except|without)[ \t]+$/i;
+
+const SUPPRESSED_HTML_TAGS = new Set([
+  'code', 'pre', 'del', 's', 'strike', 'script', 'style',
+  'textarea', 'template', 'noscript', 'svg', 'title'
+]);
+const RAW_TEXT_HTML_TAGS = new Set(['script', 'style', 'textarea', 'title']);
+const VOID_HTML_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+  'link', 'meta', 'param', 'source', 'track', 'wbr'
+]);
+const BLOCK_BOUNDARY_HTML_TAGS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd',
+  'details', 'dialog', 'div', 'dl', 'dt', 'fieldset', 'figcaption',
+  'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'header', 'hgroup', 'hr', 'li', 'main', 'nav', 'ol', 'p', 'section',
+  'summary', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul'
+]);
+const NAMED_HTML_ENTITIES = {
+  amp: '&',
+  apos: "'",
+  gt: '>',
+  lt: '<',
+  nbsp: ' ',
+  quot: '"',
+  rsquo: '’'
+};
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function decodeHtmlText(raw) {
+  if (typeof raw !== 'string' || !raw.includes('&')) return raw || '';
+  return raw.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]+));/gi, (match, dec, hex, named) => {
+    if (dec !== undefined) {
+      const code = Number.parseInt(dec, 10);
+      if (!etaMarkdown.utils.isValidEntityCode(code)) return match;
+      return code === 0xa0 ? ' ' : etaMarkdown.utils.fromCodePoint(code);
+    }
+    if (hex !== undefined) {
+      const code = Number.parseInt(hex, 16);
+      if (!etaMarkdown.utils.isValidEntityCode(code)) return match;
+      return code === 0xa0 ? ' ' : etaMarkdown.utils.fromCodePoint(code);
+    }
+    const key = named.toLowerCase();
+    return Object.hasOwn(NAMED_HTML_ENTITIES, key) ? NAMED_HTML_ENTITIES[key] : match;
+  });
+}
+
+function isHtmlSuppressed(openTags) {
+  return openTags.some(entry => entry.suppressed);
+}
+
+function popHtmlTag(openTags, tagName) {
+  for (let i = openTags.length - 1; i >= 0; i--) {
+    if (openTags[i].tag === tagName) {
+      openTags.length = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+function scanHtmlTag(html, start) {
+  const len = html.length;
+  if (start + 1 >= len || html[start] !== '<') return null;
+
+  if (html.startsWith('<!--', start)) {
+    if (html[start + 4] === '>') return { kind: 'comment', end: start + 5 };
+    if (html.startsWith('->', start + 4)) return { kind: 'comment', end: start + 6 };
+    const closeIdx = html.indexOf('-->', start + 4);
+    return { kind: 'comment', end: closeIdx === -1 ? len : closeIdx + 3 };
+  }
+
+  if (html.startsWith('<![CDATA[', start)) {
+    const closeIdx = html.indexOf(']]>', start + 9);
+    return { kind: 'ignore', end: closeIdx === -1 ? len : closeIdx + 3 };
+  }
+
+  if (html[start + 1] === '?') {
+    const closeIdx = html.indexOf('?>', start + 2);
+    return { kind: 'ignore', end: closeIdx === -1 ? len : closeIdx + 2 };
+  }
+
+  if (html[start + 1] === '!' && /[A-Za-z]/.test(html[start + 2] || '')) {
+    let pos = start + 2;
+    let quote = '';
+    while (pos < len) {
+      const ch = html[pos++];
+      if (quote) {
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        return { kind: 'ignore', end: pos };
+      }
+    }
+    return { kind: 'ignore', end: len };
+  }
+
+  if (html[start + 1] === '/') {
+    const nameStart = start + 2;
+    if (nameStart >= len || !/[A-Za-z]/.test(html[nameStart])) return null;
+    let pos = nameStart + 1;
+    while (pos < len && /[A-Za-z0-9-]/.test(html[pos])) pos++;
+    const tag = html.slice(nameStart, pos).toLowerCase();
+    while (pos < len && /\s/.test(html[pos])) pos++;
+    if (pos >= len || html[pos] !== '>') return null;
+    return { kind: 'close', tag, end: pos + 1 };
+  }
+
+  if (!/[A-Za-z]/.test(html[start + 1])) return null;
+  let pos = start + 2;
+  while (pos < len && /[A-Za-z0-9-]/.test(html[pos])) pos++;
+  const tag = html.slice(start + 1, pos).toLowerCase();
+  if (pos >= len || !/[\s/>]/.test(html[pos])) return null;
+
+  let hidden = false;
+  let href = '';
+  let selfClosing = false;
+
+  while (pos < len) {
+    while (pos < len && /\s/.test(html[pos])) pos++;
+    if (pos >= len) return null;
+    if (html[pos] === '>') {
+      return { kind: 'open', tag, hidden, href, selfClosing, end: pos + 1 };
+    }
+    if (html[pos] === '/') {
+      let afterSlash = pos + 1;
+      while (afterSlash < len && /\s/.test(html[afterSlash])) afterSlash++;
+      if (afterSlash < len && html[afterSlash] === '>') {
+        selfClosing = true;
+        return { kind: 'open', tag, hidden, href, selfClosing, end: afterSlash + 1 };
+      }
+      pos++;
+      continue;
+    }
+
+    const attrStart = pos;
+    while (pos < len && !/[\s=/>"'<]/.test(html[pos])) pos++;
+    if (pos === attrStart) {
+      pos++;
+      continue;
+    }
+    const attrName = html.slice(attrStart, pos).toLowerCase();
+    while (pos < len && /\s/.test(html[pos])) pos++;
+
+    let attrVal = '';
+    if (pos < len && html[pos] === '=') {
+      pos++;
+      while (pos < len && /\s/.test(html[pos])) pos++;
+      if (pos < len && (html[pos] === '"' || html[pos] === "'")) {
+        const quote = html[pos++];
+        const valStart = pos;
+        while (pos < len && html[pos] !== quote) pos++;
+        if (pos >= len) return null;
+        attrVal = html.slice(valStart, pos);
+        pos++;
+      } else {
+        const valStart = pos;
+        while (pos < len && !/[\s>"'`<]/.test(html[pos])) {
+          if (html[pos] === '/' && html[pos + 1] === '>') break;
+          pos++;
+        }
+        attrVal = html.slice(valStart, pos);
+      }
+    }
+
+    if (attrName === 'hidden') {
+      hidden = true;
+    } else if (attrName === 'href' && !href) {
+      href = decodeHtmlText(attrVal).trim();
+    }
+  }
+  return null;
+}
+
+function stripLeadingHtmlComments(content) {
+  let pos = 0;
+  let stripped = false;
+  while (pos < content.length) {
+    while (pos < content.length && /\s/.test(content[pos])) pos++;
+    if (!content.startsWith('<!--', pos)) break;
+    const parsed = scanHtmlTag(content, pos);
+    if (!parsed || parsed.kind !== 'comment') break;
+    pos = parsed.end;
+    stripped = true;
+  }
+  return stripped ? content.slice(pos) : null;
+}
+
+function findClosingHtmlAnchor(tokens, openIdx) {
+  let depth = 1;
+  for (let j = openIdx + 1; j < tokens.length; j++) {
+    if (tokens[j].type !== 'html_inline') continue;
+    const parsed = scanHtmlTag(tokens[j].content || '', 0);
+    if (!parsed) continue;
+    if (parsed.kind === 'open' && parsed.tag === 'a' && !parsed.selfClosing) {
+      depth++;
+    } else if (parsed.kind === 'close' && parsed.tag === 'a') {
+      depth--;
+      if (depth === 0) return j;
+    }
+  }
+  return -1;
+}
+
+function formatLinkProse(href, inner, sameRepoIssueUrlRe, safeRepo) {
+  const sameMatch = href ? href.match(sameRepoIssueUrlRe) : null;
+  if (sameMatch) {
+    const canonicalUrl = `https://github.com/${safeRepo}/issues/${sameMatch[1]}`;
+    if (inner && LINK_KEYWORD_ONLY_RE.test(inner)) {
+      return `${inner} ${canonicalUrl}`;
+    }
+    if (inner && LINK_KEYWORD_WITH_REF_RE.test(inner)) {
+      return inner.replace(LINK_INNER_REF_RE, canonicalUrl);
+    }
+    return canonicalUrl;
+  }
+  const foreignMatch = href ? href.match(ANY_GITHUB_ISSUE_URL_RE) : null;
+  if (foreignMatch) {
+    return `https://github.com/${foreignMatch[1]}/issues/${foreignMatch[2]}`;
+  }
+  return ISSUE_LINK_SENTINEL;
+}
+
+function startActiveAnchor(htmlState, href, currentOut) {
+  const lastNl = currentOut.lastIndexOf('\n');
+  const prefix = lastNl === -1 ? currentOut : currentOut.slice(lastNl + 1);
+  const remainingOut = lastNl === -1 ? '' : currentOut.slice(0, lastNl + 1);
+  htmlState.activeAnchor = {
+    href,
+    depth: 1,
+    prefix,
+    inner: '',
+    startOpenLen: htmlState.openTags.length
+  };
+  htmlState.openTags.push({ tag: 'a', suppressed: false });
+  return remainingOut;
+}
+
+function flushActiveAnchor(htmlState, sameRepoIssueUrlRe, safeRepo) {
+  const anchor = htmlState.activeAnchor;
+  if (!anchor) return '';
+  htmlState.activeAnchor = null;
+  const formatted = formatLinkProse(
+    anchor.href,
+    anchor.inner.trim(),
+    sameRepoIssueUrlRe,
+    safeRepo
+  );
+  return `${anchor.prefix}${formatted}`;
+}
+
+function inlineTokensToProse(
+  children,
+  sameRepoIssueUrlRe,
+  safeRepo,
+  htmlState = { openTags: [], activeAnchor: null }
+) {
+  const outerOpenTags = htmlState.openTags;
+  let out = '';
+  let strikeDepth = 0;
+  const localOpenTags = [];
+  const list = Array.isArray(children) ? children : [];
+  const isSuppressed = () =>
+    strikeDepth > 0 || isHtmlSuppressed(outerOpenTags) || isHtmlSuppressed(localOpenTags);
+  const append = value => {
+    if (!value) return;
+    if (htmlState.activeAnchor) {
+      htmlState.activeAnchor.inner += value;
+    } else {
+      out += value;
+    }
+  };
+
+  if (htmlState.activeAnchor && htmlState.activeAnchor.inner && !htmlState.activeAnchor.inner.endsWith('\n')) {
+    htmlState.activeAnchor.inner += '\n';
+  }
+
+  for (let i = 0; i < list.length; i++) {
+    const token = list[i];
+    if (token.type === 's_open') {
+      if (!isSuppressed()) append(ISSUE_LINK_SENTINEL);
+      strikeDepth++;
+      continue;
+    }
+    if (token.type === 's_close') {
+      strikeDepth = Math.max(0, strikeDepth - 1);
+      continue;
+    }
+    if (token.type === 'html_inline') {
+      const parsed = scanHtmlTag(token.content || '', 0);
+      if (!parsed || parsed.kind === 'comment' || parsed.kind === 'ignore') {
+        continue;
+      }
+      if (parsed.kind === 'close') {
+        if (htmlState.activeAnchor && parsed.tag === 'a') {
+          if (!popHtmlTag(localOpenTags, 'a')) {
+            popHtmlTag(outerOpenTags, 'a');
+          }
+          htmlState.activeAnchor.depth--;
+          if (htmlState.activeAnchor.depth === 0) {
+            localOpenTags.length = 0;
+            out += flushActiveAnchor(htmlState, sameRepoIssueUrlRe, safeRepo);
+          }
+          continue;
+        }
+        if (!popHtmlTag(localOpenTags, parsed.tag)) {
+          popHtmlTag(outerOpenTags, parsed.tag);
+          if (htmlState.activeAnchor && outerOpenTags.length <= htmlState.activeAnchor.startOpenLen) {
+            localOpenTags.length = 0;
+            out += flushActiveAnchor(htmlState, sameRepoIssueUrlRe, safeRepo);
+          }
+        }
+        if (!isSuppressed() && BLOCK_BOUNDARY_HTML_TAGS.has(parsed.tag)) {
+          append('\n');
+        }
+        continue;
+      }
+
+      const wasSuppressed = isSuppressed();
+      const tagSuppressed = parsed.hidden || SUPPRESSED_HTML_TAGS.has(parsed.tag);
+      if (tagSuppressed) {
+        if (!wasSuppressed) append(ISSUE_LINK_SENTINEL);
+        if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
+          localOpenTags.push({ tag: parsed.tag, suppressed: true });
+        }
+        continue;
+      }
+      if (wasSuppressed) {
+        if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
+          localOpenTags.push({ tag: parsed.tag, suppressed: false });
+        }
+        continue;
+      }
+      if (parsed.tag === 'a') {
+        if (parsed.selfClosing) {
+          append(formatLinkProse(parsed.href, '', sameRepoIssueUrlRe, safeRepo));
+        } else if (htmlState.activeAnchor) {
+          htmlState.activeAnchor.depth++;
+          outerOpenTags.push({ tag: 'a', suppressed: false });
+        } else {
+          const closeIdx = findClosingHtmlAnchor(list, i);
+          if (closeIdx !== -1) {
+            const inner = inlineTokensToProse(
+              list.slice(i + 1, closeIdx),
+              sameRepoIssueUrlRe,
+              safeRepo,
+              { openTags: [...outerOpenTags], activeAnchor: null }
+            ).trim();
+            append(formatLinkProse(parsed.href, inner, sameRepoIssueUrlRe, safeRepo));
+            i = closeIdx;
+          } else {
+            out = startActiveAnchor(htmlState, parsed.href, out);
+          }
+        }
+        continue;
+      }
+      if (parsed.tag === 'img' || parsed.tag === 'input') {
+        append(ISSUE_LINK_SENTINEL);
+        continue;
+      }
+      if (BLOCK_BOUNDARY_HTML_TAGS.has(parsed.tag)) {
+        append('\n');
+      }
+      if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
+        localOpenTags.push({ tag: parsed.tag, suppressed: false });
+      }
+      continue;
+    }
+    if (isSuppressed()) continue;
+
+    if (token.type === 'code_inline' || token.type === 'image') {
+      append(ISSUE_LINK_SENTINEL);
+      continue;
+    }
+    if (token.type === 'softbreak') {
+      append(' ');
+      continue;
+    }
+    if (token.type === 'hardbreak') {
+      append('\n');
+      continue;
+    }
+    if (token.type === 'link_open') {
+      const closeIdx = findMatchingClose(list, i);
+      const href = typeof token.attrGet === 'function' ? (token.attrGet('href') || '').trim() : '';
+      const inner = closeIdx !== -1
+        ? inlineTokensToProse(
+          list.slice(i + 1, closeIdx),
+          sameRepoIssueUrlRe,
+          safeRepo,
+          { openTags: [...outerOpenTags], activeAnchor: null }
+        ).trim()
+        : '';
+      append(formatLinkProse(href, inner, sameRepoIssueUrlRe, safeRepo));
+      if (closeIdx !== -1) i = closeIdx;
+      continue;
+    }
+    if (token.type === 'text') {
+      append(token.content);
+    }
+  }
+  return out;
+}
+
+function extractProseFromHtmlBlock(html, sameRepoIssueUrlRe, safeRepo, htmlState) {
+  const openTags = htmlState.openTags;
+  let out = '';
+  let pos = 0;
+
+  const append = value => {
+    if (!value) return;
+    if (htmlState.activeAnchor) {
+      htmlState.activeAnchor.inner += value;
+    } else {
+      out += value;
+    }
+  };
+
+  const emitText = rawText => {
+    if (!rawText || isHtmlSuppressed(openTags)) return;
+    const decoded = decodeHtmlText(rawText).replace(/[\r\n]+/g, ' ');
+    if (decoded) append(decoded);
+  };
+
+  while (pos < html.length) {
+    const ltIdx = html.indexOf('<', pos);
+    if (ltIdx === -1) {
+      emitText(html.slice(pos));
+      break;
+    }
+    if (ltIdx > pos) {
+      emitText(html.slice(pos, ltIdx));
+    }
+
+    const parsed = scanHtmlTag(html, ltIdx);
+    if (!parsed) {
+      emitText('<');
+      pos = ltIdx + 1;
+      continue;
+    }
+    pos = parsed.end;
+
+    if (parsed.kind === 'comment' || parsed.kind === 'ignore') {
+      continue;
+    }
+
+    if (parsed.kind === 'close') {
+      if (htmlState.activeAnchor && parsed.tag === 'a') {
+        popHtmlTag(openTags, 'a');
+        htmlState.activeAnchor.depth--;
+        if (htmlState.activeAnchor.depth === 0) {
+          out += flushActiveAnchor(htmlState, sameRepoIssueUrlRe, safeRepo);
+        }
+        continue;
+      }
+      popHtmlTag(openTags, parsed.tag);
+      if (htmlState.activeAnchor && openTags.length <= htmlState.activeAnchor.startOpenLen) {
+        out += flushActiveAnchor(htmlState, sameRepoIssueUrlRe, safeRepo);
+      }
+      if (!isHtmlSuppressed(openTags) && BLOCK_BOUNDARY_HTML_TAGS.has(parsed.tag)) {
+        append('\n');
+      }
+      continue;
+    }
+
+    const wasSuppressed = isHtmlSuppressed(openTags);
+    const tagSuppressed = parsed.hidden || SUPPRESSED_HTML_TAGS.has(parsed.tag);
+
+    if (RAW_TEXT_HTML_TAGS.has(parsed.tag) && !parsed.selfClosing) {
+      if (!wasSuppressed) append(ISSUE_LINK_SENTINEL);
+      const closeRe = new RegExp(`<\\/${parsed.tag}\\s*>`, 'gi');
+      closeRe.lastIndex = pos;
+      const closeMatch = closeRe.exec(html);
+      if (closeMatch) {
+        pos = closeRe.lastIndex;
+      } else {
+        openTags.push({ tag: parsed.tag, suppressed: true });
+        pos = html.length;
+      }
+      continue;
+    }
+
+    if (tagSuppressed) {
+      if (!wasSuppressed) append(ISSUE_LINK_SENTINEL);
+      if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
+        openTags.push({ tag: parsed.tag, suppressed: true });
+      }
+      continue;
+    }
+
+    if (wasSuppressed) {
+      if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
+        openTags.push({ tag: parsed.tag, suppressed: false });
+      }
+      continue;
+    }
+
+    if (parsed.tag === 'a') {
+      if (parsed.selfClosing) {
+        append(formatLinkProse(parsed.href, '', sameRepoIssueUrlRe, safeRepo));
+      } else if (htmlState.activeAnchor) {
+        htmlState.activeAnchor.depth++;
+        openTags.push({ tag: 'a', suppressed: false });
+      } else {
+        out = startActiveAnchor(htmlState, parsed.href, out);
+      }
+      continue;
+    }
+
+    if (parsed.tag === 'img' || parsed.tag === 'input') {
+      append(ISSUE_LINK_SENTINEL);
+      continue;
+    }
+
+    if (BLOCK_BOUNDARY_HTML_TAGS.has(parsed.tag)) {
+      append('\n');
+    }
+
+    if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
+      openTags.push({ tag: parsed.tag, suppressed: false });
+    }
+  }
+
+  return out;
+}
+
+function extractProseLinesFromTokens(
+  tokens,
+  sameRepoIssueUrlRe,
+  safeRepo,
+  lines = [],
+  depth = 0,
+  htmlState = { openTags: [], activeAnchor: null }
+) {
+  for (const token of tokens || []) {
+    if (token.type === 'fence' || token.type === 'code_block') {
+      if (htmlState.activeAnchor) {
+        htmlState.activeAnchor.inner += ISSUE_LINK_SENTINEL;
+      } else {
+        lines.push(ISSUE_LINK_SENTINEL);
+      }
+      continue;
+    }
+    if (token.type === 'html_block') {
+      const content = token.content || '';
+      if (depth < 4 && !isHtmlSuppressed(htmlState.openTags)) {
+        const afterLeadingComments = stripLeadingHtmlComments(content);
+        if (afterLeadingComments !== null) {
+          const trimmedRest = afterLeadingComments.trim();
+          if (trimmedRest && trimmedRest !== content.trim()) {
+            extractProseLinesFromTokens(
+              etaMarkdown.parse(trimmedRest, {}),
+              sameRepoIssueUrlRe,
+              safeRepo,
+              lines,
+              depth + 1,
+              htmlState
+            );
+          }
+          continue;
+        }
+      }
+      const prose = extractProseFromHtmlBlock(content, sameRepoIssueUrlRe, safeRepo, htmlState);
+      if (prose) {
+        for (const subline of prose.split('\n')) {
+          if (subline) lines.push(subline);
+        }
+      }
+      continue;
+    }
+    if (token.type === 'inline') {
+      const prose = inlineTokensToProse(token.children, sameRepoIssueUrlRe, safeRepo, htmlState);
+      if (prose) {
+        for (const subline of prose.split('\n')) {
+          if (subline) lines.push(subline);
+        }
+      }
+    }
+  }
+  if (depth === 0 && htmlState.activeAnchor) {
+    popHtmlTag(htmlState.openTags, 'a');
+    const trailing = flushActiveAnchor(htmlState, sameRepoIssueUrlRe, safeRepo);
+    if (trailing) {
+      for (const subline of trailing.split('\n')) {
+        if (subline) lines.push(subline);
+      }
+    }
+  }
+  return lines;
+}
+
+function matchAnyIssueRefAt(line, pos, safeRepoLower) {
+  STICKY_ANY_ISSUE_REF_RE.lastIndex = pos;
+  const match = STICKY_ANY_ISSUE_REF_RE.exec(line);
+  if (!match) return null;
+  const nextPos = STICKY_ANY_ISSUE_REF_RE.lastIndex;
+  if (match[1] !== undefined) {
+    const num = match[1].toLowerCase() === safeRepoLower ? Number(match[2]) : null;
+    return { num: Number.isInteger(num) && num > 0 ? num : null, nextPos };
+  }
+  if (match[3] !== undefined) {
+    const num = match[3].toLowerCase() === safeRepoLower ? Number(match[4]) : null;
+    return { num: Number.isInteger(num) && num > 0 ? num : null, nextPos };
+  }
+  const num = Number(match[5]);
+  return Number.isInteger(num) && num > 0 ? { num, nextPos } : null;
+}
+
+function consumeIssueRefList(line, startPos, safeRepoLower) {
+  let pos = startPos;
+  const wrapped = line[pos] === '(';
+  if (wrapped) {
+    pos++;
+    while (pos < line.length && (line[pos] === ' ' || line[pos] === '\t')) pos++;
+  }
+
+  const firstRef = matchAnyIssueRefAt(line, pos, safeRepoLower);
+  if (!firstRef) return null;
+
+  pos = firstRef.nextPos;
+  const nums = [];
+  if (firstRef.num !== null) nums.push(firstRef.num);
+
+  while (pos < line.length) {
+    LIST_REF_SEP_RE.lastIndex = pos;
+    const sepMatch = LIST_REF_SEP_RE.exec(line);
+    if (!sepMatch) break;
+    const nextRef = matchAnyIssueRefAt(line, LIST_REF_SEP_RE.lastIndex, safeRepoLower);
+    if (!nextRef) break;
+    if (nextRef.num !== null) nums.push(nextRef.num);
+    pos = nextRef.nextPos;
+  }
+
+  if (wrapped) {
+    while (pos < line.length && (line[pos] === ' ' || line[pos] === '\t')) pos++;
+    if (line[pos] !== ')') return null;
+    pos++;
+  }
+
+  return { nums, nextPos: pos };
+}
+
+export function extractReferencedIssueNumbers(text, repo = DEFAULT_REPO, { allowBareRefs = false } = {}) {
+  if (typeof text !== 'string' || !text) return [];
+  const safeRepo = typeof repo === 'string' && repo.trim() ? repo.trim() : DEFAULT_REPO;
+  const safeRepoLower = safeRepo.toLowerCase();
+  const escapedRepo = escapeRegExp(safeRepo);
+  const sameRepoIssueUrlRe = new RegExp(`^https://github\\.com/${escapedRepo}/issues/(\\d{1,7})(?:[?#][^\\s]*)?$`, 'i');
+
+  const sliced = text.slice(0, MAX_PR_SCAN_CHARS);
+  const normalizedInput = allowBareRefs ? sliced.trim() : sliced;
+  const lines = extractProseLinesFromTokens(etaMarkdown.parse(normalizedInput, {}), sameRepoIssueUrlRe, safeRepo);
+  const found = new Set();
+
+  for (const line of lines) {
+    if (!line || (!line.includes('#') && !/\/issues\/\d/i.test(line))) continue;
+
+    // 1. Explicit GitHub closing keywords and tracking/relation phrases.
+    const keywordRe = new RegExp(ISSUE_LINK_KEYWORD_RE.source, 'gi');
+    const negatedRanges = [];
+    let kwMatch;
+    while ((kwMatch = keywordRe.exec(line)) !== null) {
+      if (kwMatch.index > 0 && line[kwMatch.index - 1] === '-') continue;
+      const negated = NEGATION_BEFORE_KEYWORD_RE.test(line.slice(0, kwMatch.index));
+
+      FIRST_REF_SEP_RE.lastIndex = kwMatch.index + kwMatch[0].length;
+      const firstSep = FIRST_REF_SEP_RE.exec(line);
+      if (!firstSep) continue;
+
+      const listMatch = consumeIssueRefList(line, FIRST_REF_SEP_RE.lastIndex, safeRepoLower);
+      if (!listMatch) continue;
+
+      if (negated) {
+        negatedRanges.push([kwMatch.index, listMatch.nextPos]);
+      } else {
+        for (const num of listMatch.nums) found.add(num);
+      }
+      keywordRe.lastIndex = listMatch.nextPos;
+    }
+
+    // 2. Explicit issue references in PR titles (e.g. "(#77)", "#74", repo#77, or full repo issue URL).
+    if (allowBareRefs) {
+      const bareShortRe = /(?:^|[^\w/&#])#(\d{1,7})\b/g;
+      const bareRepoRe = new RegExp(`(?:^|[^\\w/&#.-])${escapedRepo}#(\\d{1,7})\\b`, 'gi');
+      const bareUrlRe = new RegExp(
+        `https://github\\.com/${escapedRepo}/issues/(\\d{1,7})(?:[?#][^\\s,;\\)\\]}]*)?(?=$|[\\s.,;:!?\\)\\]}])`,
+        'gi'
+      );
+      const repoPrefixLower = `${safeRepoLower}#`;
+      for (const re of [bareShortRe, bareRepoRe, bareUrlRe]) {
+        let match;
+        while ((match = re.exec(line)) !== null) {
+          const refStart =
+            (re === bareShortRe && !match[0].startsWith('#')) ||
+            (re === bareRepoRe && !match[0].toLowerCase().startsWith(repoPrefixLower))
+              ? match.index + 1
+              : match.index;
+          if (negatedRanges.some(([start, end]) => refStart >= start && refStart < end)) continue;
+          if (SKIP_BEFORE_BARE_TITLE_REF_RE.test(line.slice(0, refStart))) continue;
+          const num = Number(match[1]);
+          if (Number.isInteger(num) && num > 0) found.add(num);
+        }
+      }
+    }
+  }
+  return [...found].sort((a, b) => a - b);
+}
+
+export function normalizePullRequest(raw, repo = DEFAULT_REPO) {
+  if (!raw || typeof raw !== 'object') return null;
+  const number = Math.trunc(Number(raw.number));
+  if (!Number.isInteger(number) || number <= 0) return null;
+  if (raw.state && String(raw.state).toLowerCase() !== 'open') return null;
+  const url = sanitizeGitHubUrl(raw.html_url, repo);
+  if (!url) return null;
+  const expectedPath = `/${repo}/pull/${number}`.toLowerCase();
+  if (new URL(url).pathname.toLowerCase() !== expectedPath) return null;
+  return {
+    number,
+    url,
+    title: sanitizeText(raw.title || `PR #${number}`, 160),
+    is_draft: raw.draft === true,
+    is_uber_feature: normalizeLabels(raw.labels).some(l => l.name.toLowerCase() === 'uber-feature')
+  };
+}
+
+export function buildLinkedPrsByIssue(pullRequests = [], repo = DEFAULT_REPO) {
+  const byIssue = new Map();
+  for (const raw of Array.isArray(pullRequests) ? pullRequests : []) {
+    const pr = normalizePullRequest(raw, repo);
+    if (!pr) continue;
+    const issueNums = new Set();
+    if (typeof raw.title === 'string' && raw.title) {
+      for (const issueNum of extractReferencedIssueNumbers(raw.title, repo, { allowBareRefs: true })) {
+        issueNums.add(issueNum);
+      }
+    }
+    if (typeof raw.body === 'string' && raw.body) {
+      for (const issueNum of extractReferencedIssueNumbers(raw.body, repo)) {
+        issueNums.add(issueNum);
+      }
+    }
+    for (const issueNum of issueNums) {
+      if (issueNum === pr.number) continue;
+      const list = byIssue.get(issueNum) || [];
+      if (!list.some(existing => existing.number === pr.number)) list.push(pr);
+      byIssue.set(issueNum, list);
+    }
+  }
+  for (const [issueNum, list] of byIssue) {
+    byIssue.set(issueNum, list.sort((a, b) => a.number - b.number).slice(0, MAX_LINKED_PRS_PER_ISSUE));
+  }
+  return byIssue;
+}
+
 export function buildUnavailableSnapshot({
   repo = DEFAULT_REPO,
   reason = 'GitHub API was unreachable during build.',
@@ -341,6 +1870,7 @@ export function buildUnavailableSnapshot({
     repo: safeRepo,
     issues_url: `https://github.com/${safeRepo}/issues`,
     source: 'unavailable',
+    comments_partial: false,
     notice: sanitizeText(
       `Public GitHub issue snapshot unavailable during build (${reason}). View live issues directly on GitHub.`,
       260
@@ -361,13 +1891,16 @@ export function buildUnavailableSnapshot({
 export function buildBoardsSnapshot({
   issues = [],
   comments = [],
+  pullRequests = [],
   repo = DEFAULT_REPO,
   source = 'github-api',
   notice = null,
+  commentsPartial = false,
   generatedAt = new Date().toISOString()
 } = {}) {
   const safeRepo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ? repo : DEFAULT_REPO;
   const commentsByIssue = new Map();
+  const linkedPrsByIssue = buildLinkedPrsByIssue(pullRequests, safeRepo);
 
   for (const comment of Array.isArray(comments) ? comments : []) {
     if (!comment || typeof comment !== 'object') continue;
@@ -493,6 +2026,7 @@ export function buildBoardsSnapshot({
       assignees: record.assignees,
       eta: record.eta,
       progress,
+      linked_prs: (linkedPrsByIssue.get(record.number) || []).map(pr => ({ ...pr })),
       latest_update: record.latest_update,
       created_at: record.created_at,
       updated_at: record.updated_at
@@ -534,6 +2068,7 @@ export function buildBoardsSnapshot({
     repo: safeRepo,
     issues_url: `https://github.com/${safeRepo}/issues`,
     source: ['github-api', 'gh-cli', 'unavailable'].includes(source) ? source : 'github-api',
+    comments_partial: Boolean(commentsPartial),
     notice: notice ? sanitizeText(notice, 260) : null,
     generated_at: safeIsoTimestamp(generatedAt) || new Date().toISOString(),
     summary: {
@@ -550,22 +2085,69 @@ export function buildBoardsSnapshot({
 
 const DEFAULT_PER_PAGE = 100;
 const DEFAULT_MAX_PAGES = 20;
+const MAX_PR_PAGES = 3;
+const GH_PAGE_MAX_BUFFER = 16 * 1024 * 1024;
 
-export function parseNextLink(linkHeader) {
-  if (typeof linkHeader !== 'string' || !linkHeader.trim()) return null;
-  for (const segment of linkHeader.split(',')) {
-    const match = segment.match(/<([^>]+)>\s*;\s*rel=["']?next["']?/i);
-    if (!match) continue;
+function normalizePerPage(perPage) {
+  const num = Math.trunc(Number(perPage));
+  return Number.isFinite(num) && num > 0 ? Math.min(100, num) : DEFAULT_PER_PAGE;
+}
+
+function normalizeMaxPages(maxPages) {
+  const num = Math.trunc(Number(maxPages));
+  return Number.isFinite(num) && num > 0 ? num : DEFAULT_MAX_PAGES;
+}
+
+function describeFetchError(error) {
+  if (!error) return 'request failed';
+  if (error.code === 'PAGINATION_LIMIT') return 'pagination limit reached';
+  if (error.code === 'INVALID_NEXT_LINK') return 'invalid continuation link';
+  if (error.code === 'PAGE_SHIFT') return 'concurrent page shift';
+  if (Number.isInteger(error.status) && error.status > 0) return `HTTP ${error.status}`;
+  if (error.killed || error.code === 'ETIMEDOUT' || error.name === 'TimeoutError' || error.name === 'AbortError') {
+    return 'request timed out';
+  }
+  if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return 'response buffer exceeded';
+  if (typeof error.code === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(error.code)) return error.code;
+  if (typeof error.name === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(error.name) && error.name !== 'Error') {
+    return error.name;
+  }
+  return 'request failed';
+}
+
+function buildPartialCommentsNotice({ partialReason, pagesFetched }) {
+  const detail = partialReason || 'request failed';
+  if (pagesFetched > 0) {
+    return `Comment enrichment is partial (${detail} after ${pagesFetched} page${pagesFetched === 1 ? '' : 's'}); some older updates or ETAs may be missing.`;
+  }
+  return `Comment enrichment is partial (${detail}); recent comment updates or ETAs may be missing.`;
+}
+
+function resolveNextLink(linkHeader) {
+  if (typeof linkHeader !== 'string' || !linkHeader.trim()) {
+    return { status: 'none', url: null };
+  }
+  for (const segment of linkHeader.split(/,\s*(?=<)/)) {
+    const relMatch = segment.match(/<([^>]*)>\s*;(.*)$/);
+    if (!relMatch) continue;
+    const hasNextRel = /(?:^|;)\s*rel\s*=\s*(?:"(?:[^"]*\s)?next(?:\s[^"]*)?"|'(?:[^']*\s)?next(?:\s[^']*)?'|next(?=\s*;|\s*$))/i.test(relMatch[2]);
+    if (!hasNextRel) continue;
     try {
-      const parsed = new URL(match[1].trim());
+      const parsed = new URL(relMatch[1].trim());
       if (parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'api.github.com' && !parsed.username && !parsed.password) {
-        return parsed.toString();
+        return { status: 'ok', url: parsed.toString() };
       }
+      return { status: 'invalid', url: null };
     } catch {
-      return null;
+      return { status: 'invalid', url: null };
     }
   }
-  return null;
+  return { status: 'none', url: null };
+}
+
+export function parseNextLink(linkHeader) {
+  const resolved = resolveNextLink(linkHeader);
+  return resolved.status === 'ok' ? resolved.url : null;
 }
 
 export function parsePaginatedJsonPages(raw) {
@@ -576,19 +2158,87 @@ export function parsePaginatedJsonPages(raw) {
   return parsed;
 }
 
+export function parseGhApiResponse(raw) {
+  const text = typeof raw === 'string' ? raw : '';
+  let rest = text;
+  let linkHeader = '';
+  let lastStatus = 200;
+
+  while (/^HTTP\/\d(?:\.\d)?\s+\d{3}\b/i.test(rest)) {
+    const sepMatch = rest.match(/\r?\n\r?\n/);
+    if (!sepMatch) throw new Error('Malformed gh api HTTP header block');
+    const headerBlock = rest.slice(0, sepMatch.index);
+    rest = rest.slice(sepMatch.index + sepMatch[0].length);
+
+    const lines = headerBlock.split(/\r?\n/);
+    const statusMatch = lines[0].match(/^HTTP\/\d(?:\.\d)?\s+(\d{3})\b/i);
+    lastStatus = statusMatch ? Number(statusMatch[1]) : 200;
+
+    const links = [];
+    for (const line of lines.slice(1)) {
+      const match = line.match(/^link\s*:\s*(.+)$/i);
+      if (match) links.push(match[1].trim());
+    }
+    linkHeader = links.join(', ');
+  }
+
+  if (lastStatus < 200 || lastStatus >= 300) {
+    const err = new Error(`gh api HTTP ${lastStatus}`);
+    err.status = lastStatus;
+    throw err;
+  }
+
+  const payload = JSON.parse(rest.trim());
+  if (!Array.isArray(payload)) throw new Error('Unexpected gh api array payload');
+  return { payload, linkHeader };
+}
+
+function toGhApiRoute(urlString) {
+  if (typeof urlString !== 'string' || !urlString) return null;
+  try {
+    const parsed = new URL(urlString);
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'api.github.com' || parsed.username || parsed.password) {
+      return null;
+    }
+    const route = `${parsed.pathname.replace(/^\/+/, '')}${parsed.search}`;
+    return route && !route.startsWith('-') ? route : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildNextGhPageRoute(initialRoute, nextPage) {
+  const urlObj = new URL(initialRoute, 'https://api.github.com/');
+  urlObj.searchParams.set('page', String(nextPage));
+  return `${urlObj.pathname.replace(/^\/+/, '')}${urlObj.search}`;
+}
+
+function getItemTimestampMs(item) {
+  const ts = safeIsoTimestamp(item?.updated_at || item?.created_at);
+  return ts ? Date.parse(ts) : 0;
+}
+
 function deduplicateItems(items) {
-  const seen = new Set();
+  const indexByKey = new Map();
   const result = [];
+  let hasDuplicates = false;
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const key = item.id != null ? `id:${item.id}` : (item.number != null ? `num:${item.number}` : null);
     if (key) {
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (indexByKey.has(key)) {
+        hasDuplicates = true;
+        const prevIdx = indexByKey.get(key);
+        if (getItemTimestampMs(item) > getItemTimestampMs(result[prevIdx])) {
+          result[prevIdx] = item;
+        }
+        continue;
+      }
+      indexByKey.set(key, result.length);
     }
     result.push(item);
   }
-  return result;
+  return { items: result, hasDuplicates };
 }
 
 function getHeader(headers, name) {
@@ -606,8 +2256,11 @@ async function fetchAllPagesFromGitHubApi(initialUrl, {
   token = '',
   timeoutMs = 8000,
   perPage = DEFAULT_PER_PAGE,
-  maxPages = DEFAULT_MAX_PAGES
+  maxPages = DEFAULT_MAX_PAGES,
+  allowPartial = false
 }) {
+  const safePerPage = normalizePerPage(perPage);
+  const safeMaxPages = normalizeMaxPages(maxPages);
   const headers = {
     Accept: 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
@@ -618,26 +2271,52 @@ async function fetchAllPagesFromGitHubApi(initialUrl, {
   const collected = [];
   let nextUrl = initialUrl;
   let page = 1;
+  let pagesFetched = 0;
+  let partial = false;
+  let partialReason = null;
 
-  while (nextUrl && page <= maxPages) {
-    const response = await fetchImpl(nextUrl, {
-      method: 'GET',
-      headers,
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-    if (!response.ok) {
-      const err = new Error(`GitHub API HTTP ${response.status}`);
-      err.status = response.status;
-      throw err;
+  while (nextUrl && page <= safeMaxPages) {
+    let response;
+    let payload;
+    try {
+      response = await fetchImpl(nextUrl, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      if (!response.ok) {
+        const err = new Error(`GitHub API HTTP ${response.status}`);
+        err.status = response.status;
+        throw err;
+      }
+      payload = await response.json();
+      if (!Array.isArray(payload)) throw new Error('Unexpected GitHub API array payload');
+    } catch (error) {
+      if (!allowPartial) throw error;
+      partial = true;
+      partialReason = describeFetchError(error);
+      break;
     }
-    const payload = await response.json();
-    if (!Array.isArray(payload)) throw new Error('Unexpected GitHub API array payload');
+
     collected.push(...payload);
+    pagesFetched++;
 
     const linkHeader = getHeader(response.headers, 'link');
     if (linkHeader) {
-      nextUrl = parseNextLink(linkHeader);
-    } else if (payload.length >= perPage) {
+      const nextLink = resolveNextLink(linkHeader);
+      if (nextLink.status === 'invalid') {
+        if (!allowPartial) {
+          const err = new Error('GitHub API returned an invalid rel="next" continuation URL');
+          err.code = 'INVALID_NEXT_LINK';
+          throw err;
+        }
+        partial = true;
+        partialReason = 'invalid continuation link';
+        nextUrl = null;
+        break;
+      }
+      nextUrl = nextLink.url;
+    } else if (payload.length >= safePerPage) {
       const urlObj = new URL(initialUrl);
       urlObj.searchParams.set('page', String(page + 1));
       nextUrl = urlObj.toString();
@@ -647,48 +2326,202 @@ async function fetchAllPagesFromGitHubApi(initialUrl, {
     page++;
   }
 
-  return deduplicateItems(collected);
+  if (nextUrl && !partial) {
+    if (!allowPartial) {
+      const err = new Error(`GitHub API pagination exceeded maxPages (${safeMaxPages})`);
+      err.code = 'PAGINATION_LIMIT';
+      throw err;
+    }
+    partial = true;
+    partialReason = `page limit (${safeMaxPages})`;
+  }
+
+  const { items, hasDuplicates } = deduplicateItems(collected);
+  if (hasDuplicates) {
+    if (!allowPartial) {
+      const err = new Error('GitHub API pagination encountered overlapping item ID across pages');
+      err.code = 'PAGE_SHIFT';
+      throw err;
+    }
+    if (!partial) {
+      partial = true;
+      partialReason = 'concurrent page shift';
+    }
+  }
+
+  return {
+    items,
+    partial,
+    partialReason,
+    pagesFetched
+  };
 }
 
 async function fetchViaRestApi({ repo, fetchImpl, token = '', timeoutMs = 8000, perPage = DEFAULT_PER_PAGE, maxPages = DEFAULT_MAX_PAGES }) {
+  const safePerPage = normalizePerPage(perPage);
   const base = `https://api.github.com/repos/${repo}`;
-  const issuesUrl = `${base}/issues?state=open&per_page=${perPage}&sort=updated&direction=desc`;
-  const commentsUrl = `${base}/issues/comments?sort=created&direction=desc&per_page=${perPage}`;
+  const issuesUrl = `${base}/issues?state=open&per_page=${safePerPage}&sort=updated&direction=desc`;
+  const commentsUrl = `${base}/issues/comments?sort=updated&direction=desc&per_page=${safePerPage}`;
 
-  const issues = await fetchAllPagesFromGitHubApi(issuesUrl, { fetchImpl, token, timeoutMs, perPage, maxPages });
-
-  let comments = [];
+  const { items: issues } = await fetchAllPagesFromGitHubApi(issuesUrl, {
+    fetchImpl, token, timeoutMs, perPage: safePerPage, maxPages, allowPartial: false
+  });
+  const commentsResult = await fetchAllPagesFromGitHubApi(commentsUrl, {
+    fetchImpl, token, timeoutMs, perPage: safePerPage, maxPages, allowPartial: true
+  });
+  let pullRequests = [];
   try {
-    comments = await fetchAllPagesFromGitHubApi(commentsUrl, { fetchImpl, token, timeoutMs, perPage, maxPages });
+    const pullsResult = await fetchAllPagesFromGitHubApi(`${base}/pulls?state=open&per_page=${safePerPage}`, {
+      fetchImpl, token, timeoutMs, perPage: safePerPage, maxPages: Math.min(normalizeMaxPages(maxPages), MAX_PR_PAGES), allowPartial: true
+    });
+    pullRequests = pullsResult.items;
   } catch {
-    // Comments enrich cards with latest updates; keep issues snapshot even if comments fail.
+    pullRequests = [];
   }
-  return { issues, comments };
+
+  return {
+    issues,
+    comments: commentsResult.items,
+    pullRequests,
+    commentsPartial: commentsResult.partial,
+    notice: commentsResult.partial ? buildPartialCommentsNotice(commentsResult) : null
+  };
 }
 
-async function fetchViaGhCli({ repo, execImpl, timeoutMs = 8000, perPage = DEFAULT_PER_PAGE }) {
-  const issuesRoute = `repos/${repo}/issues?state=open&per_page=${perPage}&sort=updated&direction=desc`;
-  const commentsRoute = `repos/${repo}/issues/comments?sort=created&direction=desc&per_page=${perPage}`;
+async function fetchAllPagesFromGhCli(initialRoute, {
+  execImpl,
+  timeoutMs = 8000,
+  perPage = DEFAULT_PER_PAGE,
+  maxPages = DEFAULT_MAX_PAGES,
+  allowPartial = false
+}) {
+  const safePerPage = normalizePerPage(perPage);
+  const safeMaxPages = normalizeMaxPages(maxPages);
 
-  const { stdout: issuesOut } = await execImpl(
-    'gh',
-    ['api', '--hostname', 'github.com', '--paginate', '--slurp', issuesRoute],
-    { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }
-  );
-  const issues = deduplicateItems(parsePaginatedJsonPages(issuesOut));
+  const collected = [];
+  let nextRoute = initialRoute;
+  let page = 1;
+  let pagesFetched = 0;
+  let partial = false;
+  let partialReason = null;
 
-  let comments = [];
-  try {
-    const { stdout: commentsOut } = await execImpl(
-      'gh',
-      ['api', '--hostname', 'github.com', '--paginate', '--slurp', commentsRoute],
-      { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }
-    );
-    comments = deduplicateItems(parsePaginatedJsonPages(commentsOut));
-  } catch {
-    // Non-fatal: continue with issues metadata.
+  while (nextRoute && page <= safeMaxPages) {
+    let payload;
+    let linkHeader;
+    try {
+      const { stdout } = await execImpl(
+        'gh',
+        ['api', '--hostname', 'github.com', '--include', nextRoute],
+        { timeout: timeoutMs, maxBuffer: GH_PAGE_MAX_BUFFER, encoding: 'utf8' }
+      );
+      ({ payload, linkHeader } = parseGhApiResponse(stdout));
+    } catch (error) {
+      if (!allowPartial) throw error;
+      partial = true;
+      partialReason = describeFetchError(error);
+      break;
+    }
+
+    collected.push(...payload);
+    pagesFetched++;
+
+    if (linkHeader) {
+      const nextLink = resolveNextLink(linkHeader);
+      if (nextLink.status === 'invalid') {
+        if (!allowPartial) {
+          const err = new Error('gh CLI returned an invalid rel="next" continuation URL');
+          err.code = 'INVALID_NEXT_LINK';
+          throw err;
+        }
+        partial = true;
+        partialReason = 'invalid continuation link';
+        nextRoute = null;
+        break;
+      }
+      if (nextLink.status === 'ok') {
+        const route = toGhApiRoute(nextLink.url);
+        if (!route) {
+          if (!allowPartial) {
+            const err = new Error('gh CLI returned an invalid rel="next" continuation route');
+            err.code = 'INVALID_NEXT_LINK';
+            throw err;
+          }
+          partial = true;
+          partialReason = 'invalid continuation link';
+          nextRoute = null;
+          break;
+        }
+        nextRoute = route;
+      } else {
+        nextRoute = null;
+      }
+    } else if (payload.length >= safePerPage) {
+      nextRoute = buildNextGhPageRoute(initialRoute, page + 1);
+    } else {
+      nextRoute = null;
+    }
+    page++;
   }
-  return { issues, comments };
+
+  if (nextRoute && !partial) {
+    if (!allowPartial) {
+      const err = new Error(`gh CLI pagination exceeded maxPages (${safeMaxPages})`);
+      err.code = 'PAGINATION_LIMIT';
+      throw err;
+    }
+    partial = true;
+    partialReason = `page limit (${safeMaxPages})`;
+  }
+
+  const { items, hasDuplicates } = deduplicateItems(collected);
+  if (hasDuplicates) {
+    if (!allowPartial) {
+      const err = new Error('gh CLI pagination encountered overlapping item ID across pages');
+      err.code = 'PAGE_SHIFT';
+      throw err;
+    }
+    if (!partial) {
+      partial = true;
+      partialReason = 'concurrent page shift';
+    }
+  }
+
+  return {
+    items,
+    partial,
+    partialReason,
+    pagesFetched
+  };
+}
+
+async function fetchViaGhCli({ repo, execImpl, timeoutMs = 8000, perPage = DEFAULT_PER_PAGE, maxPages = DEFAULT_MAX_PAGES }) {
+  const safePerPage = normalizePerPage(perPage);
+  const issuesRoute = `repos/${repo}/issues?state=open&per_page=${safePerPage}&sort=updated&direction=desc&page=1`;
+  const commentsRoute = `repos/${repo}/issues/comments?sort=updated&direction=desc&per_page=${safePerPage}&page=1`;
+
+  const { items: issues } = await fetchAllPagesFromGhCli(issuesRoute, {
+    execImpl, timeoutMs, perPage: safePerPage, maxPages, allowPartial: false
+  });
+  const commentsResult = await fetchAllPagesFromGhCli(commentsRoute, {
+    execImpl, timeoutMs, perPage: safePerPage, maxPages, allowPartial: true
+  });
+  let pullRequests = [];
+  try {
+    const pullsResult = await fetchAllPagesFromGhCli(`repos/${repo}/pulls?state=open&per_page=${safePerPage}&page=1`, {
+      execImpl, timeoutMs, perPage: safePerPage, maxPages: Math.min(normalizeMaxPages(maxPages), MAX_PR_PAGES), allowPartial: true
+    });
+    pullRequests = pullsResult.items;
+  } catch {
+    pullRequests = [];
+  }
+
+  return {
+    issues,
+    comments: commentsResult.items,
+    pullRequests,
+    commentsPartial: commentsResult.partial,
+    notice: commentsResult.partial ? buildPartialCommentsNotice(commentsResult) : null
+  };
 }
 
 export async function fetchBoardsSnapshot({
@@ -702,9 +2535,10 @@ export async function fetchBoardsSnapshot({
   now = () => new Date().toISOString()
 } = {}) {
   const generatedAt = now();
+  const safeRepo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ? repo : DEFAULT_REPO;
   if (env?.STUDIO_BOARDS_OFFLINE === '1') {
     return buildUnavailableSnapshot({
-      repo,
+      repo: safeRepo,
       reason: 'offline mode enabled',
       generatedAt
     });
@@ -715,33 +2549,45 @@ export async function fetchBoardsSnapshot({
 
   if (token && typeof fetchImpl === 'function') {
     try {
-      const { issues, comments } = await fetchViaRestApi({ repo, fetchImpl, token, timeoutMs, perPage, maxPages });
-      return buildBoardsSnapshot({ issues, comments, repo, source: 'github-api', generatedAt });
+      const { issues, comments, pullRequests, commentsPartial, notice } = await fetchViaRestApi({
+        repo: safeRepo, fetchImpl, token, timeoutMs, perPage, maxPages
+      });
+      return buildBoardsSnapshot({
+        issues, comments, pullRequests, repo: safeRepo, source: 'github-api', notice, commentsPartial, generatedAt
+      });
     } catch (error) {
-      errors.push(`authenticated API: ${error.status ? `HTTP ${error.status}` : error.name || 'request failed'}`);
+      errors.push(`authenticated API: ${describeFetchError(error)}`);
     }
   }
 
   if (typeof execImpl === 'function') {
     try {
-      const { issues, comments } = await fetchViaGhCli({ repo, execImpl, timeoutMs, perPage });
-      return buildBoardsSnapshot({ issues, comments, repo, source: 'gh-cli', generatedAt });
+      const { issues, comments, pullRequests, commentsPartial, notice } = await fetchViaGhCli({
+        repo: safeRepo, execImpl, timeoutMs, perPage, maxPages
+      });
+      return buildBoardsSnapshot({
+        issues, comments, pullRequests, repo: safeRepo, source: 'gh-cli', notice, commentsPartial, generatedAt
+      });
     } catch (error) {
-      errors.push(`gh CLI: ${error.code || error.name || 'unavailable'}`);
+      errors.push(`gh CLI: ${describeFetchError(error)}`);
     }
   }
 
   if (typeof fetchImpl === 'function') {
     try {
-      const { issues, comments } = await fetchViaRestApi({ repo, fetchImpl, token: '', timeoutMs, perPage, maxPages });
-      return buildBoardsSnapshot({ issues, comments, repo, source: 'github-api', generatedAt });
+      const { issues, comments, pullRequests, commentsPartial, notice } = await fetchViaRestApi({
+        repo: safeRepo, fetchImpl, token: '', timeoutMs, perPage, maxPages
+      });
+      return buildBoardsSnapshot({
+        issues, comments, pullRequests, repo: safeRepo, source: 'github-api', notice, commentsPartial, generatedAt
+      });
     } catch (error) {
-      errors.push(`public API: ${error.status ? `HTTP ${error.status}` : error.name || 'request failed'}`);
+      errors.push(`public API: ${describeFetchError(error)}`);
     }
   }
 
   return buildUnavailableSnapshot({
-    repo,
+    repo: safeRepo,
     reason: errors.join('; ') || 'no GitHub data source available',
     generatedAt
   });

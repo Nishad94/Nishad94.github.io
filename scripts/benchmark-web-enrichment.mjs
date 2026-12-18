@@ -4,7 +4,7 @@ import { applyWebIntent, createSiteKnowledge, parseWebIntent, webIntentMessages 
 import { readChatStream } from '../assets/chat-stream.js';
 
 const gateway = new URL(process.argv[2] || 'http://127.0.0.1:8094/');
-const searchEndpoint = new URL(process.argv[3] || 'https://nishad-ai-proxy.nishad-dawkhar94.workers.dev/search');
+const searchEndpoint = new URL(process.argv[3] || 'https://nishad-ai-proxy.nishad-ai.workers.dev/search');
 if (gateway.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(gateway.hostname)) {
   throw new Error('The Qwen benchmark endpoint must be a loopback HTTP gateway.');
 }
@@ -16,8 +16,8 @@ const prompts = [
   'Using current public web data, what is the latest stable Python release?',
   'Search current public sources for recent llama.cpp prompt-caching changes and summarize them briefly.',
   'Using current web evidence, summarize recent progress in browser WebGPU support for local language-model inference.',
-  'Using current public benchmark data, estimate typical Twitter Software Engineer II total compensation in Seattle around 2021 and state uncertainty.',
-  'Search current public sources for companies hiring distributed-systems or AI-infrastructure engineers in Bengaluru and summarize the market in two sentences.',
+  'Using current public benchmark data, estimate typical Twitter Software Engineer total compensation in the United States and state uncertainty.',
+  'Search current public sources for companies hiring distributed-systems or AI-infrastructure engineers in India and summarize the market in two sentences.',
   'Using recent public documentation, explain whether Cloudflare named tunnels offer reliability advantages over quick tunnels for a small self-hosted inference service.',
   'Research recent techniques for improving retrieval-augmented generation precision, emphasizing reranking, hybrid retrieval, and evaluation rather than generic definitions.',
   'Using current public technical sources, compare recent Apple Silicon local-LLM inference improvements across llama.cpp, Metal acceleration, quantization, and KV-cache management; keep the result concise and cite evidence.',

@@ -45,7 +45,7 @@ test('SEV-2 world meta, 5 wings, 4 gates, 6 cast, and 12 stations match contract
   }
 });
 
-test('all 7 Python challenges include starterCode, referenceSolution, testSuitePy, and Revolut hints', () => {
+test('all 7 Python challenges include starterCode, referenceSolution, testSuitePy, and follow-up hints', () => {
   for (const ch of PYTHON_CHALLENGES) {
     assert.ok(ch.starterCode.includes('class ') || ch.starterCode.includes('def '), `${ch.id} starterCode`);
     assert.ok(ch.referenceSolution.length > 100, `${ch.id} referenceSolution`);
@@ -54,7 +54,7 @@ test('all 7 Python challenges include starterCode, referenceSolution, testSuiteP
   }
 });
 
-test('all 3 FinTech Chaos Labs fail naive configs and pass optimal Revolut-grade configs', () => {
+test('all 3 FinTech Chaos Labs fail naive configs and pass optimal bar-raiser-grade configs', () => {
   for (const lab of CHAOS_LABS) {
     const naive = {};
     for (const slot of lab.slots) naive[slot.id] = slot.options[0].id;

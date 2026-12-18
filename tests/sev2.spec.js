@@ -54,7 +54,7 @@ async function stubExternal(page) {
   await page.route('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/**', route =>
     route.fulfill({ contentType: 'application/javascript', body: TINY_ADDON_STUB })
   );
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/sev2/code-review', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/sev2/code-review', route =>
     route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({
@@ -62,15 +62,15 @@ async function stubExternal(page) {
       })
     })
   );
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/sev2/design-review', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/sev2/design-review', route =>
     route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({
-        review: 'Solid Revolut-grade ledger design: sorted lock ordering eliminates circular deadlocks and transactional outbox prevents dual-write drift.'
+        review: 'Solid bar-raiser-grade ledger design: sorted lock ordering eliminates circular deadlocks and transactional outbox prevents dual-write drift.'
       })
     })
   );
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/sev2/chat', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/sev2/chat', route =>
     route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({
@@ -78,14 +78,22 @@ async function stubExternal(page) {
       })
     })
   );
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/tts', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/tts', route =>
     route.fulfill({ status: 204, body: '' })
   );
 }
 
-test('SEV-2 Sovereign Clearinghouse ships cleanly and keeps ASSETS-LICENSE.md out of _site', async ({ request }) => {
+test('SEV-2 Triple Point ships cleanly and keeps ASSETS-LICENSE.md out of _site', async ({ request }) => {
   const res = await request.get('/sev2/');
   expect(res.status()).toBe(200);
+  const html = await res.text();
+  expect(html).toContain('Triple Point');
+  expect(html).not.toMatch(/revolut|sovereign clearinghouse|canary wharf/i);
+  for (const asset of ['app.js', 'world.js', 'curriculum.js']) {
+    const file = await request.get(`/sev2/${asset}`);
+    expect(file.status(), asset).toBe(200);
+    expect(await file.text(), asset).not.toMatch(/revolut|sovereign clearinghouse|canary wharf/i);
+  }
   const lic = await request.get('/sev2/ASSETS-LICENSE.md');
   expect(lic.status()).toBe(404);
 });
@@ -96,9 +104,16 @@ test('SEV-2 gameplay loop: briefing, Python IDE + Staff Review, Chaos Lab, Trivi
   await stubExternal(page);
 
   await page.goto('/sev2/');
+  await expect(page).toHaveTitle(/Triple Point \(SEV-2\)/);
   await expect(page.locator('#briefing-overlay')).toBeVisible();
+  await expect(page.locator('.br-title')).toHaveText('Triple Point');
+  await expect(page.locator('.br-kicker')).toContainText('PUNE MONSOON');
+  await expect(page.locator('.br-kicker')).toContainText('SAN FRANCISCO FOG');
+  await expect(page.locator('.br-kicker')).toContainText('NEW YORK STEAM');
   await page.click('#btn-enter-citadel');
   await expect(page.locator('#hud-top')).toBeVisible();
+  await expect(page.locator('.game-title')).toHaveText('Triple Point');
+  await expect(page.locator('#hud-wing-name')).toHaveText('Pune Monsoon Atrium');
   await expect(page.locator('#minimap-panel')).toBeVisible();
   await expect(page.locator('#objective-dock')).toBeVisible();
 
@@ -138,7 +153,7 @@ test('SEV-2 gameplay loop: briefing, Python IDE + Staff Review, Chaos Lab, Trivi
   await expect(page.locator('#py-ac-popup')).toBeVisible();
   await expect(page.locator('#py-ac-popup')).toContainText('return');
   // Verify Live Coding Interviewer Q&A + Hint Penalty Points System!
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/sev2/interviewer-ask', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/sev2/interviewer-ask', route =>
     route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({
@@ -163,7 +178,7 @@ test('SEV-2 gameplay loop: briefing, Python IDE + Staff Review, Chaos Lab, Trivi
   await expect(page.locator('.staff-review-box')).toContainText('O(1) amortized');
   await page.click('#sheet-close');
 
-  // Open Chaos Lab 1, test naive failure, then pick Revolut-grade passing options & get Staff Design Review
+  // Open Chaos Lab 1, test naive failure, then pick bar-raiser-grade passing options & get Staff Design Review
   await page.evaluate(() => window.__citadel.openLab('lab_acid_ledger'));
   await page.click('#btn-fire-chaos');
   await expect(page.locator('.story-box').nth(1)).toContainText('PRODUCTION FAILURE');
@@ -177,10 +192,10 @@ test('SEV-2 gameplay loop: briefing, Python IDE + Staff Review, Chaos Lab, Trivi
   await expect(page.locator('#stat-gates')).toHaveText('1 / 4');
 
   // Verify NPC live AI Q&A automatically streams from self-hosted Qwen3.5-9B if Cloudflare Workers AI hits daily neuron cap!
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/sev2/chat', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/sev2/chat', route =>
     route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'ai_failed' }) })
   );
-  await page.route('https://nishad-ai-laptop.nishad-dawkhar94.workers.dev**', route =>
+  await page.route('https://nishad-ai-laptop.nishad-ai.workers.dev**', route =>
     route.fulfill({
       status: 200,
       contentType: 'text/event-stream',
@@ -196,6 +211,11 @@ test('SEV-2 gameplay loop: briefing, Python IDE + Staff Review, Chaos Lab, Trivi
 
   // Verify Manual Save + Hiring Committee Dossier
   await page.click('#btn-open-menu');
+  await expect(page.locator('[data-jump-wing]')).toHaveCount(5);
+  await expect(page.locator('[data-jump-wing="wing_0_atrium"]')).toContainText('Pune Monsoon Atrium');
+  await expect(page.locator('[data-jump-wing="wing_1_vault"]')).toContainText('San Francisco Fog Ledger Vault');
+  await expect(page.locator('[data-jump-wing="wing_2_pit"]')).toContainText('New York Steam Trading Pit');
+  await expect(page.locator('#modal-sheet')).not.toContainText(/revolut|sovereign|canary/i);
   await page.click('#m-save');
   await page.click('#m-dossier');
   await expect(page.locator('#modal-title')).toContainText('Senior FinTech Readiness');

@@ -24,10 +24,16 @@ async function command(page, value) {
       let body;
       try { body = request.postDataJSON(); }
       catch { return route.fallback(); }
-      if (body?.task !== 'knowledge_route' &&
-          !body?.messages?.[0]?.content?.startsWith('You are a semantic source router')) return route.fallback();
-      const content = JSON.stringify({ needs_site_data: false, source_ids: [], intent: 'answer' });
-      return route.fulfill({ json: body.task === 'knowledge_route'
+      const systemPrompt = body?.messages?.[0]?.content || '';
+      const isKnowledgeRoute = body?.task === 'knowledge_route' ||
+        systemPrompt.startsWith('You are a semantic source router');
+      const isWebIntent = body?.task === 'web_intent' ||
+        systemPrompt.startsWith('Classify whether the current user question requires fresh or external public web evidence');
+      if (!isKnowledgeRoute && !isWebIntent) return route.fallback();
+      const content = isWebIntent
+        ? JSON.stringify({ web_search: false, web_query: '' })
+        : JSON.stringify({ needs_site_data: false, source_ids: [], intent: 'answer' });
+      return route.fulfill({ json: body.task === 'knowledge_route' || body.task === 'web_intent'
         ? { content, finish_reason: 'stop' }
         : { choices: [{ message: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1 } }
       });
@@ -39,18 +45,36 @@ async function command(page, value) {
 }
 
 async function seed(page, options = {}) {
-  await page.goto('/#music');
-  await page.evaluate(options => {
+  const apply = options => {
     sessionStorage.setItem('nishad_spotify_auth', JSON.stringify({
       accessToken: 'synthetic-access', refreshToken: 'synthetic-refresh',
       expiresAt: Date.now() + (options.expired ? -1000 : 3600000),
       scope: options.topOnly ? 'user-top-read' : 'user-top-read user-read-recently-played'
     }));
-    localStorage.setItem('nishad_ai_proxy', 'off');
+    localStorage.setItem('nishad_ai_proxy', options.proxy || 'off');
+    if (options.key) localStorage.setItem('nishad_hosted_key', 'sk-synthetic-test-only');
+    if (options.cap) localStorage.setItem('nishad_hosted_spend', '0.5');
+  };
+  if (/^https?:\/\//.test(page.url())) {
+    await page.evaluate(apply, options);
+    await page.reload();
+    await expect(page.locator('#music-flow-status')).toContainText('Step 2');
+    return;
+  }
+  await page.addInitScript(options => {
+    if (window.name === '__nishad_seeded') return;
+    window.name = '__nishad_seeded';
+    sessionStorage.setItem('nishad_spotify_auth', JSON.stringify({
+      accessToken: 'synthetic-access', refreshToken: 'synthetic-refresh',
+      expiresAt: Date.now() + (options.expired ? -1000 : 3600000),
+      scope: options.topOnly ? 'user-top-read' : 'user-top-read user-read-recently-played'
+    }));
+    localStorage.setItem('nishad_ai_proxy', options.proxy || 'off');
     if (options.key) localStorage.setItem('nishad_hosted_key', 'sk-synthetic-test-only');
     if (options.cap) localStorage.setItem('nishad_hosted_spend', '0.5');
   }, options);
-  await page.reload();
+  await page.goto('/#music');
+  await expect(page.locator('#music-flow-status')).toContainText('Step 2');
 }
 
 test.beforeEach(async ({ page }) => {
@@ -426,8 +450,8 @@ test('existing deterministic commands, palette, local failure, BYOK streaming an
   await page.goto('/');
   for (const [cmd, output] of [
     ['help', 'AI-powered fun modes'], ['whoami', 'guest'], ['pwd', '/home/nishad/multiverse/main'],
-    ['cat about.txt', 'Carnegie Mellon'], ['git status', 'On branch main'], ['git branch', 'msft-2020'],
-    ['git log', '2015  init'], ['conspiracy', 'GMAIL BRANCHING HYPOTHESIS'],
+    ['cat about.txt', 'ex-Twitter'], ['git status', 'On branch main'], ['git branch', 'cloud-offer'],
+    ['git log', 'init: fly high, dream big'], ['conspiracy', 'GMAIL BRANCHING HYPOTHESIS'],
     ['echo regression', 'regression'], ['roulette', 'branch generated'], ['chaos', 'chaos mode toggled'],
     ['toffee', 'Toffee deployed'], ['history', 'whoami']
   ]) {
@@ -435,8 +459,8 @@ test('existing deterministic commands, palette, local failure, BYOK streaming an
     await expect(page.locator('#term-output')).toContainText(output);
   }
   await command(page, 'vc');
-  await expect(page.locator('#term-output')).toContainText('NISHAD DAWKHAR // BUILDER NOTES');
-  await expect(page.locator('#term-output')).toContainText('Twitter Kafka platform -> Microsoft Azure Edge');
+  await expect(page.locator('#term-output')).toContainText('NISHAD // BUILDER NOTES');
+  await expect(page.locator('#term-output')).toContainText('Twitter Kafka platform -> cloud/edge platforms');
   await command(page, '--mode vc');
   await command(page, 'founder');
   await command(page, 'projects');
@@ -444,7 +468,10 @@ test('existing deterministic commands, palette, local failure, BYOK streaming an
   await command(page, 'architecture');
   await expect(page.locator('#term-output')).toContainText('Cloudflare Worker adapter');
   await command(page, 'contact');
-  await expect(page.locator('#term-output')).toContainText('nishad.dawkhar94@gmail.com');
+  await expect(page.locator('#term-output')).toContainText('Issue tracker: https://github.com/Nishad94/Nishad94.github.io/issues');
+  await expect(page.locator('#term-output')).not.toContainText(/Email:|LinkedIn:/);
+  await command(page, 'linkedin');
+  await expect(page.locator('#term-output')).toContainText('no LinkedIn link here');
   await command(page, 'palette');
   await page.locator('#palette-input').fill('Spotify');
   await expect(page.locator('.palette-item')).toHaveCount(5);
@@ -457,10 +484,13 @@ test('existing deterministic commands, palette, local failure, BYOK streaming an
   await command(page, 'sk-synthetic-test-only');
   await expect(page.locator('#spend-hud')).toHaveClass(/on/);
   await expect(page.locator('#term-output')).not.toContainText('sk-synthetic-test-only');
-  await page.route('https://api.openai.com/**', route => route.fulfill({
-    contentType: 'text/event-stream',
-    body: 'data: {"choices":[{"delta":{"content":"Existing hosted AI still works."}}]}\n\ndata: {"usage":{"prompt_tokens":100,"completion_tokens":100},"choices":[]}\n\ndata: [DONE]\n\n'
-  }));
+  await page.route('https://api.openai.com/**', route => {
+    if (!route.request().postDataJSON()?.stream) return route.fallback();
+    return route.fulfill({
+      contentType: 'text/event-stream',
+      body: 'data: {"choices":[{"delta":{"content":"Existing hosted AI still works."}}]}\n\ndata: {"usage":{"prompt_tokens":100,"completion_tokens":100},"choices":[]}\n\ndata: [DONE]\n\n'
+    });
+  });
   await command(page, 'hype');
   await expect(page.locator('#term-output')).toContainText('Existing hosted AI still works.');
   await expect(page.locator('#hud-amount')).toHaveText('$0.0013');
@@ -535,15 +565,13 @@ test('terminal text selection survives click-to-focus and blank clicks still foc
 });
 
 test('terminal text selection survives AI completion', async ({ page }) => {
-  await seed(page, { key: false });
-  await page.evaluate(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:9/selectable-answer'));
+  await seed(page, { key: false, proxy: 'http://127.0.0.1:9/selectable-answer' });
   let release;
   const pending = new Promise(resolve => { release = resolve; });
   await page.route('http://127.0.0.1:9/selectable-answer', async route => {
     await pending;
     await route.fulfill({ json: { content: 'SYNTHETIC_ANSWER', finish_reason: 'stop' } });
   });
-  await page.reload();
   await command(page, 'echo KEEP_THIS_SELECTED');
   await command(page, 'synthetic AI request');
   await expect(page.locator('#term-input')).toBeDisabled();
@@ -561,8 +589,7 @@ test('terminal text selection survives AI completion', async ({ page }) => {
 });
 
 test('remembered OpenAI key stays inactive until explicit session activation', async ({ page }) => {
-  await seed(page, { key: true });
-  await page.evaluate(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:9/gemma-default'));
+  await seed(page, { key: true, proxy: 'http://127.0.0.1:9/gemma-default' });
   let openaiCalls = 0;
   let gemmaCalls = 0;
   await page.route('https://api.openai.com/v1/chat/completions', route => {
@@ -576,7 +603,6 @@ test('remembered OpenAI key stays inactive until explicit session activation', a
     gemmaCalls++;
     return route.fulfill({ json: { content: 'GEMMA_DEFAULT_OK', finish_reason: 'stop' } });
   });
-  await page.reload();
   await expect(page.locator('#term-output')).toContainText('Self-hosted AI is on');
   await expect(page.locator('#spend-hud')).not.toHaveClass(/on/);
   await command(page, 'prove default');
@@ -591,34 +617,29 @@ test('remembered OpenAI key stays inactive until explicit session activation', a
 });
 
 test('self-hosted Gemma streams incremental terminal output', async ({ page }) => {
-  await seed(page, { key: false });
-  await page.evaluate(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:9/gemma-stream'));
+  await seed(page, { key: false, proxy: 'http://127.0.0.1:9/gemma-stream' });
   await page.route('http://127.0.0.1:9/gemma-stream', route => route.fulfill({
     contentType: 'text/event-stream',
     body: 'data: {"delta":"STREAMED_"}\n\ndata: {"delta":"GEMMA_OK"}\n\ndata: {"delta":"","finish_reason":"stop"}\n\ndata: {"done":true}\n\n'
   }));
-  await page.reload();
   await command(page, 'prove streaming');
   await expect(page.locator('#term-output')).toContainText('STREAMED_GEMMA_OK');
   await expect(page.locator('#term-input')).toBeEnabled();
 });
 
 test('self-hosted Gemma labels a genuinely truncated streamed answer', async ({ page }) => {
-  await seed(page, { key: false });
-  await page.evaluate(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:9/gemma-length'));
+  await seed(page, { key: false, proxy: 'http://127.0.0.1:9/gemma-length' });
   await page.route('http://127.0.0.1:9/gemma-length', route => route.fulfill({
     contentType: 'text/event-stream',
     body: 'data: {"delta":"Partial answer"}\n\ndata: {"delta":"","finish_reason":"length"}\n\ndata: {"done":true}\n\n'
   }));
-  await page.reload();
   await command(page, 'write a long answer');
   await expect(page.locator('#term-output')).toContainText('answer reached the output limit');
   await expect(page.locator('#term-input')).toBeEnabled();
 });
 
 test('interrupted self-hosted output is explicit and does not start another model', async ({ page }) => {
-  await seed(page, { key: false });
-  await page.evaluate(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:9/interrupted'));
+  await seed(page, { key: false, proxy: 'http://127.0.0.1:9/interrupted' });
   let calls = 0;
   await page.route('http://127.0.0.1:9/interrupted', route => {
     calls++;
@@ -628,7 +649,6 @@ test('interrupted self-hosted output is explicit and does not start another mode
     });
 
   });
-  await page.reload();
   await command(page, 'prove interruption');
   await expect(page.locator('#term-output')).toContainText('answer interrupted');
   await expect(page.locator('#term-input')).toBeEnabled();
@@ -637,14 +657,12 @@ test('interrupted self-hosted output is explicit and does not start another mode
 });
 
 test('full self-hosted queue displays rate limiting without a model fallback', async ({ page }) => {
-  await seed(page, { key: false });
-  await page.evaluate(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:9/queue-full'));
+  await seed(page, { key: false, proxy: 'http://127.0.0.1:9/queue-full' });
   let calls = 0;
   await page.route('http://127.0.0.1:9/queue-full', route => {
     calls++;
     return route.fulfill({ status: 429, json: { error: 'queue_full' }, headers: { 'Retry-After': '15' } });
   });
-  await page.reload();
   await command(page, 'synthetic queue overflow');
   await expect(page.locator('#term-output')).toContainText('request queue full');
   await expect(page.locator('#term-input')).toBeEnabled();
@@ -653,21 +671,18 @@ test('full self-hosted queue displays rate limiting without a model fallback', a
 });
 
 test('queued self-hosted chat handles admission and keepalives before its answer', async ({ page }) => {
-  await seed(page, { key: false });
-  await page.evaluate(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:9/queued'));
+  await seed(page, { key: false, proxy: 'http://127.0.0.1:9/queued' });
   await page.route('http://127.0.0.1:9/queued', route => route.fulfill({
     contentType: 'text/event-stream',
     body: 'data: {"queued":true}\n\n: queued\n\ndata: {"delta":"QUEUED_ANSWER_OK"}\n\ndata: {"done":true,"finish_reason":"stop"}\n\n'
   }));
-  await page.reload();
   await command(page, 'synthetic queued request');
   await expect(page.locator('#term-output')).toContainText('QUEUED_ANSWER_OK');
   await expect(page.locator('#term-input')).toBeEnabled();
 });
 
 test('self-hosted terminal AI uses Gemma gateway without a visitor key', async ({ page }) => {
-  await seed(page, { key: false });
-  await page.evaluate(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:9/gemma'));
+  await seed(page, { key: false, proxy: 'http://127.0.0.1:9/gemma' });
   let calls = 0;
   await page.route('https://api.openai.com/**', route => { throw new Error('direct OpenAI call'); });
   await page.route('http://127.0.0.1:9/gemma', route => {
@@ -678,15 +693,13 @@ test('self-hosted terminal AI uses Gemma gateway without a visitor key', async (
     });
     return route.fulfill({ json: { content: 'GEMMA_TERMINAL_OK', finish_reason: 'stop' } });
   });
-  await page.reload();
   await command(page, 'prove self hosted');
   await expect(page.locator('#term-output')).toContainText('GEMMA_TERMINAL_OK');
   expect(calls).toBe(1);
 });
 
 test('terminal remembers four tab-only exchanges and forget clears them', async ({ page }) => {
-  await seed(page, { key: false });
-  await page.evaluate(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:9/memory'));
+  await seed(page, { key: false, proxy: 'http://127.0.0.1:9/memory' });
   const finalBodies = [];
   await page.route('http://127.0.0.1:9/memory', route => {
     const body = route.request().postDataJSON();
@@ -696,11 +709,16 @@ test('terminal remembers four tab-only exchanges and forget clears them', async 
         finish_reason: 'stop'
       } });
     }
+    if (body.task === 'web_intent') {
+      return route.fulfill({ json: {
+        content: JSON.stringify({ web_search: false, web_query: '' }),
+        finish_reason: 'stop'
+      } });
+    }
     finalBodies.push(body);
     const content = finalBodies.length === 1 ? 'FIRST_MEMORY_ANSWER' : finalBodies.length === 2 ? 'SECOND_MEMORY_ANSWER' : 'AFTER_FORGET';
     return route.fulfill({ json: { content, finish_reason: 'stop' } });
   });
-  await page.reload();
   await command(page, 'remember this topic');
   await expect(page.locator('#term-output')).toContainText('FIRST_MEMORY_ANSWER');
   await command(page, 'what did I ask about?');
@@ -719,9 +737,7 @@ test('terminal remembers four tab-only exchanges and forget clears them', async 
 
 for (const outcome of ['ok', 'visitor_limit', 'global_limit', 'down']) {
   test('site AI proxy ' + outcome + ' works without a visitor key and never calls OpenAI directly', async ({ page }) => {
-    await seed(page, { key: false });
-    await page.evaluate(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:18888/report'));
-    await page.reload();
+    await seed(page, { key: false, proxy: 'http://127.0.0.1:18888/report' });
     await mockSpotify(page);
     let proxyCalls = 0;
     await page.route('https://api.openai.com/**', route => { throw new Error('direct OpenAI call'); });
@@ -763,9 +779,7 @@ for (const outcome of ['ok', 'visitor_limit', 'global_limit', 'down']) {
       ['busy', 'busy with another request']
     ]) {
       test('report ' + outcome + ' clears pending state and permits a consented manual retry', async ({ page }) => {
-        await seed(page);
-        await page.evaluate(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:18888/report'));
-        await page.reload();
+        await seed(page, { proxy: 'http://127.0.0.1:18888/report' });
         await mockSpotify(page);
         let calls = 0;
         await page.route('http://127.0.0.1:18888/report', route => {
@@ -798,9 +812,7 @@ for (const outcome of ['ok', 'visitor_limit', 'global_limit', 'down']) {
     }
 
     test('cancel report stops pending state without disconnecting Spotify or rendering a late result', async ({ page }) => {
-      await seed(page);
-      await page.evaluate(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:18888/report'));
-      await page.reload();
+      await seed(page, { proxy: 'http://127.0.0.1:18888/report' });
       await mockSpotify(page);
       let started, release;
       const requested = new Promise(resolve => { started = resolve; });
@@ -831,9 +843,7 @@ for (const outcome of ['ok', 'visitor_limit', 'global_limit', 'down']) {
 
     test.describe('Firefox music report', () => {
       test('production report renders the complete interactive HTML readout', async ({ page }) => {
-        await seed(page);
-        await page.evaluate(() => localStorage.setItem('nishad_ai_proxy', 'http://127.0.0.1:18888/report'));
-        await page.reload();
+        await seed(page, { proxy: 'http://127.0.0.1:18888/report' });
         await mockSpotify(page);
         await page.route('http://127.0.0.1:18888/report', route => route.fulfill({
           json: { content: JSON.stringify(profile), finish_reason: 'stop' }
@@ -856,7 +866,7 @@ for (const outcome of ['ok', 'visitor_limit', 'global_limit', 'down']) {
         await expect(report.locator('.vibe-tarot')).toContainText('The Test Fixture');
         await report.getByRole('slider', { name: 'Snark level' }).fill('2');
         await expect(report.locator('.report-roast')).toContainText('Spicy fixture');
-        await report.locator('.report-curious').click();
+        await report.locator('.report-curious summary').click();
         await expect(report.locator('.report-curious')).toContainText('generated fiction');
         await expect(report.getByRole('button', { name: /Download PDF/ })).toHaveCount(0);
         await expect(report.locator('[data-pdf-export]')).toHaveCount(0);
@@ -864,7 +874,7 @@ for (const outcome of ['ok', 'visitor_limit', 'global_limit', 'down']) {
 
       test('smoke page shares production consent, validation and HTML renderer', async ({ page }) => {
         let calls = 0;
-        await page.route('https://nishad-ai-proxy.nishad-dawkhar94.workers.dev/', route => {
+        await page.route('https://nishad-ai-proxy.nishad-ai.workers.dev/', route => {
           calls++;
           const body = route.request().postDataJSON();
           expect(Object.keys(body)).toEqual(['messages']);

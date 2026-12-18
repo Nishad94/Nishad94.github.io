@@ -1,4 +1,4 @@
-// The Sovereign Clearinghouse (SEV-2) · Desktop-First AAA Three.js 3D Citadel Engine
+// Triple Point (SEV-2) · Desktop-First AAA Three.js 3D Citadel Engine
 // Features: 2K Poly Haven PBR Materials, 2K Night HDRI, Selective UnrealBloomPass Post-Processing,
 // 5 Architectural Wings, 4 Physical Collidable Animated Security Gates, Live 3D Market Ticker Wall,
 // Holographic Global Network Globe, Midnight Rain & Financial Skyline, Executive Human Rigs & Vector Compass Dart.
@@ -346,10 +346,10 @@ export function createCitadelWorld({
       ctx.font = '900 62px Inter, system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(title, 512, 104);
+      ctx.fillText(title, 512, 104, 960);
       ctx.fillStyle = accentHex;
       ctx.font = '700 30px ui-monospace, monospace';
-      ctx.fillText(subtitle, 512, 178);
+      ctx.fillText(subtitle, 512, 178, 960);
     }
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -537,7 +537,7 @@ export function createCitadelWorld({
       [0, 8.0, -7.0, 0xf59e0b, 4.0, 32],   // Wing 1 Bullion Vault amber
       [0, 8.5, -35.0, 0x38bdf8, 4.5, 34],  // Wing 2 Trading Pit electric cyan
       [0, 8.5, -62.0, 0xc084fc, 4.2, 34],  // Wing 3 Global Spire violet
-      [0, 8.5, -85.0, 0xfbbf24, 5.2, 34]   // Wing 4 Sovereign Penthouse warm gold
+      [0, 8.5, -85.0, 0xfbbf24, 5.2, 34]   // Wing 4 Triple Point Penthouse warm gold
     ];
     for (const [lx, ly, lz, col, inten, dist] of wingLights) {
       const pl = new THREE.PointLight(col, inten, dist, 1.4);
@@ -558,7 +558,7 @@ export function createCitadelWorld({
     addFloor(-6.5, 28.0, titaniumMat); // Wing 1 Double-Entry Bullion Vault
     addFloor(-34.5, 28.0, graniteMat); // Wing 2 HFT Exchange Trading Pit
     addFloor(-61.5, 26.0, graniteMat); // Wing 3 Fraud & Global DR Spire
-    addFloor(-85.0, 21.0, marbleMat);  // Wing 4 Sovereign Bar-Raiser Penthouse
+    addFloor(-85.0, 21.0, marbleMat);  // Wing 4 Triple Point Bar-Raiser Penthouse
 
     // Architectural Ribbed Ceiling Arches + Floor-to-Ceiling Panoramic Glass Curtain Walls
     for (let z = 24; z >= -92; z -= 11.5) {
@@ -583,7 +583,7 @@ export function createCitadelWorld({
       scene.add(strip);
     }
 
-    // Panoramic Side Glass Walls & End Wall overlooking Canary Wharf Midnight Skyline
+    // Panoramic Side Glass Walls & End Wall overlooking the Triple Point Midnight Skyline
     for (const sx of [-14.6, 14.6]) {
       const glass = new THREE.Mesh(new THREE.PlaneGeometry(124, 11.5), glassWallMat);
       glass.position.set(sx, 5.75, -34);
@@ -594,7 +594,7 @@ export function createCitadelWorld({
     backGlass.position.set(0, 5.75, -95.2);
     scene.add(backGlass);
 
-    // Midnight Canary Wharf Financial Skyline Silhouettes + Glowing Tower Windows outside glass!
+    // Midnight Triple Point Financial Skyline Silhouettes + Glowing Tower Windows outside glass!
     const towerMat = new THREE.MeshStandardMaterial({ color: 0x090f1f, roughness: 0.7, metalness: 0.4 });
     const skylineCoords = [
       [-32, 10, 8, 42, 8], [-38, -22, 10, 58, 10], [-30, -56, 9, 48, 9], [-36, -92, 11, 64, 11],
@@ -637,11 +637,11 @@ export function createCitadelWorld({
       sign.position.set(0, 8.6, z);
       scene.add(sign);
     };
-    addWingMarquee(11.0, '🏛️ GRAND MARBLE ATRIUM', 'WING 0 · API GATEWAY & TRIAGE', '#fbbf24');
-    addWingMarquee(-16.0, '🔐 DOUBLE-ENTRY BULLION VAULT', 'WING 1 · MULTI-CURRENCY LEDGER & LLD', '#f59e0b');
-    addWingMarquee(-44.0, '⚡ HFT EXCHANGE TRADING PIT', 'WING 2 · MATCHING ENGINE & LATENCY', '#38bdf8');
-    addWingMarquee(-70.0, '🌐 FRAUD & GLOBAL DR SPIRE', 'WING 3 · RISK GRAPHS & RPO=0 FAILOVER', '#c084fc');
-    addWingMarquee(-91.5, '🏆 SOVEREIGN PENTHOUSE', 'WING 4 · STAFF BAR-RAISER SANCTUARY', '#34d399');
+    addWingMarquee(11.0, '🌧️ PUNE MONSOON ATRIUM', 'WING 0 · API GATEWAY & TRIAGE', '#fbbf24');
+    addWingMarquee(-16.0, '🌁 SAN FRANCISCO FOG LEDGER VAULT', 'WING 1 · MULTI-CURRENCY LEDGER & LLD', '#f59e0b');
+    addWingMarquee(-44.0, '🗽 NEW YORK STEAM TRADING PIT', 'WING 2 · MATCHING ENGINE & LATENCY', '#38bdf8');
+    addWingMarquee(-70.0, '🌐 THREE-CITY FRAUD & GLOBAL DR SPIRE', 'WING 3 · RISK GRAPHS & RPO=0 FAILOVER', '#c084fc');
+    addWingMarquee(-91.5, '🏆 TRIPLE POINT PENTHOUSE', 'WING 4 · STAFF BAR-RAISER SANCTUARY', '#34d399');
 
     // Wing 0 Hero Plinth + Glass Sculpture + Spotlighted Arrival Sedan outside South Portico
     const plinth = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 2.1, 0.9, 28), marbleMat);

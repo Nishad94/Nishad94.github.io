@@ -39,36 +39,36 @@
     <section id="board-notice" class="notice-banner" role="status" aria-live="polite" hidden></section>
 
     <section class="kpi-strip" aria-label="Backlog summary metrics">
-      <article class="kpi-card">
+      <button type="button" class="kpi-card kpi-card-btn" data-kpi-status="all" aria-pressed="true" title="Show all workflow columns">
         <span class="kpi-label">Open Issues</span>
         <strong class="kpi-value" id="kpi-open">—</strong>
         <span class="kpi-sub" id="kpi-open-sub">Loading snapshot…</span>
-      </article>
-      <article class="kpi-card">
+      </button>
+      <button type="button" class="kpi-card kpi-card-btn" data-kpi-status="in-progress" aria-pressed="false" title="Filter by status:in-progress">
         <span class="kpi-label">In Progress</span>
         <strong class="kpi-value accent-blue" id="kpi-in-progress">—</strong>
         <span class="kpi-sub">status:in-progress</span>
-      </article>
-      <article class="kpi-card">
+      </button>
+      <button type="button" class="kpi-card kpi-card-btn" data-kpi-status="ready" aria-pressed="false" title="Filter by status:ready">
         <span class="kpi-label">Ready</span>
         <strong class="kpi-value accent-mint" id="kpi-ready">—</strong>
         <span class="kpi-sub">status:ready</span>
-      </article>
-      <article class="kpi-card">
+      </button>
+      <button type="button" class="kpi-card kpi-card-btn" data-kpi-status="needs-review" aria-pressed="false" title="Filter by status:needs-review">
         <span class="kpi-label">Needs Review</span>
         <strong class="kpi-value accent-yellow" id="kpi-needs-review">—</strong>
         <span class="kpi-sub">status:needs-review</span>
-      </article>
-      <article class="kpi-card">
+      </button>
+      <button type="button" class="kpi-card kpi-card-btn" data-kpi-status="blocked" aria-pressed="false" title="Filter by status:blocked">
         <span class="kpi-label">Blocked</span>
         <strong class="kpi-value accent-pink" id="kpi-blocked">—</strong>
         <span class="kpi-sub">status:blocked</span>
-      </article>
-      <article class="kpi-card">
+      </button>
+      <button type="button" class="kpi-card kpi-card-btn" data-kpi-sort="upvotes" aria-pressed="false" title="Sort taskboard by most 👍 upvotes">
         <span class="kpi-label">Total 👍 Upvotes</span>
         <strong class="kpi-value accent-purple" id="kpi-upvotes">—</strong>
         <span class="kpi-sub">Vote with 👍 on GitHub</span>
-      </article>
+      </button>
     </section>
 
     <section id="epics-section" class="panel" aria-labelledby="epics-heading" hidden>
@@ -95,15 +95,39 @@
         <div class="controls-row">
           <label class="search-wrap" for="board-search">
             <span class="sr-only">Search issues by number, title, label, or status note</span>
-            <input type="search" id="board-search" class="search-input" placeholder="Search #number, title, label, ETA, update…" autocomplete="off">
+            <input type="search" id="board-search" class="search-input" placeholder="Search #number, title, label, ETA, update…" autocomplete="off" maxlength="200">
           </label>
           <div class="status-filter-group" id="status-filters" role="group" aria-label="Filter by workflow column"></div>
           <button type="button" id="clear-filters-btn" class="btn-ghost" hidden>Clear filters</button>
         </div>
 
+        <div class="priority-filter-row" aria-label="Filter by priority">
+          <span class="filter-caption">Priority</span>
+          <div class="pill-group" id="priority-filters" role="group" aria-label="Filter by priority"></div>
+        </div>
+
+        <div class="pr-filter-row" aria-label="Filter by linked pull request">
+          <span class="filter-caption">Pull Requests</span>
+          <div class="pill-group" id="pr-filters" role="group" aria-label="Filter by linked pull request"></div>
+        </div>
+
+        <div class="epic-filter-row" aria-label="Filter by epic">
+          <span class="filter-caption">Epic</span>
+          <div class="pill-group" id="epic-filters" role="group" aria-label="Filter by epic and its sub-issues"></div>
+        </div>
+
         <div class="area-filter-row" aria-label="Filter by area label">
           <span class="filter-caption">Area / Label</span>
           <div class="pill-group" id="area-filters" role="group" aria-label="Filter by area or label"></div>
+        </div>
+
+        <div class="view-tools-row">
+          <label class="sort-wrap" for="board-sort">
+            <span class="filter-caption">Sort</span>
+            <select id="board-sort" class="sort-select"></select>
+          </label>
+          <button type="button" id="copy-view-link-btn" class="btn-ghost">🔗 Copy view link</button>
+          <span id="copy-link-status" class="copy-link-status" role="status" aria-live="polite"></span>
         </div>
       </div>
 

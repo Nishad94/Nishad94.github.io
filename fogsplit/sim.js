@@ -1,5 +1,6 @@
 // FOGSPLIT — Pure Deterministic 20Hz Spatial Dispatch Kernel (Quadtree + Hungarian Batching)
 // Zero DOM, zero Math.random(), zero Date.now(). Replay-exact via SplitMix32 + ordered command log.
+import { PUNE_MAP, puneIsWater, puneSafeLand, puneCrossingPenaltyMs } from './pune/map.js';
 
 export const GRID_SIZE = 1024;
 export const TICK_MS = 50; // 20 Hz fixed step
@@ -85,7 +86,8 @@ export const MAPS = Object.freeze({
       { x: 220, y: 220, spread: 120, count: 3 },
       { x: 800, y: 800, spread: 120, count: 3 }
     ]
-  })
+  }),
+  pune: PUNE_MAP
 });
 
 export function nextUint32(rngState) {
@@ -160,13 +162,18 @@ export function isWaterPoint(mapId, x, y) {
   if (mapId === 'stadium') {
     return x > 920 && y > 860;
   }
+  if (mapId === 'pune') return puneIsWater(x, y);
   return false;
 }
 
 export function safeLandPoint(mapId, x, y) {
   let px = clampCoord(x);
   let py = clampCoord(y);
-  if (mapId === 'sf') {
+  if (mapId === 'pune') {
+    const p = puneSafeLand(px, py);
+    px = clampCoord(p.x);
+    py = clampCoord(p.y);
+  } else if (mapId === 'sf') {
     if (py < 84) py = 96;
     if (px > 860 && py < 360) px = 835;
   } else if (mapId === 'nyc') {
@@ -185,7 +192,7 @@ export function computeDirectionalEta(mapId, d, r, tick) {
   let baseMs = Math.round(manhattan * 6.5);
   let climbPenaltyMs = 0;
 
-  if (mapId === 'sf' || mapId === 'stadium') {
+  if (mapId === 'sf' || mapId === 'stadium' || mapId === 'pune') {
     const hDriver = getElevationAt(mapId, d.x, d.y);
     const hRider = getElevationAt(mapId, r.x, r.y);
     const delta = hRider - hDriver;
@@ -211,6 +218,8 @@ export function computeDirectionalEta(mapId, d, r, tick) {
       climbPenaltyMs = Math.round(bestBridge);
     }
   }
+
+  if (mapId === 'pune') climbPenaltyMs += puneCrossingPenaltyMs(d, r, tick);
 
   return {
     etaMs: Math.max(400, baseMs + climbPenaltyMs),

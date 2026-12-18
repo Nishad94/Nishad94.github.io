@@ -705,7 +705,7 @@ test('/tts maps every /sev2/ cast member to a proven Aura-2 speaker', async () =
   }
 });
 
-test('POST /sev2/chat answers as each FinTech staff interviewer with the Revolut bar-raiser rubric', async () => {
+test('POST /sev2/chat answers as each FinTech staff interviewer with the Triple Point bar-raiser rubric', async () => {
   const { env, calls } = makeCapturingEnv();
 
   for (const specialistId of Object.keys(SEV2_VOICES)) {
@@ -720,9 +720,11 @@ test('POST /sev2/chat answers as each FinTech staff interviewer with the Revolut
       model: '@cf/meta/llama-3.1-8b-instruct-fp8-fast'
     });
     const system = calls.at(-1).input.messages[0].content;
-    assert.match(system, /Sovereign Clearinghouse/);
+    assert.match(system, /\*Triple Point\*/);
+    assert.match(system, /Pune, San Francisco, New York/);
     assert.match(system, /Never write complete code/);
-    assert.match(system, /Revolut/);
+    assert.match(system, /Bar-raiser rubric/);
+    assert.doesNotMatch(system, /Revolut|Sovereign Clearinghouse|Canary Wharf/i);
     assert.match(system, /integer minor units/);
     assert.match(system, /min\(a, b\)/);
     assert.match(system, /<250ms/);
@@ -799,7 +801,9 @@ test('POST /sev2/code-review reviews Python code within a 16 KiB body and never 
     assert.match(passSystem, new RegExp(heading));
   }
   assert.match(passSystem, /All tests pass/);
-  assert.match(passSystem, /Revolut/);
+  assert.match(passSystem, /Triple Point/);
+  assert.match(passSystem, /Bar-raiser rubric/);
+  assert.doesNotMatch(passSystem, /Revolut/i);
   assert.match(passSystem, /integer minor units/);
   assert.match(passSystem, /OOP\/SOLID/);
   assert.match(passUser, /Target complexity: O\(1\) amortized time, O\(N\) space/);
@@ -869,8 +873,9 @@ test('POST /sev2/design-review evaluates architecture and metrics like a staff s
     assert.match(system, new RegExp(heading));
   }
   assert.match(system, /RPO\/RTO/);
-  assert.match(system, /Revolut/);
-  assert.match(system, /<250ms/);
+  assert.match(system, /Triple Point/);
+  assert.match(system, /Bar-raiser rubric/);
+  assert.doesNotMatch(system, /Revolut/i);
   assert.match(system, /Transactional Outbox/);
   assert.match(user, /Simulation result: PASSED/);
   assert.match(user, /- p99_ms: 180/);

@@ -12,9 +12,10 @@ import typescript from 'highlight.js/lib/languages/typescript';
 import json from 'highlight.js/lib/languages/json';
 import python from 'highlight.js/lib/languages/python';
 import { PRIVATE_DASHBOARD_ORIGIN, ANALYTICS_ENDPOINT, PUBLIC_ACTIVITY_ENDPOINT } from '../deployment.js';
-import { collectAgentCatalog } from './studio-server.mjs';
+import { collectAgentCatalog, collectSkillCatalog } from './studio-server.mjs';
 import { publishedRuns } from './studio-history.mjs';
 import { fetchBoardsSnapshot } from './studio-boards.mjs';
+import { assertDirectoryIsPrivate } from './privacy-guard.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const origin = 'https://nishad.ai';
@@ -146,7 +147,7 @@ export async function loadGitActivity(directory) {
 
 function layout({ title, description, path, body, article = false, notFound = false }) {
   const url = origin + path;
-  return `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="theme-color" content="#0d0f1b">\n<title>${escape(title)} | Nishad Dawkhar</title>\n<meta name="description" content="${escape(description)}">\n${notFound ? '<meta name="robots" content="noindex">' : `<link rel="canonical" href="${url}">`}\n<meta property="og:title" content="${escape(title)}">\n<meta property="og:description" content="${escape(description)}">\n<meta property="og:type" content="${article ? 'article' : 'website'}">\n${notFound ? '' : `<meta property="og:url" content="${url}">`}\n<meta name="twitter:card" content="summary">\n<link rel="stylesheet" href="/blog/blog.css">\n<script src="/blog/blog.js" defer></script>\n${notFound ? '' : '<link rel="stylesheet" href="/analytics.css">\n<script type="module" src="/analytics.js"></script>'}\n</head>\n<body class="blog">\n<a class="skip-link" href="#content">Skip to content</a>\n<header class="site-header"><nav aria-label="Primary">\n<a class="brand" href="/">nishad://multiverse</a>\n<div><a href="/">Home</a><a href="/blog/"${path === '/blog/' ? ' aria-current="page"' : ''}>Blog</a></div>\n</nav></header>\n<main id="content" tabindex="-1">${body}</main>\n<footer>Technical writing by Nishad Dawkhar. <a href="/">Back to the multiverse</a></footer>\n</body>\n</html>\n`;
+  return `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="theme-color" content="#0d0f1b">\n<title>${escape(title)} | Nishad</title>\n<meta name="description" content="${escape(description)}">\n${notFound ? '<meta name="robots" content="noindex">' : `<link rel="canonical" href="${url}">`}\n<meta property="og:title" content="${escape(title)}">\n<meta property="og:description" content="${escape(description)}">\n<meta property="og:type" content="${article ? 'article' : 'website'}">\n${notFound ? '' : `<meta property="og:url" content="${url}">`}\n<meta name="twitter:card" content="summary">\n<link rel="stylesheet" href="/blog/blog.css">\n<script src="/blog/blog.js" defer></script>\n${notFound ? '' : '<link rel="stylesheet" href="/analytics.css">\n<script type="module" src="/analytics.js"></script>'}\n</head>\n<body class="blog">\n<a class="skip-link" href="#content">Skip to content</a>\n<header class="site-header"><nav aria-label="Primary">\n<a class="brand" href="/">nishad://multiverse</a>\n<div><a href="/">Home</a><a href="/blog/"${path === '/blog/' ? ' aria-current="page"' : ''}>Blog</a></div>\n</nav></header>\n<main id="content" tabindex="-1">${body}</main>\n<footer>Technical writing by Nishad. <a href="/">Back to the multiverse</a></footer>\n</body>\n</html>\n`;
 }
 
 function tags(post) {
@@ -229,12 +230,12 @@ export function renderBlog(allPosts) {
     : '<section class="empty-state" aria-labelledby="empty-title"><h2 id="empty-title">No posts published yet</h2><p>This is the home for Nishad\'s technical writing. Check back for the first article.</p></section>';
   files.set('blog/index.html', layout({
     title: 'Technical blog',
-    description: 'Technical writing by Nishad Dawkhar.',
+    description: 'Technical writing by Nishad.',
     path: '/blog/',
     body: `<div class="page-heading"><p class="eyebrow">Notes from the main branch</p><h1>Technical blog</h1><p>Ideas, implementation details, and lessons from building software.</p></div>${listing}`
   }));
   for (const post of posts) {
-    const body = `<article><header class="article-header">\n<a href="/blog/">All posts</a><p class="byline">Nishad Dawkhar &middot; ${date(post)}</p>\n<h1>${escape(post.title)}</h1><p class="description">${escape(post.description)}</p>${tags(post)}\n</header>${renderArticle(post.body)}</article>`;
+    const body = `<article><header class="article-header">\n<a href="/blog/">All posts</a><p class="byline">Nishad &middot; ${date(post)}</p>\n<h1>${escape(post.title)}</h1><p class="description">${escape(post.description)}</p>${tags(post)}\n</header>${renderArticle(post.body)}</article>`;
     files.set(`blog/${post.slug}/index.html`, layout({
       title: post.title, description: post.description, path: `/blog/${post.slug}/`, body, article: true
     }));
@@ -305,18 +306,19 @@ export async function buildSite() {
     knowledge.documents.push({ id: `page-${index}`, title, description, url: filename === 'index.html' ? '/' : '/' + filename, sections });
   }
   pages.set('site-knowledge.json', JSON.stringify(knowledge) + '\n');
+  pages.set('ads.txt', (await readFile(join(root, 'ads.txt'), 'utf8')).replace(/\r\n/g, '\n'));
   const output = join(root, '_site');
   // Validate every post before replacing output; a bad draft also fails the build.
   await rm(output, { recursive: true, force: true });
   await mkdir(output, { recursive: true });
   for (const path of ['index.html', 'ontology.js', 'spotify.js', 'spotify-ui.js', 'report-client.js',
-    'spotify-callback.html', 'spotify-privacy.html', 'preview.html', 'pipeline-smoke.html', 'assets', 'night-shift', 'CNAME', '.nojekyll',
-    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'ads.txt', 'metrics', 'shell', 'fogsplit']) {
+    'spotify-callback.html', 'spotify-privacy.html', 'pipeline-smoke.html', 'assets', 'night-shift', 'CNAME', '.nojekyll',
+    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'metrics', 'shell', 'fogsplit']) {
     await cp(join(root, path), join(output, path), { recursive: true });
   }
   // Only the playground ships to Pages. Never copy a local Studio data directory.
   await mkdir(join(output, 'studio', 'boards'), { recursive: true });
-  for (const name of ['index.html', 'styles.css', 'access.js', 'app.js', 'agent-chat.js', 'history.js', 'timeline.js', 'history.css']) {
+  for (const name of ['index.html', 'styles.css', 'access.js', 'app.js', 'agent-chat.js', 'orchestrator.js', 'history.js', 'timeline.js', 'history.css']) {
     await cp(join(root, 'studio', name), join(output, 'studio', name));
   }
   for (const name of ['index.html', 'boards.js', 'boards.css']) {
@@ -325,17 +327,19 @@ export async function buildSite() {
   const catalog = await collectAgentCatalog();
   const agents = catalog.agents.filter(agent => agent.builtIn && agent.id !== 'sentinel-monitor');
   pages.set('studio/data/agents-catalog.json', JSON.stringify({ ...catalog, agents, count: agents.length }));
+  const skillsCatalog = await collectSkillCatalog();
+  pages.set('studio/data/skills-catalog.json', JSON.stringify(skillsCatalog) + '\n');
   const boardsSnapshot = await fetchBoardsSnapshot();
   pages.set('studio/data/boards.json', JSON.stringify(boardsSnapshot) + '\n');
   const { stdout } = await execFileAsync('git', ['log', '-1', '--format=%H%n%s']);
   const [head, subject] = stdout.trim().split(/\r?\n/);
   // A new entrypoint must not import a cached module from an older Pages release.
-  for (const directory of ['studio', 'studio/boards', 'fogsplit']) {
+  for (const directory of ['studio', 'studio/boards', 'fogsplit', 'fogsplit/pune']) {
     for (const name of await readdir(join(output, directory))) {
       if (!/\.(html|js)$/.test(name)) continue;
       const file = join(output, directory, name);
       const source = await readFile(file, 'utf8');
-      const versioned = source.replace(/((?:src=|href=|from\s+|import\()['"]\.\/[\w-]+\.(?:js|css))(?=['"])/g,
+      const versioned = source.replace(/((?:src=|href=|from\s+|import\()['"]\.{1,2}\/(?:[\w-]+\/)*[\w-]+\.(?:js|css))(?=['"])/g,
         `$1?v=${head.slice(0, 12)}`);
       if (versioned !== source) await writeFile(file, versioned);
     }
@@ -374,6 +378,8 @@ export async function buildSite() {
   for (const path of ['blog.css', 'blog.js']) {
     await cp(join(root, 'blog', path), join(output, 'blog', path));
   }
+  // Fail before anything is published if an identifier reached the output.
+  await assertDirectoryIsPrivate(output);
   console.log(`Built _site: ${posts.filter(post => !post.draft).length} published posts; drafts excluded.`);
 }
 

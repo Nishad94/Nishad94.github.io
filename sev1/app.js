@@ -786,7 +786,7 @@ const PRESENCE_ENDPOINT = (() => {
     return localStorage.getItem('nishad_sev1_presence_url') ||
       GAME_META.defaultWorkersAiEndpoint.replace(/\/chat$/, '/presence');
   } catch (_) {
-    return 'https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/presence';
+    return 'https://nishad-sev1-ai.nishad-ai.workers.dev/presence';
   }
 })();
 const tabSessionId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
@@ -1789,7 +1789,7 @@ function openMenuModal() {
       </div>
 
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
-        <a class="btn-hud primary" href="/sev2/" style="text-decoration:none">🏛️ Play SEV-2: Sovereign Clearinghouse (FinTech Python IDE) →</a>
+        <a class="btn-hud primary" href="/sev2/" style="text-decoration:none">🌧️ Play SEV-2: Triple Point (Pune × SF × NYC FinTech Python IDE) →</a>
         <button type="button" class="btn-hud" id="menu-gfx-mode">${(() => {
           const m = (() => { try { return localStorage.getItem('nishad_sev1_gfx_mode'); } catch (_) { return null; } })()
             || ((window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820) ? 'phone' : 'desktop');

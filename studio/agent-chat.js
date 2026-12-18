@@ -17,6 +17,157 @@ async function getInferenceChatEndpoint() {
 const BYOK_KEY_STORAGE = 'nishad_studio_byok_openai_key';
 const BYOK_MODEL = 'gpt-4o-mini';
 
+export const ORCHESTRATION_ROLES = Object.freeze(['specialist', 'critic', 'synthesizer']);
+export const COPILOT_ORCHESTRATION_SCOPES = Object.freeze(['auto']);
+export const COPILOT_ORCHESTRATION_THREAD_PREFIX = 'orchestration:';
+export const COPILOT_MAX_PROMPT_CHARS = 4000;
+export const COPILOT_MAX_CONTEXT_CHARS = 2000;
+export const COPILOT_MAX_SYSTEM_CHARS = 24000;
+export const COPILOT_MAX_SKILLS = 5;
+
+const ORCHESTRATION_ROLE_INSTRUCTIONS = Object.freeze({
+  specialist: 'ORCHESTRATION ROLE: Specialist Contributor. Stay strictly in your lane, be concrete and concise (4-8 sharp bullets or a tight shot-list/spec), and never fabricate live data or claim actions you did not execute.',
+  critic: 'ORCHESTRATION ROLE: 1-Pass Critic Gate. Review upstream specialist drafts critically. Output concise bullets: (1) Verdict (PASS or PASS WITH REPAIRS), (2) Sharpest Objection / Blind Spot, (3) Concrete Repair to fold into the final plan.',
+  synthesizer: 'ORCHESTRATION ROLE: Final Synthesizer. Merge the upstream specialist contributions and critic repairs into ONE cohesive, scannable, concrete execution plan for the Creative Director. Avoid repetition; preserve the best platform/technical specifics and any loaded skill checklists.'
+});
+
+export function getOrchestrationRoleInstruction(role) {
+  if (typeof role === 'string' && Object.hasOwn(ORCHESTRATION_ROLE_INSTRUCTIONS, role)) {
+    return ORCHESTRATION_ROLE_INSTRUCTIONS[role];
+  }
+  return ORCHESTRATION_ROLE_INSTRUCTIONS.specialist;
+}
+
+export function formatSkillInstructions(matchedSkills = []) {
+  const list = Array.isArray(matchedSkills) ? matchedSkills : [];
+  if (!list.length) return '';
+  return list.map(sk =>
+    `[Loaded Repo Skill: ${sk.name} (${sk.path})]\n${String(sk.body || sk.description || '').trim()}`
+  ).join('\n\n');
+}
+
+export function buildCopilotOrchestrationSystemPrompt(agent, { matchedSkills = [], role = 'specialist' } = {}) {
+  return [
+    buildAgentSystemPrompt(agent, { includeContext: false }),
+    formatSkillInstructions(matchedSkills),
+    getOrchestrationRoleInstruction(role)
+  ].filter(Boolean).join('\n\n');
+}
+
+export function getCopilotOrchestrationThreadKey({ scope = 'auto', agentId, role = 'specialist' }) {
+  return `${COPILOT_ORCHESTRATION_THREAD_PREFIX}${scope}:${agentId}:${role}`;
+}
+
+function sliceSafeChars(text, maxLen) {
+  const str = String(text || '');
+  const limit = Math.max(0, Math.floor(maxLen));
+  if (str.length <= limit) return str;
+  let end = limit;
+  if (end > 0) {
+    const code = str.charCodeAt(end - 1);
+    if (code >= 0xD800 && code <= 0xDBFF) end -= 1;
+  }
+  return str.slice(0, Math.max(0, end));
+}
+
+export function boundCopilotText(text, maxChars) {
+  const str = String(text || '');
+  const limit = Math.max(0, Math.floor(Number(maxChars) || 0));
+  if (!limit) return '';
+  if (str.length <= limit) return str;
+  const suffix = '\n…[compacted]';
+  if (limit <= suffix.length) return sliceSafeChars(str, limit).trimEnd();
+  const innerLimit = limit - suffix.length;
+  const slice = sliceSafeChars(str, innerLimit);
+  const lastBreak = Math.max(slice.lastIndexOf('\n'), slice.lastIndexOf('. '));
+  const body = (lastBreak > innerLimit * 0.55 ? slice.slice(0, lastBreak + 1) : slice).trimEnd();
+  return `${body}${suffix}`;
+}
+
+function createAbortError() {
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+export function createSerialLimiter({ failFastOnError = null } = {}) {
+  let active = false;
+  const queue = [];
+
+  const rejectQueued = err => {
+    const pending = queue.splice(0, queue.length);
+    for (const queued of pending) {
+      if (queued.cancelled) continue;
+      queued.cleanup();
+      queued.reject(queued.signal?.aborted ? createAbortError() : err);
+    }
+  };
+
+  const drain = () => {
+    if (active) return;
+    while (queue.length > 0) {
+      const next = queue.shift();
+      if (next.cancelled) continue;
+      if (next.signal?.aborted) {
+        next.cleanup();
+        next.reject(createAbortError());
+        continue;
+      }
+      next.cleanup();
+      active = true;
+      Promise.resolve()
+        .then(next.fn)
+        .then(
+          value => {
+            next.resolve(value);
+          },
+          err => {
+            if (typeof failFastOnError === 'function' && failFastOnError(err)) {
+              rejectQueued(err);
+            }
+            next.reject(err);
+          }
+        )
+        .finally(() => {
+          active = false;
+          drain();
+        });
+      return;
+    }
+  };
+
+  return function runSerialized(fn, signal) {
+    if (signal?.aborted) return Promise.reject(createAbortError());
+    return new Promise((resolve, reject) => {
+      const entry = {
+        fn,
+        signal,
+        resolve,
+        reject,
+        cancelled: false,
+        cleanup: () => {}
+      };
+      if (signal) {
+        const onAbort = () => {
+          entry.cancelled = true;
+          const idx = queue.indexOf(entry);
+          if (idx !== -1) queue.splice(idx, 1);
+          entry.cleanup();
+          reject(createAbortError());
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+        entry.cleanup = () => signal.removeEventListener('abort', onAbort);
+      }
+      queue.push(entry);
+      drain();
+    });
+  };
+}
+
+// Single-slot Qwen gateway limiter shared across direct chats and BYOK fallback waves.
+// Rejects queued waiters immediately when the active Qwen request hits HTTP 429 / rate limit.
+const runQwenSerialized = createSerialLimiter({ failFastOnError: err => isRateLimitError(err) });
+
 export function getSavedByokKey() {
   try {
     return localStorage.getItem(BYOK_KEY_STORAGE) || '';
@@ -61,6 +212,10 @@ function studioContext({ includeContext = true, snapshot = null, planStream = nu
   return ctxLines.length ? '\n[Current Game AI Studio Workspace Context]\n' + ctxLines.join('\n') : '';
 }
 
+export function buildStudioContextText(options = {}) {
+  return studioContext(options);
+}
+
 export function buildAgentSystemPrompt(agent, options = {}) {
   const parts = [
     `You are "${agent.name}" (role_id: ${agent.id}, category: ${agent.category}).`,
@@ -76,10 +231,24 @@ export function buildAgentSystemPrompt(agent, options = {}) {
   return parts.join('\n\n');
 }
 
-export async function sendCopilotPrompt({ agent, prompt, signal, onDelta, ...options }) {
+export async function sendCopilotPrompt({ agent, prompt, orchestration = null, signal, onDelta, ...options }) {
+  const boundedPrompt = boundCopilotText(String(prompt || '').trim(), COPILOT_MAX_PROMPT_CHARS);
+  const boundedContext = boundCopilotText(studioContext(options), COPILOT_MAX_CONTEXT_CHARS);
+  const payload = {
+    agentId: agent.id,
+    prompt: boundedPrompt,
+    context: boundedContext
+  };
+  if (orchestration && typeof orchestration === 'object') {
+    payload.orchestration = {
+      scope: orchestration.scope || 'auto',
+      role: orchestration.role || 'specialist',
+      skillIds: Array.isArray(orchestration.skillIds) ? orchestration.skillIds : []
+    };
+  }
   const response = await fetch('/api/copilot', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
-    body: JSON.stringify({ agentId: agent.id, prompt, context: studioContext(options) })
+    body: JSON.stringify(payload)
   });
   if (!response.ok) throw new Error(`Copilot (${response.status}): ${await response.text()}`);
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -104,50 +273,242 @@ export async function sendCopilotPrompt({ agent, prompt, signal, onDelta, ...opt
   throw new Error('Copilot disconnected before confirming a saved reply.');
 }
 
-async function readSseOrJson(resp, onDelta) {
+export async function clearCopilotThread({ agentId = null, scope = null, signal } = {}) {
+  const payload = scope
+    ? { clear: true, orchestration: { scope }, ...(agentId ? { agentId } : {}) }
+    : { agentId, clear: true };
+  const res = await fetch('/api/copilot', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) throw new Error(`Cannot clear Copilot thread (${res.status}).`);
+  return res.json();
+}
+
+const RATE_LIMIT_CODES = new Set([
+  'queue_full',
+  'visitor_limit',
+  'rate_limited',
+  'rate_limit_exceeded',
+  'too_many_requests',
+  'quota_exceeded'
+]);
+
+function parseRetryAfterSeconds(headerValue) {
+  if (headerValue == null) return null;
+  const raw = String(headerValue).trim();
+  if (!raw) return null;
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const secs = Math.ceil(Number(raw));
+    return Number.isFinite(secs) && secs >= 0 ? secs : null;
+  }
+  const ts = Date.parse(raw);
+  if (Number.isFinite(ts)) {
+    return Math.max(0, Math.ceil((ts - Date.now()) / 1000));
+  }
+  return null;
+}
+
+function formatRetryGuidance(retryAfter) {
+  if (retryAfter == null || !Number.isFinite(retryAfter) || retryAfter <= 0) {
+    return 'Wait a moment before retrying.';
+  }
+  if (retryAfter >= 3600) {
+    const hours = Math.ceil(retryAfter / 3600);
+    return `Retry after ~${hours} hour${hours === 1 ? '' : 's'} (${retryAfter}s).`;
+  }
+  if (retryAfter >= 60) {
+    const mins = Math.ceil(retryAfter / 60);
+    return `Retry after ~${mins} minute${mins === 1 ? '' : 's'} (${retryAfter}s).`;
+  }
+  return `Retry after ${retryAfter}s.`;
+}
+
+export function isRateLimitError(err) {
+  if (!err) return false;
+  if (Number(err.status) === 429) return true;
+  const code = String(err.code || '').toLowerCase();
+  if (RATE_LIMIT_CODES.has(code)) return true;
+  return /\bHTTP\s*429\b|\bqueue_full\b|\bvisitor_limit\b|\brate_limit(?:ed|_exceeded)?\b/i.test(String(err.message || ''));
+}
+
+function extractJsonRetryAfter(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const candidate = parsed.retry_after
+    ?? parsed.retryAfter
+    ?? parsed.retry_after_seconds
+    ?? parsed.retryAfterSeconds
+    ?? parsed.error?.retry_after
+    ?? parsed.error?.retryAfter
+    ?? parsed.error?.retry_after_seconds
+    ?? parsed.error?.retryAfterSeconds
+    ?? null;
+  return parseRetryAfterSeconds(candidate);
+}
+
+async function createHttpError(label, resp) {
+  const status = resp.status;
+  const retryAfterHeader = resp.headers?.get?.('retry-after') || resp.headers?.get?.('Retry-After') || null;
+  let retryAfter = parseRetryAfterSeconds(retryAfterHeader);
+  let code = null;
+  let detail = '';
+
+  try {
+    const rawText = await resp.text();
+    const trimmed = String(rawText || '').trim();
+    if (trimmed) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (typeof parsed?.error === 'string') {
+          code = parsed.error;
+        } else if (parsed?.error && typeof parsed.error === 'object') {
+          code = parsed.error.code || parsed.error.type || null;
+          detail = parsed.error.message || '';
+        } else if (typeof parsed?.code === 'string') {
+          code = parsed.code;
+        }
+        if (!detail && typeof parsed?.message === 'string') detail = parsed.message;
+        if (retryAfter === null) {
+          retryAfter = extractJsonRetryAfter(parsed);
+        }
+      } catch {
+        detail = trimmed.slice(0, 120);
+      }
+    }
+  } catch {
+    // Ignore unreadable error bodies
+  }
+
+  if (!code && status === 429) code = 'rate_limited';
+  const parts = [];
+  if (code) parts.push(code);
+  if (detail && detail !== code) parts.push(detail.slice(0, 120));
+  if (status === 429) parts.push(formatRetryGuidance(retryAfter));
+
+  const err = new Error(`${label} HTTP ${status}${parts.length ? ` (${parts.join(' — ')})` : ''}`);
+  err.status = status;
+  if (code) err.code = code;
+  if (retryAfter !== null) err.retryAfter = retryAfter;
+  if (retryAfterHeader) err.retryAfterHeader = retryAfterHeader;
+  err.provider = label;
+  return err;
+}
+
+function buildRateLimitError(err, errors = []) {
+  const code = err.code || 'rate_limited';
+  const retryAfter = err.retryAfter ?? null;
+  const provider = err.provider || 'AI gateway';
+  const guidance = formatRetryGuidance(retryAfter);
+  const byokHint = (code === 'visitor_limit' && provider !== 'OpenAI')
+    ? ' Or set an optional BYOK OpenAI key in the Agent Hub header.'
+    : '';
+  const wrapped = new Error(
+    `Rate limited by ${provider} (HTTP 429 · ${code}). ${guidance}${byokHint}`
+  );
+  wrapped.status = 429;
+  wrapped.code = code;
+  if (retryAfter !== null) wrapped.retryAfter = retryAfter;
+  if (err.retryAfterHeader) wrapped.retryAfterHeader = err.retryAfterHeader;
+  wrapped.provider = provider;
+  wrapped.errors = errors;
+  if (err.nonRetryable) wrapped.nonRetryable = true;
+  if (typeof err.partialText === 'string' && err.partialText.length > 0) {
+    wrapped.partialText = err.partialText;
+  }
+  return wrapped;
+}
+
+async function readSseOrJson(resp, onDelta, providerLabel = 'AI gateway') {
   const ctype = resp.headers.get('content-type') || '';
   if (ctype.includes('text/event-stream') && resp.body) {
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     let full = '';
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() || '';
+    const consumeLines = lines => {
       for (const line of lines) {
         const trimmed = line.trim();
         if (!trimmed.startsWith('data:')) continue;
         const raw = trimmed.slice(5).trim();
         if (!raw || raw === '[DONE]') continue;
+        let parsed;
         try {
-          const parsed = JSON.parse(raw);
-          const chunk = typeof parsed.delta === 'string'
-            ? parsed.delta
-            : typeof parsed.content === 'string'
-              ? parsed.content
-              : typeof parsed.choices?.[0]?.delta?.content === 'string'
-                ? parsed.choices[0].delta.content
-                : '';
-          if (chunk) {
-            full += chunk;
-            onDelta?.(full);
-          }
+          parsed = JSON.parse(raw);
         } catch {
           // Ignore partial SSE JSON
+          continue;
+        }
+        if (parsed?.error) {
+          const code = typeof parsed.error === 'string'
+            ? parsed.error
+            : (parsed.error.code || parsed.error.type || 'stream_error');
+          const msg = typeof parsed.error === 'string'
+            ? `Stream error (${code})`
+            : (parsed.error.message || `Stream error (${code})`);
+          const err = new Error(msg);
+          err.code = code;
+          err.provider = providerLabel;
+          err.nonRetryable = true;
+          err.partialText = full;
+          if (RATE_LIMIT_CODES.has(String(code).toLowerCase())) err.status = 429;
+          const jsonRetryAfter = extractJsonRetryAfter(parsed);
+          if (jsonRetryAfter !== null) err.retryAfter = jsonRetryAfter;
+          throw err;
+        }
+        const chunk = typeof parsed.delta === 'string'
+          ? parsed.delta
+          : typeof parsed.content === 'string'
+            ? parsed.content
+            : typeof parsed.choices?.[0]?.delta?.content === 'string'
+              ? parsed.choices[0].delta.content
+              : '';
+        if (chunk) {
+          full += chunk;
+          onDelta?.(full);
         }
       }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+        consumeLines(lines);
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) consumeLines(buffer.split(/\r?\n/));
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      if (!err.provider) err.provider = providerLabel;
+      if (full.length > 0 && !err.nonRetryable) {
+        err.nonRetryable = true;
+        err.partialText = full;
+      }
+      throw err;
     }
+
     const clean = full.trim();
-    if (!clean) throw new Error('Empty SSE reply');
+    if (!clean) {
+      const err = new Error('Empty SSE reply');
+      err.provider = providerLabel;
+      err.nonRetryable = true;
+      throw err;
+    }
     return clean;
   }
 
   const json = await resp.json();
   const text = String(json?.content || json?.reply || json?.choices?.[0]?.message?.content || '').trim();
-  if (!text) throw new Error('Empty JSON reply');
+  if (!text) {
+    const err = new Error('Empty JSON reply');
+    err.provider = providerLabel;
+    throw err;
+  }
   onDelta?.(text);
   return text;
 }
@@ -155,31 +516,32 @@ async function readSseOrJson(resp, onDelta) {
 async function callSelfHostedGateway(messages, { signal, onDelta }) {
   const endpoint = await getInferenceChatEndpoint();
   if (!endpoint) throw new Error('Self-hosted gateway unconfigured');
-  const resp = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'omit',
-    cache: 'no-store',
-    body: JSON.stringify({ mode: 'chat', messages }),
-    signal
-  });
-  if (!resp.ok) throw new Error(`Self-hosted gateway HTTP ${resp.status}`);
-  return readSseOrJson(resp, onDelta);
+  return runQwenSerialized(async () => {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'omit',
+      cache: 'no-store',
+      body: JSON.stringify({ mode: 'chat', messages }),
+      signal
+    });
+    if (!resp.ok) throw await createHttpError('Self-hosted gateway', resp);
+    return readSseOrJson(resp, onDelta, 'Self-hosted gateway');
+  }, signal);
 }
 
 async function callLocalStudioProxy(liveOrigin, messages, { signal, onDelta }) {
-  const resp = await fetch(`${liveOrigin}/api/agent-chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    cache: 'no-store',
-    body: JSON.stringify({ messages }),
-    signal
-  });
-  if (!resp.ok) {
-    const errText = await resp.text().catch(() => '');
-    throw new Error(`Local studio proxy HTTP ${resp.status}${errText ? `: ${errText.slice(0, 120)}` : ''}`);
-  }
-  return readSseOrJson(resp, onDelta);
+  return runQwenSerialized(async () => {
+    const resp = await fetch(`${liveOrigin}/api/agent-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({ messages }),
+      signal
+    });
+    if (!resp.ok) throw await createHttpError('Local studio proxy', resp);
+    return readSseOrJson(resp, onDelta, 'Local studio proxy');
+  }, signal);
 }
 
 async function callOpenAiByok(apiKey, messages, { signal, onDelta }) {
@@ -197,8 +559,8 @@ async function callOpenAiByok(apiKey, messages, { signal, onDelta }) {
     }),
     signal
   });
-  if (!resp.ok) throw new Error(`OpenAI HTTP ${resp.status}`);
-  return readSseOrJson(resp, onDelta);
+  if (!resp.ok) throw await createHttpError('OpenAI', resp);
+  return readSseOrJson(resp, onDelta, 'OpenAI');
 }
 
 export function buildOfflinePersonaDraft(agent, prompt, { syndicateSummary = '' } = {}) {
@@ -226,6 +588,62 @@ export function buildOfflinePersonaDraft(agent, prompt, { syndicateSummary = '' 
     `- **Specialist Angle:** Applying \`${agent.id}\`'s mandate (${(agent.mission || 'rigorous design craft').slice(0, 180)}...), prioritize concrete observable mechanics, deterministic verification invariants, and a 60-second playable hook before scaling scope.`,
     `- **Next Concrete Experiment:** Prototype the single riskiest assumption from "${titleHint.slice(0, 42)}" in a 5-minute playable slice and test with 5 unbiased players/agents.`
   ].join('\n');
+}
+
+export async function sendRawStudioMessages({
+  messages,
+  liveMode = false,
+  liveOrigin = '',
+  signal,
+  onDelta
+}) {
+  const errors = [];
+  let lastKeylessProvider = null;
+
+  // 1. If user explicitly supplied a BYOK OpenAI key, honor it first
+  const byokKey = getSavedByokKey();
+  if (byokKey) {
+    try {
+      const text = await callOpenAiByok(byokKey, messages, { signal, onDelta });
+      return { text, provider: `OpenAI ${BYOK_MODEL} (BYOK)` };
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      errors.push(err.message);
+      if (isRateLimitError(err)) throw buildRateLimitError(err, errors);
+      if (err?.nonRetryable) throw err;
+    }
+  }
+
+  // 2. Keyless Default: Nishad's Self-Hosted Qwen3.5-9B Gateway
+  try {
+    const text = await callSelfHostedGateway(messages, { signal, onDelta });
+    return { text, provider: 'Qwen3.5-9B (Self-Hosted)' };
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    errors.push(err.message);
+    if (err?.provider) lastKeylessProvider = err.provider;
+    if (isRateLimitError(err)) throw buildRateLimitError(err, errors);
+    if (err?.nonRetryable) throw err;
+  }
+
+  // 3. Local studio-server loopback proxy
+  if (liveMode) {
+    try {
+      const text = await callLocalStudioProxy(liveOrigin, messages, { signal, onDelta });
+      return { text, provider: 'Local Studio LLM Proxy' };
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      errors.push(err.message);
+      if (err?.provider) lastKeylessProvider = err.provider;
+      if (isRateLimitError(err)) throw buildRateLimitError(err, errors);
+      if (err?.nonRetryable) throw err;
+    }
+  }
+
+  const fallbackErr = new Error(`No live AI backend responded (${errors.join(' | ')}). Start your local Qwen inference service or set an optional BYOK OpenAI key in the Agent Hub header.`);
+  fallbackErr.errors = errors;
+  if (lastKeylessProvider) fallbackErr.provider = lastKeylessProvider;
+  throw fallbackErr;
 }
 
 export async function sendDirectAgentPrompt({
@@ -260,39 +678,5 @@ export async function sendDirectAgentPrompt({
     { role: 'user', content: String(prompt || '').trim() }
   ];
 
-  const errors = [];
-
-  // 1. If user explicitly supplied a BYOK OpenAI key, honor it first
-  const byokKey = getSavedByokKey();
-  if (byokKey) {
-    try {
-      const text = await callOpenAiByok(byokKey, messages, { signal, onDelta });
-      return { text, provider: `OpenAI ${BYOK_MODEL} (BYOK)` };
-    } catch (err) {
-      if (err?.name === 'AbortError') throw err;
-      errors.push(err.message);
-    }
-  }
-
-  // 2. Keyless Default: Nishad's Self-Hosted Qwen3.5-9B Gateway (zero daily cap!)
-  try {
-    const text = await callSelfHostedGateway(messages, { signal, onDelta });
-    return { text, provider: 'Qwen3.5-9B (Self-Hosted)' };
-  } catch (err) {
-    if (err?.name === 'AbortError') throw err;
-    errors.push(err.message);
-  }
-
-  // 3. Local studio-server loopback proxy (when running scripts/studio-server.mjs locally)
-  if (liveMode) {
-    try {
-      const text = await callLocalStudioProxy(liveOrigin, messages, { signal, onDelta });
-      return { text, provider: 'Local Studio LLM Proxy' };
-    } catch (err) {
-      if (err?.name === 'AbortError') throw err;
-      errors.push(err.message);
-    }
-  }
-
-  throw new Error(`No live AI backend responded (${errors.join(' | ')}). Start your local Qwen inference service or set an optional BYOK OpenAI key in the Agent Hub header.`);
+  return sendRawStudioMessages({ messages, liveMode, liveOrigin, signal, onDelta });
 }

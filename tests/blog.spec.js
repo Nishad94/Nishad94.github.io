@@ -46,7 +46,7 @@ for (const width of [1280, 1201, 1024, 800, 701, 375, 320]) {
       await expect(blog).toHaveAttribute('href', '/blog/');
       await expect(blog.locator('span')).toBeVisible();
       await expect(blog).not.toHaveAttribute('data-view', /./);
-      await expect(game).toHaveAttribute('href', '/sev1/');
+      await expect(game).toHaveAttribute('href', '/fogsplit/');
       await expect(game).not.toHaveAttribute('data-view', /./);
       await expect(navigation.getByRole('link')).toHaveCount(10);
       for (const link of await navigation.getByRole('link').all()) {
@@ -132,7 +132,7 @@ test('homepage activity renders build-time commits without calling the GitHub AP
       url: `https://github.com/Nishad94/Nishad94.github.io/commit/${sha}`
     }]
   } }));
-  await page.route('https://nishad-ai-proxy.nishad-dawkhar94.workers.dev/activity', route => route.fulfill({ json: {
+  await page.route('https://nishad-ai-proxy.nishad-ai.workers.dev/activity', route => route.fulfill({ json: {
     schema: 'nishad.visitor-activity.v1',
     generated_at: new Date().toISOString(),
     retention_days: 90,

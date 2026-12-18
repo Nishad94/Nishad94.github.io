@@ -44,7 +44,7 @@ test('separate laptop chat keeps public web search on the shared Worker', async 
     });
     return route.fulfill({ json: { content, finish_reason: 'stop' } });
   });
-  await page.route('https://nishad-ai-proxy.nishad-dawkhar94.workers.dev/search', route => {
+  await page.route('https://nishad-ai-proxy.nishad-ai.workers.dev/search', route => {
     searches++;
     return route.fulfill({ json: {
       schema: 'nishad.web-search.v1',
@@ -101,7 +101,7 @@ test('semantic router can decide that general questions need no additional site 
       return route.fulfill({ json: { content: JSON.stringify(noData), finish_reason: 'stop' } });
     }
     expect(body.messages[0].content).toContain('general-purpose assistant');
-    expect(JSON.stringify(body.messages)).not.toMatch(/Career timeline|Education timeline|Residence timeline|Nishad Dawkhar/);
+    expect(JSON.stringify(body.messages)).not.toMatch(/Career timeline|Education timeline|Residence timeline|PRIVACY:/);
     return route.fulfill({ json: { content: 'GENERAL_KNOWLEDGE_ANSWER', finish_reason: 'stop' } });
   });
   await page.goto('/#shell');
@@ -127,7 +127,7 @@ test('general answers and web-intent calls exclude personal memory while preserv
       } });
     }
     if (generalTurns.has(turn)) {
-      expect(JSON.stringify(body.messages)).not.toMatch(/PERSONAL_HISTORY_MARKER|Career timeline|Education timeline|Residence timeline|Nishad Dawkhar|Where did Nishad/);
+      expect(JSON.stringify(body.messages)).not.toMatch(/PERSONAL_HISTORY_MARKER|Career timeline|Education timeline|Residence timeline|PRIVACY:|Where did Nishad/);
     }
     if (body.task === 'web_intent') {
       return route.fulfill({ json: { content: '{"web_search":false,"web_query":""}', finish_reason: 'stop' } });

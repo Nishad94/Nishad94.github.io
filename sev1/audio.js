@@ -3040,7 +3040,7 @@ export function createSoundEngine() {
   // Never falls back to robotic browser speechSynthesis; stays cleanly subtitled if muted/offline.
   // Plays decoded MP3 buffers directly through the unlocked Web Audio AudioContext so iPhone Safari
   // NEVER blocks voice playback after async fetch() or when the hardware ringer switch is muted!
-  const TTS_ENDPOINT_DEFAULT = 'https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/tts';
+  const TTS_ENDPOINT_DEFAULT = 'https://nishad-sev1-ai.nishad-ai.workers.dev/tts';
   const VOICE_STORAGE_KEY = 'nishad_sev1_voice_enabled';
   const voiceCache = new Map(); // cacheKey -> { bytes: ArrayBuffer, blobUrl: string | null }
   const voiceInFlight = new Map();

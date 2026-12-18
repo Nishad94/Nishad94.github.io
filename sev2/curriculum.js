@@ -1,54 +1,54 @@
 /*
- * SEV-2 · THE SOVEREIGN CLEARINGHOUSE (ZERO-DRIFT)
+ * SEV-2 · TRIPLE POINT (ZERO-DRIFT)
  * Curriculum data + pure scoring logic for the /sev2/ FinTech interview simulator.
  *
  * Pure browser ES module: no Node imports, no DOM access, no I/O. Everything here is
  * deterministic data or pure functions so world.js / app.js / unit tests can share it.
  *
- * Target loop: Revolut Senior Backend (Canary Wharf) — live coding + LLD, system design,
+ * Target loop: a fictional Tier-1 fintech senior-backend loop (Triple Point Exchange) — live coding + LLD, system design,
  * values — with Payments/Ledger (Stripe, Adyen, Ramp, Plaid) and Exchange/Low-Latency
  * (Coinbase, Robinhood, Citadel) depth layered on top.
  */
 
 export const WORLD_META = {
   id: 'sev2_clearinghouse',
-  title: 'The Sovereign Clearinghouse',
-  subtitle: 'FinTech Senior SWE Interview Simulator',
-  defaultAiBase: 'https://nishad-sev1-ai.nishad-dawkhar94.workers.dev',
+  title: 'Triple Point',
+  subtitle: 'Three cities. One ledger. FinTech Senior SWE Simulator',
+  defaultAiBase: 'https://nishad-sev1-ai.nishad-ai.workers.dev',
   estimatedHours: '4–5 hours',
-  targetCompany: 'Revolut',
+  targetCompany: 'Triple Point Exchange (fictional)',
   targetRole: 'Senior Backend Engineer — Payments, Ledger & Trading',
   loopFocus: [
     'Live coding & low-level design (ServiceLoadBalancer, rate limiter, multi-currency transfers)',
     'System design (instant P2P, card authorisation, FX, global DR)',
     'Values & behavioural depth (get it done, think deeper, never settle)'
   ],
-  curriculumVersion: '2.1.0-revolut'
+  curriculumVersion: '2.2.0-triple-point'
 };
 
 export const WINGS = [
   {
-    id: 'wing_0_atrium', z: 18, x: 0, label: 'Wing 0 · Grand Marble Atrium',
+    id: 'wing_0_atrium', z: 18, x: 0, label: 'Wing 0 · Pune Monsoon Atrium',
     unlockedByDefault: true, accent: '#fbbf24',
-    tagline: 'Canary Wharf lobby: APIs, idempotency, rate limits and the war-room trivia deck.'
+    tagline: 'Monsoon-lit Pune lobby: APIs, idempotency, rate limits and the war-room trivia deck.'
   },
   {
-    id: 'wing_1_vault', z: -7, x: 0, label: 'Wing 1 · Double-Entry Bullion Vault',
+    id: 'wing_1_vault', z: -7, x: 0, label: 'Wing 1 · San Francisco Fog Ledger Vault',
     gateId: 'gate_1_perimeter', accent: '#f59e0b',
-    tagline: 'Multi-currency ledgers, sorted lock ordering, outbox events and the Revolut LLD arcade.'
+    tagline: 'Fog over the bay: multi-currency ledgers, sorted lock ordering, outbox events and the classic LLD arcade.'
   },
   {
-    id: 'wing_2_pit', z: -35, x: 0, label: 'Wing 2 · HFT Exchange Trading Pit',
+    id: 'wing_2_pit', z: -35, x: 0, label: 'Wing 2 · New York Steam Trading Pit',
     gateId: 'gate_2_vault', accent: '#38bdf8',
-    tagline: 'Matching engines, tail latency, sequencers and market-data pipelines.'
+    tagline: 'Steam off the street grates: matching engines, tail latency, sequencers and market-data pipelines.'
   },
   {
-    id: 'wing_3_spire', z: -62, x: 0, label: 'Wing 3 · Fraud & Global DR Spire',
+    id: 'wing_3_spire', z: -62, x: 0, label: 'Wing 3 · Three-City Fraud & Global DR Spire',
     gateId: 'gate_3_airlock', accent: '#a855f7',
     tagline: 'Fraud rings, base rates, Stand-in Processing and RPO=0 regional failover.'
   },
   {
-    id: 'wing_4_penthouse', z: -85, x: 0, label: 'Wing 4 · Sovereign Bar-Raiser Penthouse',
+    id: 'wing_4_penthouse', z: -85, x: 0, label: 'Wing 4 · Triple Point Bar-Raiser Penthouse',
     gateId: 'gate_4_penthouse', accent: '#34d399',
     tagline: 'Hiring-committee dossier: staff-level judgment, values stories, system-design defence.'
   }
@@ -60,14 +60,14 @@ export const GATES = [
     unlocksWingId: 'wing_1_vault', z: 7.5, style: 'laser_curtain',
     requiredChallengeIds: ['py_rate_limiter'], requiredTriviaDeckId: 'deck_atrium',
     unlockHeadline: 'PERIMETER CLEARANCE GRANTED',
-    unlockSub: 'Laser curtain offline — welcome to the Double-Entry Bullion Vault.'
+    unlockSub: 'Laser curtain offline — welcome to the San Francisco Fog Ledger Vault.'
   },
   {
     id: 'gate_2_vault', name: '20-Ton Hydraulic Bullion Vault Door', wingId: 'wing_1_vault',
     unlocksWingId: 'wing_2_pit', z: -20.5, style: 'vault_wheel',
     requiredChallengeIds: ['py_double_entry_ledger'], requiredLabId: 'lab_acid_ledger',
     unlockHeadline: 'BULLION VAULT UNSEALED',
-    unlockSub: 'Zero-drift ledger verified — entering the High-Frequency Trading Pit.'
+    unlockSub: 'Zero-drift ledger verified — entering the New York Steam Trading Pit.'
   },
   {
     id: 'gate_3_airlock', name: 'Exchange Twin-Slide Airlock & Holo-Bridge', wingId: 'wing_2_pit',
@@ -94,8 +94,8 @@ export const CAST = [
       gender: 'female', skinColor: '#c68642', hairColor: '#1b1411', hairStyle: 'bob',
       outfitColor: '#475569', jacketColor: '#1e293b', accentColor: '#fbbf24'
     },
-    greeting: "Welcome to Canary Wharf, Nishad. I'm Nadia — I design the public APIs that move money. Revolut-style loops open with live coding and low-level design, so let's warm up at the Perimeter terminal.",
-    specialtySummary: 'Idempotent money APIs, the classic Revolut LLD (ServiceLoadBalancer), and FX-safe money types.',
+    greeting: "Welcome to Pune, Nishad. The monsoon is on the glass. I'm Nadia — I design the public APIs that move money. Triple Point-style loops open with live coding and low-level design, so let's warm up at the Perimeter terminal.",
+    specialtySummary: 'Idempotent money APIs, the classic LLD (ServiceLoadBalancer), and FX-safe money types.',
     topics: [
       {
         id: 'idempotent_p2p', label: 'Instant P2P: idempotency keys & 409s',
@@ -103,7 +103,7 @@ export const CAST = [
         takeaway: 'Same key + same body = replay. Same key + different body = 409. The key insert and ledger write commit together.'
       },
       {
-        id: 'lld_load_balancer', label: "Revolut's classic LLD: the Load Balancer",
+        id: 'lld_load_balancer', label: "The classic LLD: the Load Balancer",
         response: "Expect a ServiceLoadBalancer: register(instance) with a hard cap (say 10), a duplicate guard, remove in O(1), then round-robin, random, weighted and finally consistent routing. Start with a list plus a dict index (swap-with-last on remove), raise explicit errors for cap and duplicates, narrate your tests, then defend HRW vs ring hashing and what happens when register() and route() race.",
         takeaway: 'List + index map gives O(1) register/remove; HRW gives stateless weighted consistent routing; say what breaks under concurrency.'
       },
@@ -150,7 +150,7 @@ export const CAST = [
       gender: 'male', skinColor: '#5c3824', hairColor: '#151110', hairStyle: 'short_wavy',
       outfitColor: '#1e293b', jacketColor: '#78350f', accentColor: '#f59e0b'
     },
-    greeting: "Marcus Adeyemi — I keep the ledger honest. Revolut interviewers love to push on concurrency: sorted lock ordering, idempotency, zero-sum invariants. Start with the ACID chaos lab on the east console.",
+    greeting: "Marcus Adeyemi — I keep the ledger honest. Triple Point interviewers love to push on concurrency: sorted lock ordering, idempotency, zero-sum invariants. Start with the ACID chaos lab on the east console.",
     specialtySummary: 'Multi-currency double-entry, PostgreSQL locking, transactional outbox. Runs deck_vault.',
     topics: [
       {
@@ -178,7 +178,7 @@ export const CAST = [
       gender: 'female', skinColor: '#8d5524', hairColor: '#181518', hairStyle: 'braid',
       outfitColor: '#0f172a', jacketColor: '#0369a1', accentColor: '#38bdf8'
     },
-    greeting: "Priya Raman, exchange lead. Revolut Trading, Coinbase and Citadel all grill the same three things: price-time priority, tail latency, and deterministic replay. I run the Pit trivia deck.",
+    greeting: "Priya Raman, exchange lead. Triple Point Trading, Coinbase and Citadel all grill the same three things: price-time priority, tail latency, and deterministic replay. I run the Pit trivia deck.",
     specialtySummary: 'Matching-engine data structures, tail latency, sequencer determinism. Runs deck_pit.',
     topics: [
       {
@@ -238,7 +238,7 @@ export const CAST = [
     specialtySummary: 'Final hiring-committee dossier: loop strategy, values stories and system-design defence.',
     topics: [
       {
-        id: 'loop_strategy', label: 'How to win a Revolut-style coding loop',
+        id: 'loop_strategy', label: 'How to win a Triple Point-style coding loop',
         response: "Clarify requirements in two minutes, get a correct simple version running fast, test aloud with edge cases, and only then optimise and discuss concurrency. Working code beats a perfect whiteboard. Say what you would cut and why, name the invariants you are protecting, and state complexity without being asked.",
         takeaway: 'Clarify, ship a correct baseline, test aloud, then optimise. Name invariants and complexity unprompted.'
       },
@@ -273,7 +273,7 @@ export const STATIONS = [
     id: 'st_lab_acid', name: 'ACID Chaos Lab · Card-Tap Meltdown', kind: 'chaos_lab', wingId: 'wing_1_vault',
     position: { x: 5.2, z: -6.5 }, markerColor: '#f59e0b', promptLabel: 'Enter Chaos Lab [E]',
     refId: 'lab_acid_ledger',
-    summary: 'Re-architect a Revolut-scale card-tap and FX ledger: holds vs capture, rate locks, sorted locks, outbox. Required for Gate 2.'
+    summary: 'Re-architect a Triple Point-scale card-tap and FX ledger: holds vs capture, rate locks, sorted locks, outbox. Required for Gate 2.'
   },
   {
     id: 'st_gate2_code', name: 'Gate 2 Terminal · Multi-Currency Ledger', kind: 'coding', wingId: 'wing_1_vault',
@@ -282,10 +282,10 @@ export const STATIONS = [
     summary: 'Atomic GBP/USD/EUR transfers: integer minor units, FX, sorted lock ordering, idempotency and 409s. Required for Gate 2.'
   },
   {
-    id: 'st_bonus_chash', name: 'Bonus Arcade · Revolut LLD Load Balancer', kind: 'coding', wingId: 'wing_1_vault',
+    id: 'st_bonus_chash', name: 'Bonus Arcade · Classic LLD Load Balancer', kind: 'coding', wingId: 'wing_1_vault',
     position: { x: -6.8, z: -12.5 }, markerColor: '#fb923c', promptLabel: 'Play LLD Arcade [E]',
     refId: 'py_consistent_hash',
-    summary: "Bonus: Revolut's classic ServiceLoadBalancer (register/remove O(1), cap, duplicate guard, weighted and consistent routing)."
+    summary: "Bonus: the classic ServiceLoadBalancer (register/remove O(1), cap, duplicate guard, weighted and consistent routing)."
   },
   {
     id: 'st_lab_exchange', name: 'Throughput Chaos Lab · Market-Open Storm', kind: 'chaos_lab', wingId: 'wing_2_pit',
@@ -342,12 +342,12 @@ export const PYTHON_CHALLENGES = [
     wingId: 'wing_0_atrium',
     gateId: 'gate_1_perimeter',
     bonus: false,
-    companyFlavor: 'Revolut · Stripe Core',
-    revolutRound: 'Round 1 · Live-coding warm-up',
+    companyFlavor: 'Triple Point · Stripe Core',
+    loopRound: 'Round 1 · Live-coding warm-up',
     difficulty: 'Medium',
     estimatedMinutes: 20,
     targetComplexity: 'O(1) per allow(); O(K) memory for K active keys, reclaimable with purge_idle()',
-    storyContext: "08:55 on payday. The Revolut public API gateway is being hammered by one misconfigured partner integration retrying in a tight loop and starving 4M legitimate card-controls calls. You must ship a per-key limiter that allows honest bursts, enforces a sustained rate, and never lets a clock hiccup mint free tokens.",
+    storyContext: "08:55 on payday. The Triple Point public API gateway is being hammered by one misconfigured partner integration retrying in a tight loop and starving 4M legitimate card-controls calls. You must ship a per-key limiter that allows honest bursts, enforces a sustained rate, and never lets a clock hiccup mint free tokens.",
     description: "Implement RateLimiter, a per-key token bucket. Each key owns a bucket of at most `capacity` tokens that refills continuously at `refill_per_sec`. allow(key, now, cost) consumes `cost` tokens and returns True, or returns False and consumes nothing. The clock is injected (`now`, float seconds) so behaviour is deterministic. A key seen for the first time starts full. `now` may step backwards: it must never add tokens. retry_after() reports how long until a request would succeed (without consuming), and purge_idle() drops buckets that are full again so memory stays bounded.",
     examples: [
       {
@@ -372,7 +372,7 @@ export const PYTHON_CHALLENGES = [
       'Compare tokens + 1e-9 >= cost to survive float noise. For retry_after and purge_idle compute the would-be refill in a non-mutating helper so they never change state.'
     ],
     interviewFollowUps: [
-      'Revolut follow-up: 20 gateway pods must share one customer limit. Local buckets with periodic sync, or a Redis Lua script (atomic refill + decrement)? Be ready to pick fail-closed for card authorisation and fail-open for read-only balance calls.',
+      'Triple Point follow-up: 20 gateway pods must share one customer limit. Local buckets with periodic sync, or a Redis Lua script (atomic refill + decrement)? Be ready to pick fail-closed for card authorisation and fail-open for read-only balance calls.',
       'Why does a token bucket allow bursts, and when would you prefer a sliding-window counter or leaky bucket instead?',
       'How do you return 429 with Retry-After and avoid synchronised retry waves (jitter the hint)?'
     ],
@@ -615,12 +615,12 @@ TESTS = [
     wingId: 'wing_1_vault',
     gateId: 'gate_2_vault',
     bonus: false,
-    companyFlavor: 'Revolut · Stripe Core',
-    revolutRound: 'Round 2 · Ledger / concurrency deep-dive',
+    companyFlavor: 'Triple Point · Stripe Core',
+    loopRound: 'Round 2 · Ledger / concurrency deep-dive',
     difficulty: 'Hard',
     estimatedMinutes: 35,
     targetComplexity: 'O(L log L) per transfer for L touched accounts (L <= 4); O(1) idempotency lookup; trial balance O(A)',
-    storyContext: "17:58 on a Friday. 40,000 simultaneous Revolut P2P transfers land, half of them mirror pairs (alice to bob while bob sends to alice) and a third cross currencies. Last month a circular lock wait took the ledger down and an FX rounding bug left the GBP books 3p out. Rebuild the transfer core so it is atomic, idempotent, deadlock-free and exactly zero-sum in every currency.",
+    storyContext: "17:58 on a Friday. 40,000 simultaneous Triple Point P2P transfers land, half of them mirror pairs (alice to bob while bob sends to alice) and a third cross currencies. Last month a circular lock wait took the ledger down and an FX rounding bug left the GBP books 3p out. Rebuild the transfer core so it is atomic, idempotent, deadlock-free and exactly zero-sum in every currency.",
     description: "Implement Ledger. Money is an int in minor units (pence/cents). Accounts have one currency from GBP/USD/EUR; open_account() sets it. The ledger pre-creates house accounts EXTERNAL:<CCY> (funding source) and FX:<CCY> (FX liquidity), both overdraft-allowed. transfer(key, from_id, to_id, amount, fx_rate_micro=None): amount is in the SOURCE currency. Same-currency: two legs. Cross-currency: fx_rate_micro (integer, millionths of destination per source; 1.268350 -> 1_268_350) is required and credited = (amount * rate + 500_000) // 1_000_000 (round half up, never zero); post FOUR legs (from -amount, FX:src +amount, FX:dst -credited, to +credited) so every currency stays zero-sum. Lock every touched account in sorted order, appending (key, account_id) to ledger.lock_log per lock, BEFORE checking funds: this models SELECT ... FOR UPDATE ORDER BY id and is what prevents circular waits for A->B vs B->A. Non-overdraft accounts can never go negative and a failed transfer changes nothing and is not recorded. Idempotency: same key + identical request returns the stored receipt with replayed=True (no locks, no effect); same key + different request raises IdempotencyConflict (HTTP 409). Floats/bools raise TypeError.",
     examples: [
       {
@@ -646,7 +646,7 @@ TESTS = [
     ],
     interviewFollowUps: [
       'Be ready to defend why floats fail in FX (0.1 is not representable, errors multiply across conversions, drift breaks reconciliation) and how sorted lock ordering prevents circular deadlocks (a total order on resources removes cycles in the wait-for graph).',
-      'Revolut follow-up: how would this map to PostgreSQL? INSERT the idempotency row with a UNIQUE key in the same transaction, SELECT ... FOR UPDATE rows ORDER BY id, and retry once on 40P01. Why must the lock order include the FX house rows?',
+      'Triple Point follow-up: how would this map to PostgreSQL? INSERT the idempotency row with a UNIQUE key in the same transaction, SELECT ... FOR UPDATE rows ORDER BY id, and retry once on 40P01. Why must the lock order include the FX house rows?',
       'Hot-account problem: the FX house row is locked by every cross-currency transfer. How do you shard it (per-currency-pair, per-shard sub-accounts summed on read)?'
     ],
     starterCode: String.raw`from typing import Dict, List, Optional, Tuple
@@ -1085,12 +1085,12 @@ TESTS = [
     wingId: 'wing_2_pit',
     gateId: 'gate_3_airlock',
     bonus: false,
-    companyFlavor: 'Revolut Trading · Coinbase',
-    revolutRound: 'Round 2 · Trading-systems coding',
+    companyFlavor: 'Triple Point Trading · Coinbase',
+    loopRound: 'Round 2 · Trading-systems coding',
     difficulty: 'Hard',
     estimatedMinutes: 35,
     targetComplexity: 'add O(log L + k), match O(k), cancel O(1) amortised, best price O(1) amortised (L price levels, k fills)',
-    storyContext: "09:30:00 US market open. The Revolut Trading matching engine receives 300k order messages in the first second, a third of them cancels. Orders must trade strictly by price then arrival time, execute at the resting order's price, and never leave a crossed book.",
+    storyContext: "09:30:00 US market open. The Triple Point Trading matching engine receives 300k order messages in the first second, a third of them cancels. Orders must trade strictly by price then arrival time, execute at the resting order's price, and never leave a crossed book.",
     description: "Implement OrderBook for one instrument. add_limit(order_id, side, price, qty, tif='GTC') matches against the opposite side while prices cross (a buy crosses asks <= price, a sell crosses bids >= price), best price first and FIFO within a price level, then rests the remainder if tif is GTC (IOC discards it). Fills are tuples (taker_id, maker_id, price, qty) executed at the MAKER's price. add_market(order_id, side, qty) is IOC with no limit. cancel(order_id) returns True if a live order was removed. best_bid()/best_ask() return (price, total_qty) or None. depth(side, levels=5) lists aggregated (price, qty) best-first. len(book) is the number of live resting orders. Duplicate live order ids, bad side/tif, non-positive or non-int qty/price raise ValueError.",
     examples: [
       {
@@ -1115,7 +1115,7 @@ TESTS = [
       'Match loop: while qty remains and the best opposite price crosses the limit, fill against the head order of that level at the maker price, decrementing both sides and the level aggregate. Rest the remainder only for GTC. Check duplicate ids before matching.'
     ],
     interviewFollowUps: [
-      'Revolut Trading follow-up: why a heap of levels instead of a sorted list or tree? What would you use in production (array-indexed price ladder with intrusive FIFO lists)?',
+      'Triple Point Trading follow-up: why a heap of levels instead of a sorted list or tree? What would you use in production (array-indexed price ladder with intrusive FIFO lists)?',
       'How do you prevent self-trades, and how would you support modify-with-priority-loss versus modify-keeping-priority?',
       'Where does the sequencer sit, and how do you make this deterministic for replay (sequence numbers, no wall clock, no randomised iteration)?'
     ],
@@ -1488,12 +1488,12 @@ TESTS = [
     wingId: 'wing_3_spire',
     gateId: 'gate_4_penthouse',
     bonus: false,
-    companyFlavor: 'Revolut Risk · Plaid Signal',
-    revolutRound: 'Round 3 · Risk & graph problem',
+    companyFlavor: 'Triple Point Risk · Plaid Signal',
+    loopRound: 'Round 3 · Risk & graph problem',
     difficulty: 'Hard',
     estimatedMinutes: 30,
     targetComplexity: 'O(N * alpha(N)) for N links with union-by-size + path compression; iterative, no recursion',
-    storyContext: "A mule network opens 400 Revolut accounts that share devices, card fingerprints and payout IBANs in overlapping chains. Risk wants rings of 3+ accounts flagged within seconds. Last quarter a naive graph job merged 90,000 genuine customers into one mega-ring because they all used the same airport Wi-Fi IP.",
+    storyContext: "A mule network opens 400 Triple Point accounts that share devices, card fingerprints and payout IBANs in overlapping chains. Risk wants rings of 3+ accounts flagged within seconds. Last quarter a naive graph job merged 90,000 genuine customers into one mega-ring because they all used the same airport Wi-Fi IP.",
     description: "Implement find_fraud_rings(links, min_size=3, hub_limit=50). links is an iterable of (account_id, identifier) pairs such as ('acct_17', 'device:9f2c'). Two accounts are connected if they share at least one identifier, transitively. Any identifier linked to MORE than hub_limit distinct accounts is a hub (corporate NAT, public Wi-Fi) and must be ignored when connecting accounts. Return the connected components that contain at least min_size accounts: each ring is a sorted list of account ids, and the rings are ordered by size descending then by first account ascending. Accounts that appear only via hubs are singleton components (reported only if min_size <= 1). Duplicate links are harmless. It must handle chains of 50,000+ accounts without recursion errors.",
     examples: [
       {
@@ -1518,7 +1518,7 @@ TESTS = [
       'Write find() iteratively with path compression (two loops) and union by size so a 50,000-account chain neither recurses deeply nor degrades. Finally group by root, filter by min_size and sort each ring and the list.'
     ],
     interviewFollowUps: [
-      'Revolut follow-up: why is recursion dangerous in find() for a long chain, and what do path compression and union-by-size each buy you (amortised inverse Ackermann)?',
+      'Triple Point follow-up: why is recursion dangerous in find() for a long chain, and what do path compression and union-by-size each buy you (amortised inverse Ackermann)?',
       'How would you do this incrementally as new links stream in, and how do you handle ring split when a link is later found to be a false positive (Union-Find cannot delete: rebuild per window or use a dynamic-connectivity structure)?',
       'Beyond hub_limit: edge weights, identifier-type weighting (device vs IP), time windows, and why you would review rings by size and velocity before auto-blocking.'
     ],
@@ -1700,16 +1700,16 @@ TESTS = [
   },
   {
     id: 'py_consistent_hash',
-    title: 'Revolut LLD: ServiceLoadBalancer (Registry + Weighted Consistent Routing)',
+    title: 'Classic LLD: ServiceLoadBalancer (Registry + Weighted Consistent Routing)',
     wingId: 'wing_1_vault',
     gateId: null,
     bonus: true,
-    companyFlavor: 'Revolut · Canary Wharf LLD',
-    revolutRound: 'Round 1/2 · The classic LLD question',
+    companyFlavor: 'Triple Point · Classic LLD',
+    loopRound: 'Round 1/2 · The classic LLD question',
     difficulty: 'Medium-Hard',
     estimatedMinutes: 30,
     targetComplexity: 'register O(1), remove O(1) via swap-with-last, round-robin O(1), random O(1), weighted O(N), consistent (HRW) O(N) with N <= cap',
-    storyContext: "Canary Wharf, whiteboard round. The interviewer says: 'Design a load balancer. It registers backend instances (maximum ten), refuses duplicates, lets instances leave, and routes requests. Start with round-robin, then random, then weighted, then make it consistent so a customer sticks to one backend.' This is the most-reported Revolut low-level-design exercise; ship it cleanly with tests.",
+    storyContext: "San Francisco, fog on the whiteboard round. The interviewer says: 'Design a load balancer. It registers backend instances (maximum ten), refuses duplicates, lets instances leave, and routes requests. Start with round-robin, then random, then weighted, then make it consistent so a customer sticks to one backend.' This is the most-reported low-level-design exercise; ship it cleanly with tests.",
     description: "Implement ServiceLoadBalancer(max_instances=10). register(instance_id, weight=1) adds a backend: DuplicateInstance if it is already registered, CapacityExceeded if the pool is full (duplicate check comes first), ValueError for an empty id, non-int or non-positive weight. remove(instance_id) returns True/False and must be O(1) (swap with the last element and fix the index map). route_round_robin() cycles fairly over live instances (registration order when nothing was removed). route_random(u) picks index int(u * n) for u in [0, 1). route_weighted(u) picks by cumulative weight using u in [0, 1). route_consistent(key) uses weighted rendezvous (HRW) hashing: for each instance score = weight / -ln(u_i) where u_i in (0,1) comes from md5(key|id); highest score wins (ties by id). Removing an instance must only move keys that were on it; adding one must only move keys onto it; traffic share must be proportional to weight. All routes raise NoInstanceAvailable on an empty pool. Also provide instances(), weight(id) (KeyError if unknown), __len__ and __contains__.",
     examples: [
       {
@@ -2130,12 +2130,12 @@ TESTS = [
     wingId: 'wing_2_pit',
     gateId: null,
     bonus: true,
-    companyFlavor: 'Revolut · Citadel Low-Latency',
-    revolutRound: 'Bonus · Caching LLD',
+    companyFlavor: 'Triple Point · Citadel Low-Latency',
+    loopRound: 'Bonus · Caching LLD',
     difficulty: 'Medium',
     estimatedMinutes: 25,
     targetComplexity: 'get O(1); put amortised O(log E) for E pending expiries; memory bounded by capacity (heap compacted)',
-    storyContext: "Revolut quotes thousands of currency pairs per second. Each FX quote is valid for a few seconds and the hot set is small, but a stale quote that survives past its TTL means a customer is charged the wrong rate. You need a bounded cache that never serves an expired entry and prefers dropping dead quotes before evicting live ones.",
+    storyContext: "Triple Point quotes thousands of currency pairs per second. Each FX quote is valid for a few seconds and the hot set is small, but a stale quote that survives past its TTL means a customer is charged the wrong rate. You need a bounded cache that never serves an expired entry and prefers dropping dead quotes before evicting live ones.",
     description: "Implement TTLCache(capacity, default_ttl) with an injected clock. put(key, value, now, ttl=None) stores a value that expires at now + ttl (an entry is expired when now >= expires_at). get(key, now, default=None) returns the value, refreshes recency (NOT the TTL), and counts hits/misses; expired entries are removed on access. When full, put must first purge every expired entry and only then evict the least-recently-used live entry. Overwriting a key replaces value and TTL and makes it most-recently-used without eviction. size(now) counts live entries, keys(now) lists live keys from LRU to MRU, stats() returns {hits, misses, evictions, expirations} where evictions counts capacity evictions only. ValueError for non-positive capacity or ttl.",
     examples: [
       {
@@ -2160,7 +2160,7 @@ TESTS = [
       'Compact the heap (rebuild from live entries) when it grows beyond a few multiples of capacity so repeated overwrites cannot leak memory. get must not extend the TTL.'
     ],
     interviewFollowUps: [
-      'Revolut follow-up: how would you prevent a cache stampede when a hot pair expires (request coalescing / single-flight, soft TTL with background refresh, jittered expiry)?',
+      'Triple Point follow-up: how would you prevent a cache stampede when a hot pair expires (request coalescing / single-flight, soft TTL with background refresh, jittered expiry)?',
       'Be ready to explain why expiry-first eviction matters for correctness and hit rate, and why lazy plus heap-based expiry beats a periodic full scan.',
       'How do you make it thread-safe with low contention (striped locks per shard, or per-core caches)?'
     ],
@@ -2445,12 +2445,12 @@ TESTS = [
     wingId: 'wing_3_spire',
     gateId: null,
     bonus: true,
-    companyFlavor: 'Revolut Trading · Citadel',
-    revolutRound: 'Bonus · Streaming / market-data',
+    companyFlavor: 'Triple Point Trading · Citadel',
+    loopRound: 'Bonus · Streaming / market-data',
     difficulty: 'Hard',
     estimatedMinutes: 30,
     targetComplexity: 'ingest O(log W) for W open windows, flush O(W log W)',
-    storyContext: "Revolut Trading builds one-minute candles from a trade feed that arrives slightly out of order across exchange gateways. Customers watch the live chart; a candle must be emitted exactly once, only when it is safe, and a trade that shows up after its candle closed must not rewrite history.",
+    storyContext: "Triple Point Trading builds one-minute candles from a trade feed that arrives slightly out of order across exchange gateways. Customers watch the live chart; a candle must be emitted exactly once, only when it is safe, and a trade that shows up after its candle closed must not rewrite history.",
     description: "Implement CandleAggregator(window_seconds, allowed_lateness=0). ingest(ts, price, qty) (integer event time, price and qty) assigns the trade to the window starting at ts - ts % window_seconds. Watermark = max event time seen - allowed_lateness. A window closes when its end (start + window_seconds) <= watermark; ingest returns the list of candles that closed because of this call, ordered by window start. A trade whose window is already closed is late: drop it, increment late_dropped, return []. Open is the price of the earliest event time (ties: first arrival), close is the price of the latest event time (ties: last arrival), high/low are extremes, volume is the sum of qty. Candles are tuples (start, open, high, low, close, volume). Windows with no trades are never emitted. flush() returns all remaining open windows ordered by start and clears them. ValueError for window_seconds <= 0, allowed_lateness < 0, or qty <= 0.",
     examples: [
       {
@@ -2475,7 +2475,7 @@ TESTS = [
       'Late check happens BEFORE touching state: if the trade window end <= current watermark it is late. Because closed windows form a prefix of time, no accepted trade can ever create an already-closed window.'
     ],
     interviewFollowUps: [
-      'Revolut Trading follow-up: why event time plus a watermark instead of processing time, and what are the trade-offs of allowed_lateness (latency vs completeness)? How would Flink or Kafka Streams express this (windows, allowed lateness, side output for late data)?',
+      'Triple Point Trading follow-up: why event time plus a watermark instead of processing time, and what are the trade-offs of allowed_lateness (latency vs completeness)? How would Flink or Kafka Streams express this (windows, allowed lateness, side output for late data)?',
       'Late data policy: drop, emit a correction candle, or write to a side output for reconciliation? Why must published candles be idempotent and versioned?',
       'How do you forward-fill empty windows for charting without inventing trades, and how do you shard by symbol while keeping per-symbol ordering?'
     ],
@@ -2709,12 +2709,12 @@ export const CHAOS_LABS = [
     title: 'Card-Tap Meltdown: Holds, FX Locks & the Zero-Drift Ledger',
     wingId: 'wing_1_vault',
     gateId: 'gate_2_vault',
-    companyFlavor: 'Revolut · Stripe Core',
-    revolutRound: 'Round 3 · System design (payments core)',
+    companyFlavor: 'Triple Point · Stripe Core',
+    loopRound: 'Round 3 · System design (payments core)',
     alertLine: 'Card-auth p99 breaching 250 ms while recon drift, double charges and deadlocks climb.',
     incidentBrief: "Friday 07:58, payday plus a Tube strike: card taps hit 6x normal (~9,000 authorisations/s) and every one must answer in under 250 ms (p99). Overnight clearing files are landing GBP→JPY spend from Tokyo and customers see a different JPY amount than the app quoted at the tap. Finance reports reconciliation drift, support reports double charges on retried taps, and PostgreSQL logs deadlocks (40P01) between auth-hold workers and instant P2P transfers. Re-architect four decisions and defend them like a Staff engineer.",
     interviewFollowUps: [
-      'Revolut follow-up: walk the life of one tap: authorisation hold (<250 ms), clearing capture days later with a different amount, release of the remainder, and chargeback. Where does each ledger posting happen?',
+      'Triple Point follow-up: walk the life of one tap: authorisation hold (<250 ms), clearing capture days later with a different amount, release of the remainder, and chargeback. Where does each ledger posting happen?',
       'Be ready to defend why floats fail in FX and how sorted lock ordering prevents circular deadlocks between holds and P2P transfers.',
       'Why is the Transactional Outbox safer than dual-writing to Kafka, and how do consumers stay idempotent?'
     ],
@@ -2879,12 +2879,12 @@ export const CHAOS_LABS = [
     title: 'Market-Open Storm: 1M Orders/s Matching Engine',
     wingId: 'wing_2_pit',
     gateId: 'gate_3_airlock',
-    companyFlavor: 'Revolut Trading · Coinbase',
-    revolutRound: 'Round 3 · System design (trading infra)',
+    companyFlavor: 'Triple Point Trading · Coinbase',
+    loopRound: 'Round 3 · System design (trading infra)',
     alertLine: 'Matching latency tail widening; replay diverges from live fills; market-data consumers lagging.',
-    incidentBrief: "09:30:00 US open. Revolut Trading's matching tier sees 1.2M order messages per second across AAPL, TSLA and NVDA while crypto desks hammer BTC-USD. Targets per host: at least 1,000K orders/s, match latency p99 at or below 50 µs, zero ordering violations when the day is replayed, market-data lag at or below 100 ms, and zero acknowledged orders lost on a crash. Choose the four architecture decisions that survive the open.",
+    incidentBrief: "09:30:00 US open. Triple Point Trading's matching tier sees 1.2M order messages per second across AAPL, TSLA and NVDA while crypto desks hammer BTC-USD. Targets per host: at least 1,000K orders/s, match latency p99 at or below 50 µs, zero ordering violations when the day is replayed, market-data lag at or below 100 ms, and zero acknowledged orders lost on a crash. Choose the four architecture decisions that survive the open.",
     interviewFollowUps: [
-      'Revolut Trading follow-up: why is a single-threaded sequencer per symbol faster than a well-tuned concurrent book, and what is your scale-out story when one symbol is hot?',
+      'Triple Point Trading follow-up: why is a single-threaded sequencer per symbol faster than a well-tuned concurrent book, and what is your scale-out story when one symbol is hot?',
       'Explain coordinated omission and how you would benchmark this honestly (open-loop load, HdrHistogram, p99.9).',
       'Walk the recovery path: snapshot + journal replay, standby promotion, and how you prove replay equals live.'
     ],
@@ -3036,12 +3036,12 @@ export const CHAOS_LABS = [
     title: 'Region Blackout: RPO=0 Banking Ledger Failover',
     wingId: 'wing_3_spire',
     gateId: 'gate_4_penthouse',
-    companyFlavor: 'Revolut · Adyen Resilience',
-    revolutRound: 'Round 3 · System design (resilience)',
+    companyFlavor: 'Triple Point · Adyen Resilience',
+    loopRound: 'Round 3 · System design (resilience)',
     alertLine: 'Primary region unreachable: ledger writes failing, card taps timing out, P2P transfers in flight.',
     incidentBrief: "11:42 UTC: the primary region (eu-west) loses power. 3.1M customers are mid-session: card taps, instant P2P transfers and in-flight holds. Banking-ledger rules: RPO = 0 (no acknowledged commit may be lost), RTO at or below 120 s, zero split-brain writes, zero duplicated or dropped in-flight payments, at most 5% of taps declined, at most £50k of unreconciled Stand-in exposure, and steady-state write p99 at or below 250 ms. Pick the four decisions that survive the blackout.",
     interviewFollowUps: [
-      'Revolut follow-up: what is the difference between RPO and RTO for a ledger, and why does RPO=0 force synchronous quorum replication (and the latency that comes with it)?',
+      'Triple Point follow-up: what is the difference between RPO and RTO for a ledger, and why does RPO=0 force synchronous quorum replication (and the latency that comes with it)?',
       'Explain Stand-in Processing: what limits would you apply offline (per-tap, daily, velocity, merchant category) and how do you reconcile afterwards?',
       'Walk a fenced failover: lease/epoch issued by a quorum store, storage rejecting lower epochs, and how you prove the old primary cannot commit.'
     ],
@@ -3343,7 +3343,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'atr_fx_float',
         prompt: 'A GBP→JPY conversion job sums millions of float64 amounts and reconciliation is off by a few pence against the card-scheme file. What is the root cause and the production-grade fix?',
-        companyTag: 'Revolut · Stripe',
+        companyTag: 'Triple Point · Stripe',
         options: [
           'Rounding-mode mismatch: switch every service to ROUND_HALF_UP and the drift disappears',
           'Binary floating point cannot represent most decimal fractions exactly and FX multiplication compounds the error; store integer minor units (JPY has 0 decimals, GBP 2), keep the rate fixed-point, and round once at a defined boundary',
@@ -3357,7 +3357,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'atr_idem_ttl',
         prompt: 'Your idempotency-key cache has a 5-minute TTL. A mobile client resumes after 20 minutes offline and retries the same POST /transfers with the same key. What happens, and what is the right design?',
-        companyTag: 'Stripe · Revolut',
+        companyTag: 'Stripe · Triple Point',
         options: [
           'Nothing is wrong: HTTP POST is idempotent by definition, so the retry is safe',
           'Generate a fresh random key for every attempt so the server can tell attempts apart',
@@ -3371,7 +3371,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'atr_saga_2pc',
         prompt: 'A card payment spans authorise, reserve-funds hold and capture across three services owned by different teams. Why do payment platforms prefer a saga with compensations over two-phase commit here?',
-        companyTag: 'Adyen · Revolut',
+        companyTag: 'Adyen · Triple Point',
         options: [
           '2PC holds locks across network round trips and blocks if the coordinator dies, wrecking availability and throughput; a saga commits each local step and compensates with idempotent void/refund actions, accepting visible intermediate states',
           'Two-phase commit cannot guarantee atomicity, whereas sagas do',
@@ -3404,7 +3404,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'vlt_write_skew',
         prompt: "Two concurrent transfers each check 'balance(A) + balance(B) >= 100' and then debit different accounts. Both pass under snapshot isolation and the combined balance goes negative. Which anomaly is this and what fixes it?",
-        companyTag: 'Coinbase · Revolut',
+        companyTag: 'Coinbase · Triple Point',
         options: [
           'Dirty read: switch to READ COMMITTED',
           'Lost update: add a version column to account A only',
@@ -3418,7 +3418,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'vlt_deadlock',
         prompt: 'Transfer(A→B) and Transfer(B→A) run concurrently. Each does SELECT ... FOR UPDATE on its source row and then its destination row, and you see sporadic PostgreSQL 40P01 deadlocks. What is the minimal structural fix?',
-        companyTag: 'Revolut · Ramp',
+        companyTag: 'Triple Point · Ramp',
         options: [
           'Acquire row locks in one global order (for example ORDER BY account id, i.e. sorted([from_id, to_id])) regardless of transfer direction, and retry 40P01 a bounded number of times',
           'Increase deadlock_timeout so waiters give up later',
@@ -3432,7 +3432,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'vlt_outbox',
         prompt: 'A payment commits in PostgreSQL and the service then publishes a PaymentCaptured event to Kafka. A crash between the two loses the event. Which design guarantees the event is published if and only if the ledger commit happened?',
-        companyTag: 'Revolut · Stripe Core',
+        companyTag: 'Triple Point · Stripe Core',
         options: [
           'Publish to Kafka first, then commit; if the commit fails, send a compensating event',
           'Insert an outbox row in the same transaction as the ledger write and let a relay or CDC (for example Debezium) publish it at-least-once, with consumers deduplicating by event id',
@@ -3446,7 +3446,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'vlt_kafka_hot_key',
         prompt: 'A Kafka topic is keyed by merchant_id. One mega-merchant produces 80% of traffic, one partition is hot and consumer lag keeps growing. Ordering is only required per payment_id. What is the best fix?',
-        companyTag: 'Robinhood · Revolut',
+        companyTag: 'Robinhood · Triple Point',
         options: [
           'Add more partitions to the topic',
           'Add more consumers to the consumer group',
@@ -3465,7 +3465,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'pit_l2_l3',
         prompt: 'What does an L3 (market-by-order) feed provide that an L2 (market-by-price) feed does not?',
-        companyTag: 'Citadel · Revolut Trading',
+        companyTag: 'Citadel · Triple Point Trading',
         options: [
           'More price levels than L2 (deeper than ten levels)',
           'Trades from every other venue, consolidated into one tape',
@@ -3493,7 +3493,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'pit_coordinated_omission',
         prompt: 'Your load generator sends one order, waits for the ack, then sends the next, and reports p99 = 80 µs. In production the p99 during bursts is 4 ms. What is the methodological flaw?',
-        companyTag: 'Revolut Trading · Citadel',
+        companyTag: 'Triple Point Trading · Citadel',
         options: [
           'Too few samples: collect ten times more and the p99 will converge',
           'Coordinated omission: a closed-loop generator slows down when the system stalls and omits the requests that would have queued; use an open-loop constant-rate generator and measure from the intended send time (HdrHistogram correction)',
@@ -3507,7 +3507,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'pit_single_writer',
         prompt: 'Why do LMAX-style matching engines run a single-threaded sequencer per symbol instead of fine-grained locking on a shared order book?',
-        companyTag: 'Coinbase · Revolut Trading',
+        companyTag: 'Coinbase · Triple Point Trading',
         options: [
           'Python and Java threads cannot safely share a heap',
           'Regulators require exchanges to be single-threaded',
@@ -3526,7 +3526,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'spr_rpo_rto',
         prompt: 'The primary region replicates asynchronously with about 30 s average lag and automated failover completes in 4 minutes. At 12:00:00 the region is lost. What are the effective RPO and RTO, and what is the ledger-grade change?',
-        companyTag: 'Revolut · Adyen',
+        companyTag: 'Triple Point · Adyen',
         options: [
           'RPO up to about 30 s of acknowledged commits (more during lag spikes), RTO about 4 minutes; for RPO=0 use synchronous quorum replication (for example 2 of 3 regions) and accept the extra write latency',
           'RPO about 4 minutes and RTO about 30 s; add more read replicas',
@@ -3540,7 +3540,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'spr_fencing',
         prompt: 'The old leader freezes for 40 s (GC or VM pause) while a new leader is elected. It wakes up still believing it holds the lease and writes to storage. How do you make this safe?',
-        companyTag: 'Coinbase · Revolut',
+        companyTag: 'Coinbase · Triple Point',
         options: [
           'Use a shorter lease TTL',
           'Have the old leader heartbeat to itself before every write',
@@ -3554,7 +3554,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'spr_retry_storm',
         prompt: 'An authorisation dependency is returning 90% errors and every caller retries three times immediately at each of three layers. Which policy stops the retry amplification?',
-        companyTag: 'Stripe · Revolut',
+        companyTag: 'Stripe · Triple Point',
         options: [
           'Retry immediately at every layer: more attempts means more successes',
           'Sleep a fixed one second between retries so callers behave predictably',
@@ -3568,7 +3568,7 @@ export const TRIVIA_DECKS = {
       {
         id: 'spr_base_rate',
         prompt: 'Fraud prevalence is 0.1%. A rule flags 1% of all transactions and catches 80% of the fraud. What is the rule\'s precision, and what does it imply?',
-        companyTag: 'Revolut Risk · Plaid',
+        companyTag: 'Triple Point Risk · Plaid',
         options: [
           '80%: four of five flagged transactions are fraud, so auto-decline is safe',
           '8%: per million transactions 800 of the 10,000 flagged are fraud, so 92% of blocks are good customers; use step-up (3-D Secure) and cost-weighted thresholds',
@@ -3600,7 +3600,7 @@ const CAMPAIGN_ROUTE = [
     gateId: 'gate_1_perimeter', wingId: 'wing_0_atrium',
     tasks: [
       { kind: 'coding', id: 'py_rate_limiter', entity: 'st_gate1_code', label: 'Perimeter coding test',
-        whisper: 'Start at the Perimeter terminal beside the laser curtain: build the token-bucket RateLimiter. Revolut loops open with exactly this kind of live-coding warm-up, so narrate your edge cases.' },
+        whisper: 'Start at the Perimeter terminal beside the laser curtain: build the token-bucket RateLimiter. Senior loops open with exactly this kind of live-coding warm-up, so narrate your edge cases.' },
       { kind: 'deck', id: 'deck_atrium', entity: 'st_trivia_warroom', label: 'War-Room trivia',
         whisper: "Limiter verified. Now clear Elena's War-Room trivia deck on the east side of the atrium: float drift in FX, idempotency TTLs, saga vs 2PC, PCI tokens." }
     ]
@@ -3670,8 +3670,8 @@ export function getCampaignGuidance(progress = {}) {
     phase: 'penthouse',
     gateId: null,
     stepLabel: 'FINAL — Hiring-Committee Dossier',
-    whisper: 'All four gates are open. Meet Arthur Vance and open the Committee Dossier for your Revolut-style hiring rubric.' +
-      (bonusLeft.length ? ' ' + bonusLeft.length + ' bonus arcade challenge(s) remain; the Revolut LLD load balancer is the one to rehearse.' : ''),
+    whisper: 'All four gates are open. Meet Arthur Vance and open the Committee Dossier for your Triple Point-style hiring rubric.' +
+      (bonusLeft.length ? ' ' + bonusLeft.length + ' bonus arcade challenge(s) remain; the classic LLD load balancer is the one to rehearse.' : ''),
     targetEntityId: 'st_boss_dossier',
     targetWingId: 'wing_4_penthouse',
     bonusRemaining: bonusLeft
@@ -3713,7 +3713,7 @@ const RUBRIC_PILLARS = [
   },
   {
     id: 'lld_data_systems', label: 'LLD & Data-Systems Craft',
-    advice: 'Rehearse the Revolut ServiceLoadBalancer LLD (O(1) remove, cap, duplicates, HRW), TTL caches, MVCC/write skew and outbox.',
+    advice: 'Rehearse the ServiceLoadBalancer LLD (O(1) remove, cap, duplicates, HRW), TTL caches, MVCC/write skew and outbox.',
     items: [
       { kind: 'coding', id: 'py_consistent_hash', pts: 7, name: 'ServiceLoadBalancer LLD' },
       { kind: 'coding', id: 'py_lru_ttl_cache', pts: 5, name: 'LRU + TTL cache' },

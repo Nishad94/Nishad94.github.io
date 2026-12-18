@@ -1,13 +1,25 @@
 import {
   sendDirectAgentPrompt,
+  sendRawStudioMessages,
   sendCopilotPrompt,
+  clearCopilotThread,
+  COPILOT_ORCHESTRATION_THREAD_PREFIX,
+  buildStudioContextText,
   buildAgentSystemPrompt,
   buildOfflinePersonaDraft,
   getSavedByokKey,
   setSavedByokKey
 } from './agent-chat.js';
+import {
+  AUTO_AGENT_ID,
+  DEFAULT_MAX_SPECIALISTS,
+  buildCompactCatalogManifest,
+  runOrchestration,
+  compilePromptToFactoryGraph,
+  doesAutoWireMatchActiveGraph
+} from './orchestrator.js';
 import { mountHistory } from './history.js';
-import { checkProduction, loadTelemetry } from './timeline.js';
+import { checkProduction, isValidAgentEntry, loadTelemetry } from './timeline.js';
 import { INFERENCE_METRICS_ENDPOINT } from '../deployment.js';
 
 let timeline;
@@ -67,7 +79,7 @@ function loadLocalCustomAgents() {
   try {
     const raw = localStorage.getItem(CUSTOM_AGENTS_STORAGE);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? parsed.filter(isValidAgentEntry) : [];
   } catch {
     return [];
   }
@@ -85,7 +97,7 @@ function loadAgentThreads() {
   try {
     const raw = localStorage.getItem(AGENT_THREADS_STORAGE);
     const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -218,10 +230,13 @@ const state = {
     serverAgents: [],
     localCustomAgents: [],
     catalog: [],
-    selectedId: 'story-creative',
+    catalogError: null,
+    skills: [],
+    selectedId: AUTO_AGENT_ID,
     categoryFilter: 'all',
     search: '',
     includeContext: false,
+    criticGate: true,
     showPromptPreview: false,
     threads: {},
     copilotThreads: {},
@@ -240,6 +255,8 @@ const state = {
     activeIds: new Set(['sb-manhattan', 'sim-quadtree', 'st-story-creative', 'st-commissions', 'cr-g7']),
     receipts: [],
     lastBlueprint: null,
+    promptDraft: '',
+    lastAutoWire: null,
     runCount: 0,
     storyFeeTokens: 12,
     syndicateStocks: {
@@ -1123,6 +1140,12 @@ function findFactoryNode(nodeId) {
   return null;
 }
 
+function invalidateStaleAutoWire(f = state.factory) {
+  if (f.lastAutoWire && !doesAutoWireMatchActiveGraph(f.lastAutoWire, f.activeIds)) {
+    f.lastAutoWire = null;
+  }
+}
+
 function purchaseOrToggleFactoryNode(nodeId) {
   const found = findFactoryNode(nodeId);
   if (!found) return;
@@ -1150,6 +1173,7 @@ function purchaseOrToggleFactoryNode(nodeId) {
   if (f.ownedIds.has(nodeId)) {
     if (f.activeIds.has(nodeId)) f.activeIds.delete(nodeId);
     else f.activeIds.add(nodeId);
+    invalidateStaleAutoWire(f);
     renderWorkspace();
     return;
   }
@@ -1165,6 +1189,7 @@ function purchaseOrToggleFactoryNode(nodeId) {
   f.spentTokens = Number((f.spentTokens + node.cost).toFixed(2));
   f.ownedIds.add(nodeId);
   f.activeIds.add(nodeId);
+  invalidateStaleAutoWire(f);
 
   const rail = FACTORY_RAILS[f.rail] || FACTORY_RAILS.STUDIO;
   f.receipts.unshift({
@@ -1183,13 +1208,16 @@ function purchaseOrToggleFactoryNode(nodeId) {
 
 function executeCustomFactoryGraph() {
   const f = state.factory;
+  invalidateStaleAutoWire(f);
   const byLayer = l => FACTORY_LAYERS[l - 1].nodes.filter(n => f.activeIds.has(n.id));
   const l1 = byLayer(1);
   const l2 = byLayer(2);
   const l3 = byLayer(3);
   const l4 = byLayer(4);
 
-  const primaryStory = l1[0]?.name.replace(' Storyboarder', '') || 'Untitled Crucible World';
+  const primaryStory = f.lastAutoWire?.prompt
+    ? f.lastAutoWire.prompt.replace(/[.?!]+$/, '').slice(0, 56)
+    : (l1[0]?.name.replace(' Storyboarder', '') || 'Untitled Crucible World');
   const hasUe5 = f.activeIds.has('ren-ue5-cesium');
   const hasStock = f.activeIds.has('sim-stock');
   const hasCommissions = f.activeIds.has('st-commissions');
@@ -1202,6 +1230,7 @@ function executeCustomFactoryGraph() {
     schema: 'sev1.crucible-dag-run.v1',
     run_number: f.runCount,
     executed_at: new Date().toISOString(),
+    source_prompt: f.lastAutoWire?.prompt || null,
     world_title: `${primaryStory}${hasStock ? ' · Market Crucible' : ' · Live Simulation'}`,
     target_renderer: hasUe5
       ? 'Tier 2 High-End RTX PC — Unreal Engine 5.5 (Nanite/Lumen/Chaos Physics) + Cesium for Unreal (Google Photorealistic 3D Tiles) via WebSocket'
@@ -1214,6 +1243,8 @@ function executeCustomFactoryGraph() {
       L3_storylines_and_psychology: l3.map(n => n.name),
       L4_critics_and_gates: l4.map(n => n.name)
     },
+    orchestrated_skills: f.lastAutoWire?.skills || [],
+    orchestrated_specialists: f.lastAutoWire?.specialistIds || [],
     emergent_loop: hasCommissions
       ? 'Autonomous agents hire & pay each other across USD/INR-UPI/USDC-x402/Tokens to play storylines, math, CS & economic puzzles to earn meaning, reputation collateral & capital.'
       : 'Standard player-directed loop (purchase L3 Agent-to-Agent Paid Storylines node to unlock autonomous peer commissions!).',
@@ -1225,12 +1256,63 @@ function executeCustomFactoryGraph() {
   renderWorkspace();
 }
 
+function autoWireFactoryFromPrompt(rawPrompt) {
+  const prompt = String(rawPrompt || '').trim();
+  if (!prompt) return;
+  const f = state.factory;
+  const compiled = compilePromptToFactoryGraph(
+    prompt,
+    FACTORY_LAYERS,
+    state.agentsHub.catalog,
+    state.agentsHub.skills,
+    { sentinelUnlocked: state.sentinel.unlocked, criticGate: state.agentsHub.criticGate }
+  );
+
+  // Settle any newly required non-admin nodes cleanly through the sandbox wallet
+  const rail = FACTORY_RAILS[f.rail] || FACTORY_RAILS.STUDIO;
+  for (const nodeId of compiled.nodeIds) {
+    const found = findFactoryNode(nodeId);
+    if (!found) continue;
+    const { node } = found;
+    if (node.adminOnly && !state.sentinel.unlocked) continue;
+    if (!f.ownedIds.has(nodeId)) {
+      if (f.walletTokens < node.cost) {
+        const refill = 150;
+        f.walletTokens += refill;
+        f.totalMinted += refill;
+      }
+      f.walletTokens = Number((f.walletTokens - node.cost).toFixed(2));
+      f.spentTokens = Number((f.spentTokens + node.cost).toFixed(2));
+      f.ownedIds.add(nodeId);
+      f.receipts.unshift({
+        txId: `auto_${f.rail.toLowerCase()}_${String(f.receipts.length + 1).padStart(4, '0')}`,
+        at: new Date().toISOString(),
+        nodeId,
+        nodeName: `${node.name} [Auto-Wired]`,
+        rail: rail.id,
+        displayCost: formatFactoryPrice(rail.id, node.cost),
+        protocol: rail.protocol,
+        status: rail.id === 'CRYPTO' ? '402->200 OK' : '200 SETTLED'
+      });
+      if (f.receipts.length > 20) f.receipts.pop();
+    }
+  }
+
+  f.activeIds = new Set(compiled.nodeIds);
+  f.lastAutoWire = compiled;
+  f.promptDraft = prompt;
+  executeCustomFactoryGraph();
+}
+
 function renderNodeFactoryView() {
   const f = state.factory;
+  invalidateStaleAutoWire(f);
   const activeCount = f.activeIds.size;
   const activeNodes = [...f.activeIds].map(id => findFactoryNode(id)).filter(Boolean);
   const runComputeTokens = Number(activeNodes.reduce((sum, x) => sum + x.node.cost * 0.15, 0).toFixed(2));
   const bp = f.lastBlueprint;
+  const aw = f.lastAutoWire;
+  const autoWiredSet = new Set(aw?.nodeIds || []);
 
   return `
     <div class="factory-topbar">
@@ -1273,6 +1355,34 @@ function renderNodeFactoryView() {
       </div>
     </div>
 
+    <section class="factory-prompt-bar" aria-label="Prompt-to-Graph Auto-Orchestrator">
+      <div class="factory-prompt-head">
+        <div class="plan-meta-pills">
+          <span class="tag tag-mint">⚡ PROMPT-TO-GRAPH AUTO-WIRER</span>
+          <span class="muted" style="font-size:0.78rem;">Describe a world, mechanic, or viral launch goal — lights up L1–L4 nodes &amp; catalog specialists automatically.</span>
+        </div>
+        <div class="factory-prompt-presets">
+          <button type="button" class="starter-chip" data-factory-preset="Build a viral NYC subway and stock market simulation with autonomous agent commissions and TikTok trailer hooks">NYC Market + Viral</button>
+          <button type="button" class="starter-chip" data-factory-preset="Design a Pune monsoon civic microgrid and UPI payment mystery with easy onboarding for casual players">Pune Monsoon + UPI</button>
+          <button type="button" class="starter-chip" data-factory-preset="Target high-end RTX PC UE5 photorealistic world with live human cast dialogue and retention critique">RTX UE5 Photoreal</button>
+        </div>
+      </div>
+      <form id="factory-prompt-form" class="factory-prompt-form">
+        <input type="text" id="factory-prompt-input" class="search-input" style="flex:1;width:auto;" value="${esc(f.promptDraft)}" placeholder="Express what you want to build or orchestrate in plain English…" aria-label="Prompt to auto-wire Node Factory DAG">
+        <button type="submit" class="btn-primary-studio" id="btn-factory-autowire">⚡ Auto-Wire &amp; Run DAG</button>
+      </form>
+      ${aw ? `
+        <div class="factory-autowire-trace">
+          <div class="factory-autowire-rationale">${esc(aw.rationale)}</div>
+          <div class="plan-meta-pills">
+            ${aw.skills.map(sid => `<span class="tag tag-yellow">🧩 skill:${esc(sid)}</span>`).join('')}
+            ${aw.specialistIds.map(aid => `<button type="button" class="tag tag-purple trace-jump-chip" data-jump-agent="${esc(aid)}" title="Open ${esc(aid)} in Agent Hub">🤖 ${esc(aid)} →</button>`).join('')}
+            ${aw.criticAgent ? `<span class="tag tag-pink">🛡️ critic:${esc(aw.criticAgent)}</span>` : ''}
+          </div>
+        </div>
+      ` : ''}
+    </section>
+
     <div class="dag-layers">
       ${FACTORY_LAYERS.map(col => `
         <section class="dag-col">
@@ -1283,15 +1393,18 @@ function renderNodeFactoryView() {
           ${col.nodes.map(node => {
             const owned = f.ownedIds.has(node.id);
             const active = f.activeIds.has(node.id);
+            const autoWired = active && autoWiredSet.has(node.id);
             const statusPill = node.adminOnly && !state.sentinel.unlocked
               ? '<span class="tag tag-danger">🔒 SUPER-ADMIN ONLY</span>'
-              : active
-                ? '<span class="tag tag-mint">WIRED ON</span>'
-                : owned
-                  ? '<span class="tag tag-purple">OWNED · OFF</span>'
-                  : `<span class="tag tag-yellow">BUY ${esc(formatFactoryPrice(f.rail, node.cost))}</span>`;
+              : autoWired
+                ? '<span class="tag tag-mint">⚡ AUTO-WIRED</span>'
+                : active
+                  ? '<span class="tag tag-mint">WIRED ON</span>'
+                  : owned
+                    ? '<span class="tag tag-purple">OWNED · OFF</span>'
+                    : `<span class="tag tag-yellow">BUY ${esc(formatFactoryPrice(f.rail, node.cost))}</span>`;
             return `
-              <button type="button" class="node-card ${owned ? 'owned' : ''} ${active ? 'active' : ''}" data-factory-node="${esc(node.id)}">
+              <button type="button" class="node-card ${owned ? 'owned' : ''} ${active ? 'active' : ''} ${autoWired ? 'auto-wired' : ''}" data-factory-node="${esc(node.id)}">
                 <div class="node-card-top">
                   <span style="color:var(--text-dim);">${esc(node.tag)}</span>
                   ${statusPill}
@@ -1313,17 +1426,20 @@ function renderNodeFactoryView() {
             <span class="tag tag-mint">Run #${esc(bp.run_number)}</span>
             <span class="tag tag-yellow">${esc(bp.estimated_run_cost)} / run</span>
             <span class="tag tag-purple">${esc(bp.payment_rail)}</span>
+            ${bp.source_prompt ? '<span class="tag tag-mint">⚡ Prompt-Compiled</span>' : ''}
           </div>
+          ${bp.source_prompt ? `<p><strong>Creative Prompt:</strong> "${esc(bp.source_prompt)}"</p>` : ''}
           <p><strong>Generated World:</strong> ${esc(bp.world_title)}</p>
           <p><strong>Graphics &amp; Physics Target:</strong> ${esc(bp.target_renderer)}</p>
           <p><strong>Storyboards (L1):</strong> ${esc(bp.layers.L1_storyboards.join(' + ') || 'None selected')}</p>
           <p><strong>Engines &amp; Sim (L2):</strong> ${esc(bp.layers.L2_sim_and_renderers.join(' + ') || 'None selected')}</p>
           <p><strong>Storylines &amp; Cast (L3):</strong> ${esc(bp.layers.L3_storylines_and_psychology.join(' + ') || 'None selected')}</p>
           <p><strong>Critics &amp; Gates (L4):</strong> ${esc(bp.layers.L4_critics_and_gates.join(' + ') || 'None selected')}</p>
+          ${bp.orchestrated_specialists?.length ? `<p><strong>Matched Catalog Specialists:</strong> ${esc(bp.orchestrated_specialists.join(', '))}${bp.orchestrated_skills?.length ? ` · <strong>Skills:</strong> ${esc(bp.orchestrated_skills.join(', '))}` : ''}</p>` : ''}
           <p><strong>Emergent Agent Loop:</strong> ${esc(bp.emergent_loop)}</p>
           <p><strong>Gate Verdict:</strong> <strong>${esc(bp.gate_verdict)}</strong></p>
         ` : `
-          <p>Click any unpurchased AI agent node above to buy it with <strong>${esc(FACTORY_RAILS[f.rail].label)}</strong> (try adding <strong>RTX PC: UE5.5 + Cesium 3D Tiles</strong> or <strong>Agent Stock Market</strong>!), wire your layers, and hit <strong>▶ Execute Custom Graph</strong> to compile a live playable Crucible World Blueprint.</p>
+          <p>Describe your idea in the <strong>⚡ Prompt-to-Graph Auto-Wirer</strong> above, or click any agent node to wire Layers 1–4 manually and hit <strong>▶ Execute Custom Graph</strong>.</p>
         `}
       </section>
 
@@ -1350,7 +1466,7 @@ function renderNodeFactoryView() {
 
 function syncCustomAgentsIntoFactory(agents) {
   for (const agent of agents) {
-    if (agent.builtIn || !agent.factoryLayer) continue;
+    if (agent.builtIn || !Number.isInteger(agent.factoryLayer)) continue;
     const layerObj = FACTORY_LAYERS[agent.factoryLayer - 1];
     if (!layerObj) continue;
     const nodeId = `custom-${agent.id}`;
@@ -1364,6 +1480,7 @@ function syncCustomAgentsIntoFactory(agents) {
       });
       state.factory.ownedIds.add(nodeId);
       state.factory.activeIds.add(nodeId);
+      invalidateStaleAutoWire(state.factory);
     }
   }
 }
@@ -1371,28 +1488,154 @@ function syncCustomAgentsIntoFactory(agents) {
 function syncMergedAgentCatalog() {
   const hub = state.agentsHub;
   const byId = new Map();
-  for (const a of hub.serverAgents) byId.set(a.id, a);
+  for (const a of hub.serverAgents) {
+    if (isValidAgentEntry(a)) byId.set(a.id, a);
+  }
   for (const a of hub.localCustomAgents) {
+    if (!isValidAgentEntry(a)) continue;
     if (!byId.has(a.id) || !byId.get(a.id).builtIn) {
       byId.set(a.id, { ...a, builtIn: false });
     }
   }
   const order = { custom: 0, studios: 1, universe: 2, craft: 3, review: 4, coordination: 5 };
   hub.catalog = [...byId.values()].sort((a, b) => {
-    const ca = a.builtIn ? (order[a.category] ?? 9) : -1;
-    const cb = b.builtIn ? (order[b.category] ?? 9) : -1;
+    const ca = a.builtIn ? (Object.hasOwn(order, a.category) ? order[a.category] : 9) : -1;
+    const cb = b.builtIn ? (Object.hasOwn(order, b.category) ? order[b.category] : 9) : -1;
     if (ca !== cb) return ca - cb;
-    return a.name.localeCompare(b.name);
+    return String(a.name || '').localeCompare(String(b.name || ''));
   });
   syncCustomAgentsIntoFactory(hub.catalog);
-  if (!hub.catalog.some(a => a.id === hub.selectedId) && hub.catalog.length) {
-    hub.selectedId = hub.catalog[0].id;
+  if (hub.selectedId !== AUTO_AGENT_ID && !hub.catalog.some(a => a.id === hub.selectedId) && hub.catalog.length) {
+    hub.selectedId = AUTO_AGENT_ID;
   }
+}
+
+function applySkillsCatalog(payload) {
+  if (!payload || !Array.isArray(payload.skills)) return;
+  state.agentsHub.skills = payload.skills.filter(s => s && typeof s === 'object' && typeof s.id === 'string' && s.id.trim());
+}
+
+function isAutoSelected() {
+  return state.agentsHub.selectedId === AUTO_AGENT_ID;
 }
 
 function getSelectedAgent() {
   const hub = state.agentsHub;
+  if (hub.selectedId === AUTO_AGENT_ID) return null;
   return hub.catalog.find(a => a.id === hub.selectedId) || hub.catalog[0] || null;
+}
+
+const AUTO_STARTER_PROMPTS = [
+  'Create viral gameplay video ideas for FOGSPLIT across TikTok, Instagram Reels and Reddit',
+  'Plan a new Pune world feature epic with GitHub issue tracking and retention critique',
+  'Pitch a high-signal LinkedIn and Twitter/X demo for SEV-2 Triple Point (Pune, SF and NYC)'
+];
+
+function renderOrchestrationTraceHtml(orch, { isLatest = false, catalog = [], streaming = false } = {}) {
+  if (!orch) return '';
+  const plan = orch.plan;
+  if (!plan) {
+    return `
+      <div class="orch-trace">
+        <div class="orch-trace-head">
+          <span class="tag tag-mint">⚡ AUTO ORCHESTRATOR</span>
+          <span class="tag tag-yellow">Routing prompt across ${catalog.length} agents &amp; ${state.agentsHub.skills.length} skills…</span>
+        </div>
+      </div>
+    `;
+  }
+
+  const routerBadge = plan.routerSource === 'llm'
+    ? '🧠 Semantic LLM Router'
+    : plan.routerSource === 'user-override'
+      ? '🎛️ Custom Team Override'
+      : '⚡ Local BM25 Router';
+
+  const statusSymbol = status => status === 'done' ? '✓' : status === 'running' ? '◐' : status === 'error' ? '!' : '○';
+  const roleLabel = role => role === 'critic' ? '1-Pass Critic' : role === 'synthesizer' ? 'Synthesizer' : 'Specialist';
+  const stepMap = new Map((orch.steps || []).map(s => [s.stepId, s]));
+
+  const currentSpecialists = (orch.overrideAgentIds ?? plan.specialistIds ?? []).slice(0, DEFAULT_MAX_SPECIALISTS);
+  const currentSkills = orch.overrideSkillIds ?? plan.skills ?? [];
+  const addableAgents = catalog.filter(a => !currentSpecialists.includes(a.id));
+  const atSpecialistCap = currentSpecialists.length >= DEFAULT_MAX_SPECIALISTS;
+
+  const wavesHtml = (plan.waves || []).map((wave, wIdx) => `
+    <div class="orch-wave">
+      <span class="orch-wave-label">Wave ${wIdx + 1}</span>
+      <div class="orch-wave-nodes">
+        ${wave.map(step => {
+          const rec = stepMap.get(step.id) || { status: 'queued', agentName: step.agent };
+          const roleCls = step.role === 'critic' ? 'tag-pink' : step.role === 'synthesizer' ? 'tag-mint' : 'tag-purple';
+          return `
+            <span class="orch-step-pill is-${esc(rec.status || 'queued')} ${roleCls}">
+              <span class="orch-step-dot">${statusSymbol(rec.status)}</span>
+              <strong>${esc(step.agent)}</strong>
+              <span class="orch-role-mini">${esc(roleLabel(step.role))}</span>
+            </span>
+          `;
+        }).join('')}
+      </div>
+    </div>
+  `).join('');
+
+  const detailSteps = (orch.steps || []).filter(s => s.text && s.role !== 'synthesizer');
+  const detailsHtml = detailSteps.length ? `
+    <div class="orch-details-list">
+      ${detailSteps.map(s => `
+        <details class="orch-detail-card ${s.role === 'critic' ? 'is-critic' : ''}" ${plan.mode === 'single' ? 'open' : ''}>
+          <summary>
+            <span><strong>${esc(s.agentName || s.agentId)}</strong> <code>${esc(s.agentId)}</code> · ${esc(roleLabel(s.role))}</span>
+            <span class="orch-detail-provider">${esc(s.provider || s.status || '')}</span>
+          </summary>
+          <div class="orch-detail-body">${renderMarkdownSafe(s.text)}</div>
+        </details>
+      `).join('')}
+    </div>
+  ` : '';
+
+  const overrideBarHtml = isLatest && !streaming ? `
+    <div class="orch-override-bar">
+      <div class="orch-override-chips">
+        <span class="orch-override-label">Team:</span>
+        ${currentSpecialists.map(aid => `
+          <span class="orch-chip">
+            ${esc(aid)}
+            ${currentSpecialists.length > 1 ? `<button type="button" class="orch-chip-x" data-orch-remove-agent="${esc(aid)}" aria-label="Remove ${esc(aid)}">×</button>` : ''}
+          </span>
+        `).join('')}
+        ${currentSkills.map(sid => `
+          <span class="orch-chip is-skill">
+            🧩 ${esc(sid)}
+            <button type="button" class="orch-chip-x" data-orch-remove-skill="${esc(sid)}" aria-label="Remove skill ${esc(sid)}">×</button>
+          </span>
+        `).join('')}
+      </div>
+      <div class="orch-override-actions">
+        <select class="agent-select orch-add-select" id="orch-add-agent-select" aria-label="Add specialist agent to orchestration" ${atSpecialistCap ? `disabled title="Max ${DEFAULT_MAX_SPECIALISTS} specialists — remove an existing specialist chip first"` : ''}>
+          <option value="">${atSpecialistCap ? `Max ${DEFAULT_MAX_SPECIALISTS} specialists — remove one first` : '+ Add specialist…'}</option>
+          ${addableAgents.map(a => `<option value="${esc(a.id)}">${esc(a.name)} [${esc(a.id)}]</option>`).join('')}
+        </select>
+        <button type="button" class="btn-ghost" id="btn-orch-rerun" style="padding:4px 10px;font-size:0.74rem;">↻ Re-run Plan</button>
+      </div>
+      ${atSpecialistCap ? `<div class="orch-cap-note" role="status">Max ${DEFAULT_MAX_SPECIALISTS} specialists reached — remove an existing specialist chip before adding another.</div>` : ''}
+    </div>
+  ` : '';
+
+  return `
+    <div class="orch-trace">
+      <div class="orch-trace-head">
+        <span class="tag tag-mint">${esc(routerBadge)}</span>
+        <span class="tag tag-purple">${esc(String(plan.mode || 'single').toUpperCase())}</span>
+        ${plan.criticAgent ? `<span class="tag tag-pink">🛡️ Critic: ${esc(plan.criticAgent)}</span>` : ''}
+        ${plan.skills?.length ? plan.skills.map(sid => `<span class="tag tag-yellow">🧩 ${esc(sid)}</span>`).join('') : ''}
+      </div>
+      <div class="orch-rationale">${esc(plan.rationale || '')}${plan.routerFallbackReason ? ` <span class="muted">(fallback: ${esc(plan.routerFallbackReason)})</span>` : ''}</div>
+      <div class="orch-waves">${wavesHtml}</div>
+      ${overrideBarHtml}
+      ${detailsHtml}
+    </div>
+  `;
 }
 
 function getActiveFactoryNodeNames() {
@@ -1516,22 +1759,27 @@ function renderAgentHubView() {
   const counts = { all: agents.length, custom: 0, studios: 0, universe: 0, craft: 0, review: 0, coordination: 0 };
   for (const a of agents) {
     if (!a.builtIn) counts.custom++;
-    if (counts[a.category] !== undefined && a.builtIn) counts[a.category]++;
+    if (a.builtIn && Object.hasOwn(counts, a.category)) counts[a.category]++;
   }
 
   const filtered = agents.filter(a => {
     if (hub.categoryFilter === 'custom' && a.builtIn) return false;
     if (hub.categoryFilter !== 'all' && hub.categoryFilter !== 'custom' && a.category !== hub.categoryFilter) return false;
     if (q) {
-      const hay = `${a.id} ${a.name} ${a.tagline || ''} ${a.lens || ''} ${a.category}`.toLowerCase();
+      const hay = `${a.id} ${a.name} ${a.tagline || ''} ${a.lens || ''} ${a.category || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
-  const selected = getSelectedAgent();
+  const autoMode = isAutoSelected();
+  const selected = autoMode ? null : getSelectedAgent();
+  const activeThreadKey = autoMode ? AUTO_AGENT_ID : selected?.id;
   const threads = hub.useCopilot ? hub.copilotThreads : hub.threads;
-  const thread = selected ? (threads[selected.id] || []) : [];
+  const getThread = id => (threads && Object.hasOwn(threads, id) && Array.isArray(threads[id])
+    ? threads[id].filter(msg => msg && typeof msg === 'object')
+    : []);
+  const thread = activeThreadKey ? getThread(activeThreadKey) : [];
   const hasByok = Boolean(getSavedByokKey());
   const routeBadge = hasByok
     ? '🔑 OpenAI BYOK Active'
@@ -1542,17 +1790,19 @@ function renderAgentHubView() {
   // Build grouped <optgroup> options for the explicit Agent Selector dropdown
   const grouped = { custom: [], studios: [], universe: [], craft: [], review: [], coordination: [] };
   for (const a of agents) {
-    const key = !a.builtIn ? 'custom' : (grouped[a.category] ? a.category : 'custom');
+    const key = !a.builtIn ? 'custom' : (Object.hasOwn(grouped, a.category) ? a.category : 'custom');
     grouped[key].push(a);
   }
-  const selectGroupsHtml = Object.entries(grouped)
-    .filter(([, list]) => list.length > 0)
-    .map(([key, list]) => {
-      const label = AGENT_CATEGORY_META[key]?.label || key;
-      return `<optgroup label="${esc(label)} (${list.length})">${list.map(a =>
-        `<option value="${esc(a.id)}" ${selected && a.id === selected.id ? 'selected' : ''}>${esc(a.name)} [${esc(a.id)}]</option>`
-      ).join('')}</optgroup>`;
-    }).join('');
+  const selectGroupsHtml = agents.length
+    ? `<option value="${AUTO_AGENT_ID}" ${autoMode ? 'selected' : ''}>⚡ Auto Orchestrator (Smart Multi-Agent + Skills)</option>` + Object.entries(grouped)
+        .filter(([, list]) => list.length > 0)
+        .map(([key, list]) => {
+          const label = AGENT_CATEGORY_META[key]?.label || key;
+          return `<optgroup label="${esc(label)} (${list.length})">${list.map(a =>
+            `<option value="${esc(a.id)}" ${!autoMode && selected && a.id === selected.id ? 'selected' : ''}>${esc(a.name)} [${esc(a.id)}]</option>`
+          ).join('')}</optgroup>`;
+        }).join('')
+    : '';
 
   const catButtons = [
     { key: 'all', label: `All (${counts.all})` },
@@ -1564,14 +1814,24 @@ function renderAgentHubView() {
     { key: 'coordination', label: `Coord (${counts.coordination})` }
   ];
 
-  const promptPreview = selected && hub.showPromptPreview
-    ? buildAgentSystemPrompt(selected, {
-        includeContext: hub.includeContext,
-        snapshot: state.snapshot,
-        planStream: state.planStream,
-        factoryActiveNames: getActiveFactoryNodeNames()
-      })
+  const promptPreview = hub.showPromptPreview
+    ? (autoMode
+      ? buildCompactCatalogManifest(agents, hub.skills)
+      : (selected ? buildAgentSystemPrompt(selected, {
+          includeContext: hub.includeContext,
+          snapshot: state.snapshot,
+          planStream: state.planStream,
+          factoryActiveNames: getActiveFactoryNodeNames()
+        }) : ''))
     : '';
+
+  const catalogErrorNotice = hub.catalogError
+    ? `<div class="empty-box" id="agent-catalog-unavailable" role="status" aria-live="polite" style="padding:18px;">
+        <strong>Agent catalog unavailable</strong><br>
+        <span>${esc(hub.catalogError)} Use <strong>Refresh</strong> to retry.</span>
+      </div>`
+    : '';
+  const autoMsgCount = getThread(AUTO_AGENT_ID).length;
 
   return `
     <div class="agent-hub-grid">
@@ -1590,20 +1850,34 @@ function renderAgentHubView() {
         </div>
 
         <div class="catalog-list">
+          ${agents.length ? `
+            <button type="button" class="catalog-card auto-orch-card ${autoMode ? 'selected' : ''}" data-select-agent="${AUTO_AGENT_ID}">
+              <div class="catalog-card-top">
+                <span class="tag tag-mint">⚡ AUTO HARNESS</span>
+                <span style="font-family:var(--font-mono);font-size:0.67rem;color:var(--mint);">
+                  ${autoMsgCount ? `💬 ${autoMsgCount} · ` : ''}${agents.length} agents · ${hub.skills.length} skills
+                </span>
+              </div>
+              <div class="catalog-card-name">Auto Orchestrator</div>
+              <div class="catalog-card-lens">Speak naturally — automatically routes to the best skills &amp; specialist DAG with 1-pass Critic Gate.</div>
+            </button>
+          ` : ''}
           ${['all', 'coordination'].includes(hub.categoryFilter) && 'sentinel admin monitor'.includes(q) ? `
             <a class="catalog-card" style="text-decoration:none" id="sentinel-catalog" href="${state.liveMode ? '?tab=sentinel' : 'http://127.0.0.1:8787/studio/?tab=sentinel'}">
               <span class="tag tag-mint">${state.liveMode ? 'Verified owner' : 'Owner only · No password'}</span>
               <strong class="catalog-card-name">Sentinel Admin →</strong>
               <span class="catalog-card-lens">${state.liveMode ? 'Diagnostics, history and GPU approval' : 'Open the local Studio and confirm with GitHub CLI.'}</span>
             </a>` : ''}
+          ${catalogErrorNotice}
           ${filtered.length ? filtered.map(a => {
-            const isSel = selected && a.id === selected.id;
-            const catMeta = AGENT_CATEGORY_META[a.builtIn ? a.category : 'custom'] || { tagCls: 'tag' };
-            const msgCount = (threads[a.id] || []).length;
+            const isSel = !autoMode && selected && a.id === selected.id;
+            const catKey = a.builtIn && typeof a.category === 'string' && a.category ? a.category : 'custom';
+            const catMeta = Object.hasOwn(AGENT_CATEGORY_META, catKey) ? AGENT_CATEGORY_META[catKey] : { tagCls: 'tag' };
+            const msgCount = getThread(a.id).length;
             return `
               <button type="button" class="catalog-card ${isSel ? 'selected' : ''}" data-select-agent="${esc(a.id)}">
                 <div class="catalog-card-top">
-                  <span class="tag ${esc(catMeta.tagCls)}">${esc(a.builtIn ? a.category : 'custom')}</span>
+                  <span class="tag ${esc(catMeta.tagCls)}">${esc(catKey)}</span>
                   <span style="font-family:var(--font-mono);font-size:0.67rem;color:var(--text-dim);">
                     ${msgCount ? `💬 ${msgCount} · ` : ''}${esc(a.id)}
                   </span>
@@ -1612,16 +1886,16 @@ function renderAgentHubView() {
                 <div class="catalog-card-lens">${esc(a.lens || a.tagline || '')}</div>
               </button>
             `;
-          }).join('') : '<div class="empty-box" style="padding:18px;">No agents match this filter. Click <strong>+ Create Agent</strong> to build one!</div>'}
+          }).join('') : (hub.catalogError && !agents.length ? '' : '<div class="empty-box" style="padding:18px;">No agents match this filter. Click <strong>+ Create Agent</strong> to build one!</div>')}
         </div>
       </section>
 
       <section class="agent-chat-panel" aria-label="Direct Agent Prompt Console">
         <div class="chat-topbar">
           <div class="agent-selector-wrap">
-            <label for="agent-chat-selector">Talk to Agent:</label>
-            <select id="agent-chat-selector" class="agent-select">
-              ${selectGroupsHtml || '<option value="">Loading catalog...</option>'}
+            <label for="agent-chat-selector">Orchestration / Agent:</label>
+            <select id="agent-chat-selector" class="agent-select" ${!selectGroupsHtml && hub.catalogError ? 'disabled' : ''}>
+              ${selectGroupsHtml || (hub.catalogError ? '<option value="">Catalog unavailable</option>' : '<option value="">Loading catalog...</option>')}
             </select>
           </div>
           <div class="factory-actions">
@@ -1630,75 +1904,271 @@ function renderAgentHubView() {
               <option value="copilot" ${hub.copilotAvailable ? '' : 'disabled'} ${hub.useCopilot ? 'selected' : ''}>GitHub Copilot${hub.copilotAvailable ? '' : ' (start with --copilot)'}</option>
             </select>` : ''}
             ${hub.useCopilot ? '' : `<button type="button" class="btn-ghost" id="btn-open-byok" title="Configure optional OpenAI BYOK override">${esc(routeBadge)}</button>`}
-            ${selected && !selected.builtIn ? `<button type="button" class="btn-ghost" id="btn-delete-custom-agent" style="border-color:rgba(255,92,119,0.45);color:var(--danger);">Delete Agent</button>` : ''}
+            ${!autoMode && selected && !selected.builtIn ? `<button type="button" class="btn-ghost" id="btn-delete-custom-agent" style="border-color:rgba(255,92,119,0.45);color:var(--danger);">Delete Agent</button>` : ''}
             <button type="button" class="btn-ghost" id="btn-clear-agent-thread" ${hub.streaming ? 'disabled' : ''}>Clear Thread</button>
           </div>
           ${hub.useCopilot ? '<p class="chat-route-note">Text only · No tools. Sends the selected role, prompt and up to four previous exchanges to GitHub Copilot. Replies saved on this machine. Copilot usage applies.</p>' : ''}
         </div>
 
-        ${selected ? `
-          <div class="chat-persona-strip">
+        ${(agents.length > 0 && (autoMode || selected)) ? `
+          <div class="chat-persona-strip ${autoMode ? 'is-auto-strip' : ''}">
             <div class="chat-persona-head">
               <div class="plan-meta-pills">
-                <strong>${esc(selected.name)}</strong>
-                <span class="tag tag-mint">${esc(selected.id)}</span>
-                <span class="tag">Stages: ${esc(selected.stages || 'All')}</span>
-                ${!selected.builtIn ? '<span class="tag tag-yellow">User-Created</span>' : ''}
+                ${autoMode ? `
+                  <strong>⚡ Auto Orchestrator</strong>
+                  <span class="tag tag-mint">Progressive Disclosure</span>
+                  <span class="tag tag-purple">${agents.length} Agents · ${hub.skills.length} Skills</span>
+                ` : `
+                  <strong>${esc(selected.name)}</strong>
+                  <span class="tag tag-mint">${esc(selected.id)}</span>
+                  <span class="tag">Stages: ${esc(selected.stages || 'All')}</span>
+                  ${!selected.builtIn ? '<span class="tag tag-yellow">User-Created</span>' : ''}
+                `}
               </div>
               <div class="plan-meta-pills">
+                ${autoMode ? `
+                  <label class="toggle-chip" style="padding:3px 9px;font-size:0.73rem;" title="Run a bounded 1-pass blind critic before synthesizing multi-agent plans">
+                    <input type="checkbox" id="toggle-critic-gate" ${hub.criticGate ? 'checked' : ''}>
+                    <span>🛡️ 1-Pass Critic Gate</span>
+                  </label>
+                ` : ''}
                 <label class="toggle-chip" style="padding:3px 9px;font-size:0.73rem;">
                   <input type="checkbox" id="toggle-agent-context" ${hub.includeContext ? 'checked' : ''}>
                   <span>Inject Run &amp; DAG Context</span>
                 </label>
                 <button type="button" class="btn-ghost" id="btn-toggle-prompt-preview" style="padding:4px 9px;font-size:0.73rem;">
-                  ${hub.showPromptPreview ? 'Hide System Prompt' : 'Inspect Prompt'}
+                  ${hub.showPromptPreview ? (autoMode ? 'Hide Router Manifest' : 'Hide System Prompt') : (autoMode ? 'Inspect Router Manifest' : 'Inspect Prompt')}
                 </button>
               </div>
             </div>
-            <p class="chat-persona-lens">${esc(selected.lens || selected.mission || '')}</p>
-            ${selected.id === 'cloud-finance-broker' && state.liveMode ?
+            <p class="chat-persona-lens">${autoMode
+              ? 'Express your goal in plain English. The semantic router picks the right repo skills and specialist DAG, runs waves adaptively (serial on local Qwen CPU, parallel on BYOK), applies a 1-pass Critic Gate, and lets you override chips to re-run.'
+              : esc(selected.lens || selected.mission || '')}</p>
+            ${!autoMode && selected.id === 'cloud-finance-broker' && state.liveMode ?
               '<button type="button" id="review-gpu" class="btn-ghost">Review a GPU request from my draft →</button>' : ''}
             ${hub.showPromptPreview ? `<pre class="chat-prompt-preview">${esc(promptPreview)}</pre>` : ''}
           </div>
 
           <div class="chat-starters">
-            ${(selected.starterPrompts || []).slice(0, 3).map(sp => `
+            ${(autoMode ? AUTO_STARTER_PROMPTS : (Array.isArray(selected.starterPrompts) ? selected.starterPrompts : []).slice(0, 3)).map(sp => `
               <button type="button" class="starter-chip" data-starter-prompt="${esc(sp)}">✦ ${esc(sp)}</button>
             `).join('')}
           </div>
 
-          ${selected.id === 'story-creative' ? renderStorySyndicateStrip() : ''}
+          ${!autoMode && selected.id === 'story-creative' ? renderStorySyndicateStrip() : ''}
 
           <div class="chat-messages" id="agent-chat-messages">
-            ${thread.length ? thread.map(msg => `
-              <div class="chat-msg ${esc(msg.role)}">
-                <div class="chat-msg-meta">
-                  <span>${msg.role === 'user' ? 'You (Creative Director)' : msg.role === 'error' ? 'Connection Notice' : esc(selected.name)}</span>
-                  <span>${esc(msg.provider || '')} ${esc(shortTime(msg.ts))}</span>
+            ${thread.length ? thread.map((msg, idx) => {
+              const isLastAuto = autoMode && msg.role === 'assistant' && idx === thread.length - 1;
+              return `
+                <div class="chat-msg ${esc(msg.role)} ${msg.orchestration ? 'has-orchestration' : ''}">
+                  <div class="chat-msg-meta">
+                    <span>${msg.role === 'user' ? 'You (Creative Director)' : msg.role === 'error' ? 'Connection Notice' : (autoMode ? '⚡ Auto Orchestrator' : esc(selected.name))}</span>
+                    <span>${esc(msg.provider || '')} ${esc(shortTime(msg.ts))}</span>
+                  </div>
+                  ${msg.orchestration ? renderOrchestrationTraceHtml(msg.orchestration, { isLatest: isLastAuto, catalog: agents, streaming: hub.streaming }) : ''}
+                  <div class="chat-msg-body">${msg.role === 'user' ? `<p>${esc(msg.content)}</p>` : renderMarkdownSafe(msg.content || (msg.streaming ? (autoMode ? 'Orchestrating waves…' : 'Thinking...') : ''))}</div>
                 </div>
-                <div class="chat-msg-body">${msg.role === 'user' ? `<p>${esc(msg.content)}</p>` : renderMarkdownSafe(msg.content || (msg.streaming ? 'Thinking...' : ''))}</div>
-              </div>
-            `).join('') : `
+              `;
+            }).join('') : `
               <div class="empty-box" style="margin:auto;">
-                <strong>Direct Channel Open with ${esc(selected.name)}</strong><br>
-                Pick any agent from the selector or catalog, click a starter chip above, or type your custom prompt below to converse directly in character.
+                ${autoMode ? `
+                  <strong>⚡ Auto Orchestrator Active (${agents.length} Agents · ${hub.skills.length} Skills)</strong><br>
+                  Describe what you want in your own words — click a starter chip above or type below, and the right skills &amp; specialist agents will be invoked automatically.
+                ` : `
+                  <strong>Direct Channel Open with ${esc(selected.name)}</strong><br>
+                  Pick any agent from the selector or catalog, click a starter chip above, or type your custom prompt below to converse directly in character.
+                `}
               </div>
             `}
           </div>
 
           <form class="chat-composer" id="agent-chat-form">
-            <textarea id="agent-prompt-input" rows="2" aria-label="Agent prompt" ${hub.useCopilot ? 'maxlength="4000"' : ''} placeholder="Prompt ${esc(selected.name)} directly... (Enter to send, Shift+Enter for newline)" ${hub.streaming ? 'disabled' : ''}>${esc(hub.draftPrompt)}</textarea>
+            <textarea id="agent-prompt-input" rows="2" aria-label="Agent prompt" ${hub.useCopilot ? 'maxlength="4000"' : ''} placeholder="${autoMode ? 'Describe your goal in plain English — Auto Orchestrator picks the skills &amp; specialist agents… (Enter to send)' : `Prompt ${esc(selected.name)} directly... (Enter to send, Shift+Enter for newline)`}" ${hub.streaming ? 'disabled' : ''}>${esc(hub.draftPrompt)}</textarea>
             ${hub.streaming
               ? `<button type="button" class="btn-ghost" id="btn-stop-agent-stream" style="border-color:var(--danger);color:var(--danger);">■ Stop</button>`
-              : `<button type="submit" class="btn-primary-studio" id="btn-send-agent-prompt">Send →</button>`}
+              : `<button type="submit" class="btn-primary-studio" id="btn-send-agent-prompt">${autoMode ? '⚡ Orchestrate →' : 'Send →'}</button>`}
           </form>
-        ` : '<div class="empty-box">Loading studio agent catalog...</div>'}
+        ` : hub.catalogError
+          ? `<div class="empty-box" id="agent-chat-unavailable" role="status">
+              <strong>Agent catalog unavailable</strong><br>
+              ${esc(hub.catalogError)} Production telemetry remains active; use <strong>Refresh</strong> to retry or create a local custom agent.
+            </div>`
+          : '<div class="empty-box">Loading studio agent catalog...</div>'}
       </section>
     </div>
   `;
 }
 
+async function handleAutoOrchestratedSend(rawPrompt, { forcedAgentIds = null, forcedSkillIds = null } = {}) {
+  const hub = state.agentsHub;
+  const prompt = String(rawPrompt || '').trim();
+  if (!prompt || hub.streaming || !hub.catalog.length) return;
+
+  const copilot = hub.useCopilot;
+  const threads = copilot ? hub.copilotThreads : hub.threads;
+  const thread = threads[AUTO_AGENT_ID] ??= [];
+  const priorHistory = thread.filter(m => m.role === 'user' || m.role === 'assistant');
+
+  const userLabel = forcedAgentIds
+    ? `Re-run override (${forcedAgentIds.join(', ')})`
+    : (hub.criticGate ? 'Auto · 1-Pass Critic ON' : 'Auto · Fast Mode');
+
+  thread.push({ role: 'user', content: prompt, ts: Date.now(), provider: userLabel });
+  const assistantMsg = {
+    role: 'assistant',
+    content: '',
+    ts: Date.now(),
+    streaming: true,
+    provider: 'Routing…',
+    orchestration: {
+      prompt,
+      plan: null,
+      steps: [],
+      overrideAgentIds: forcedAgentIds ? [...forcedAgentIds] : null,
+      overrideSkillIds: forcedSkillIds ? [...forcedSkillIds] : null
+    }
+  };
+  thread.push(assistantMsg);
+
+  hub.draftPrompt = '';
+  hub.streaming = true;
+  hub.abortController = new AbortController();
+  saveAgentThreads(hub.threads);
+  renderWorkspace();
+  scrollChatToBottom();
+
+  const studioContextText = buildStudioContextText({
+    includeContext: hub.includeContext,
+    snapshot: state.snapshot,
+    planStream: state.planStream,
+    factoryActiveNames: getActiveFactoryNodeNames()
+  });
+
+  // Serial on local Qwen CPU (1 active slot); parallel on OpenAI BYOK (Qwen fallback serialized in agent-chat.js)
+  const transport = copilot ? 'copilot' : getSavedByokKey() ? 'byok' : 'keyless';
+  const maxConcurrency = transport === 'byok' ? 3 : 1;
+
+  try {
+    const result = await runOrchestration({
+      prompt,
+      agents: hub.catalog,
+      skills: hub.skills,
+      history: priorHistory,
+      criticGate: hub.criticGate,
+      maxConcurrency,
+      transport,
+      forcedAgentIds,
+      forcedSkillIds,
+      studioContextText,
+      signal: hub.abortController.signal,
+      invokeLlm: async ({ kind, step, agent, skillIds = [], messages, signal, onDelta }) => {
+        if (copilot) {
+          if (kind === 'route') {
+            throw new Error('Using fast local BM25 router for Copilot text bridge');
+          }
+          const userMsg = messages.find(m => m.role === 'user')?.content || prompt;
+          return sendCopilotPrompt({
+            agent,
+            prompt: userMsg,
+            orchestration: {
+              scope: 'auto',
+              role: step?.role || 'specialist',
+              skillIds
+            },
+            includeContext: hub.includeContext,
+            snapshot: state.snapshot,
+            planStream: state.planStream,
+            factoryActiveNames: getActiveFactoryNodeNames(),
+            signal,
+            onDelta
+          });
+        }
+        return sendRawStudioMessages({
+          messages,
+          liveMode: state.liveMode,
+          liveOrigin: state.liveOrigin,
+          signal,
+          onDelta
+        });
+      },
+      onEvent: ev => {
+        const orch = assistantMsg.orchestration;
+        if (ev.type === 'plan') {
+          orch.plan = ev.plan;
+          orch.overrideAgentIds = [...ev.plan.specialistIds];
+          orch.overrideSkillIds = [...ev.plan.skills];
+          orch.steps = ev.plan.steps.map(s => ({
+            stepId: s.id,
+            agentId: s.agent,
+            agentName: hub.catalog.find(a => a.id === s.agent)?.name || s.agent,
+            role: s.role,
+            status: 'queued',
+            text: '',
+            provider: ''
+          }));
+          assistantMsg.provider = `Routed (${ev.plan.mode})`;
+          if (hub.selectedId === AUTO_AGENT_ID && state.activeView === 'agents') renderWorkspace();
+          scrollChatToBottom();
+        } else if (ev.type === 'step_start') {
+          const rec = orch.steps.find(s => s.stepId === ev.step.id);
+          if (rec) rec.status = 'running';
+          assistantMsg.provider = `Running ${ev.agent.id}…`;
+          if (hub.selectedId === AUTO_AGENT_ID && state.activeView === 'agents') renderWorkspace();
+          scrollChatToBottom();
+        } else if (ev.type === 'step_delta') {
+          const rec = orch.steps.find(s => s.stepId === ev.step.id);
+          if (rec) rec.text = ev.text;
+          if (ev.step.role === 'synthesizer' || orch.plan?.mode === 'single') {
+            assistantMsg.content = ev.text;
+            if (hub.selectedId === AUTO_AGENT_ID && state.activeView === 'agents') updateStreamingBubble(ev.text);
+          }
+        } else if (ev.type === 'step_done') {
+          const rec = orch.steps.find(s => s.stepId === ev.step.id);
+          if (rec) {
+            rec.status = ev.record.offline ? 'error' : 'done';
+            rec.text = ev.record.text;
+            rec.provider = ev.record.provider;
+            rec.offline = ev.record.offline;
+          }
+          if (ev.step.role === 'synthesizer' || orch.plan?.mode === 'single') {
+            assistantMsg.content = ev.record.text;
+          }
+          if (hub.selectedId === AUTO_AGENT_ID && state.activeView === 'agents') renderWorkspace();
+          scrollChatToBottom();
+        }
+      }
+    });
+
+    assistantMsg.content = result.finalText;
+    assistantMsg.provider = result.provider;
+    assistantMsg.streaming = false;
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      assistantMsg.content = (assistantMsg.content || '') + '\n\n*(Orchestration stopped)*';
+      assistantMsg.provider = 'Stopped';
+      assistantMsg.streaming = false;
+    } else {
+      assistantMsg.role = 'error';
+      assistantMsg.content = err?.message || 'Orchestration failed.';
+      assistantMsg.provider = 'Orchestrator Error';
+      assistantMsg.streaming = false;
+    }
+  } finally {
+    hub.streaming = false;
+    hub.abortController = null;
+    saveAgentThreads(hub.threads);
+    if (state.activeView === 'agents') {
+      renderWorkspace();
+      scrollChatToBottom();
+    }
+  }
+}
+
 async function handleDirectAgentSend(rawPrompt) {
+  if (isAutoSelected()) {
+    return handleAutoOrchestratedSend(rawPrompt);
+  }
   const hub = state.agentsHub;
   const agent = getSelectedAgent();
   const prompt = String(rawPrompt || '').trim();
@@ -2290,24 +2760,32 @@ function renderWorkspace() {
       renderWorkspace();
     });
     container.querySelector('#btn-clear-agent-thread')?.addEventListener('click', async () => {
-      const sel = getSelectedAgent();
-      if (!sel) return;
+      const threadKey = isAutoSelected() ? AUTO_AGENT_ID : getSelectedAgent()?.id;
+      if (!threadKey) return;
       if (hub.useCopilot) {
         try {
-          const res = await fetch('/api/copilot', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ agentId: sel.id, clear: true })
-          });
-          if (!res.ok) throw new Error(`Cannot clear Copilot thread (${res.status}).`);
-          delete hub.copilotThreads[sel.id];
+          if (threadKey === AUTO_AGENT_ID) {
+            await clearCopilotThread({ scope: 'auto' });
+            hub.copilotThreads[AUTO_AGENT_ID] = [];
+            const prefix = `${COPILOT_ORCHESTRATION_THREAD_PREFIX}auto:`;
+            for (const key of Object.keys(hub.copilotThreads)) {
+              if (key.startsWith(prefix)) delete hub.copilotThreads[key];
+            }
+          } else {
+            await clearCopilotThread({ agentId: threadKey });
+            delete hub.copilotThreads[threadKey];
+          }
         } catch (err) {
           window.alert(err.message);
         }
       } else {
-        hub.threads[sel.id] = [];
+        hub.threads[threadKey] = [];
         saveAgentThreads(hub.threads);
       }
       renderWorkspace();
+    });
+    container.querySelector('#toggle-critic-gate')?.addEventListener('change', e => {
+      state.agentsHub.criticGate = e.target.checked;
     });
     container.querySelector('#toggle-agent-context')?.addEventListener('change', e => {
       state.agentsHub.includeContext = e.target.checked;
@@ -2317,6 +2795,46 @@ function renderWorkspace() {
       state.agentsHub.showPromptPreview = !state.agentsHub.showPromptPreview;
       renderWorkspace();
     });
+    // Wire Auto Orchestrator team override chips & re-run button
+    if (isAutoSelected()) {
+      const activeThreads = hub.useCopilot ? hub.copilotThreads : hub.threads;
+      const autoThread = activeThreads[AUTO_AGENT_ID] || [];
+      const lastMsg = [...autoThread].reverse().find(m => m.role === 'assistant' && m.orchestration?.plan);
+      if (lastMsg) {
+        const orch = lastMsg.orchestration;
+        container.querySelectorAll('[data-orch-remove-agent]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const next = (orch.overrideAgentIds || orch.plan.specialistIds).filter(id => id !== btn.dataset.orchRemoveAgent);
+            if (next.length > 0) {
+              orch.overrideAgentIds = next;
+              renderWorkspace();
+            }
+          });
+        });
+        container.querySelectorAll('[data-orch-remove-skill]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            orch.overrideSkillIds = (orch.overrideSkillIds || orch.plan.skills).filter(id => id !== btn.dataset.orchRemoveSkill);
+            renderWorkspace();
+          });
+        });
+        container.querySelector('#orch-add-agent-select')?.addEventListener('change', e => {
+          const aid = e.target.value;
+          if (!aid) return;
+          const base = (orch.overrideAgentIds || [...orch.plan.specialistIds]).slice(0, DEFAULT_MAX_SPECIALISTS);
+          if (base.length >= DEFAULT_MAX_SPECIALISTS) {
+            e.target.value = '';
+            return;
+          }
+          if (!base.includes(aid)) orch.overrideAgentIds = [...base, aid].slice(0, DEFAULT_MAX_SPECIALISTS);
+          renderWorkspace();
+        });
+        container.querySelector('#btn-orch-rerun')?.addEventListener('click', () => {
+          const ids = (orch.overrideAgentIds || orch.plan.specialistIds).slice(0, DEFAULT_MAX_SPECIALISTS);
+          const sids = orch.overrideSkillIds ?? orch.plan.skills;
+          handleAutoOrchestratedSend(orch.prompt, { forcedAgentIds: ids, forcedSkillIds: sids });
+        });
+      }
+    }
     container.querySelectorAll('[data-starter-prompt]').forEach(btn => {
       btn.addEventListener('click', () => handleDirectAgentSend(btn.dataset.starterPrompt));
     });
@@ -2546,6 +3064,25 @@ function renderWorkspace() {
   });
 
   // Wire Node Factory interactive controls
+  const factoryInput = container.querySelector('#factory-prompt-input');
+  factoryInput?.addEventListener('input', e => {
+    state.factory.promptDraft = e.target.value;
+  });
+  container.querySelector('#factory-prompt-form')?.addEventListener('submit', e => {
+    e.preventDefault();
+    autoWireFactoryFromPrompt(factoryInput?.value || state.factory.promptDraft);
+  });
+  container.querySelectorAll('[data-factory-preset]').forEach(btn => {
+    btn.addEventListener('click', () => autoWireFactoryFromPrompt(btn.dataset.factoryPreset));
+  });
+  container.querySelectorAll('[data-jump-agent]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.agentsHub.selectedId = btn.dataset.jumpAgent;
+      state.activeView = 'agents';
+      syncViewTabs();
+      renderWorkspace();
+    });
+  });
   container.querySelectorAll('[data-factory-node]').forEach(btn => {
     btn.addEventListener('click', () => purchaseOrToggleFactoryNode(btn.dataset.factoryNode));
   });
@@ -2559,6 +3096,8 @@ function renderWorkspace() {
   container.querySelector('#btn-reset-dag')?.addEventListener('click', () => {
     state.factory.activeIds = new Set(['sb-manhattan', 'sim-quadtree', 'st-commissions', 'cr-g7']);
     state.factory.lastBlueprint = null;
+    state.factory.lastAutoWire = null;
+    state.factory.promptDraft = '';
     renderWorkspace();
   });
   container.querySelector('#btn-export-dag')?.addEventListener('click', () => {
@@ -2830,12 +3369,14 @@ function applySnapshot(snapshot, isLive) {
 }
 
 function applyAgentsCatalog(payload) {
-  if (!payload || !Array.isArray(payload.agents)) return;
+  if (!payload || !Array.isArray(payload.agents) || !payload.agents.every(isValidAgentEntry)) return false;
   state.agentsHub.serverAgents = payload.agents;
+  state.agentsHub.catalogError = null;
   syncMergedAgentCatalog();
   if (state.activeView === 'agents' && !state.agentsHub.streaming) {
     renderWorkspace();
   }
+  return true;
 }
 
 function openCreateAgentModal() {
@@ -2870,8 +3411,23 @@ function slugifyClient(val) {
 
 async function loadJson(url) {
   const res = await fetch(url, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`Studio request failed (${res.status}).`);
+  if (!res.ok) {
+    const error = new Error(`Studio request failed (${res.status}).`);
+    error.status = res.status;
+    throw error;
+  }
   return res.json();
+}
+
+function catalogUnavailableMessage(error) {
+  return Number.isInteger(error?.status)
+    ? `Agent catalog unavailable (HTTP ${error.status}).`
+    : 'Agent catalog unavailable.';
+}
+
+async function loadAgentsCatalog(url) {
+  const payload = await loadJson(url);
+  if (!applyAgentsCatalog(payload)) throw new Error('Invalid agent catalog.');
 }
 
 const UNAVAILABLE = 'Unavailable';
@@ -2888,7 +3444,13 @@ function upLabel(value) {
   return value === true ? 'up' : value === false ? 'down' : 'unknown';
 }
 
-function renderTelemetry({ release, catalog, metrics, checkedAt }) {
+// Skills lead the subtext so the count stays visible when the category breakdown is ellipsized.
+function skillsSuffix(skills) {
+  if (!skills) return 'Skills unavailable';
+  return `${skills.total} ${skills.total === 1 ? 'skill' : 'skills'}`;
+}
+
+function renderTelemetry({ release, catalog, metrics, skills, boards, checkedAt }) {
   if (release) {
     setTelemetry('tele-release', release.sha, { title: release.subject });
     const sub = document.getElementById('tele-release-sub');
@@ -2909,10 +3471,11 @@ function renderTelemetry({ release, catalog, metrics, checkedAt }) {
     setTelemetry('tele-agents', String(catalog.total));
     const breakdown = catalog.categories
       .map(({ name, count }) => `${AGENT_CATEGORY_META[name]?.label || name} ${count}`).join(' · ');
-    setTelemetry('tele-agents-sub', breakdown || 'No categories', { title: breakdown });
+    const agentsSub = `${skillsSuffix(skills)} · ${breakdown || 'No categories'}`;
+    setTelemetry('tele-agents-sub', agentsSub, { title: agentsSub });
   } else {
     setTelemetry('tele-agents', UNAVAILABLE, { unavailable: true });
-    setTelemetry('tele-agents-sub', 'Agent catalog unreachable', { unavailable: true });
+    setTelemetry('tele-agents-sub', `${skillsSuffix(skills)} · Agent catalog unreachable`, { unavailable: true });
   }
 
   if (metrics) {
@@ -2929,6 +3492,25 @@ function renderTelemetry({ release, catalog, metrics, checkedAt }) {
     setTelemetry('tele-services', 'Inference metrics unreachable', { unavailable: true });
     setTelemetry('tele-latency', UNAVAILABLE, { unavailable: true });
     setTelemetry('tele-queue', 'Queue unavailable', { unavailable: true });
+  }
+
+  if (boards) {
+    const boardsTitle = boards.generatedAt
+      ? `Open public taskboard · snapshot ${boards.generatedAt}`
+      : 'Open public taskboard';
+    setTelemetry('tele-boards', `${boards.open} open`, { title: boardsTitle });
+    const parts = [
+      `${boards.inProgress} active`,
+      `${boards.needsReview} review`,
+      `${boards.blocked} blocked`
+    ];
+    if (boards.ready > 0) parts.push(`${boards.ready} ready`);
+    if (boards.untriaged > 0) parts.push(`${boards.untriaged} untriaged`);
+    const boardsSub = parts.join(' · ');
+    setTelemetry('tele-boards-sub', boardsSub, { title: boardsSub });
+  } else {
+    setTelemetry('tele-boards', UNAVAILABLE, { unavailable: true });
+    setTelemetry('tele-boards-sub', 'Board snapshot unreachable', { unavailable: true });
   }
   setTelemetry('tele-checked', `Checked ${shortTime(checkedAt)}`);
 }
@@ -3013,8 +3595,18 @@ export async function startStudio({ owner, copilot, tab, askCopilot, gpu }) {
   if (!owner) {
     hub.localCustomAgents = loadLocalCustomAgents().filter(a => a.id !== 'sentinel-monitor');
     hub.threads = loadAgentThreads();
-    applyAgentsCatalog(await loadJson('./data/agents-catalog.json'));
-    document.getElementById('live-status-text').textContent = 'Public catalog';
+    const skillsPromise = loadJson('./data/skills-catalog.json').catch(() => ({ skills: [] }));
+    try {
+      await loadAgentsCatalog('./data/agents-catalog.json');
+      document.getElementById('live-status-text').textContent = 'Public catalog';
+      document.getElementById('live-indicator')?.classList.remove('static');
+    } catch (error) {
+      hub.catalogError = catalogUnavailableMessage(error);
+      syncMergedAgentCatalog();
+      document.getElementById('live-status-text').textContent = 'Catalog unavailable';
+      document.getElementById('live-indicator')?.classList.add('static');
+    }
+    applySkillsCatalog(await skillsPromise);
     const badge = document.getElementById('production-check');
     badge.hidden = false;
     const check = async () => {
@@ -3034,9 +3626,13 @@ export async function startStudio({ owner, copilot, tab, askCopilot, gpu }) {
     return;
   }
 
-  const [snapshot, catalog, history] = await Promise.all([
-    loadJson('/api/live'), loadJson('/api/agents'), copilot ? loadJson('/api/copilot') : null
+  const [snapshot, catalog, skillsCatalog, history] = await Promise.all([
+    loadJson('/api/live'),
+    loadJson('/api/agents'),
+    loadJson('/api/skills').catch(() => ({ skills: [] })),
+    copilot ? loadJson('/api/copilot') : null
   ]);
+  applySkillsCatalog(skillsCatalog);
   hub.copilotAvailable = copilot;
   hub.useCopilot = copilot && askCopilot;
   if (gpu) state.sentinel.subpage = 'cloud';
@@ -3225,12 +3821,31 @@ document.getElementById('blind-mode-toggle').addEventListener('change', event =>
 
 document.getElementById('refresh-btn').addEventListener('click', async () => {
   const telemetry = refreshTelemetry();
-  try {
-    if (state.liveMode) applySnapshot(await loadJson('/api/live'), true);
-    applyAgentsCatalog(await loadJson(state.liveMode ? '/api/agents' : './data/agents-catalog.json'));
-  } catch (error) {
-    document.getElementById('live-status-text').textContent = error.message;
+  let liveError = null;
+  if (state.liveMode) {
+    try {
+      applySnapshot(await loadJson('/api/live'), true);
+    } catch (error) {
+      liveError = error;
+    }
   }
+  const skillsPromise = loadJson(state.liveMode ? '/api/skills' : './data/skills-catalog.json').catch(() => ({ skills: [] }));
+  try {
+    await loadAgentsCatalog(state.liveMode ? '/api/agents' : './data/agents-catalog.json');
+    applySkillsCatalog(await skillsPromise);
+    if (!state.liveMode) {
+      document.getElementById('live-status-text').textContent = 'Public catalog';
+      document.getElementById('live-indicator')?.classList.remove('static');
+    }
+  } catch (error) {
+    applySkillsCatalog(await skillsPromise);
+    state.agentsHub.catalogError = catalogUnavailableMessage(error);
+    syncMergedAgentCatalog();
+    document.getElementById('live-status-text').textContent = state.liveMode ? error.message : 'Catalog unavailable';
+    if (!state.liveMode) document.getElementById('live-indicator')?.classList.add('static');
+    if (state.activeView === 'agents' && !state.agentsHub.streaming) renderWorkspace();
+  }
+  if (liveError) document.getElementById('live-status-text').textContent = liveError.message;
   await fetchPlanStreamNow();
   await telemetry;
 });
