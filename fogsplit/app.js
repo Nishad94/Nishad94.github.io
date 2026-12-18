@@ -306,7 +306,11 @@ function initShift(mapId, seed) {
   updateMapButtons();
   updateInteriorCta();
   if (lastMpStatus) {
-    world.setRemotePlayers?.(lastMpStatus.connected ? lastMpStatus.players : [], lastMpStatus.identity?.id ?? null);
+    world.setRemotePlayers?.(
+      lastMpStatus.connected ? lastMpStatus.players : [],
+      lastMpStatus.identity?.id ?? null,
+      { roomId: lastMpStatus.connected ? lastMpStatus.roomId : null, resetPending: !lastMpStatus.connected }
+    );
   }
   renderJournal();
   updateHud();
@@ -862,9 +866,14 @@ const mp = createMultiplayerClient({
     hydrateWorldSave(save, source);
   },
   onStatusChange(status) {
+    const roomChanged = !status.connected || status.roomId !== partyRoom.textContent;
     lastMpStatus = status;
-    world.setRemotePlayers?.(status.connected ? status.players : [], status.identity?.id ?? null);
-    if (!status.connected || status.roomId !== partyRoom.textContent) {
+    world.setRemotePlayers?.(
+      status.connected ? status.players : [],
+      status.identity?.id ?? null,
+      { roomId: status.connected ? status.roomId : null, resetPending: roomChanged }
+    );
+    if (roomChanged) {
       party.hidden = true;
       partyRoom.textContent = status.roomId;
       partyLog.replaceChildren();
@@ -1244,7 +1253,8 @@ window.__FOGSPLIT__ = {
   isMapReady: mapId => world.isMapReady(mapId),
   getPuneInfo: () => world.getPuneInfo(),
   selectPerson: id => world.selectPerson(id),
-  setRemotePlayers: (players, selfId) => world.setRemotePlayers?.(players, selfId),
+  setRemotePlayers: (players, selfId, opts) => world.setRemotePlayers?.(players, selfId, opts),
+  reportRemotePlayerPosition: (playerId, pos) => world.reportRemotePlayerPosition?.(playerId, pos),
   selectBackgroundPerson: opts => world.selectBackgroundPerson(opts),
   enterInterior: (id, opts) => enterInteriorSafe(id, opts),
   exitInterior: () => world.exitInterior(),

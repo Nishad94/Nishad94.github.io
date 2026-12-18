@@ -16,6 +16,7 @@ import {
 } from './people-data.js';
 
 export const MAX_REMOTE_PLAYERS = 16;
+export const MAX_PENDING_POSITIONS = 64;
 export const STALE_PLAYER_MS = 45_000;
 export const HUMAN_BADGE = 'Human';
 export const HUMAN_RING_COLOR = '#f472b6';
@@ -114,12 +115,27 @@ export function isHumanWalker(walker) {
 export function sanitizeRemotePlayers(
   players,
   selfId,
-  { nowMs = Date.now(), staleMs = STALE_PLAYER_MS, maxPlayers = MAX_REMOTE_PLAYERS } = {}
+  { nowMs = Date.now(), referenceMs = null, staleMs = STALE_PLAYER_MS, maxPlayers = MAX_REMOTE_PLAYERS } = {}
 ) {
   if (!Array.isArray(players)) return [];
   const cap = Math.max(0, Math.min(MAX_REMOTE_PLAYERS, Math.floor(Number(maxPlayers) || 0)));
   if (cap === 0) return [];
   const selfClean = sanitizePlayerId(selfId);
+
+  // Derive the freshness reference from the snapshot's own clock (max valid lastSeenMs across the batch,
+  // including selfId) so viewer/server clock skew never drops fresh server-reported players.
+  let snapshotRefMs = null;
+  for (const raw of players) {
+    if (!raw || typeof raw !== 'object' || !sanitizePlayerId(raw.id)) continue;
+    const ts = raw.lastSeenMs;
+    if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+      if (snapshotRefMs === null || ts > snapshotRefMs) snapshotRefMs = ts;
+    }
+  }
+  const refMs = typeof referenceMs === 'number' && Number.isFinite(referenceMs) && referenceMs > 0
+    ? referenceMs
+    : (snapshotRefMs ?? (typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now()));
+
   const deduped = new Map();
 
   for (const raw of players) {
@@ -127,10 +143,10 @@ export function sanitizeRemotePlayers(
     const id = sanitizePlayerId(raw.id);
     if (!id || (selfClean && id === selfClean)) continue;
 
-    let lastSeenMs = nowMs;
+    let lastSeenMs = refMs;
     if (raw.lastSeenMs !== undefined && raw.lastSeenMs !== null) {
       if (typeof raw.lastSeenMs !== 'number' || !Number.isFinite(raw.lastSeenMs) || raw.lastSeenMs <= 0) continue;
-      if (Number.isFinite(staleMs) && staleMs >= 0 && nowMs - raw.lastSeenMs > staleMs) continue;
+      if (Number.isFinite(staleMs) && staleMs >= 0 && refMs - raw.lastSeenMs > staleMs) continue;
       lastSeenMs = raw.lastSeenMs;
     }
 
@@ -172,27 +188,144 @@ export function createRemotePlayerTracker({
   const anchors = coreAnchors.length ? coreAnchors : [{ id: 'pune-core', x: 0, z: 0 }];
   const tmp = {};
   const byId = new Map();
+  const pendingPositions = new Map();
   let ordered = [];
+  let currentRoomId;
 
   const rejectHero = (px, pz) => insideHero(zones, px, pz, LANE_PAD);
 
   function nudgeOutsideHero(x, z) {
     let nx = Math.max(-HALF_SPAN, Math.min(HALF_SPAN, x));
     let nz = Math.max(-HALF_SPAN, Math.min(HALF_SPAN, z));
-    for (const h of zones) {
-      const dx = nx - h.x;
-      const dz = nz - h.z;
-      const minR = h.r + LANE_PAD;
-      const d2 = dx * dx + dz * dz;
-      if (d2 < minR * minR) {
-        const d = Math.sqrt(d2);
-        const ux = d > 1e-6 ? dx / d : 1;
-        const uz = d > 1e-6 ? dz / d : 0;
-        nx = Math.max(-HALF_SPAN, Math.min(HALF_SPAN, h.x + ux * minR));
-        nz = Math.max(-HALF_SPAN, Math.min(HALF_SPAN, h.z + uz * minR));
+    for (let pass = 0; pass < 12; pass++) {
+      let pushed = false;
+      for (const h of zones) {
+        const dx = nx - h.x;
+        const dz = nz - h.z;
+        const minR = h.r + LANE_PAD + 1e-4;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < minR * minR) {
+          const d = Math.sqrt(d2);
+          const ux = d > 1e-6 ? dx / d : 1;
+          const uz = d > 1e-6 ? dz / d : 0;
+          nx = Math.max(-HALF_SPAN, Math.min(HALF_SPAN, h.x + ux * minR));
+          nz = Math.max(-HALF_SPAN, Math.min(HALF_SPAN, h.z + uz * minR));
+          pushed = true;
+        }
+      }
+      if (!pushed) break;
+    }
+    if (insideHero(zones, nx, nz)) {
+      // Fallback for tightly overlapping landmark plates: probe around the enclosing plate's outer ring.
+      const blocker = zones.find(h => (nx - h.x) ** 2 + (nz - h.z) ** 2 < h.r * h.r);
+      if (blocker) {
+        const probeR = blocker.r + LANE_PAD + 0.02;
+        for (let k = 0; k < 24; k++) {
+          const a = (k / 24) * Math.PI * 2;
+          const cx = Math.max(-HALF_SPAN, Math.min(HALF_SPAN, blocker.x + Math.cos(a) * probeR));
+          const cz = Math.max(-HALF_SPAN, Math.min(HALF_SPAN, blocker.z + Math.sin(a) * probeR));
+          if (!insideHero(zones, cx, cz)) { nx = cx; nz = cz; break; }
+        }
       }
     }
     return { x: nx, z: nz };
+  }
+
+  function findBlockingZone(ax, az, bx, bz) {
+    const vx = bx - ax;
+    const vz = bz - az;
+    const len2 = vx * vx + vz * vz;
+    if (len2 < 1e-12) return null;
+    let best = null;
+    let bestU = Infinity;
+    for (const h of zones) {
+      const r = h.r + LANE_PAD;
+      const u = Math.max(0, Math.min(1, ((h.x - ax) * vx + (h.z - az) * vz) / len2));
+      const cx = ax + vx * u;
+      const cz = az + vz * u;
+      const d2 = (cx - h.x) ** 2 + (cz - h.z) ** 2;
+      if (d2 < r * r && u < bestU) {
+        best = h;
+        bestU = u;
+      }
+    }
+    return best;
+  }
+
+  function stepAroundZone(w, h, target, step) {
+    const rEff = h.r + LANE_PAD + 0.004;
+    const rx = w.x - h.x;
+    const rz = w.z - h.z;
+    const rDist = Math.hypot(rx, rz);
+    const urx = rDist > 1e-6 ? rx / rDist : 1;
+    const urz = rDist > 1e-6 ? rz / rDist : 0;
+
+    let side = w.avoidZone === h && w.avoidSide ? w.avoidSide : 0;
+    if (!side) {
+      const cross = rx * (target.z - h.z) - rz * (target.x - h.x);
+      side = cross > 1e-6 ? 1 : cross < -1e-6 ? -1 : (w.dir >= 0 ? 1 : -1);
+      w.avoidZone = h;
+      w.avoidSide = side;
+    }
+
+    const tx = -side * urz;
+    const tz = side * urx;
+
+    if (rDist > rEff + 0.002) {
+      // Approach the exact exterior tangent point on circle (h, rEff).
+      const c = Math.min(1, rEff / rDist);
+      const s = Math.sqrt(Math.max(0, 1 - c * c));
+      const kx = h.x + rEff * (c * urx + s * tx);
+      const kz = h.z + rEff * (c * urz + s * tz);
+      const dx = kx - w.x;
+      const dz = kz - w.z;
+      const kDist = Math.hypot(dx, dz);
+      if (kDist > 1e-6) {
+        const take = Math.min(step, kDist);
+        return { x: w.x + (dx / kDist) * take, z: w.z + (dz / kDist) * take };
+      }
+    }
+
+    // Already on or near the perimeter: glide smoothly along the circular arc outside the plate.
+    const dTheta = Math.min(step / rEff, Math.PI / 6);
+    const cosA = Math.cos(dTheta);
+    const sinA = Math.sin(dTheta);
+    return {
+      x: h.x + rEff * (cosA * urx + sinA * tx),
+      z: h.z + rEff * (cosA * urz + sinA * tz)
+    };
+  }
+
+  function stepTowardTarget(w, step) {
+    const target = w.target;
+    let blocker = findBlockingZone(w.x, w.z, target.x, target.z);
+    let cand;
+    if (!blocker) {
+      const dx = target.x - w.x;
+      const dz = target.z - w.z;
+      const dist = Math.hypot(dx, dz) || 1;
+      cand = { x: w.x + (dx / dist) * step, z: w.z + (dz / dist) * step };
+      w.avoidZone = null;
+      w.avoidSide = 0;
+    } else {
+      cand = stepAroundZone(w, blocker, target, step);
+      // If the tangent path itself grazes a second nearby landmark plate, deflect around that plate too.
+      const second = findBlockingZone(w.x, w.z, cand.x, cand.z);
+      if (second && second !== blocker) {
+        cand = stepAroundZone(w, second, target, step);
+      }
+    }
+    const safe = nudgeOutsideHero(cand.x, cand.z);
+    const mx = safe.x - w.x;
+    const mz = safe.z - w.z;
+    const moved = Math.hypot(mx, mz);
+    return {
+      x: safe.x,
+      z: safe.z,
+      hx: moved > 1e-6 ? mx / moved : w.hx,
+      hz: moved > 1e-6 ? mz / moved : w.hz,
+      moved
+    };
   }
 
   function freeSpan(chain, s0, span) {
@@ -251,7 +384,7 @@ export function createRemotePlayerTracker({
     return { chainId: -1, s: 0, lo: 0, hi: 0, anchor };
   }
 
-  function spawnWalker(entry) {
+  function spawnWalker(entry, receivedAtMs) {
     const hash = hashPlayerId(entry.id);
     const rnd = mulberry32(hash || 1);
     const pick = list => list[Math.floor(rnd() * list.length) % list.length];
@@ -307,21 +440,45 @@ export function createRemotePlayerTracker({
       active: true,
       dirty: true,
       target: null,
-      lastSeenMs: entry.lastSeenMs
+      avoidZone: null,
+      avoidSide: 0,
+      lastSeenMs: entry.lastSeenMs,
+      receivedAtMs
     };
     if (chainId >= 0) placeOnChain(walker);
-    if (entry.coords) {
-      const safe = nudgeOutsideHero(entry.coords.x, entry.coords.z);
-      walker.x = safe.x;
-      walker.z = safe.z;
-      walker.target = safe;
+    const pending = pendingPositions.get(entry.id);
+    if (pending) pendingPositions.delete(entry.id);
+    const initialCoords = entry.coords ? nudgeOutsideHero(entry.coords.x, entry.coords.z) : pending;
+    if (initialCoords) {
+      walker.x = initialCoords.x;
+      walker.z = initialCoords.z;
+      walker.target = initialCoords;
     }
     walker.yaw = Math.atan2(walker.hx, walker.hz);
     return walker;
   }
 
-  function sync(players, selfId, nowMs = Date.now()) {
-    const clean = sanitizeRemotePlayers(players, selfId, { nowMs, staleMs, maxPlayers });
+  function clearPendingPositions() {
+    pendingPositions.clear();
+  }
+
+  function sync(players, selfId, nowMsOrOpts = Date.now()) {
+    const opts = typeof nowMsOrOpts === 'object' && nowMsOrOpts !== null
+      ? nowMsOrOpts
+      : { nowMs: nowMsOrOpts };
+    const nowMs = typeof opts.nowMs === 'number' && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+    const hasRoomId = Object.prototype.hasOwnProperty.call(opts, 'roomId');
+    if (opts.resetPending || (hasRoomId && (opts.roomId === null || (currentRoomId !== undefined && opts.roomId !== currentRoomId)))) {
+      pendingPositions.clear();
+    }
+    if (hasRoomId) currentRoomId = opts.roomId;
+
+    const clean = sanitizeRemotePlayers(players, selfId, {
+      nowMs,
+      referenceMs: opts.referenceMs ?? null,
+      staleMs,
+      maxPlayers
+    });
     const nextIds = new Set(clean.map(p => p.id));
     const added = [];
     const updated = [];
@@ -337,7 +494,7 @@ export function createRemotePlayerTracker({
     for (const entry of clean) {
       const existing = byId.get(entry.id);
       if (!existing) {
-        const walker = spawnWalker(entry);
+        const walker = spawnWalker(entry, nowMs);
         byId.set(entry.id, walker);
         added.push(walker);
       } else {
@@ -348,8 +505,14 @@ export function createRemotePlayerTracker({
         existing.person.role = entry.role;
         existing.person.device = entry.device;
         existing.lastSeenMs = entry.lastSeenMs;
-        if (entry.coords) {
-          existing.target = nudgeOutsideHero(entry.coords.x, entry.coords.z);
+        existing.receivedAtMs = nowMs;
+        const pending = pendingPositions.get(entry.id);
+        if (pending) pendingPositions.delete(entry.id);
+        const nextCoords = entry.coords ? nudgeOutsideHero(entry.coords.x, entry.coords.z) : pending;
+        if (nextCoords) {
+          existing.target = nextCoords;
+          existing.avoidZone = null;
+          existing.avoidSide = 0;
         }
         if (metaChanged) updated.push(existing);
       }
@@ -363,9 +526,22 @@ export function createRemotePlayerTracker({
     const id = sanitizePlayerId(playerId);
     const coords = extractWorldCoords(rawCoords);
     if (!id || !coords) return false;
+    const safe = nudgeOutsideHero(coords.x, coords.z);
     const walker = byId.get(id);
-    if (!walker) return false;
-    walker.target = nudgeOutsideHero(coords.x, coords.z);
+    if (walker) {
+      walker.target = safe;
+      walker.avoidZone = null;
+      walker.avoidSide = 0;
+      pendingPositions.delete(id);
+      return true;
+    }
+    // Buffer latest coordinates until the player's walker appears in the next roster sync.
+    pendingPositions.delete(id);
+    pendingPositions.set(id, safe);
+    while (pendingPositions.size > MAX_PENDING_POSITIONS) {
+      const oldest = pendingPositions.keys().next().value;
+      pendingPositions.delete(oldest);
+    }
     return true;
   }
 
@@ -382,15 +558,18 @@ export function createRemotePlayerTracker({
         if (dist > 0.0008) {
           const alpha = 1 - Math.exp(-stepDt * 5.5);
           const step = Math.min(dist, dist * alpha);
-          w.hx = dx / dist;
-          w.hz = dz / dist;
-          w.x += w.hx * step;
-          w.z += w.hz * step;
+          const next = stepTowardTarget(w, step);
+          w.x = next.x;
+          w.z = next.z;
+          w.hx = next.hx;
+          w.hz = next.hz;
           w.amp += (1 - w.amp) * Math.min(1, stepDt * 6);
-          w.phase += (step / (0.8 * PERSON_SCALE * w.height)) * Math.PI * 2;
+          w.phase += (next.moved / (0.8 * PERSON_SCALE * w.height)) * Math.PI * 2;
         } else {
           w.x = w.target.x;
           w.z = w.target.z;
+          w.avoidZone = null;
+          w.avoidSide = 0;
           w.amp += (0 - w.amp) * Math.min(1, stepDt * 6);
         }
       } else {
@@ -419,16 +598,20 @@ export function createRemotePlayerTracker({
 
   function clear() {
     byId.clear();
+    pendingPositions.clear();
     ordered = [];
+    currentRoomId = undefined;
   }
 
   return {
     sync,
     reportPosition,
+    clearPendingPositions,
     update,
     clear,
     list: () => ordered,
     get: id => byId.get(id) || null,
-    get count() { return ordered.length; }
+    get count() { return ordered.length; },
+    get pendingCount() { return pendingPositions.size; }
   };
 }

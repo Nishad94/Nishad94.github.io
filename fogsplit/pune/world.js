@@ -675,7 +675,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
     landmarks: landmarks.placed,
     animate,
     get people() { return people; },
-    setRemotePlayers(players, selfId) { people?.setRemotePlayers?.(players, selfId); },
+    setRemotePlayers(players, selfId, opts) { people?.setRemotePlayers?.(players, selfId, opts); },
     reportRemotePlayerPosition(playerId, pos) { people?.reportRemotePlayerPosition?.(playerId, pos); },
     // A getter so late-loading parts (Toffee's GLB) show up in getPuneInfo() instead of a build-time snapshot.
     get stats() { return { buildings: buildings.count, towers: towers.count, bridges: bridges.segmentCount, trees: trees.count, trains: trains.length, regionTriangles: region.indices.length / 3, ...(people ? { people: people.stats() } : {}) }; },

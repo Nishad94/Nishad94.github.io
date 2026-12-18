@@ -267,8 +267,8 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
     return el;
   }
 
-  function setRemotePlayers(players, selfId, nowMs) {
-    const { added, updated, removed } = remoteTracker.sync(players, selfId, nowMs);
+  function setRemotePlayers(players, selfId, opts) {
+    const { added, updated, removed } = remoteTracker.sync(players, selfId, opts);
     for (const w of removed) {
       remoteChips.get(w.playerId)?.remove();
       remoteChips.delete(w.playerId);

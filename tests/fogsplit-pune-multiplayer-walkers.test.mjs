@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   MAX_REMOTE_PLAYERS,
+  MAX_PENDING_POSITIONS,
   STALE_PLAYER_MS,
   HUMAN_BADGE,
   HUMAN_RING_COLOR,
@@ -12,6 +13,7 @@ import {
   isHumanWalker,
   createRemotePlayerTracker
 } from '../fogsplit/pune/remote-players.js';
+import { createMultiplayerClient } from '../fogsplit/multiplayer.js';
 import {
   ROSTER,
   ROSTER_BY_ID,
@@ -385,7 +387,7 @@ test('remote players: smooth interpolation toward reported world coordinates wit
   assert.equal(tracker.reportPosition('p_move', target), true);
   assert.equal(tracker.reportPosition('p_move', { x: Number.NaN, z: 0 }), false);
   assert.equal(tracker.reportPosition('p_move', { x: 999, z: 0 }), false);
-  assert.equal(tracker.reportPosition('p_missing', target), false);
+  assert.equal(tracker.reportPosition('   ', target), false);
 
   const initialDist = Math.hypot(target.x - w.x, target.z - w.z);
   tracker.update(0.05);
@@ -395,6 +397,238 @@ test('remote players: smooth interpolation toward reported world coordinates wit
 
   for (let i = 0; i < 60; i++) tracker.update(0.05);
   assert.ok(Math.hypot(target.x - w.x, target.z - w.z) < 0.01, 'converges smoothly onto reported target');
+});
+
+test('remote players: buffers coordinate reports before roster sync, bounds buffer, and clears on room change', () => {
+  const net = buildWalkNet(syntheticVectors());
+  const tracker = createRemotePlayerTracker({ net });
+  const now = 1_700_000_000_000;
+
+  // Join room-a with only self; event with coords for newly discovered peer arrives before roster poll.
+  tracker.sync([{ id: 'p_self', name: 'Me', device: 'laptop', lastSeenMs: now }], 'p_self', { nowMs: now, roomId: 'room-a' });
+  const firstPos = { x: 1.1, z: -0.9 };
+  const latestPos = { x: 1.45, z: -1.15 };
+  assert.equal(tracker.reportPosition('p_new', firstPos), true);
+  assert.equal(tracker.reportPosition('p_new', latestPos), true);
+  assert.equal(tracker.pendingCount, 1);
+
+  // Subsequent roster sync in the same room consumes buffered coordinates instead of dropping them.
+  tracker.sync([
+    { id: 'p_self', name: 'Me', device: 'laptop', lastSeenMs: now + 500 },
+    { id: 'p_new', name: 'iPhone', device: 'phone', lastSeenMs: now + 500 }
+  ], 'p_self', { nowMs: now + 500, roomId: 'room-a' });
+  const w = tracker.get('p_new');
+  assert.ok(w, 'walker spawned on sync');
+  assert.ok(Math.hypot(w.x - latestPos.x, w.z - latestPos.z) < 0.02, 'spawned at latest buffered coordinates');
+  assert.equal(tracker.pendingCount, 0, 'buffered position consumed');
+
+  // Buffer is bounded to MAX_PENDING_POSITIONS.
+  for (let i = 0; i < MAX_PENDING_POSITIONS + 20; i++) {
+    tracker.reportPosition(`p_buf_${i}`, { x: 0.5, z: 0.5 });
+  }
+  assert.equal(tracker.pendingCount, MAX_PENDING_POSITIONS);
+
+  // Switching rooms clears pending reports so old-room coordinates never apply in the new room.
+  tracker.reportPosition('p_cross', { x: 2.2, z: 2.2 });
+  tracker.sync([{ id: 'p_self', name: 'Me', device: 'laptop', lastSeenMs: now + 1000 }], 'p_self', { nowMs: now + 1000, roomId: 'room-b' });
+  assert.equal(tracker.pendingCount, 0);
+  tracker.sync([
+    { id: 'p_self', name: 'Me', device: 'laptop', lastSeenMs: now + 1500 },
+    { id: 'p_cross', name: 'MacBook', device: 'laptop', lastSeenMs: now + 1500 }
+  ], 'p_self', { nowMs: now + 1500, roomId: 'room-b' });
+  const cross = tracker.get('p_cross');
+  assert.ok(Math.hypot(cross.x - 2.2, cross.z - 2.2) > 0.05, 'cleared old-room coords did not apply in room-b');
+
+  // Disconnect (roomId: null) also clears pending reports.
+  tracker.reportPosition('p_after_leave', { x: -1.5, z: 1.5 });
+  assert.equal(tracker.pendingCount, 1);
+  tracker.sync([], 'p_self', { nowMs: now + 2000, roomId: null, resetPending: true });
+  assert.equal(tracker.pendingCount, 0);
+});
+
+test('remote players: freshness uses the snapshot clock so viewer clock skew never drops fresh server players', () => {
+  const serverNow = 1_700_000_000_000;
+  const viewerFastByTwoMinutes = serverNow + 120_000;
+  const viewerSlowByTwoMinutes = serverNow - 120_000;
+
+  const serverSnapshot = [
+    { id: 'p_self', name: 'Windows laptop', device: 'laptop', lastSeenMs: serverNow },
+    { id: 'p_fresh', name: 'iPhone', device: 'phone', lastSeenMs: serverNow - 3_000 },
+    { id: 'p_stale', name: 'Old Tablet', device: 'tablet', lastSeenMs: serverNow - STALE_PLAYER_MS - 1_000 }
+  ];
+
+  // Viewer clock 2 minutes ahead of server: fresh player MUST remain, stale player still dropped.
+  const fastResult = sanitizeRemotePlayers(serverSnapshot, 'p_self', { nowMs: viewerFastByTwoMinutes });
+  assert.deepEqual(fastResult.map(p => p.id), ['p_fresh']);
+
+  // Viewer clock 2 minutes behind server: fresh player MUST remain, stale player still dropped.
+  const slowResult = sanitizeRemotePlayers(serverSnapshot, 'p_self', { nowMs: viewerSlowByTwoMinutes });
+  assert.deepEqual(slowResult.map(p => p.id), ['p_fresh']);
+
+  // Snapshot containing only a remote player (no selfId) with a fast viewer clock is still preserved.
+  const singleRemote = [{ id: 'p_only', name: 'iPhone', device: 'phone', lastSeenMs: serverNow - 2_000 }];
+  assert.deepEqual(
+    sanitizeRemotePlayers(singleRemote, 'p_self', { nowMs: viewerFastByTwoMinutes }).map(p => p.id),
+    ['p_only']
+  );
+
+  // Tracker sync with a fast viewer clock keeps the remote human walker alive.
+  const net = buildWalkNet(syntheticVectors());
+  const tracker = createRemotePlayerTracker({ net });
+  tracker.sync(serverSnapshot, 'p_self', { nowMs: viewerFastByTwoMinutes, roomId: 'skew-room' });
+  assert.deepEqual(tracker.list().map(w => w.playerId), ['p_fresh']);
+});
+
+test('remote players: interpolation routes around Shaniwar Wada and overlapping landmark plates without ever entering insideHero', () => {
+  const net = buildWalkNet(syntheticVectors());
+  const zones = heroZones();
+  const tracker = createRemotePlayerTracker({ net });
+  const now = 1_700_000_000_000;
+
+  // Opposite sides of Shaniwar Wada (exact antipodal straight line through the plinth center).
+  const wada = worldOf(LANDMARKS.find(l => l.id === 'shaniwar-wada'));
+  const startWada = { x: wada.x - 0.28, z: wada.z };
+  const targetWada = { x: wada.x + 0.28, z: wada.z };
+  assert.equal(insideHero(zones, startWada.x, startWada.z), false);
+  assert.equal(insideHero(zones, targetWada.x, targetWada.z), false);
+
+  tracker.sync([
+    { id: 'p_wada', name: 'iPhone', device: 'phone', lastSeenMs: now, pos: startWada }
+  ], 'p_self', now);
+  const w = tracker.get('p_wada');
+  assert.equal(tracker.reportPosition('p_wada', targetWada), true);
+
+  for (let step = 1; step <= 120; step++) {
+    tracker.update(0.05);
+    assert.equal(
+      insideHero(zones, w.x, w.z),
+      false,
+      `walker entered Shaniwar Wada exclusion zone on step ${step} at (${w.x.toFixed(4)}, ${w.z.toFixed(4)})`
+    );
+  }
+  assert.ok(
+    Math.hypot(w.x - targetWada.x, w.z - targetWada.z) < 0.015,
+    `walker must converge around Shaniwar Wada to target (remaining dist ${Math.hypot(w.x - targetWada.x, w.z - targetWada.z).toFixed(4)})`
+  );
+
+  // Overlapping landmark plates: West End Mall + Wireless Colony.
+  const mall = worldOf(LANDMARKS.find(l => l.id === 'west-end-mall'));
+  const startMall = { x: mall.x - 0.36, z: mall.z + 0.04 };
+  const targetMall = { x: mall.x + 0.36, z: mall.z - 0.04 };
+  assert.equal(insideHero(zones, startMall.x, startMall.z), false);
+  assert.equal(insideHero(zones, targetMall.x, targetMall.z), false);
+
+  tracker.sync([
+    { id: 'p_mall', name: 'MacBook', device: 'laptop', lastSeenMs: now, pos: startMall }
+  ], 'p_self', now);
+  const wm = tracker.get('p_mall');
+  assert.equal(tracker.reportPosition('p_mall', targetMall), true);
+
+  for (let step = 1; step <= 160; step++) {
+    tracker.update(0.05);
+    assert.equal(
+      insideHero(zones, wm.x, wm.z),
+      false,
+      `walker entered Mall/Colony exclusion zone on step ${step} at (${wm.x.toFixed(4)}, ${wm.z.toFixed(4)})`
+    );
+  }
+  assert.ok(
+    Math.hypot(wm.x - targetMall.x, wm.z - targetMall.z) < 0.02,
+    `walker must converge around Mall/Colony to target (remaining dist ${Math.hypot(wm.x - targetMall.x, wm.z - targetMall.z).toFixed(4)})`
+  );
+
+  // Target reported inside Shaniwar Wada (nudged onto the rim) from the opposite side also stays outside and converges.
+  tracker.sync([
+    { id: 'p_rim', name: 'iPhone', device: 'phone', lastSeenMs: now, pos: startWada }
+  ], 'p_self', now);
+  const wr = tracker.get('p_rim');
+  assert.equal(tracker.reportPosition('p_rim', { x: wada.x + 0.05, z: wada.z }), true);
+  assert.equal(insideHero(zones, wr.target.x, wr.target.z), false);
+  for (let step = 1; step <= 140; step++) {
+    tracker.update(0.05);
+    assert.equal(insideHero(zones, wr.x, wr.z), false, `rim-target walker entered exclusion zone on step ${step}`);
+  }
+  assert.ok(Math.hypot(wr.x - wr.target.x, wr.z - wr.target.z) < 0.015, 'converges onto nudged rim target');
+});
+
+async function waitFor(predicate, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) return false;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  return true;
+}
+
+test('multiplayer BroadcastChannel fallback: announces peers into status.players, feeds Human walkers, and expires silent peers', async t => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('offline'); });
+
+  let clock = 1_700_000_000_000;
+  const now = () => clock;
+  const room = `pune-bc-${Math.floor(Math.random() * 1e9)}`;
+  let statusA = null;
+  let statusB = null;
+
+  const a = createMultiplayerClient({ now, peerTtlMs: 300, pollIntervalMs: 35, onStatusChange: s => { statusA = s; } });
+  const b = createMultiplayerClient({ now, peerTtlMs: 300, pollIntervalMs: 35, onStatusChange: s => { statusB = s; } });
+  t.after(() => { a.leave(); b.leave(); });
+
+  await a.join(room);
+  await b.join(room);
+  const discovered = await waitFor(() =>
+    statusA?.players.some(p => p.id === b.getIdentity().id) &&
+    statusB?.players.some(p => p.id === a.getIdentity().id)
+  );
+  assert.equal(discovered, true, 'both BroadcastChannel peers discover each other in status.players');
+
+  assert.equal(statusA.storageBackend, 'local-browser+broadcast');
+  assert.equal(statusB.storageBackend, 'local-browser+broadcast');
+
+  const walkersForA = sanitizeRemotePlayers(statusA.players, statusA.identity.id, { nowMs: now() });
+  assert.equal(walkersForA.length, 1);
+  assert.equal(walkersForA[0].id, b.getIdentity().id);
+  assert.equal(walkersForA[0].kind, 'human');
+  assert.equal(walkersForA[0].badge, HUMAN_BADGE);
+
+  // Switching B to a different room removes B immediately from A's roster.
+  await b.join(`${room}-other`);
+  assert.equal(
+    await waitFor(() => !statusA.players.some(p => p.id === b.getIdentity().id)),
+    true,
+    'A removes B immediately when B switches rooms'
+  );
+
+  // Rejoining and calling explicit leave() also removes B immediately.
+  await b.join(room);
+  assert.equal(await waitFor(() => statusA.players.some(p => p.id === b.getIdentity().id)), true);
+  b.leave();
+  assert.equal(
+    await waitFor(() => !statusA.players.some(p => p.id === b.getIdentity().id)),
+    true,
+    'A removes B immediately on leave'
+  );
+
+  // Silent peer expiry: announce a ghost peer over BroadcastChannel without heartbeats, advance clock past TTL.
+  const ghost = new BroadcastChannel(`fogsplit-room:${room}`);
+  t.after(() => { try { ghost.close(); } catch {} });
+  ghost.postMessage({
+    type: 'presence',
+    playerId: 'p_ghost_tab',
+    reply: true,
+    player: { id: 'p_ghost_tab', name: 'iPhone', device: 'phone' }
+  });
+  assert.equal(
+    await waitFor(() => statusA.players.some(p => p.id === 'p_ghost_tab')),
+    true,
+    'A records announced BroadcastChannel peer'
+  );
+
+  clock += 500;
+  assert.equal(
+    await waitFor(() => !statusA.players.some(p => p.id === 'p_ghost_tab')),
+    true,
+    'stale BroadcastChannel peer expires after TTL'
+  );
 });
 
 test('people-ui: clicking a remote human walker opens & focuses Room chat and NEVER calls askPerson', async () => {

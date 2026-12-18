@@ -1842,7 +1842,8 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
 
   let currentMapId = null;
   let puneScene = null;     // pune/world.js scene handle while the Pune map is active
-  let lastRemotePlayers = { players: [], selfId: null };
+  let lastRemotePlayers = { players: [], selfId: null, roomId: null };
+  const pendingRemotePositions = new Map();
   let punePrepared = null;  // data package from pune/prepare.js (kept so a map switch back doesn't redownload)
   let puneBuild = null;     // lazily imported pune/world.js module
   let lastGridSignature = '';
@@ -3971,8 +3972,12 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
         asphaltNor,
         deviceProfile
       });
-      if (lastRemotePlayers.players.length) {
-        puneScene.setRemotePlayers?.(lastRemotePlayers.players, lastRemotePlayers.selfId);
+      for (const [pid, pos] of pendingRemotePositions) {
+        puneScene.reportRemotePlayerPosition?.(pid, pos);
+      }
+      pendingRemotePositions.clear();
+      if (lastRemotePlayers.players.length || lastRemotePlayers.roomId !== null) {
+        puneScene.setRemotePlayers?.(lastRemotePlayers.players, lastRemotePlayers.selfId, { roomId: lastRemotePlayers.roomId });
       }
     } else if (mapId === 'sf') {
       setRain(0);
@@ -4816,12 +4821,30 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       };
     },
     selectPerson(id) { return selectPersonById(id); },
-    setRemotePlayers(players = [], selfId = null) {
-      lastRemotePlayers = { players: Array.isArray(players) ? players : [], selfId: selfId ?? null };
-      puneScene?.setRemotePlayers?.(lastRemotePlayers.players, lastRemotePlayers.selfId);
+    setRemotePlayers(players = [], selfId = null, opts) {
+      const hasRoom = opts && typeof opts === 'object' && Object.prototype.hasOwnProperty.call(opts, 'roomId');
+      const roomId = typeof opts === 'string' || opts === null
+        ? opts
+        : (hasRoom ? opts.roomId : lastRemotePlayers.roomId);
+      const resetPending = Boolean(opts?.resetPending) ||
+        (opts === null || (hasRoom && opts.roomId === null)) ||
+        (lastRemotePlayers.roomId !== null && roomId !== lastRemotePlayers.roomId);
+      if (resetPending) pendingRemotePositions.clear();
+      lastRemotePlayers = { players: Array.isArray(players) ? players : [], selfId: selfId ?? null, roomId };
+      puneScene?.setRemotePlayers?.(lastRemotePlayers.players, lastRemotePlayers.selfId, { roomId, resetPending });
     },
     reportRemotePlayerPosition(playerId, pos) {
-      puneScene?.reportRemotePlayerPosition?.(playerId, pos);
+      if (puneScene) {
+        puneScene.reportRemotePlayerPosition?.(playerId, pos);
+        return;
+      }
+      if (typeof playerId === 'string' && playerId.trim() && pos && typeof pos === 'object') {
+        pendingRemotePositions.delete(playerId);
+        pendingRemotePositions.set(playerId, pos);
+        while (pendingRemotePositions.size > 64) {
+          pendingRemotePositions.delete(pendingRemotePositions.keys().next().value);
+        }
+      }
     },
     selectBackgroundPerson({ enableMode = true } = {}) {
       const people = puneScene?.people;
@@ -4896,6 +4919,8 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       scaleLod.unregister('props-evolution');
       puneScene?.dispose();
       puneScene = null;
+      pendingRemotePositions.clear();
+      lastRemotePlayers = { players: [], selfId: null, roomId: null };
       disposeGroup(mapGroup);
       disposeGroup(gridGroup);
       disposeGroup(evolutionGroup);
