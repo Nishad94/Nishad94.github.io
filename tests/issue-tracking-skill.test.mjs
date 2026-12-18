@@ -55,7 +55,7 @@ test('issue-tracking skill has valid frontmatter and complete tracking protocol'
   assert.match(body, /owner-approval-only/i);
 });
 
-test('chronicle-harness skill codifies non-interactive session_store_sql workflow, privacy, and strict merge gate', () => {
+test('chronicle-harness skill codifies non-interactive session_store_sql workflow, privacy, and honest merge policy', () => {
   const raw = readFileSync('.github/skills/chronicle-harness/SKILL.md', 'utf8');
   const { fields, body } = parseFrontmatter(raw);
 
@@ -78,17 +78,34 @@ test('chronicle-harness skill codifies non-interactive session_store_sql workflo
   assert.match(body, /What this change is meant for/i);
   assert.match(body, /What it will achieve/i);
   assert.match(body, /NEVER merge/i);
+  assert.match(body, /agent workflow policy/i);
+  assert.match(body, /server-side/i);
+  assert.match(body, /required_approving_review_count:\s*0/);
   assert.match(body, /shell\(gh pr\)/);
+  assert.match(body, /gh api/);
+  assert.match(body, /git push origin HEAD:master/);
+  assert.match(body, /NOT approved or supported for unattended issue\/PR/i);
+  assert.match(body, /--deny-tool shell --deny-tool write/);
   assert.match(body, /09:00/);
+  assert.doesNotMatch(body, /--allow-all(?:-tools)?\b/, 'must not recommend unattended --allow-all in headless CLI');
+  assert.doesNotMatch(body, /AGENCY_GITHUB_TOKEN/, 'must not document passing a GitHub write token to unattended headless shell CLI');
+  assert.doesNotMatch(body, /--deny-tool\s+"shell\(git push --force\)"/, 'must not rely on force-push-only deny rule');
   assert.doesNotMatch(body, /C:\\Users\\[a-zA-Z0-9._-]+/, 'must not leak local user paths into public repo skill');
 });
 
-test('AGENTS.md, copilot-instructions.md, and MEMORY.md enforce uber-feature owner-only merge gate', () => {
-  for (const file of ['AGENTS.md', '.github/copilot-instructions.md', 'MEMORY.md']) {
+test('AGENTS.md, copilot-instructions.md, MEMORY.md, and issue-tracking SKILL.md distinguish agent policy from server-side enforcement', () => {
+  for (const file of [
+    'AGENTS.md',
+    '.github/copilot-instructions.md',
+    'MEMORY.md',
+    '.github/skills/issue-tracking/SKILL.md'
+  ]) {
     const content = readFileSync(file, 'utf8');
-    assert.match(content, /uber-feature/, `${file} missing uber-feature merge gate`);
+    assert.match(content, /uber-feature/, `${file} missing uber-feature merge policy`);
     assert.match(content, /\.github\/skills\/chronicle-harness\/SKILL\.md/, `${file} missing chronicle-harness skill reference`);
     assert.match(content, /status:needs-review/, `${file} missing status:needs-review hold requirement`);
+    assert.match(content, /agent workflow\s+policy/i, `${file} must clearly scope policy as agent workflow policy`);
+    assert.match(content, /server-side/i, `${file} must explain server-side enforcement requires owner ruleset/Actions setup`);
   }
 });
 

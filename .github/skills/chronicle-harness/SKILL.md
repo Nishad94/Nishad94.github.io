@@ -110,30 +110,43 @@ GitHub Issue, PR, comment, or committed file:
   `status:*` labels) and post a **Ready for review** comment with the PR URL
   and exact verification results.
 
-## Strict Owner-Approval-Only Merge Gate
+## Owner-Approval-Only Merge Policy (Agent Policy vs. Server-Side Enforcement)
 
-- **NEVER merge** any PR carrying the `uber-feature` label or created by the
-  Chronicle AI-harness workflow (`gh pr merge`, API merge, and auto-merge are
-  strictly prohibited for agents).
-- **NEVER close** an `uber-feature` issue as completed without `@Nishad94`'s
-  explicit approval or merge.
-- Always hold the PR and issue in `status:needs-review` until `@Nishad94`
-  explicitly reviews and approves/merges the change.
-- **CLI permission-rule caveat:** Copilot CLI `--allow-tool` / `--deny-tool`
-  matches only the first subcommand of `gh` (`shell(gh pr)` matches `gh pr
-  create`, `gh pr merge`, and `gh pr close` alike). Do **not** grant
-  `shell(gh pr)` to an unattended CLI runner as a "create-only" rule. Prefer
-  Copilot App Local Automations using native `create_issue` and
-  `create_pull_request` tools (which expose no merge operation), or deny
-  `shell(gh pr)` in headless CLI runs and open PRs via a non-merge tool/API.
+- **Mandatory agent workflow policy:**
+  - **NEVER merge** any PR carrying the `uber-feature` label or created by the
+    Chronicle AI-harness workflow (`gh pr merge`, GitHub API merge, and
+    enabling auto-merge are strictly prohibited for agents).
+  - **NEVER close** an `uber-feature` issue as completed without `@Nishad94`'s
+    explicit approval or merge.
+  - Always hold the PR and issue in `status:needs-review` until `@Nishad94`
+    explicitly reviews and approves/merges the change.
+- **Policy vs. server-side enforcement distinction:**
+  - Repository docs and skills establish a mandatory **agent workflow policy**,
+    not a server-side GitHub merge block. The repository's active `Master
+    Merges` ruleset currently sets `required_approving_review_count: 0` (it
+    blocks deletion/force-push and requires PRs, but does not require an
+    approving review).
+  - Hard server-side technical enforcement requires `@Nishad94` to enable a
+    GitHub ruleset review requirement or a required label-aware GitHub Actions
+    approval check for `uber-feature` PRs. Agents must not modify repository
+    rulesets or `.github/workflows/` without explicit owner approval.
+- **Why CLI shell deny-lists cannot safely gate unattended writes:**
+  - Copilot CLI `--allow-tool` / `--deny-tool` matches only the first
+    subcommand of `gh` (`shell(gh pr)` matches `gh pr create`, `gh pr merge`,
+    and `gh pr close` alike).
+  - Allowing unrestricted `shell` alongside a write-capable GitHub token lets
+    an unattended process bypass `shell(gh pr)` via `gh api --method PUT
+    .../merges` or push directly via `git push origin HEAD:master`, while
+    denying `shell(gh pr)` without a separate non-merge PR tool leaves no way
+    to create the review PR.
 
-## Daily 09:00 AM Schedule Options (Opt-In Only)
+## Daily 09:00 AM Schedule Architecture (Opt-In Only)
 
 Do **not** install, register, or enable any recurring cron job, Windows
 Scheduled Task, or Copilot App Automation without explicit `@Nishad94`
 approval.
 
-### Option A (Recommended): GitHub Copilot App Local Automation
+### Recommended Automation Path: GitHub Copilot App Local Automation
 - Schedule: Daily at `09:00` local time (`cron`: `0 9 * * *`), `hostId: local`,
   `workspaceType: worktree`, `mode: autopilot`, targeting
   `Nishad94/Nishad94.github.io`.
@@ -144,17 +157,25 @@ approval.
   verify syntax/build/unit tests, open a review-gated PR via native
   `create_pull_request`, set `status:needs-review`, and **stop without
   merging**.
+- Guardrails: Provisions an isolated git worktree automatically and exposes
+  native `create_issue` and `create_pull_request` tools (which have no merge
+  operation). Because shell commands remain governed by agent workflow policy
+  unless blocked server-side, `@Nishad94` should pair activation with a
+  server-side GitHub ruleset or required label-aware Actions approval check if
+  hard technical merge blocking is desired.
 
-### Option B (Fallback): Windows Task Scheduler + `agency copilot -p`
-- Trigger: Daily at `09:00` local time (current-user sign-in required; does not
-  wake a sleeping machine).
-- Invocation pattern (in a dedicated clean worktree, with bounded credits and
-  merge-capable shell commands denied):
+### Headless CLI (`agency copilot -p`) — Read-Only Local Diagnostics Only
+- Unattended headless `agency copilot -p` / `copilot -p` with shell access and
+  a GitHub write token is **NOT approved or supported for unattended issue/PR
+  creation** because CLI deny-lists cannot simultaneously permit `gh pr create`
+  while blocking `gh pr merge`, `gh api .../merges`, and `git push origin
+  HEAD:master`.
+- Until a narrow non-merge API/MCP tool and server-side branch/merge
+  protection are approved and configured by `@Nishad94`, headless CLI runs are
+  restricted to **read-only local reports with zero GitHub write token**:
   ```powershell
   agency copilot --no-default-mcps --no-config-plugins `
-    -p "Follow .github/skills/chronicle-harness/SKILL.md and .github/skills/issue-tracking/SKILL.md for Nishad94/Nishad94.github.io. Never merge any PR." `
-    -- --trust-folder --max-ai-credits 15 --output-format json `
-       --deny-tool "shell(gh pr)" --deny-tool "shell(git push --force)"
+    -p "Run Passes A and B of .github/skills/chronicle-harness/SKILL.md read-only for Nishad94/Nishad94.github.io and print a sanitized local summary only. Do not modify files or call GitHub." `
+    -- --trust-folder --max-ai-credits 10 --output-format json `
+       --deny-tool shell --deny-tool write --allow-tool session_store_sql --allow-tool sql
   ```
-- Note: `agency` ignores `GH_TOKEN`; supply `AGENCY_GITHUB_TOKEN` if injecting
-  a token for unattended runs, and never commit tokens or logs to the repo.

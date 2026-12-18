@@ -45,9 +45,12 @@ Issues, managing epics/sub-issues, posting progress updates, or answering
    resources without explicit owner authorization. Merging verified, passing
    PRs into `master` is permitted without waiting for manual owner review at
    this stage **except for `uber-feature` / Chronicle AI-harness PRs**, which
-   are strictly **owner-approval-only**: agents must hold them open in
-   `status:needs-review` and never merge them without explicit `@Nishad94`
-   approval.
+   are **owner-approval-only by agent workflow policy**: agents must hold them
+   open in `status:needs-review` and never merge or enable auto-merge without
+   explicit `@Nishad94` approval. (Note: GitHub's active `Master Merges`
+   ruleset currently requires `0` approving reviews, so hard server-side
+   enforcement requires `@Nishad94` to enable a ruleset review requirement or
+   required label-aware Actions check.)
 
 ## Execution Checklist
 
@@ -92,10 +95,10 @@ Issues, managing epics/sub-issues, posting progress updates, or answering
 | `priority:p2` | Standard priority backlog item |
 | `priority:p3` | Low priority or wrap-up item |
 
-### Governance / Merge Gate
+### Governance / Merge Policy
 | Label | Meaning |
 | --- | --- |
-| `uber-feature` | Critical features & Chronicle AI-harness issues/PRs. **Strict owner-approval-only merge gate:** agents must hold the PR open in `status:needs-review` and never merge without explicit `@Nishad94` approval. |
+| `uber-feature` | Critical features & Chronicle AI-harness issues/PRs. **Owner-approval-only agent workflow policy:** agents must hold the PR open in `status:needs-review` and never merge or enable auto-merge without explicit `@Nishad94` approval (hard server-side blocking requires `@Nishad94` to enable a GitHub ruleset or required label-aware Actions check). |
 
 ### Type & Area
 - **Type:** `epic`, `enhancement`, `bug`, `research`, `documentation`, `testing`

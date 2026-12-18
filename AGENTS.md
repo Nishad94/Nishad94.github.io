@@ -245,14 +245,18 @@ triaging issues, or reporting progress in the `nishad.ai` software factory:
   owner authorization; verified, passing PRs may be merged to `master` without
   waiting for manual owner review at this stage, **except `uber-feature` and
   Chronicle AI-harness PRs** (see below).
-- **Strict owner-approval-only merge gate (`uber-feature` / Chronicle harness):**
-  Issues and PRs labeled `uber-feature`—including all output-artifact issues
-  and follow-up PRs produced by the daily Chronicle AI-harness workflow
-  (`.github/skills/chronicle-harness/SKILL.md`)—are **strictly excluded from
-  agent auto-merge**. Agents must clearly document what each change is meant
-  for, what it will achieve, and sanitized repo-only evidence, open the PR in
-  `status:needs-review`, and **never merge** without explicit `@Nishad94`
-  approval.
+- **Owner-approval-only merge policy (`uber-feature` / Chronicle harness):**
+  By **agent workflow policy**, issues and PRs labeled `uber-feature`—including
+  all output-artifact issues and follow-up PRs produced by the daily Chronicle
+  AI-harness workflow (`.github/skills/chronicle-harness/SKILL.md`)—are
+  excluded from agent auto-merge. Agents must clearly document what each change
+  is meant for, what it will achieve, and sanitized repo-only evidence, open
+  the PR in `status:needs-review`, and **never merge or enable auto-merge**
+  without explicit `@Nishad94` approval. Note that this is an agent workflow
+  policy rather than a server-side GitHub block: the active `Master Merges`
+  ruleset currently requires `0` approving reviews, so hard server-side
+  technical enforcement requires `@Nishad94` to enable a ruleset review
+  requirement or required label-aware GitHub Actions approval check.
 
 ## Fast Multi-Agent Development Loop
 

@@ -246,5 +246,9 @@ repo skill at `.github/skills/issue-tracking/SKILL.md`:
   infrastructure without explicit owner authorization; verified, passing PRs
   may be merged to `master` without waiting for manual owner review at this
   stage, **except `uber-feature` / Chronicle AI-harness PRs**
-  (`.github/skills/chronicle-harness/SKILL.md`), which must stay open in
-  `status:needs-review` until `@Nishad94` explicitly approves and merges them.
+  (`.github/skills/chronicle-harness/SKILL.md`), which by **agent workflow
+  policy** must stay open in `status:needs-review` (never merged or auto-merged
+  by agents) until `@Nishad94` explicitly approves and merges them (server-side
+  enforcement requires `@Nishad94` to enable a GitHub ruleset or required
+  label-aware Actions check, as `Master Merges` currently requires `0`
+  approving reviews).
