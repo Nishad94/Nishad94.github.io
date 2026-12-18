@@ -213,8 +213,21 @@ test('explicit references include qualified names and lists, but not generated p
     calls.push(number);
     return { number, title: 'Related', body: '', labels: [] };
   });
+
   assert.deepEqual(calls.sort((a, b) => a - b), [8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
   assert.equal(result.length, calls.length);
+});
+
+test('a parenthesized first reference cannot hide a hold on the next issue', async () => {
+  const { pr, run } = fixture();
+  pr.body = 'Relates to (#8), #9';
+  const gate = await checkGate(7, head, undefined, async path => {
+    if (path === 'graphql') return { data: { repository: { pullRequest: pr } } };
+    if (path === 'actions/runs/23') return run;
+    const number = Number(path.split('/')[1]);
+    return { number, title: 'Task', body: number === 9 ? 'Do not merge.' : '', labels: [] };
+  });
+  assert.ok(gate.blockers.includes('owner-only review'));
 });
 
 test('unknown ownership or too many unique non-closing refs hold before any API request', async () => {

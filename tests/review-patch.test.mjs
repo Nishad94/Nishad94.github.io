@@ -299,6 +299,17 @@ test('revert is a new fast-forward commit referencing the previous tree', async 
   assert.equal(f.writes[1].body.force, false);
 });
 
+test('Git Data explicitly uses the repository noreply author and committer for patches and reverts', async () => {
+  const identity = { name: 'Nishad94', email: '3217807+Nishad94@users.noreply.github.com' };
+  for (const edit of [patch, { tree }]) {
+    const f = git();
+    await f.apply({ patch: edit });
+    const { body } = f.writes.find(write => write.route === 'git/commits');
+    assert.deepEqual(body.author, identity);
+    assert.deepEqual(body.committer, identity);
+  }
+});
+
 test('blocks protected or malformed targets, unsafe direct patches and commit metadata injection', async () => {
   for (const overrides of [{ branch: 'master' }, { branch: 'MASTER' }, { branch: 'refs/heads/master' },
     { branch: 'x/../master' }, { branch: '%6daster' }, { thread: 'id\ninjected' }, { marker: 'x\ny' },
@@ -311,7 +322,8 @@ test('blocks protected or malformed targets, unsafe direct patches and commit me
 
 test('Studio tooling and dispatcher infrastructure are excluded from planning and direct commits', async () => {
   for (const path of ['scripts/studio-ops.html', 'scripts/studio-ops.js', 'scripts/studio-ops.mjs',
-    'scripts/studio-boards.mjs', 'scripts/studio-history.mjs', 'scripts/studio-render.mjs', 'scripts/dispatcher-probe.mjs']) {
+    'scripts/studio-boards.mjs', 'scripts/studio-history.mjs', 'scripts/studio-render.mjs', 'scripts/dispatcher-probe.mjs',
+    'scripts/check-commit-identity.mjs']) {
     const f = fixture({ finding: { kind: 'inline', path } });
     assert.deepEqual(await f.plan(), fallback);
     assert.equal(f.messages.length + f.reads.length, 0, path);

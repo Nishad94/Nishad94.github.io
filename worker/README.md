@@ -43,9 +43,11 @@ wrangler deploy --config $config --keep-vars --var DISPATCH_MODE:dry-run
 Check public `/healthz`, then `/readyz` and `/metrics` with the monitoring
 bearer token after the next five-minute tick. Inspect `dispatch_jobs`,
 `dispatch_actions` and the owner-authenticated
-local Studio `/studio/ops/` panel. Confirm the backlog, holds, probe and
-repository rules with the operator before using `--var DISPATCH_MODE:on`
-instead. Preview jobs are replayed from fresh GitHub data. Check one in-place
+local Studio `/studio/ops/` panel. **Do not enable writes until
+[the activation blocker](https://github.com/Nishad94/Nishad94.github.io/issues/105)
+is closed.** Confirm the backlog, holds, probe and repository rules with the
+operator before using `--var DISPATCH_MODE:on` instead. Preview jobs are
+replayed from fresh GitHub data. Check one in-place
 commit, one agent repair and one merged-source fix PR for duplicates, CI and
 proper thread replies. Agent sessions consume premium requests.
 
@@ -80,6 +82,9 @@ cannot undo an external write: inspect the recorded marker and ref first.
   Never resolve an untrusted thread. Protected-branch landing uses the
   [shared review gate](../sev1/agent-harness/PR_REVIEW.md); stacked agent
   children target their parent branch, where the Pages workflow does not run.
+  Dispatch explicitly requests a new PR, never a push to the parent. All
+  managed merges use squash and the expected head. Leave branch deletion to
+  the operator: GitHub's ref deletion has no atomic expected-SHA guard.
   A non-draft, clean, matching agent child can squash into that branch only
   after conversation and review feedback is accounted for. On a stacked
   child, only acknowledgments can be triaged automatically. Other feedback
@@ -87,7 +92,9 @@ cannot undo an external write: inspect the recorded marker and ref first.
   the entire batch before merging, and checks each result again before
   resolving. Small fix PRs must retain the accepted file blobs at landing.
   The resulting parent SHA must pass Pages and get a fresh Copilot review
-  before resolving any original finding. Agent repairs require a per-finding
+  before resolving any original finding. An already merged repair into master
+  still needs a verified build and Copilot review on its repair head.
+  Agent repairs require a per-finding
   `Fixed FINDING_ID at HEAD_SHA` line in the child body and changed-file
   evidence for inline findings. Missing evidence or a 24-hour wait goes to
   the owner, not an automatic resolution.

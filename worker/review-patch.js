@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 
 const CLASSIFIER = '@cf/meta/llama-3.1-8b-instruct';
 const CODER = '@cf/qwen/qwen2.5-coder-32b-instruct';
+const commitIdentity = { name: 'Nishad94', email: '3217807+Nishad94@users.noreply.github.com' };
 const MAX_BYTES = 128 * 1024;
 const MAX_EXCERPT = 4096;
 const FALLBACK = Object.freeze({ kind: 'copilot' });
@@ -23,7 +24,7 @@ function allowed(path) {
   return parts.length <= 8 && parts.every(component) &&
     /^(?:studio|fogsplit|sev1|sev2|blog|posts|tests|scripts)\//.test(path) &&
     /\.(?:[cm]?js|css|html|md|py|ts|tsx|jsx)$/.test(path) &&
-    !/^scripts\/(?:.*\/)?(?:studio|dispatcher|privacy-guard)(?:[./_-]|$)/i.test(path) &&
+    !/^scripts\/(?:.*\/)?(?:studio|dispatcher|privacy-guard|check-commit-identity)(?:[./_-]|$)/i.test(path) &&
     !/(?:^|\/)(?:worker|inference|dashboard|ci|ops|release|publish|build-site|studio-(?:server|owner|copilot|pr-review)|agent-harness|security|keys?|certs?|pay|session)(?:[./_-]|$)/i.test(path);
 }
 
@@ -261,7 +262,9 @@ export async function commitFix({ api, branch, parent, patch, marker, thread }) 
   }))?.sha;
   if (!oid(tree) || tree === base.tree.sha) throw new Error('Invalid review tree');
   const message = `${revert ? 'Revert' : 'Apply'} review fix\n\n${marker}\n\nReview-Thread: ${thread}`;
-  const sha = (await api('git/commits', 'POST', { message, tree, parents: [parent] }))?.sha;
+  const sha = (await api('git/commits', 'POST', {
+    message, tree, parents: [parent], author: commitIdentity, committer: commitIdentity
+  }))?.sha;
   if (!oid(sha)) throw new Error('Invalid review commit');
   const latest = await tip();
   if (latest === sha) return sha;

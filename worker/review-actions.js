@@ -67,10 +67,11 @@ async function build(ctx, number, sha) {
   return run?.status === 'completed' ? run.conclusion : null;
 }
 
-async function ci(ctx, p, f, data, revised) {
+async function ci(ctx, p, f, data, revised, retired = false) {
   const { sha, parent } = data;
   const state = await build(ctx, p.number, sha);
   if (!state && ctx.now - (data.at ?? ctx.now) < 12 * TICK) return wait('ci', { ...data, at: data.at ?? ctx.now });
+  if (retired && (p.state !== 'OPEN' || p.headRefOid !== sha || state !== 'failure')) return done('gone');
   if (state === 'success' && p.headRefOid === sha) {
     if (revised) return done('superseded');
     if (p.state === 'MERGED' && !await survivingPatch(ctx, p, p, f, data)) {
@@ -93,11 +94,12 @@ async function ci(ctx, p, f, data, revised) {
     }
   } else {
     if (state !== 'failure' || await build(ctx, p.number, parent) !== 'success') {
+      if (retired) return done('gone');
       await note(ctx, p, f, `ci:${f.id}`, '@Nishad94 CI is not green and the regression is unconfirmed. Please review.');
       return;
     }
     const tip = await ctx.api(`git/commits/${sha}`);
-    if (!tip.message.split('\n').includes(marker(`patch:${f.id}`)) || tip.parents?.[0]?.sha !== parent) {
+    if (!tip.message.split('\n').includes(marker(`patch:${f.id}`)) || tip.parents?.length !== 1 || tip.parents[0].sha !== parent) {
       throw new Error('Unexpected revert target');
     }
     const tree = (await ctx.api(`git/commits/${parent}`)).tree.sha;
@@ -105,9 +107,26 @@ async function ci(ctx, p, f, data, revised) {
       marker: marker(`revert:${f.id}`), thread: f.root.fullDatabaseId });
     ctx.watch({ ...p, headRefOid: reverted });
     await ctx.action('revert');
+    if (retired) return done('gone');
   }
+
   await note(ctx, p, f, `reverted:${f.id}`, `Reverted ${sha} after CI failed. Routing the finding to Copilot.`);
   return wait('batch', {}, 0);
+}
+
+async function recoverRetired(ctx, p, job) {
+  const { parent } = job.progress;
+  if (p.state !== 'OPEN' || !parent || p.headRefOid === parent) return done('gone');
+  const id = findingKey(job);
+  if (job.stage === 'apply') {
+    const tip = await ctx.api(`git/commits/${p.headRefOid}`);
+    if (tip.parents?.length !== 1 || tip.parents[0].sha !== parent ||
+        !tip.message.split('\n').includes(marker(`patch:${id}`))) return done('gone');
+    return wait('ci', { parent, sha: p.headRefOid });
+  }
+  // The stable job key retains the original thread identifier, not its body.
+  const f = { id, root: { fullDatabaseId: job.id.split(':')[2] } };
+  return ci(ctx, p, f, job.progress, false, true);
 }
 
 async function optional(ctx, path) {
@@ -267,7 +286,10 @@ async function batch(ctx, p, f, head, progress) {
       return;
     }
     if (!sent) {
-      await note(ctx, p, null, key, `@copilot ${message}`);
+      if (!/^[A-Za-z0-9_][A-Za-z0-9_./-]{0,239}$/.test(p.headRefName)) {
+        return handoff(ctx, p, f, 'The branch name cannot be safely included in a repair request.');
+      }
+      await note(ctx, p, null, key, `@copilot Open a new stacked pull request targeting the branch \`${p.headRefName}\`. Do not push commits directly to that branch. ${message}`);
       await ctx.action('copilot');
     }
   }
@@ -355,6 +377,13 @@ async function survivingPatch(ctx, fix, p, f, data) {
   return true;
 }
 
+async function reviewedBuild(ctx, pr, sha) {
+  const state = await build(ctx, pr.number, sha);
+  if (state !== 'success') return state;
+  return pr.reviews.some(r => r.isCopilotCodeReview === true && r.isMinimized === false && r.submittedAt &&
+    r.commit?.oid === sha && ['COMMENTED','APPROVED'].includes(r.state)) ? state : null;
+}
+
 async function land(ctx, p, f, stage, data) {
   data.started ??= ctx.now;
   if (ctx.now - data.started >= DAY) return handoff(ctx, p, f, 'The repair has not cleared verification within 24 hours.');
@@ -405,6 +434,8 @@ async function land(ctx, p, f, stage, data) {
         return wait(stage, { ...data, observed: gate.snapshot, inspected: triaged ? gate.snapshot : null });
       }
     }
+    data.repairHead = fix.headRefOid;
+    await ctx.save(stage, data);
     const result = await ctx.api(`pulls/${fix.number}/merge`, 'PUT', {
       sha: fix.headRefOid, merge_method: 'squash', commit_message: marker(`merge:${fix.number}`)
     });
@@ -420,13 +451,19 @@ async function land(ctx, p, f, stage, data) {
       return handoff(ctx, p, f, 'The parent no longer matches the merged repair.');
     }
     data.squash = squash;
-    const tip = await optional(ctx, ref(fix.headRefName));
-    if (tip?.object.sha === fix.headRefOid) await ctx.api(ref(fix.headRefName).replace('git/ref/', 'git/refs/'), 'DELETE');
-    const state = await build(ctx, p.number, squash);
+    const state = await reviewedBuild(ctx, p, squash);
     if (!state) return later;
     if (state !== 'success') return handoff(ctx, p, f, 'The parent build did not pass after the repair.');
-    if (!p.reviews.some(r => r.isCopilotCodeReview && !r.isMinimized && r.submittedAt &&
-      r.commit?.oid === squash && ['COMMENTED','APPROVED'].includes(r.state))) return later;
+  } else {
+    if (!fix.mergeCommit?.oid || (data.squash && data.squash !== fix.mergeCommit.oid) ||
+        (data.repairHead && data.repairHead !== fix.headRefOid)) {
+      return handoff(ctx, p, f, 'The merged repair does not match the inspected revision.');
+    }
+    const state = await reviewedBuild(ctx, fix, fix.headRefOid);
+    if (!state) return later;
+    if (state !== 'success' || await inspect(ctx, fix) !== 'ready') {
+      return handoff(ctx, p, f, 'The merged repair did not clear build and feedback verification.');
+    }
   }
   if (stage === 'agent') {
     const { verified } = evidence;
@@ -488,13 +525,14 @@ export async function processJob(ctx, job) {
   const head = await observe(ctx, p.number, p.headRefOid);
   if (job.id.endsWith(':scan')) return scan(ctx, p);
   const f = p.findings.get(job.id);
-  if (!f) return done('gone');
+  const recovering = stage === 'ci' || stage === 'apply';
+  if (!f && !recovering) return done('gone');
   ctx.watch(p);
   if (ctx.mode !== 'on' && stage !== 'new') {
     await ctx.action(`preview-${stage}`);
     return { preview: true };
   }
-  const recovering = stage === 'ci' || stage === 'apply';
+  if (!f) return recoverRetired(ctx, p, job);
   const revised = job.revision && job.revision !== f.revision;
   if (revised && (stage === 'agent' || stage === 'fix')) {
     const result = await handoff(ctx, p, f, 'Feedback changed while a repair PR was pending. Verify the revised request before landing.');

@@ -108,7 +108,7 @@ function relatedIssueNumbers(body, closing) {
   // Only consume a contiguous list after a relationship phrase. Never sweep
   // arbitrary #numbers, PR mentions or review links for issue ownership.
   const keyword = /\b(?:relate[sd]\s+to|refs?|references?|part\s+of|see(?:\s+also)?|addresses|implements|tracks|requested\s+in|related(?=\s+(?:issues?|epics?)\b))\b(?:\s*:\s*|\s+|(?=#))/gi;
-  const item = /(?:issues?\b|epics?\b)?(?:\s*:\s*|\s+)?\(?(?:([\w.-]+\/[\w.-]+))?#(\d+)\b/iy;
+  const item = /(?:issues?\b|epics?\b)?(?:\s*:\s*|\s+)?(?:\(\s*)?(?:([\w.-]+\/[\w.-]+))?#(\d+)\b(?:\s*\))?/iy;
   const separator = /(?:\s*[,;]\s*(?:(?:and\b|&)\s*)?|\s*(?:and\b|&)\s*|[ \t]+)/iy;
   for (const phrase of text.matchAll(keyword)) {
     item.lastIndex = phrase.index + phrase[0].length;

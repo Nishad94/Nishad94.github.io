@@ -428,6 +428,7 @@ test('quota exhaustion uses one Copilot request per round, never repeats a marke
   await run();
   assert.equal(source.comments.nodes.length, 1);
   assert.match(source.comments.nodes[0].body, /@copilot.*discussion_r17.*discussion_r18.*review-dispatch:v1/s);
+  assert.match(source.comments.nodes[0].body, /Open a new stacked pull request targeting the branch `feature`\. Do not push commits directly/);
   assert.doesNotMatch(source.comments.nodes[0].body, /Synthetic finding/);
 });
 
@@ -507,6 +508,33 @@ test('a failed build reverts only the dispatcher tip after a passing parent and 
   assert.equal(job().stage, 'batch');
   assert.deepEqual(calls.find(c => c.method === 'PATCH').body, { sha: revert, force: false });
   assert.match(calls.at(-1).body.body, /Reverted .*Copilot/);
+});
+
+test('retired feedback still recovers and reverts an accepted failing patch without touching the thread', async t => {
+  const { seed, run, source, route, job, calls } = fixture(t);
+  await seed('apply', { parent });
+  source.reviewThreads.nodes[0].isResolved = true;
+  route.handler = (path, method, body) => {
+    if (path.startsWith('actions/')) {
+      const head = new URLSearchParams(path.split('?')[1]).get('head_sha');
+      return { workflow_runs: [{ status: 'completed', conclusion: head === sha ? 'failure' : 'success',
+        head_sha: head, event: 'pull_request', path: '.github/workflows/pages.yml', pull_requests: [{ number: 7 }] }] };
+    }
+    if (path === `git/commits/${parent}`) return { tree: { sha: tree } };
+    if (path === `git/commits/${sha}`) return { message: marker('patch:7:inline:17'), tree: { sha }, parents: [{ sha: parent }] };
+    if (path === 'git/ref/heads/feature') return { object: { sha } };
+    if (path === 'git/commits') return { sha: revert };
+    if (method === 'PATCH') source.headRefOid = body.sha;
+    return {};
+  };
+  await run();
+  assert.equal(job().stage, 'ci');
+  source.reviewThreads.nodes[0].isResolved = false;
+  source.reviewThreads.nodes[0].comments.nodes[0].isMinimized = true;
+  await run();
+  assert.equal(job().stage, 'gone');
+  assert.equal(source.headRefOid, revert);
+  assert.ok(!calls.some(c => c.path.endsWith('/replies') || c.body?.query?.startsWith('mutation')));
 });
 
 test('passing CI replies with the exact SHA and resolves the original thread', async t => {
@@ -746,6 +774,64 @@ test('an altered small patch blocks both landing and post-merge resolution', asy
   }
 });
 
+test('a managed fix into master uses squash and the reviewed SHA only after gate inspection', async t => {
+  const { seed, ctx, run, source, route, calls, db, job } = fixture(t);
+  source.state = 'MERGED';
+  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.js';
+  const review = { id: 'review', state: 'COMMENTED', isCopilotCodeReview: true, isMinimized: false,
+    submittedAt: '2026-01-01', commit: { oid: sha }, body: '' };
+  const build = { name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS',
+    checkSuite: { app: { slug: 'github-actions' }, workflowRun: { databaseId: 23 } } };
+  const fix = { ...pr(8), headRefName: 'review-dispatch/fix-7', author: { login: owner },
+    body: marker('fix:7'), baseRef: { target: { oid: parent } }, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN',
+    reviewRequests: { totalCount: 0 }, reviewDecision: null, latestOpinionatedReviews: page(),
+    reviews: page(review), reviewThreads: page(), commits: page({ commit: { oid: sha,
+      statusCheckRollup: { state: 'SUCCESS', contexts: page(build) } } }) };
+  await seed('fix', { number: 8, sha });
+  await observe(ctx, 8, sha);
+  db.prepare('UPDATE dispatch_heads SET observed=?').run(ctx.now - 4 * TICK);
+  route.handler = (path, method, body) => {
+    if (body?.variables?.number === 8) return { data: { repository: { pullRequest: fix } } };
+    if (path === `git/commits/${sha}`) return { tree: { sha: tree } };
+    if (path === `git/trees/${tree}`) return { tree: [{ type: 'tree', path: 'tests', mode: '040000', sha }] };
+    if (path === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.js', mode: '100644', size: 8, sha }] };
+    if (path === 'actions/runs/23') return { path: '.github/workflows/pages.yml', event: 'pull_request',
+      conclusion: 'success', head_sha: sha, pull_requests: [{ number: 8, head: { sha } }] };
+    if (path === 'pulls/8/merge') return { merged: true, sha: revert };
+    throw new Error('Unexpected fix PR request');
+  };
+  await run();
+  assert.ok(JSON.parse(job().progress).inspected);
+  assert.ok(!calls.some(c => c.method === 'PUT'));
+  await run();
+  assert.deepEqual(calls.filter(c => c.method === 'PUT'), [{ path: 'pulls/8/merge', method: 'PUT',
+    body: { sha, merge_method: 'squash', commit_message: marker('merge:8') } }]);
+  // An external merge before the dispatcher observed a green gate must also be verified.
+  await seed('fix', { number: 8, sha });
+  fix.state = 'MERGED';
+  fix.mergeCommit = { oid: revert };
+  fix.reviews = page();
+  let green = false;
+  const initial = route.handler;
+  route.handler = (path, method, body) => {
+    if (path === `git/commits/${revert}`) return { tree: { sha: tree } };
+    if (path.startsWith('actions/workflows/')) return { workflow_runs: green ? [{ head_sha: sha, event: 'pull_request',
+      status: 'completed', conclusion: 'success', path: '.github/workflows/pages.yml', pull_requests: [{ number: 8 }] }] : [] };
+    if (path.endsWith('/comments') || path.endsWith('/replies')) return {};
+    if (body?.query?.startsWith('mutation')) return { data: { resolveReviewThread: { thread: { isResolved: true } } } };
+    return initial(path, method, body);
+  };
+  await run();
+  assert.equal(job().state, 'queued');
+  green = true;
+  await run();
+  assert.equal(job().state, 'queued');
+  assert.ok(!calls.some(c => c.body?.query?.startsWith('mutation')));
+  fix.reviews = page(review);
+  await run();
+  assert.equal(job().stage, 'resolved');
+});
+
 test('fourth head is held and posts a single escalation across all paths', async t => {
   const { seed, run, source, route, db, job } = fixture(t);
   await seed('batch');
@@ -827,6 +913,7 @@ test('stacked outcomes require the actual squash build, fresh parent review and 
   await run();
   assert.equal(job().stage, 'resolved');
   assert.equal(calls.at(-1).body.variables.thread, 'thread-17');
+  assert.ok(!calls.some(c => c.method === 'DELETE' || c.path.startsWith('git/ref/')));
 });
 
 test('cron backfills eligible PRs and replays only unacknowledged failed deliveries once', async t => {
