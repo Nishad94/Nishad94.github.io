@@ -331,6 +331,58 @@ test('extractEta parses whole-phrase bold/italic and bounded inline ETA phrases 
   }
 });
 
+test('extractEta handles CommonMark line-aware fences and multiline inline code spans', () => {
+  // Inline tilde runs and line-start inline triple-backtick spans must not drop real ETAs
+  assert.equal(
+    extractEta('Use `~~~` fences. **ETA: real** See `~~~` syntax.', ''),
+    'real'
+  );
+  assert.equal(
+    extractEta('Use ~~~ in prose. **ETA: real** More ~~~ text.', ''),
+    'real'
+  );
+  assert.equal(
+    extractEta('```foo``` **ETA: real**', ''),
+    'real'
+  );
+
+  // Unclosed fenced blocks must mask through EOF and never override a real fallback ETA
+  assert.equal(extractEta('```md\n**ETA: fake**\n', '**ETA:** Real fallback'), 'Real fallback');
+  assert.equal(extractEta('~~~\n**ETA: fake**', ''), null);
+
+  // Inline/invalid closing markers inside fenced blocks must not end the block early
+  assert.equal(extractEta('~~~\nExample ~~~ inline\n**ETA: fake**\n~~~', ''), null);
+  assert.equal(extractEta('~~~\n~~~ not a close\n**ETA: fake**\n~~~', ''), null);
+  assert.equal(extractEta('~~~~\n~~~\n**ETA: fake**\n~~~~', ''), null);
+  assert.equal(extractEta('~~~\n```\n**ETA: fake**\n~~~', ''), null);
+  assert.equal(
+    extractEta('~~~\nExample ~~~ inline\n**ETA: fake**\n~~~\n**ETA: real**', ''),
+    'real'
+  );
+
+  // Multiline inline code spans must not leak fake ETAs or override an older real ETA
+  assert.equal(
+    extractEta(['Use `**ETA: fake**\nexample` in updates.', '**ETA:** Older real ETA'], ''),
+    'Older real ETA'
+  );
+  assert.equal(
+    extractEta(['Use `**ETA: fake**\r\nexample` in updates.', '**ETA:** Older real ETA'], ''),
+    'Older real ETA'
+  );
+
+  // Multiline code span with leading spaces on closing line preserves 1:1 slice offsets for a real ETA on that line
+  assert.equal(
+    extractEta('Use `\n  **ETA: fake**\n  ` **ETA: Real**', ''),
+    'Real'
+  );
+
+  // Unmatched backtick in an earlier paragraph must not mask a real ETA after a blank line
+  assert.equal(
+    extractEta('Typo `unclosed\n\n**ETA: Real**\n\nAnother `typo', ''),
+    'Real'
+  );
+});
+
 test('URL sanitization and markdown summarization block XSS and unsafe protocols', () => {
   const valid = 'https://github.com/Nishad94/Nishad94.github.io/issues/34#issuecomment-123';
   assert.equal(sanitizeGitHubUrl(valid), valid);

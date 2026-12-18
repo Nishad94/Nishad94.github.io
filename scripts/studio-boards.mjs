@@ -57,7 +57,35 @@ export function safeIsoTimestamp(value) {
 
 export function stripFencedCodeBlocks(markdown) {
   if (typeof markdown !== 'string') return '';
-  return markdown.replace(/(`{3,}|~{3,})[\s\S]*?\1/g, ' ');
+  const lines = markdown.split(/\r?\n/);
+  const out = [];
+  let fence = null;
+
+  for (const line of lines) {
+    if (!fence) {
+      const openMatch = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+      if (openMatch) {
+        const marker = openMatch[1][0];
+        const info = openMatch[2];
+        // CommonMark §4.5: backtick fence info strings cannot contain backticks (inline code span instead).
+        if (!(marker === '`' && info.includes('`'))) {
+          fence = { marker, len: openMatch[1].length };
+          out.push('');
+          continue;
+        }
+      }
+      out.push(line);
+      continue;
+    }
+
+    const closeMatch = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+    if (closeMatch && closeMatch[1][0] === fence.marker && closeMatch[1].length >= fence.len) {
+      fence = null;
+    }
+    out.push('');
+  }
+
+  return out.join('\n');
 }
 
 export function summarizeMarkdown(raw, maxLen = 220) {
@@ -196,28 +224,36 @@ const FIELD_ETA_RE = /^(?:>\s*)?(?:[-*•]\s+)?(?:(\*{1,3}|_{1,3})ETA\s*:\s*\1|(
 const INLINE_EMPHASIZED_ETA_RE =
   /(?<![A-Za-z0-9*])\*\*\*ETA\s*:\s*((?:[^*]|\*(?!\*\*))+?)\*\*\*(?!\*)|(?<![A-Za-z0-9*])\*\*ETA\s*:\s*((?:[^*]|\*(?!\*))+?)\*\*(?!\*)|(?<![A-Za-z0-9*])\*ETA\s*:\s*([^*]+?)\*(?!\*)|(?<![A-Za-z0-9_])__ETA\s*:\s*((?:[^_]|_(?!_))+?)__(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])_ETA\s*:\s*([^_]+?)_(?![A-Za-z0-9_])/gid;
 
-// Replace inline code spans with same-length placeholders so regex indices map 1:1 to the original line.
-function maskInlineCodeSpans(line) {
-  if (!line.includes('`')) return line;
+// Replace CommonMark inline code spans (including multiline spans within a paragraph) with same-length
+// placeholders while preserving \r and \n so line/column indices map 1:1 to the original text.
+function maskInlineCodeSpans(text) {
+  if (!text.includes('`')) return text;
   let out = '';
   let i = 0;
-  while (i < line.length) {
-    if (line[i] !== '`') {
-      out += line[i++];
+  while (i < text.length) {
+    if (text[i] !== '`') {
+      out += text[i++];
       continue;
     }
     let tickEnd = i;
-    while (tickEnd < line.length && line[tickEnd] === '`') tickEnd++;
+    while (tickEnd < text.length && text[tickEnd] === '`') tickEnd++;
     const tickLen = tickEnd - i;
     let closeStart = -1;
     let j = tickEnd;
-    while (j < line.length) {
-      if (line[j] !== '`') {
+    while (j < text.length) {
+      if (text[j] === '\n' || text[j] === '\r') {
+        let k = j + (text[j] === '\r' && text[j + 1] === '\n' ? 2 : 1);
+        while (k < text.length && (text[k] === ' ' || text[k] === '\t')) k++;
+        if (k < text.length && (text[k] === '\n' || text[k] === '\r')) break;
+        j++;
+        continue;
+      }
+      if (text[j] !== '`') {
         j++;
         continue;
       }
       let runEnd = j;
-      while (runEnd < line.length && line[runEnd] === '`') runEnd++;
+      while (runEnd < text.length && text[runEnd] === '`') runEnd++;
       if (runEnd - j === tickLen) {
         closeStart = j;
         break;
@@ -226,10 +262,10 @@ function maskInlineCodeSpans(line) {
     }
     if (closeStart !== -1) {
       const spanEnd = closeStart + tickLen;
-      out += '\uE000'.repeat(spanEnd - i);
+      out += text.slice(i, spanEnd).replace(/[^\r\n]/g, '\uE000');
       i = spanEnd;
     } else {
-      out += line.slice(i, tickEnd);
+      out += text.slice(i, tickEnd);
       i = tickEnd;
     }
   }
@@ -238,11 +274,17 @@ function maskInlineCodeSpans(line) {
 
 function findEtaInText(text) {
   if (typeof text !== 'string' || !text.trim()) return null;
-  const cleaned = stripFencedCodeBlocks(text).replace(/<!--[\s\S]*?-->/g, ' ');
-  for (const rawLine of cleaned.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const masked = maskInlineCodeSpans(line);
+  const unfenced = stripFencedCodeBlocks(text);
+  const maskedText = maskInlineCodeSpans(unfenced).replace(/<!--[\s\S]*?-->/g, m => m.replace(/[^\r\n]/g, ' '));
+  const rawLines = unfenced.split(/\r?\n/);
+  const maskedLines = maskedText.split(/\r?\n/);
+
+  for (let idx = 0; idx < rawLines.length; idx++) {
+    const rawMasked = maskedLines[idx];
+    const masked = rawMasked.trim();
+    if (!masked) continue;
+    const leadWs = rawMasked.length - rawMasked.trimStart().length;
+    const line = rawLines[idx].slice(leadWs, leadWs + masked.length);
 
     const tableMatch = masked.match(TABLE_ETA_RE);
     if (tableMatch?.indices?.[2]) {
