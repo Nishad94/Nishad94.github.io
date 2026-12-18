@@ -741,7 +741,8 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   scene.fog = new THREE.FogExp2('#1f2f47', 0.0155);
 
   const renderer = new THREE.WebGLRenderer({
-    antialias: true,
+    // Scene MSAA lives on EffectComposer's single-pass scene render target; OutputPass only draws a fullscreen quad to the canvas.
+    antialias: false,
     powerPreference: 'high-performance',
     alpha: false
   });

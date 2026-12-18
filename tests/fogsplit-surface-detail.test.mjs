@@ -9,6 +9,7 @@ import {
   OCTAVE_CHANNEL_GAINS,
   clampAnisotropy,
   computeEffectivePixelRatio,
+  resolveViewportMsaaSamples,
   resolveDeviceDetailBudget,
   computeZoomLodWeights,
   computeOctaveCascadeWeights,
@@ -90,9 +91,10 @@ function createMockThree() {
       this.depthBuffer = opts.depthBuffer !== false;
       this.stencilBuffer = Boolean(opts.stencilBuffer);
       this.disposed = false;
+      this.disposeCount = 0;
     }
     clone() { return new WebGLRenderTarget(this.width, this.height, { ...this.opts, samples: this.samples, depthBuffer: this.depthBuffer, stencilBuffer: this.stencilBuffer }); }
-    dispose() { this.disposed = true; }
+    dispose() { this.disposed = true; this.disposeCount++; }
   }
   class Group {
     constructor() { this.children = []; }
@@ -258,24 +260,30 @@ test('device budgets, anisotropy clamping, and DPR resize cap protect mobile and
   const nearHundredth = computeEffectivePixelRatio({ dpr: 2.0, maxDpr: 2.0, width: 2561, height: 1440 });
   assert.ok(2561 * 1440 * nearHundredth * nearHundredth <= DEFAULT_MAX_BACKING_PIXELS, `capped DPR ${nearHundredth} must not round upward past budget`);
 
-  // MSAA sample-pixel budget keeps single-pass RGBA16F color memory <= 128 MB even on 4K & 5K viewports with 4x MSAA
-  for (const [w, h, dpr, samples] of [
+  // MSAA steps down (4 -> 2 -> 0) BEFORE reducing native DPR so 4K & Retina viewports retain full sharpness within <= 122 MiB color VRAM
+  const dpr4k = computeEffectivePixelRatio({ dpr: 1, maxDpr: 2.5, width: 3840, height: 2160 });
+  assert.equal(dpr4k, 1, '3840x2160 @ DPR 1 preserves native 1.0 DPR instead of downscaling for MSAA');
+  assert.equal(resolveViewportMsaaSamples({ desiredSamples: 4, backingPixels: 3840 * 2160 }), 0, '4K steps MSAA down to 0 to stay within sample-pixel budget');
+  assert.equal(resolveViewportMsaaSamples({ desiredSamples: 4, backingPixels: 2880 * 1800 }), 2, '1440x900 @ 2x DPR steps MSAA down from 4 to 2 while keeping native DPR');
+  assert.equal(resolveViewportMsaaSamples({ desiredSamples: 4, backingPixels: 1440 * 900 }), 4, '1440x900 @ 1x DPR keeps full 4x MSAA');
+  assert.equal(resolveViewportMsaaSamples({ desiredSamples: 2, backingPixels: 682 * 1477 }), 2, 'mobile 390x844 @ 1.75x keeps full 2x MSAA');
+
+  for (const [w, h, dpr, desiredSamples] of [
     [3840, 2160, 1, 4],
     [5120, 2880, 1, 4],
     [1920, 1080, 2.5, 4],
+    [1440, 900, 2, 4],
     [3440, 1440, 2, 4],
     [390, 844, 2, 2]
   ]) {
-    const eff = computeEffectivePixelRatio({ dpr, maxDpr: 2.5, width: w, height: h, msaaSamples: samples });
-    const backingPx = w * h * eff * eff;
-    const colorSamplePx = backingPx * (samples + 1);
-    assert.ok(colorSamplePx <= DEFAULT_MAX_SAMPLE_PIXELS, `${w}x${h}@${dpr}x ${samples}xMSAA exceeded sample-pixel cap: ${colorSamplePx}`);
+    const eff = computeEffectivePixelRatio({ dpr, maxDpr: 2.5, width: w, height: h });
+    const backingPx = Math.floor(w * eff) * Math.floor(h * eff);
+    const effSamples = resolveViewportMsaaSamples({ desiredSamples, backingPixels: backingPx });
+    const colorSamplePx = backingPx * (effSamples > 0 ? effSamples + 1 : 1);
+    assert.ok(colorSamplePx <= DEFAULT_MAX_SAMPLE_PIXELS, `${w}x${h}@${dpr}x ${effSamples}xMSAA exceeded sample-pixel cap: ${colorSamplePx}`);
     const rgba16fColorMiB = (colorSamplePx * 8) / (1024 * 1024);
     assert.ok(rgba16fColorMiB <= 123, `RGBA16F MSAA color target must stay <= 123 MiB (got ${rgba16fColorMiB.toFixed(1)} MiB)`);
   }
-  // Standard 1440x900@1x and mobile 390x844@1.75x keep full DPR under the MSAA sample-pixel budget
-  assert.equal(computeEffectivePixelRatio({ dpr: 1, maxDpr: 2.5, width: 1440, height: 900, msaaSamples: 4 }), 1);
-  assert.equal(computeEffectivePixelRatio({ dpr: 2, maxDpr: 1.75, width: 390, height: 844, msaaSamples: 2 }), 1.75);
 
   const low = resolveDeviceDetailBudget({ quality: 'low', maxAnisotropy: 16, maxSamples: 8, isWebGL2: true });
   const lowCapped = resolveDeviceDetailBudget({ quality: 'low', maxAnisotropy: 4, maxSamples: 8, isWebGL2: true });
@@ -442,18 +450,28 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
   assert.equal(msaaComposer.renderTarget2.depthBuffer, true);
   assert.equal(mockOutputPass.needsSwap, false, 'disables swap on terminal OutputPass so RenderPass always hits sceneTarget');
 
-  // Resize across display DPR changes budgets backing pixels against 4x MSAA; composer owns bloomPass sizing (no CSS-pixel overwrite)
+  // Resize preserves native DPR up to 4K while stepping sceneTarget.samples down (4 -> 2 -> 0 -> 4) & disposing old FBO on sample changes
   const r1 = ctrl.syncViewport({ composer: msaaComposer, bloomPass, camera, width: 1440, height: 900, dpr: 1 });
-  const r2 = ctrl.syncViewport({ composer: msaaComposer, bloomPass, camera, width: 1280, height: 720, dpr: 2.5 });
-  const r3 = ctrl.syncViewport({ composer: msaaComposer, bloomPass, camera, width: 1920, height: 1080, dpr: 2.5 });
+  const r2 = ctrl.syncViewport({ composer: msaaComposer, bloomPass, camera, width: 1440, height: 900, dpr: 2 });
+  const r3 = ctrl.syncViewport({ composer: msaaComposer, bloomPass, camera, width: 3840, height: 2160, dpr: 1 });
+  const r4 = ctrl.syncViewport({ composer: msaaComposer, bloomPass, camera, width: 1920, height: 1080, dpr: 2.5 });
+  const r5 = ctrl.syncViewport({ composer: msaaComposer, bloomPass, camera, width: 1440, height: 900, dpr: 1 });
   assert.equal(r1.pixelRatio, 1);
-  assert.equal(r2.pixelRatio, 1.86, '720p @ 2.5x with 4x MSAA caps to stay <= 16M color sample-pixels');
-  assert.equal(r3.pixelRatio, 1.24, '1080p @ 2.5x with 4x MSAA caps to stay <= 16M color sample-pixels');
-  assert.ok(r3.backingWidth * r3.backingHeight * (ctrl.budget.msaaSamples + 1) <= DEFAULT_MAX_SAMPLE_PIXELS);
-  assert.deepEqual(calls.compDpr, [1, 1.86, 1.24]);
-  assert.deepEqual(calls.compSize, [[1440, 900], [1280, 720], [1920, 1080]]);
+  assert.equal(r1.msaaSamples, 4);
+  assert.equal(r2.pixelRatio, 2, '1440x900 @ 2x preserves full DPR 2');
+  assert.equal(r2.msaaSamples, 2, '1440x900 @ 2x steps MSAA from 4 to 2');
+  assert.equal(r3.pixelRatio, 1, '3840x2160 @ 1x preserves full native 4K resolution');
+  assert.equal(r3.msaaSamples, 0, '3840x2160 @ 1x steps MSAA down to 0 instead of downscaling DPR');
+  assert.equal(r4.pixelRatio, 2, '1080p @ 2.5x caps at exact 4K (DPR 2.0) and steps MSAA to 0');
+  assert.equal(r4.msaaSamples, 0);
+  assert.equal(r5.pixelRatio, 1);
+  assert.equal(r5.msaaSamples, 4, 'shrinking back to 1440x900 @ 1x restores 4x MSAA');
+  assert.equal(msaaComposer.renderTarget2.samples, 4);
+  assert.equal(msaaComposer.renderTarget2.disposeCount, 3, 'sceneTarget disposed on each sample-count change (4->2, 2->0, 0->4)');
+  assert.deepEqual(calls.compDpr, [1, 2, 1, 2, 1]);
+  assert.deepEqual(calls.compSize, [[1440, 900], [1440, 900], [3840, 2160], [1920, 1080], [1440, 900]]);
   assert.deepEqual(calls.bloomSize, [], 'must not overwrite composer DPR-scaled bloomPass size with CSS pixels');
-  assert.equal(calls.proj, 3);
+  assert.equal(calls.proj, 5);
 
   // Standalone bloomPass (without composer) receives exact DPR-scaled backing pixels (including >4K capped to DPR 0.75)
   const standaloneBloom = [];
@@ -619,4 +637,95 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
   assert.equal(counts().activeTextures, 0);
   assert.equal(ctrl.getStats().activeDetailTextures, 0);
   assert.equal(ctrl.getStats().disposed, true);
+});
+
+test('controller: offloads 512x512 grass & leaf texture painting to a Web Worker, swaps placeholders cleanly, and terminates on completion or dispose', async () => {
+  const { THREE, counts } = createMockThree();
+  const renderer = { capabilities: { isWebGL2: true, maxSamples: 4, getMaxAnisotropy: () => 8 } };
+  const posted = [];
+  let terminated = 0;
+  let activeWorker = null;
+  const workerFactory = () => {
+    activeWorker = {
+      onmessage: null,
+      onerror: null,
+      postMessage(msg) { posted.push(msg); },
+      terminate() { terminated++; }
+    };
+    return activeWorker;
+  };
+
+  const ctrl = createSurfaceDetailController({ THREE, renderer, quality: 'high', workerFactory });
+  const gMat = new THREE.MeshStandardMaterial({ roughness: 0.9 });
+  const fMat = new THREE.MeshStandardMaterial({ roughness: 0.85 });
+  ctrl.enhanceGroundMaterial(gMat);
+  ctrl.enhanceFoliageMaterial(fMat);
+
+  // Returns immediately with neutral 1x1 placeholders; both jobs queued to one shared worker
+  const gShader = sampleMeshStandardShader();
+  const fShader = sampleMeshStandardShader();
+  gMat.onBeforeCompile(gShader, renderer);
+  fMat.onBeforeCompile(fShader, renderer);
+  const gPlaceholder = gShader.uniforms.uSdDetailMap.value;
+  const fPlaceholder = fShader.uniforms.uSdLeafMap.value;
+  assert.equal(gPlaceholder.width, 1);
+  assert.equal(fPlaceholder.width, 1);
+  assert.deepEqual(Array.from(gPlaceholder.data), [128, 128, 128, 128]);
+  assert.equal(counts().activeTextures, 2);
+  assert.deepEqual(ctrl.getStats().texturesReady, { grass: false, leaf: false });
+  assert.deepEqual(posted.map(j => [j.kind, j.size]), [['grass', 512], ['leaf', 512]]);
+  assert.equal(terminated, 0);
+
+  // Worker completes grass job -> uniform upgrades, 1x1 placeholder disposed, worker stays alive for leaf job
+  const grassBuf = new Uint8ClampedArray(64 * 64 * 4).fill(200);
+  activeWorker.onmessage({ data: { id: posted[0].id, kind: 'grass', size: 64, buffer: grassBuf.buffer } });
+  assert.equal(gPlaceholder.disposed, true, 'grass placeholder disposed on upgrade');
+  assert.equal(gShader.uniforms.uSdDetailMap.value.width, 64);
+  assert.equal(gShader.uniforms.uSdDetailMap.value.colorSpace, THREE.NoColorSpace);
+  assert.equal(counts().activeTextures, 2, 'zero texture leak during swap');
+  assert.equal(terminated, 0);
+
+  // Worker completes leaf job -> uniform upgrades, leaf placeholder disposed, worker terminated automatically
+  const leafBuf = new Uint8ClampedArray(64 * 64 * 4).fill(180);
+  activeWorker.onmessage({ data: { id: posted[1].id, kind: 'leaf', size: 64, buffer: leafBuf.buffer } });
+  assert.equal(fPlaceholder.disposed, true, 'leaf placeholder disposed on upgrade');
+  assert.equal(fShader.uniforms.uSdLeafMap.value.width, 64);
+  assert.equal(counts().activeTextures, 2);
+  assert.deepEqual(ctrl.getStats().texturesReady, { grass: true, leaf: true });
+  assert.equal(terminated, 1, 'worker terminated automatically once all detail jobs finish');
+
+  gMat.dispose();
+  fMat.dispose();
+  ctrl.dispose();
+  assert.equal(counts().activeTextures, 0);
+
+  // Disposing mid-flight terminates the worker immediately and ignores any late messages
+  posted.length = 0;
+  terminated = 0;
+  const ctrl2 = createSurfaceDetailController({ THREE, renderer, quality: 'high', workerFactory });
+  const m2 = new THREE.MeshStandardMaterial({ roughness: 0.9 });
+  ctrl2.enhanceGroundMaterial(m2);
+  const w2 = activeWorker;
+  const onMsg = w2.onmessage;
+  ctrl2.dispose();
+  assert.equal(terminated, 1, 'mid-flight dispose terminates active worker');
+  assert.equal(counts().activeTextures, 0, 'mid-flight dispose frees placeholder texture');
+  onMsg?.({ data: { id: posted[0].id, kind: 'grass', size: 32, buffer: new Uint8ClampedArray(32 * 32 * 4).buffer } });
+  assert.equal(counts().activeTextures, 0, 'late message after dispose allocates nothing');
+  m2.dispose();
+
+  // Worker error falls back cleanly via deferred macrotask without leaking
+  posted.length = 0;
+  terminated = 0;
+  const ctrl3 = createSurfaceDetailController({ THREE, renderer, quality: 'high', workerFactory });
+  const m3 = new THREE.MeshStandardMaterial({ roughness: 0.9 });
+  ctrl3.enhanceGroundMaterial(m3);
+  activeWorker.onerror(new Error('worker failed'));
+  assert.equal(terminated, 1, 'failed worker terminated immediately');
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.equal(ctrl3.getStats().texturesReady.grass, true, 'deferred fallback finishes painting grass texture');
+  assert.equal(counts().activeTextures, 1);
+  m3.dispose();
+  ctrl3.dispose();
+  assert.equal(counts().activeTextures, 0);
 });

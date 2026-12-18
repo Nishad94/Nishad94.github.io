@@ -58,37 +58,50 @@ export function computeEffectivePixelRatio({
   maxDpr = 2.0,
   width = 1280,
   height = 720,
-  maxPixels = DEFAULT_MAX_BACKING_PIXELS,
-  msaaSamples = 0,
-  maxSamplePixels = DEFAULT_MAX_SAMPLE_PIXELS
+  maxPixels = DEFAULT_MAX_BACKING_PIXELS
 } = {}) {
   const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
   const safeMaxDpr = Number.isFinite(maxDpr) && maxDpr > 0 ? maxDpr : 1;
   const safeW = Math.max(1, Number.isFinite(width) ? width : 1);
   const safeH = Math.max(1, Number.isFinite(height) ? height : 1);
-  const samples = Number.isFinite(msaaSamples) && msaaSamples > 0 ? Math.floor(msaaSamples) : 0;
-  // Single MSAA target stores `samples` multisampled color samples plus 1 resolved color texture per pixel.
-  const colorSamplesPerPixel = samples > 0 ? samples + 1 : 1;
-  let effectiveMaxPixels = Number.isFinite(maxPixels) && maxPixels > 0 ? maxPixels : Infinity;
-  if (samples > 0 && Number.isFinite(maxSamplePixels) && maxSamplePixels > 0) {
-    effectiveMaxPixels = Math.min(effectiveMaxPixels, Math.floor(maxSamplePixels / colorSamplesPerPixel));
-  }
   let target = Math.min(safeDpr, safeMaxDpr);
   let capped = false;
-  if (Number.isFinite(effectiveMaxPixels) && effectiveMaxPixels > 0) {
-    const pixelCapDpr = Math.sqrt(effectiveMaxPixels / (safeW * safeH));
+  if (Number.isFinite(maxPixels) && maxPixels > 0) {
+    const pixelCapDpr = Math.sqrt(maxPixels / (safeW * safeH));
     if (pixelCapDpr < target) {
       target = pixelCapDpr;
       capped = true;
     }
   }
   if (!capped) return Math.round(target * 100) / 100;
-  // Floor when capped so quantized backing pixels never exceed effectiveMaxPixels (including viewports > 4K at DPR 1).
+  // Floor when capped so quantized backing pixels never exceed maxPixels (including viewports > 4K at DPR 1).
   let quantized = Math.floor((target + 1e-12) * 100) / 100;
-  if (safeW * safeH * quantized * quantized > effectiveMaxPixels) {
+  if (safeW * safeH * quantized * quantized > maxPixels) {
     quantized = Math.floor(target * 100) / 100;
   }
   return quantized > 0 ? quantized : target;
+}
+
+// Steps MSAA sample count down (desired -> 4 -> 2 -> 0) before reducing native DPR so 4K/high-DPI displays keep full pixel sharpness.
+export function resolveViewportMsaaSamples({
+  desiredSamples = 0,
+  backingPixels = 1,
+  maxSamplePixels = DEFAULT_MAX_SAMPLE_PIXELS
+} = {}) {
+  const desired = Number.isFinite(desiredSamples) && desiredSamples > 0 ? Math.floor(desiredSamples) : 0;
+  if (desired <= 0) return 0;
+  const px = Math.max(1, Number.isFinite(backingPixels) ? backingPixels : 1);
+  if (!Number.isFinite(maxSamplePixels) || maxSamplePixels <= 0) return desired;
+  const candidates = [];
+  for (const s of [desired, 4, 2, 0]) {
+    if (s <= desired && !candidates.includes(s)) candidates.push(s);
+  }
+  for (const s of candidates) {
+    // Single MSAA target holds `s` multisampled color samples plus 1 resolved color texture per backing pixel.
+    const colorSamplesPerPixel = s > 0 ? s + 1 : 1;
+    if (px * colorSamplesPerPixel <= maxSamplePixels) return s;
+  }
+  return 0;
 }
 
 export function resolveDeviceDetailBudget({
@@ -967,14 +980,18 @@ export function configureComposerSinglePassMsaa({
   outputPass = null,
   width,
   height,
-  samples = 4
+  samples = 4,
+  maxSamplePixels = DEFAULT_MAX_SAMPLE_PIXELS
 }) {
+  const dpr = renderer?.getPixelRatio?.() || 1;
+  const backingPixels = Math.max(1, Math.floor((width || 1) * dpr)) * Math.max(1, Math.floor((height || 1) * dpr));
+  const budgetedSamples = resolveViewportMsaaSamples({ desiredSamples: samples, backingPixels, maxSamplePixels });
   const sceneTarget = createMultisampledComposerTarget({
     THREE,
     renderer,
     width,
     height,
-    samples,
+    samples: budgetedSamples,
     depthBuffer: true,
     stencilBuffer: false
   });
@@ -1009,14 +1026,25 @@ export function syncRendererResolution({
 }) {
   const w = Math.max(1, Math.round(width || 1));
   const h = Math.max(1, Math.round(height || 1));
-  const pixelRatio = computeEffectivePixelRatio({ dpr, maxDpr, width: w, height: h, maxPixels, msaaSamples, maxSamplePixels });
+  const pixelRatio = computeEffectivePixelRatio({ dpr, maxDpr, width: w, height: h, maxPixels });
   const backingWidth = Math.max(1, Math.floor(w * pixelRatio));
   const backingHeight = Math.max(1, Math.floor(h * pixelRatio));
+  const effectiveMsaaSamples = resolveViewportMsaaSamples({
+    desiredSamples: msaaSamples,
+    backingPixels: backingWidth * backingHeight,
+    maxSamplePixels
+  });
   renderer?.setPixelRatio?.(pixelRatio);
   renderer?.setSize?.(w, h, false);
   // EffectComposer.setSize() already sizes every pass (including bloomPass) in DPR-scaled backing pixels;
   // only size bloomPass directly (in backing pixels) when used standalone without a composer.
   if (composer) {
+    const sceneTarget = composer.renderTarget2;
+    if (sceneTarget && sceneTarget.samples !== effectiveMsaaSamples) {
+      sceneTarget.samples = effectiveMsaaSamples;
+      sceneTarget.userData = { ...(sceneTarget.userData || {}), msaaSamples: effectiveMsaaSamples };
+      sceneTarget.dispose?.();
+    }
     composer.setPixelRatio?.(pixelRatio);
     composer.setSize?.(w, h);
   } else {
@@ -1026,7 +1054,7 @@ export function syncRendererResolution({
     camera.aspect = w / h;
     camera.updateProjectionMatrix?.();
   }
-  return { width: w, height: h, backingWidth, backingHeight, pixelRatio };
+  return { width: w, height: h, backingWidth, backingHeight, pixelRatio, msaaSamples: effectiveMsaaSamples };
 }
 
 export function createFoliageCrownGeometry({ THREE, detail = 'medium' }) {
@@ -1088,6 +1116,26 @@ const DEFAULT_BOTANICAL_GREENS = Object.freeze([
   '#568a3b', '#26562d', '#3a7140', '#4d7e39'
 ]);
 
+function makeNeutralPlaceholderTexture({ THREE }) {
+  const neutral = new Uint8ClampedArray([128, 128, 128, 128]);
+  const tex = new THREE.DataTexture(neutral, 1, 1, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  if (THREE.NoColorSpace !== undefined) tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function defaultDetailWorkerFactory() {
+  if (typeof Worker !== 'function') return null;
+  const workerUrl = new URL('./surface-detail-worker.js', import.meta.url);
+  const selfSearch = new URL(import.meta.url).search;
+  if (selfSearch) workerUrl.search = selfSearch;
+  return new Worker(workerUrl, { type: 'module' });
+}
+
 export function createSurfaceDetailController({
   THREE,
   renderer,
@@ -1095,7 +1143,8 @@ export function createSurfaceDetailController({
   width = globalThis.innerWidth || 1280,
   height = globalThis.innerHeight || 720,
   dpr = globalThis.devicePixelRatio || 1,
-  coarsePointer = Boolean(globalThis.matchMedia?.('(pointer: coarse)').matches)
+  coarsePointer = Boolean(globalThis.matchMedia?.('(pointer: coarse)').matches),
+  workerFactory = defaultDetailWorkerFactory
 }) {
   const hardwareMaxAnisotropy = renderer?.capabilities?.getMaxAnisotropy?.() || 4;
   const maxSamples = renderer?.capabilities?.maxSamples || 0;
@@ -1112,6 +1161,8 @@ export function createSurfaceDetailController({
 
   let grassDetailTex = null;
   let leafDetailTex = null;
+  let grassReady = false;
+  let leafReady = false;
   let texturesCreated = 0;
   let enhancedGroundCount = 0;
   let enhancedFoliageCount = 0;
@@ -1119,8 +1170,11 @@ export function createSurfaceDetailController({
     dpr,
     maxDpr: budget.maxDpr,
     width,
-    height,
-    msaaSamples: budget.msaaSamples
+    height
+  });
+  let lastMsaaSamples = resolveViewportMsaaSamples({
+    desiredSamples: budget.msaaSamples,
+    backingPixels: Math.max(1, Math.floor((width || 1) * lastPixelRatio)) * Math.max(1, Math.floor((height || 1) * lastPixelRatio))
   });
   let lastWeights = computeZoomLodWeights(22);
   let disposed = false;
@@ -1131,37 +1185,124 @@ export function createSurfaceDetailController({
   const grassMapUniform = { value: null };
   const leafMapUniform = { value: null };
 
-  function ensureGrassDetailTexture() {
-    if (!grassDetailTex) {
-      const pixels = paintSeamlessGrassDetail(budget.detailTexSize);
-      grassDetailTex = makeDataTexture({
-        THREE,
-        pixels,
-        size: budget.detailTexSize,
-        anisotropy: budget.anisotropy,
-        hardwareMaxAnisotropy
-      });
-      grassMapUniform.value = grassDetailTex;
-      texturesCreated++;
-    }
-    return grassDetailTex;
+  // Single lazy Web Worker paints 512x512 detail maps off the main thread and terminates immediately once jobs finish.
+  let detailWorker = null;
+  let nextJobId = 1;
+  const pendingJobs = new Map();
+  const fallbackTimers = new Set();
+
+  function terminateDetailWorker() {
+    if (!detailWorker) return;
+    detailWorker.onmessage = null;
+    detailWorker.onerror = null;
+    detailWorker.terminate?.();
+    detailWorker = null;
   }
 
-  function ensureLeafDetailTexture() {
-    if (!leafDetailTex) {
-      const pixels = paintSeamlessLeafDetail(budget.detailTexSize);
-      leafDetailTex = makeDataTexture({
-        THREE,
-        pixels,
-        size: budget.detailTexSize,
-        anisotropy: budget.anisotropy,
-        hardwareMaxAnisotropy
-      });
-      leafMapUniform.value = leafDetailTex;
-      texturesCreated++;
+  function applyDetailPixels(kind, size, pixels) {
+    if (disposed) return;
+    const fullTex = makeDataTexture({
+      THREE,
+      pixels,
+      size,
+      anisotropy: budget.anisotropy,
+      hardwareMaxAnisotropy
+    });
+    if (kind === 'grass') {
+      const prev = grassDetailTex;
+      grassDetailTex = fullTex;
+      grassMapUniform.value = fullTex;
+      grassReady = true;
+      prev?.dispose?.();
+    } else if (kind === 'leaf') {
+      const prev = leafDetailTex;
+      leafDetailTex = fullTex;
+      leafMapUniform.value = fullTex;
+      leafReady = true;
+      prev?.dispose?.();
     }
-    return leafDetailTex;
   }
+
+  function scheduleDeferredFallback(kind, size) {
+    if (disposed) return;
+    const timer = setTimeout(() => {
+      fallbackTimers.delete(timer);
+      if (disposed) return;
+      const pixels = kind === 'leaf' ? paintSeamlessLeafDetail(size) : paintSeamlessGrassDetail(size);
+      applyDetailPixels(kind, size, pixels);
+    }, 0);
+    fallbackTimers.add(timer);
+  }
+
+  function failOverPendingJobs() {
+    terminateDetailWorker();
+    const jobs = [...pendingJobs.values()];
+    pendingJobs.clear();
+    for (const job of jobs) scheduleDeferredFallback(job.kind, job.size);
+  }
+
+  function acquireDetailWorker() {
+    if (detailWorker) return detailWorker;
+    if (typeof workerFactory !== 'function') return null;
+    try {
+      const w = workerFactory();
+      if (!w || typeof w.postMessage !== 'function') return null;
+      detailWorker = w;
+      detailWorker.onmessage = event => {
+        const msg = event?.data;
+        if (!msg || !pendingJobs.has(msg.id)) return;
+        const job = pendingJobs.get(msg.id);
+        pendingJobs.delete(msg.id);
+        if (pendingJobs.size === 0) terminateDetailWorker();
+        if (disposed) return;
+        if (msg.error || !msg.buffer) {
+          scheduleDeferredFallback(job.kind, job.size);
+          return;
+        }
+        applyDetailPixels(job.kind, msg.size || job.size, new Uint8ClampedArray(msg.buffer));
+      };
+      detailWorker.onerror = () => { failOverPendingJobs(); };
+      return detailWorker;
+    } catch {
+      return null;
+    }
+  }
+
+  function dispatchWorkerJob(worker, kind, size) {
+    const id = nextJobId++;
+    pendingJobs.set(id, { kind, size });
+    try {
+      worker.postMessage({ id, kind, size });
+      return true;
+    } catch {
+      pendingJobs.delete(id);
+      failOverPendingJobs();
+      return false;
+    }
+  }
+
+  function ensureDetailTexture(kind) {
+    const existing = kind === 'leaf' ? leafDetailTex : grassDetailTex;
+    if (existing) return existing;
+    texturesCreated++;
+    const worker = acquireDetailWorker();
+    if (worker) {
+      const placeholder = makeNeutralPlaceholderTexture({ THREE });
+      if (kind === 'leaf') { leafDetailTex = placeholder; leafMapUniform.value = placeholder; }
+      else { grassDetailTex = placeholder; grassMapUniform.value = placeholder; }
+      if (dispatchWorkerJob(worker, kind, budget.detailTexSize)) {
+        return kind === 'leaf' ? leafDetailTex : grassDetailTex;
+      }
+    }
+    const pixels = kind === 'leaf'
+      ? paintSeamlessLeafDetail(budget.detailTexSize)
+      : paintSeamlessGrassDetail(budget.detailTexSize);
+    applyDetailPixels(kind, budget.detailTexSize, pixels);
+    return kind === 'leaf' ? leafDetailTex : grassDetailTex;
+  }
+
+  const ensureGrassDetailTexture = () => ensureDetailTexture('grass');
+  const ensureLeafDetailTexture = () => ensureDetailTexture('leaf');
 
   const sharedUniforms = {
     grassDetailMap: grassMapUniform,
@@ -1369,6 +1510,7 @@ export function createSurfaceDetailController({
       msaaSamples: budget.msaaSamples
     });
     lastPixelRatio = res.pixelRatio;
+    lastMsaaSamples = res.msaaSamples;
     return res;
   }
 
@@ -1386,9 +1528,11 @@ export function createSurfaceDetailController({
     return {
       budget,
       pixelRatio: lastPixelRatio,
+      activeMsaaSamples: lastMsaaSamples,
       hardwareMaxAnisotropy,
       texturesCreated,
       activeDetailTextures: (grassDetailTex ? 1 : 0) + (leafDetailTex ? 1 : 0),
+      texturesReady: { grass: grassReady, leaf: leafReady },
       enhancedGroundCount,
       enhancedFoliageCount,
       lastWeights: { ...lastWeights },
@@ -1399,10 +1543,16 @@ export function createSurfaceDetailController({
   function dispose() {
     if (disposed) return;
     disposed = true;
+    pendingJobs.clear();
+    terminateDetailWorker();
+    for (const timer of fallbackTimers) clearTimeout(timer);
+    fallbackTimers.clear();
     grassDetailTex?.dispose?.();
     leafDetailTex?.dispose?.();
     grassDetailTex = null;
     leafDetailTex = null;
+    grassReady = false;
+    leafReady = false;
     grassMapUniform.value = null;
     leafMapUniform.value = null;
   }
