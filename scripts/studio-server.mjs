@@ -10,6 +10,7 @@ import { createOwnerGate } from './studio-owner.mjs';
 import { createCopilotBridge } from './studio-copilot.mjs';
 import { createRenderPool } from './studio-render.mjs';
 import { createHistory } from './studio-history.mjs';
+import { fetchBoardsSnapshot } from './studio-boards.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -651,6 +652,42 @@ async function readJsonBody(req, maxBytes = 64 * 1024) {
   return raw ? JSON.parse(raw) : {};
 }
 
+const LOCAL_BOARDS_REDIRECTS = new Map([
+  ['/', '/studio/'],
+  ['/studio', '/studio/'],
+  ['/studio/boards', '/studio/boards/'],
+  ['/fogsplit', '/fogsplit/']
+]);
+
+export function resolveLocalStudioAsset(pathname) {
+  if (typeof pathname !== 'string') return null;
+  if (LOCAL_BOARDS_REDIRECTS.has(pathname)) {
+    return { redirect: LOCAL_BOARDS_REDIRECTS.get(pathname) };
+  }
+  if (pathname === '/studio/data/boards.json') {
+    return { boardsSnapshot: true };
+  }
+  const asset = pathname.endsWith('/') ? `${pathname}index.html` : pathname;
+  const allowed = asset === '/deployment.js'
+    || /^\/(studio|fogsplit)\/[\w-]+\.(html|js|css)$/.test(asset)
+    || /^\/studio\/boards\/(index\.html|boards\.js|boards\.css)$/.test(asset)
+    || /^\/sev1\/assets\/(models|hdri|textures)\/[\w-]+\.(glb|hdr|jpg|png)$/.test(asset);
+  return allowed ? { asset } : null;
+}
+
+export async function loadLocalBoardsSnapshot({
+  repoRoot = REPO_ROOT,
+  fetchSnapshot = fetchBoardsSnapshot
+} = {}) {
+  // Only read the built public Pages artifact under _site/; never read private studio/data/ files.
+  const builtPath = path.join(repoRoot, '_site', 'studio', 'data', 'boards.json');
+  const built = await safeReadJson(builtPath);
+  if (built && built.schema === 'nishad.studio-boards.v1') {
+    return built;
+  }
+  return fetchSnapshot();
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const getArg = flag => {
@@ -822,6 +859,9 @@ async function main() {
   await broadcastIfChanged(true);
   await broadcastPlanSnapshot('startup');
   await refreshAndBroadcastAgents();
+
+  let cachedLocalBoards = null;
+  let cachedLocalBoardsAt = 0;
 
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -1027,17 +1067,31 @@ async function main() {
     }
 
     // Never serve the working tree, live snapshots, or any private checkpoint as a static file.
-    if (pathname === '/' || pathname === '/studio' || pathname === '/fogsplit') {
-      return res.writeHead(302, { Location: pathname === '/fogsplit' ? '/fogsplit/' : '/studio/' }).end();
-    }
-    const asset = pathname.endsWith('/') ? `${pathname}index.html` : pathname;
-    if (asset !== '/deployment.js' && !/^\/(studio|fogsplit)\/[\w-]+\.(html|js|css)$/.test(asset) &&
-        !/^\/sev1\/assets\/(models|hdri|textures)\/[\w-]+\.(glb|hdr|jpg|png)$/.test(asset)) {
+    const route = resolveLocalStudioAsset(pathname);
+    if (!route) {
       return res.writeHead(404).end('Not found');
     }
+    if (route.redirect) {
+      return res.writeHead(302, { Location: route.redirect }).end();
+    }
+    if (route.boardsSnapshot) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        return res.writeHead(405).end('Method Not Allowed');
+      }
+      if (!cachedLocalBoards || Date.now() - cachedLocalBoardsAt > 60000) {
+        cachedLocalBoards = await loadLocalBoardsSnapshot();
+        cachedLocalBoardsAt = Date.now();
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store'
+      });
+      res.end(req.method === 'HEAD' ? '' : JSON.stringify(cachedLocalBoards));
+      return;
+    }
     try {
-      const ext = path.extname(asset).toLowerCase();
-      const content = await readFile(path.join(REPO_ROOT, asset));
+      const ext = path.extname(route.asset).toLowerCase();
+      const content = await readFile(path.join(REPO_ROOT, route.asset));
       res.writeHead(200, {
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
         'Cache-Control': 'no-store'
