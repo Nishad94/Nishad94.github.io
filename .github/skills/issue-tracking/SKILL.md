@@ -42,8 +42,10 @@ Issues, managing epics/sub-issues, posting progress updates, or answering
    private GitHub Project over public-repository issues does not make them
    private). Never push directly to `master` (always go through a branch + PR),
    create private infrastructure, or incur paid resources without explicit owner
-   authorization. Merging verified, passing PRs into `master` is permitted
-   without waiting for manual owner review at this stage.
+   authorization. A green check is not merge permission. Follow the
+   [PR feedback gate](../../../sev1/agent-harness/PR_REVIEW.md) even where
+   manual owner review is not required. Other automations skip dispatcher-owned
+   findings, `review-followup` issues, fix PRs and stacked repairs.
 
 ## Execution Checklist
 
@@ -67,7 +69,9 @@ Issues, managing epics/sub-issues, posting progress updates, or answering
 
 ### 5. On Ready for Review / Completion
 - [ ] Verify syntax, build, and tests (`npm run test:syntax`, `npm run build`, `npm test`, or the relevant targeted suite).
-- [ ] Open a PR against `master` referencing `Fixes #<n>` (or `Relates to #<n>` for partial progress); never push directly to `master`. Verified, passing PRs may be merged to `master` without waiting for manual owner review at this stage (or labeled `status:needs-review` when an explicit owner decision is needed).
+- [ ] Open a PR against `master` referencing `Fixes #<n>` (or `Relates to #<n>` for partial progress); never push directly to `master`.
+- [ ] Check ownership on the PR and all linked issues, including non-closing references. Never act on drafts, #94, `uber-feature`, Chronicle harness or owner-held PRs. Hold for the owner on unclear provenance.
+- [ ] Before any authorized merge to `master`, require Copilot review of the latest commit, successful Pages CI, resolved feedback, a clean merge and a passing gate for the inspected snapshot. Reinspect after changes. A stacked repair squashed into a parent branch does not clear the parent for merge.
 - [ ] Post a **Ready for review** / **Completed** comment with PR URL, branch, files changed, and exact verification command results (updating `status:*` labels cleanly when holding in `status:needs-review`).
 
 ## Label Taxonomy (`Nishad94/Nishad94.github.io`)
@@ -116,7 +120,7 @@ gh issue edit <n> --remove-label "status:ready,status:in-progress,status:blocked
 # 6) Post an evidence-grounded status comment
 gh issue comment <n> --body "..."
 
-# 7) Open a PR against master (merge once verified green, or hold in status:needs-review if owner sign-off is needed)
+# 7) Open a PR against master; require authorization and the inspected feedback gate before merging
 gh pr create --base master --title "<concise title>" --body "Fixes #<n>"
 ```
 

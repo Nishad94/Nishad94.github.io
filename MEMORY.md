@@ -264,6 +264,12 @@ repo skill at `.github/skills/issue-tracking/SKILL.md`:
 - Never put private data, credentials, or internal logs in public issues
   (confidential items belong in a private repo, not a private project over
   public issues). Never push directly to `master` or provision paid/private
-  infrastructure without explicit owner authorization; verified, passing PRs
-  may be merged to `master` without waiting for manual owner review at this
-  stage.
+  infrastructure without explicit owner authorization.
+- Follow the [PR feedback gate](sev1/agent-harness/PR_REVIEW.md) before any
+  authorized merge to `master`. Require Copilot review of the latest commit,
+  successful Pages CI, resolved feedback, a clean merge and a passing gate for
+  the inspected snapshot. Green checks alone are not clearance. After a stacked
+  repair is squashed into its parent, verify the new parent head.
+- Check closing and non-closing issue references. Never act on drafts, #94,
+  `uber-feature`, Chronicle harness or owner-held work. Other automations skip
+  dispatcher-owned findings, `review-followup` issues, fix PRs and stacked repairs.

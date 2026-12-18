@@ -15,7 +15,7 @@ built so that AI agents and human contributors can work on it safely and quickly
 - **Staging = loopback.** "Push to staging" means make and verify local changes
   only. Do not push to a remote or deploy.
 - **Prod = `https://nishad.ai`.** "Push to prod" means deploy the requested
-  changes live: commit, push to `origin/master` and verify Pages and the live site.
+  changes live through a reviewed PR to `master`, then verify Pages and the live site.
   Do not deploy without user authorization. This does not authorize paid resources.
 - **Backlog & issue tracking:** Follow the [GitHub Issues & Backlog Tracking Protocol](#github-issues--backlog-tracking-protocol)
   and trigger `.github/skills/issue-tracking/SKILL.md` whenever starting new features,
@@ -210,8 +210,8 @@ uses `https://nishad.ai/spotify-callback.html`; registration is manual.
 npm ci
 npm run preview              # → http://127.0.0.1:8000
 
-# deploy
-git add -A && git commit -m "..." && git push origin master
+# publish the feature branch for an authorized PR, never push directly to master
+git push -u origin HEAD
 ```
 
 GitHub Pages Actions auto-rebuilds on push after manual source setup. Verify live with a cache-busting fetch, e.g.
@@ -266,12 +266,18 @@ triaging issues, or reporting progress in the `nishad.ai` software factory:
   Project over public-repository issues does not make those issues private). Use
   least-privilege access before enabling automation. Never push directly to
   `master` (use feature branches + PRs), provision private infrastructure, or
-  incur paid resources without explicit owner authorization; verified, passing
-  PRs may be merged to `master` without waiting for manual owner review at this
-  stage.
+  incur paid resources without explicit owner authorization. Follow the review
+  gate below even when manual owner review is not required.
 
 ## Fast Multi-Agent Development Loop
 
+- **Review before merge:** Follow the [PR feedback gate](sev1/agent-harness/PR_REVIEW.md)
+  for every implementation PR. Never merge until Copilot has reviewed the latest
+  commit, findings are addressed, verification passes and the inspected snapshot
+  clears the gate. A green check alone is not clearance or deployment permission.
+- **One owner per repair:** Other automations skip dispatcher-owned work,
+  including `review-followup` issues, fix PRs and stacked Copilot repairs.
+  Never act on drafts, #94, `uber-feature`, Chronicle harness or owner-held PRs.
 - **Parallelize file-disjoint work**: Spawn independent background subagents for multi-subsystem changes (e.g. `sev1/world.js`, `sev1/app.js`, `worker/sev1-ai-worker.js`, `sev1/audio.js`). Assign strict single-file or disjoint-file ownership; never work sequentially.
 - **Time-box subagent budgets**: Give each subagent a tool-call ceiling (<=12-20 calls). Forbid open-ended polish loops; skip full suites when the orchestrator runs batched verification.
 - **Batch & target verification**: Read/edit independent files in parallel. Run fastest checks first (`npm run test:syntax` + relevant `node --test` + single Playwright spec), reserve full suite for final ship.
