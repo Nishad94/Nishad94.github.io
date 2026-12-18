@@ -18,7 +18,7 @@ What changed recently in llama.cpp prompt caching?
 
 ```text
 Using public benchmarks, what might a comparable Twitter engineering role
-in Seattle have paid around 2021?
+in the United States have paid?
 ```
 
 The local model could explain what was documented and clearly label unknowns. It could not responsibly claim that it had searched the web.
@@ -89,15 +89,15 @@ Ontology source selection remains a separate call:
 For a compensation question, the selected career passage might identify:
 
 ```text
-Software Engineer II at Microsoft
-Bengaluru, India
-May 2024–present
+Software Engineer at a large cloud/technology company
+India
+2+ years, current
 ```
 
 The intent model uses those facts to produce a category query such as:
 
 ```text
-Microsoft Software Engineer II Bengaluru India compensation
+Software Engineer India compensation
 ```
 
 rather than searching Nishad's name and retrieving unrelated namesakes.

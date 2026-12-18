@@ -79,7 +79,7 @@ test('crowd: nobody stands inside a landmark plate (named characters sit on the 
   const net = buildWalkNet(syntheticVectors());
   const crowd = createCrowd({ net, seed: 5, pool: 120, radius: 2.5 });
   const zones = heroZones();
-  const focus = worldOf(LANDMARKS.find(l => l.id === 'microsoft-yerawada'));
+  const focus = worldOf(LANDMARKS.find(l => l.id === 'commerzone-yerawada'));
   for (const w of crowd.walkers.filter(w => w.named && w.active)) assert.ok(!insideHero(zones, w.x, w.z), `${w.person.id} starts outside every plate`);
   for (let i = 0; i < 400; i++) {
     crowd.update(0.05, focus);

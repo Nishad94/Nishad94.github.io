@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { PERSON_SCALE, CAT_SCALE, createCrowd, buildWalkNet, backgroundPersona } from './people-data.js';
+import { MAX_REMOTE_PLAYERS, HUMAN_BADGE, HUMAN_RING_COLOR, createRemotePlayerTracker, isHumanWalker } from './remote-players.js';
 
 const FLAG = { skirt: 1, tunic: 2, bag: 4, cap: 8, shawl: 16, topi: 32, apron: 64 };
 
@@ -137,23 +138,65 @@ export async function loadCatModel({ url, signal } = {}) {
   }
 }
 
+function createHumanAuraResources(maxRemote) {
+  let auraTex = null;
+  if (typeof document !== 'undefined') {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 128;
+    const ctx = canvas.getContext?.('2d');
+    if (ctx) {
+      const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 64);
+      grad.addColorStop(0, 'rgba(244, 114, 182, 0.14)');
+      grad.addColorStop(0.42, 'rgba(244, 114, 182, 0.2)');
+      grad.addColorStop(0.56, 'rgba(251, 207, 232, 0.96)');
+      grad.addColorStop(0.66, 'rgba(244, 114, 182, 0.85)');
+      grad.addColorStop(0.84, 'rgba(192, 132, 252, 0.3)');
+      grad.addColorStop(1, 'rgba(244, 114, 182, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 128, 128);
+      auraTex = new THREE.CanvasTexture(canvas);
+      auraTex.colorSpace = THREE.SRGBColorSpace;
+    }
+  }
+  const auraGeo = auraTex ? new THREE.PlaneGeometry(1.9, 1.9) : new THREE.RingGeometry(0.46, 0.72, 32);
+  auraGeo.rotateX(-Math.PI / 2);
+  const auraMat = new THREE.MeshBasicMaterial({
+    color: auraTex ? '#ffffff' : HUMAN_RING_COLOR,
+    ...(auraTex ? { map: auraTex } : {}),
+    transparent: true,
+    opacity: 0.92,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    depthTest: false
+  });
+  const auraMesh = new THREE.InstancedMesh(auraGeo, auraMat, maxRemote);
+  auraMesh.frustumCulled = false;
+  auraMesh.visible = false;
+  auraMesh.count = 0;
+  auraMesh.renderOrder = 19;
+  return { auraGeo, auraMat, auraTex, auraMesh };
+}
+
 export function createPeople({ vectors, field, camera, dom, quality = 'medium', seed = 7, catUrl, labelLayer = document.body, onSelect, onHover, onMode }) {
   const pool = quality === 'high' ? 420 : quality === 'medium' ? 240 : 90;
   // True-scale people are tiny, so keep the crowd concentrated around the focus where it can be seen.
   const radius = quality === 'high' ? 1.8 : quality === 'medium' ? 1.5 : 1.1;
   const net = buildWalkNet(vectors);
   const crowd = createCrowd({ net, seed, pool, radius });
+  const remoteTracker = createRemotePlayerTracker({ net });
   const { walkers } = crowd;
   const group = new THREE.Group();
   group.name = 'pune-people';
 
   const geo = buildHumanGeometry();
   const total = walkers.length;
-  const mkAttr = (itemSize, usage = THREE.DynamicDrawUsage) => { const a = new THREE.InstancedBufferAttribute(new Float32Array(total * itemSize), itemSize); a.setUsage(usage); return a; };
+  const maxRemote = MAX_REMOTE_PLAYERS;
+  const capacity = total + maxRemote;
+  const mkAttr = (itemSize, usage = THREE.DynamicDrawUsage) => { const a = new THREE.InstancedBufferAttribute(new Float32Array(capacity * itemSize), itemSize); a.setUsage(usage); return a; };
   const aMotion = mkAttr(3), aSkin = mkAttr(3), aHair = mkAttr(3), aTop = mkAttr(3), aBottom = mkAttr(3), aAccent = mkAttr(3);
   Object.entries({ aMotion, aSkin, aHair, aTop, aBottom, aAccent }).forEach(([k, a]) => geo.setAttribute(k, a));
   const { mat, uniforms } = humanMaterial();
-  const mesh = new THREE.InstancedMesh(geo, mat, total);
+  const mesh = new THREE.InstancedMesh(geo, mat, capacity);
   mesh.frustumCulled = false;
   mesh.castShadow = false;
   group.add(mesh);
@@ -162,13 +205,19 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
   const setColor = (attr, i, hex) => { col.set(hex); attr.setXYZ(i, col.r, col.g, col.b); };
   const dummy = new THREE.Object3D();
   const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+  for (let i = total; i < capacity; i++) mesh.setMatrixAt(i, hidden);
+  mesh.instanceMatrix.needsUpdate = true;
+
+  // Glowing ground ring/aura pooled for active remote human players (0 draw calls when solo).
+  const { auraGeo, auraMat, auraTex, auraMesh: humanAuraMesh } = createHumanAuraResources(maxRemote);
+  group.add(humanAuraMesh);
 
   // Selection / hover rings.
   const ringGeo = new THREE.RingGeometry(0.5, 0.62, 40); ringGeo.rotateX(-Math.PI / 2);
   const mkRing = color => { const m = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false, depthTest: false })); m.visible = false; m.renderOrder = 20; group.add(m); return m; };
   const selRing = mkRing('#22e3b8'), hoverRing = mkRing('#ffffff');
 
-  // Chips for named characters (DOM; pointer events only while People mode is on).
+  // Chips for named characters + active remote human players.
   const layer = document.createElement('div');
   layer.className = 'pune-people-layer';
   labelLayer.appendChild(layer);
@@ -178,13 +227,73 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
     const el = document.createElement('button');
     el.type = 'button';
     el.className = `pune-person-chip kind-${w.person.kind}`;
-    el.innerHTML = `<span class="chip-badge"></span><span class="chip-name"></span>`;
-    el.querySelector('.chip-badge').textContent = w.person.kind === 'owner' ? 'Owner AI' : w.person.kind === 'pet' ? 'Pet' : 'AI';
-    el.querySelector('.chip-name').textContent = w.person.name;
+    const badgeEl = document.createElement('span');
+    badgeEl.className = 'chip-badge';
+    badgeEl.textContent = w.person.kind === 'owner' ? 'Owner AI' : w.person.kind === 'pet' ? 'Pet' : 'AI';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'chip-name';
+    nameEl.textContent = w.person.name;
+    el.append(badgeEl, nameEl);
     el.setAttribute('aria-label', `Talk to ${w.person.name}, ${w.person.role}`);
     el.addEventListener('click', e => { e.stopPropagation(); select(w); });
     layer.appendChild(el);
     chips.set(w.id, el);
+  }
+
+  const remoteChips = new Map();
+  let remoteDirty = false;
+
+  function syncRemoteChipText(el, w) {
+    const badgeEl = el.querySelector('.chip-badge');
+    const nameEl = el.querySelector('.chip-name');
+    if (badgeEl) badgeEl.textContent = w.person.badge || HUMAN_BADGE;
+    if (nameEl) nameEl.textContent = w.person.name;
+    el.title = `${w.person.name} · ${w.person.role}`;
+    el.setAttribute('aria-label', `Room chat with ${w.person.name}, ${w.person.role}`);
+  }
+
+  function createRemoteChip(w) {
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'pune-person-chip kind-human';
+    el.dataset.playerId = w.playerId;
+    const badgeEl = document.createElement('span');
+    badgeEl.className = 'chip-badge';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'chip-name';
+    el.append(badgeEl, nameEl);
+    syncRemoteChipText(el, w);
+    el.addEventListener('click', e => { e.stopPropagation(); select(w); });
+    return el;
+  }
+
+  function setRemotePlayers(players, selfId, opts) {
+    const { added, updated, removed } = remoteTracker.sync(players, selfId, opts);
+    for (const w of removed) {
+      remoteChips.get(w.playerId)?.remove();
+      remoteChips.delete(w.playerId);
+      if (hovered === w) { hovered = null; dom.style.cursor = ''; }
+      if (selected === w) { selected = null; onSelect?.(null); }
+    }
+    for (const w of added) {
+      const el = createRemoteChip(w);
+      layer.appendChild(el);
+      remoteChips.set(w.playerId, el);
+    }
+    for (const w of updated) {
+      const el = remoteChips.get(w.playerId);
+      if (el) syncRemoteChipText(el, w);
+    }
+    remoteDirty = true;
+    if (remoteTracker.count === 0) {
+      humanAuraMesh.count = 0;
+      humanAuraMesh.visible = false;
+    }
+    return remoteTracker.list();
+  }
+
+  function reportRemotePlayerPosition(playerId, pos) {
+    return remoteTracker.reportPosition(playerId, pos);
   }
 
   let catHolder = null, catInfo = { source: 'pending' };
@@ -207,10 +316,12 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
   };
 
   function update(dt, t, focus, camDist = 8) {
+    const stepDt = Math.min(dt, 0.1);
     uniforms.uTime.value = t;
-    crowd.update(Math.min(dt, 0.1), focus);
+    crowd.update(stepDt, focus);
+    remoteTracker.update(stepDt);
     // True scale (see PERSON_SCALE) means figures are sub-pixel from the aerial view; only a gentle, capped boost keeps street-level
-    // groups readable when zoomed in a few units. Named characters are always findable through their chips.
+    // groups readable when zoomed in a few units. Named characters and room humans are always findable through their chips.
     const zoom = Math.min(1.5, Math.max(1, camDist / 4));
     for (let i = 0; i < total; i++) {
       const w = walkers[i];
@@ -230,6 +341,43 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
         w.dirty = false;
       }
     }
+
+    const remoteList = remoteTracker.list();
+    let activeRemote = 0;
+    for (let i = 0; i < maxRemote; i++) {
+      const slot = total + i;
+      const w = remoteList[i];
+      if (!w || !w.active) { mesh.setMatrixAt(slot, hidden); continue; }
+      w.y = groundY(w.x, w.z, w.hx, w.hz);
+      const s = PERSON_SCALE * w.height * 1.12 * zoom;
+      w.vis = s;
+      dummy.position.set(w.x, w.y, w.z);
+      dummy.rotation.set(0, w.yaw, 0);
+      dummy.scale.setScalar(s);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(slot, dummy.matrix);
+      aMotion.setXYZ(slot, w.phase, w.amp, typeof w.look.flags === 'number' ? w.look.flags : 0);
+      if (w.dirty || remoteDirty || t0 === 0) {
+        const l = w.look;
+        setColor(aSkin, slot, l.skin); setColor(aHair, slot, l.hair); setColor(aTop, slot, l.top); setColor(aBottom, slot, l.bottom); setColor(aAccent, slot, l.accent);
+        w.dirty = false;
+      }
+      const pulse = 1 + Math.sin(t * 3.6 + i * 0.9) * 0.08;
+      const auraR = s * 0.72 * pulse;
+      dummy.position.set(w.x, w.y + 0.0025, w.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(auraR, 1, auraR);
+      dummy.updateMatrix();
+      humanAuraMesh.setMatrixAt(activeRemote++, dummy.matrix);
+    }
+    remoteDirty = false;
+    humanAuraMesh.count = activeRemote;
+    humanAuraMesh.visible = !suspended && activeRemote > 0;
+    if (activeRemote > 0) {
+      auraMat.opacity = peopleMode ? 0.95 : 0.62;
+      humanAuraMesh.instanceMatrix.needsUpdate = true;
+    }
+
     t0 = t || 1;
     mesh.instanceMatrix.needsUpdate = true;
     aMotion.needsUpdate = aSkin.needsUpdate = aHair.needsUpdate = aTop.needsUpdate = aBottom.needsUpdate = aAccent.needsUpdate = true;
@@ -250,6 +398,7 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
       ring.position.set(w.x, (w.y || 0) + 0.002, w.z);
       ring.scale.setScalar(r * 2 * (ring === selRing ? pulse : 1));
     };
+    selRing.material.color.set(isHumanWalker(selected) ? HUMAN_RING_COLOR : '#22e3b8');
     place(selRing, selected);
     place(hoverRing, hovered && hovered !== selected ? hovered : null);
     updateChips();
@@ -270,10 +419,27 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
     const r = rect();
     const out = {};
     const placed = [];
+
+    // Place real room human chips first so AI chips never hide an active multiplayer human.
+    for (const w of remoteTracker.list()) {
+      const el = remoteChips.get(w.playerId);
+      if (!el) continue;
+      let visible = !suspended && w.active && screenOf(w, out) && out.x > r.left - 10 && out.x < r.right + 10 && out.y > r.top && out.y < r.bottom;
+      if (visible) {
+        for (const p of placed) if (Math.abs(p.x - out.x) < 92 && Math.abs(p.y - out.y) < 24 && w !== selected) { visible = false; break; }
+      }
+      el.hidden = !visible;
+      if (visible) {
+        placed.push({ x: out.x, y: out.y });
+        el.style.transform = `translate(${(out.x - r.left).toFixed(1)}px, ${(out.y - r.top).toFixed(1)}px) translate(-50%, -135%)`;
+        el.classList.toggle('is-selected', w === selected);
+      }
+    }
+
     for (const w of named) {
       const el = chips.get(w.id);
       const show = peopleMode || w === selected;
-      let visible = show && w.active && screenOf(w, out) && out.x > r.left - 10 && out.x < r.right + 10 && out.y > r.top && out.y < r.bottom;
+      let visible = !suspended && show && w.active && screenOf(w, out) && out.x > r.left - 10 && out.x < r.right + 10 && out.y > r.top && out.y < r.bottom;
       if (visible) {
         // Greedy declutter: a chip that would overlap an already-placed one is hidden until you zoom in.
         for (const p of placed) if (Math.abs(p.x - out.x) < 96 && Math.abs(p.y - out.y) < 24 && w !== selected) { visible = false; break; }
@@ -287,27 +453,34 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
     }
   }
 
-  // Nearest person to a screen point (named characters get a bigger hit area).
+  // Nearest person to a screen point (remote human players and named characters get a bigger hit area).
   function pick(clientX, clientY) {
     const out = {};
     let best = null, bestD = Infinity;
     const coarse = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
-    for (const w of walkers) {
-      if (!w.active) continue;
-      if (!screenOf(w, out)) continue;
-      const d = Math.hypot(out.x - clientX, out.y - clientY);
-      const lim = (w.named ? 34 : 20) * (coarse ? 1.5 : 1);
-      if (d < lim && d < bestD) { best = w; bestD = d; }
-    }
+    const check = (list, defaultLim) => {
+      for (const w of list) {
+        if (!w.active) continue;
+        if (!screenOf(w, out)) continue;
+        const d = Math.hypot(out.x - clientX, out.y - clientY);
+        const lim = (defaultLim || (w.named ? 34 : 20)) * (coarse ? 1.5 : 1);
+        if (d < lim && d < bestD) { best = w; bestD = d; }
+      }
+    };
+    check(remoteTracker.list(), 34);
+    check(walkers, 0);
     return best;
   }
 
   function select(w) {
-    if (selected && selected !== w) { selected.state = 'walk'; selected.face = null; }
+    if (selected && selected !== w && !isHumanWalker(selected)) { selected.state = 'walk'; selected.face = null; }
     selected = w || null;
-    // Background pedestrians have no persona until someone wants to talk to them.
-    if (selected && !selected.person) selected.person = backgroundPersona(selected);
-    if (selected) { selected.state = 'talk'; selected.face = camera.position; }
+    if (selected && !isHumanWalker(selected)) {
+      // Background pedestrians have no persona until someone wants to talk to them.
+      if (!selected.person) selected.person = backgroundPersona(selected);
+      selected.state = 'talk';
+      selected.face = camera.position;
+    }
     onSelect?.(selected);
   }
 
@@ -352,6 +525,7 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
     layer.setAttribute('aria-hidden', String(suspended));
     layer.classList.toggle('is-active', peopleMode && !suspended);
     if (suspended) {
+      humanAuraMesh.visible = false;
       touch = null;
       if (selected) select(null);
       hovered = null;
@@ -364,7 +538,10 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
     get peopleMode() { return peopleMode; },
     get suspended() { return suspended; },
     get selected() { return selected; },
+    get remotePlayers() { return remoteTracker.list(); },
     named, update, pick, select, setPeopleMode, setSuspended,
+    setRemotePlayers, reportRemotePlayerPosition,
+    findRemotePlayer: id => remoteTracker.get(id),
     // Closest active unnamed pedestrian to a world point; lets checks tap "anyone on the street" without screen coordinates.
     nearestBackground(p) {
       let best = null, bd = Infinity;
@@ -375,11 +552,15 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
       }
       return best;
     },
-    stats: () => ({ pool, total, active: walkers.filter(w => w.active).length, named: named.length, drawCalls: 1, cat: catInfo.source, catError: catInfo.error || null, catAttached: Boolean(catHolder && catHolder.parent), catPose: catHolder ? { pos: catHolder.position.toArray().map(n => +n.toFixed(3)), scale: +catHolder.scale.x.toFixed(2), size: new THREE.Box3().setFromObject(catHolder).getSize(new THREE.Vector3()).toArray().map(n => +n.toFixed(4)), visible: catHolder.visible } : null, chains: net.chains.length }),
+    stats: () => ({ pool, total, active: walkers.filter(w => w.active).length, named: named.length, remotePlayers: remoteTracker.count, drawCalls: 1 + (humanAuraMesh.visible ? 1 : 0), cat: catInfo.source, catError: catInfo.error || null, catAttached: Boolean(catHolder && catHolder.parent), catPose: catHolder ? { pos: catHolder.position.toArray().map(n => +n.toFixed(3)), scale: +catHolder.scale.x.toFixed(2), size: new THREE.Box3().setFromObject(catHolder).getSize(new THREE.Vector3()).toArray().map(n => +n.toFixed(4)), visible: catHolder.visible } : null, chains: net.chains.length }),
     dispose() {
       abort.abort();
       dom.removeEventListener('pointerdown', onDown); dom.removeEventListener('pointerup', onUp); dom.removeEventListener('pointermove', onMove);
+      for (const el of remoteChips.values()) el.remove();
+      remoteChips.clear();
+      remoteTracker.clear();
       layer.remove(); geo.dispose(); mat.dispose(); ringGeo.dispose();
+      auraGeo.dispose(); auraTex?.dispose(); auraMat.dispose();
       selRing.material.dispose(); hoverRing.material.dispose();
       catHolder?.traverse(o => { o.geometry?.dispose?.(); const m = o.material; if (m) for (const mm of Array.isArray(m) ? m : [m]) { mm.map?.dispose?.(); mm.dispose?.(); } });
       group.removeFromParent();

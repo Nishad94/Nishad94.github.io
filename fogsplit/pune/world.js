@@ -294,7 +294,7 @@ function addStreetlamps(group, field, track) {
   pushRing(mall, 0.21, 14, 0.35);
   pushBoulevard(mall ? { x: mall.x + 0.14, z: mall.z + 0.14 } : null, 0.85, 0.52, 0.32, 5, 0.038);
 
-  const campus = byId('microsoft-yerawada');
+  const campus = byId('commerzone-yerawada');
   pushRing(campus, 0.19, 12, 0.1);
   pushBoulevard(campus ? { x: campus.x, z: campus.z + 0.16 } : null, 1, 0, 0.26, 4, 0.034);
 
@@ -617,7 +617,19 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
   if (camera && dom) {
     people = createPeople({
       vectors: prepared.vectors, field, camera, dom, quality, catUrl: new URL('../../sev1/assets/models/cat_calico.glb', import.meta.url).href,
-      onSelect: w => { peopleUi?.handleSelect(w); focusCamera?.(w); },
+      onSelect: w => {
+        if (peopleUi) peopleUi.handleSelect(w);
+        else if (w?.person?.kind === 'human') {
+          const chat = document.getElementById('party-chat');
+          if (chat) {
+            chat.hidden = false;
+            const toggle = document.getElementById('party-toggle');
+            if (toggle && toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
+            document.getElementById('party-input')?.focus?.({ preventScroll: true });
+          }
+        }
+        focusCamera?.(w);
+      },
       onMode: on => streetLevel?.(on)
     });
     group.add(people.group);
@@ -663,6 +675,8 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
     landmarks: landmarks.placed,
     animate,
     get people() { return people; },
+    setRemotePlayers(players, selfId, opts) { people?.setRemotePlayers?.(players, selfId, opts); },
+    reportRemotePlayerPosition(playerId, pos) { people?.reportRemotePlayerPosition?.(playerId, pos); },
     // A getter so late-loading parts (Toffee's GLB) show up in getPuneInfo() instead of a build-time snapshot.
     get stats() { return { buildings: buildings.count, towers: towers.count, bridges: bridges.segmentCount, trees: trees.count, trains: trains.length, regionTriangles: region.indices.length / 3, ...(people ? { people: people.stats() } : {}) }; },
     dispose() {

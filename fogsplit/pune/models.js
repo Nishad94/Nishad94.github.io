@@ -304,7 +304,7 @@ function campus(m) {
   }
   const dome = new THREE.Mesh(new THREE.SphereGeometry(0.035, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), m.glassWarm);
   dome.position.set(-0.01, 0.03, 0.05); g.add(dome);
-  g.add(sign('MICROSOFT · COMMERZONE', 0.2, 0.034, 0, 0.27, 0.085, '#8bd4ff', '#0d1b2c'));
+  g.add(sign('COMMERZONE · IT PARK', 0.2, 0.034, 0, 0.27, 0.085, '#8bd4ff', '#0d1b2c'));
   return g;
 }
 

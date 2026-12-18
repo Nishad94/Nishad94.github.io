@@ -266,11 +266,11 @@ Semantic source routing receives a compact version of the recent conversation.
 That matters for a question such as:
 
 ```text
-Where did Nishad work in 2020?
+Which employer did Nishad work at for about three years in the United States?
 → Twitter.
 
-Which location was he at?
-→ Seattle, Washington.
+Which country was that in?
+→ The United States.
 ```
 
 The current profile location is not allowed to replace the historical location
