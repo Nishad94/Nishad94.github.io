@@ -761,29 +761,211 @@ const ANY_GITHUB_ISSUE_URL_RE =
 const STICKY_ANY_ISSUE_REF_RE =
   /(?:https:\/\/github\.com\/([A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*)\/issues\/(\d{1,7})(?:[?#][^\s,;)\]}]*)?(?=$|[\s.,;:!?)\]}])|([A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*)#(\d{1,7})\b|#(\d{1,7})\b)/iy;
 const FIRST_REF_SEP_RE = /(?:[ \t]*:[ \t]*|[ \t]+)/y;
-const LIST_REF_SEP_RE = /(?:[ \t]*,[ \t]*(?:(?:and|&)[ \t]+)?|[ \t]+(?:and|&)[ \t]+|[ \t]+)/y;
+const LIST_REF_SEP_RE = /(?:[ \t]*,[ \t]*(?:(?:and|&)[ \t]+)?|[ \t]+(?:and|&)[ \t]+|[ \t]+)/iy;
 const NEGATION_BEFORE_KEYWORD_RE =
-  /(?:^|[^\w'])(?:not|no|never|without|doesn['’]t|don['’]t|didn['’]t|won['’]t|can['’]t|cannot|shouldn['’]t|wouldn['’]t|isn['’]t|aren['’]t)[ \t]+$/i;
+  /(?:^|[^\w'])(?:no[ \t]+longer|(?:not|doesn['’]t|don['’]t|didn['’]t|won['’]t|can['’]t|cannot|shouldn['’]t|wouldn['’]t|isn['’]t|aren['’]t)(?:[ \t]+yet)?|no|never|without)[ \t]+$/i;
 const SKIP_BEFORE_BARE_TITLE_REF_RE =
-  /(?:^|[^\w'])(?:pr|pull[ \t]+request)[ \t]*:?[ \t]+$|(?:^|[^\w'])(?:not|unlike|excluding|except|without)[ \t]+$/i;
+  /(?:^|[^\w'])(?:pr|pull[ \t]+request)[ \t]*:?[ \t]+$|(?:^|[^\w'])(?:no[ \t]+longer|not|unlike|excluding|except|without)[ \t]+$/i;
+
+const SUPPRESSED_HTML_TAGS = new Set([
+  'code', 'pre', 'del', 's', 'strike', 'script', 'style',
+  'textarea', 'template', 'noscript', 'svg', 'title'
+]);
+const RAW_TEXT_HTML_TAGS = new Set(['script', 'style', 'textarea', 'title']);
+const VOID_HTML_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+  'link', 'meta', 'param', 'source', 'track', 'wbr'
+]);
+const BLOCK_BOUNDARY_HTML_TAGS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd',
+  'details', 'dialog', 'div', 'dl', 'dt', 'fieldset', 'figcaption',
+  'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'header', 'hgroup', 'hr', 'li', 'main', 'nav', 'ol', 'p', 'section',
+  'summary', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'tr', 'ul'
+]);
+const NAMED_HTML_ENTITIES = {
+  amp: '&',
+  apos: "'",
+  gt: '>',
+  lt: '<',
+  nbsp: ' ',
+  quot: '"',
+  rsquo: '’'
+};
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function extractHtmlAnchorHref(openTag) {
-  const match = openTag.match(/[\s]href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
-  return match ? (match[1] ?? match[2] ?? match[3] ?? '').trim() : '';
+function decodeHtmlText(raw) {
+  if (typeof raw !== 'string' || !raw.includes('&')) return raw || '';
+  return raw.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]+));/gi, (match, dec, hex, named) => {
+    if (dec !== undefined) {
+      const code = Number.parseInt(dec, 10);
+      if (!etaMarkdown.utils.isValidEntityCode(code)) return match;
+      return code === 0xa0 ? ' ' : etaMarkdown.utils.fromCodePoint(code);
+    }
+    if (hex !== undefined) {
+      const code = Number.parseInt(hex, 16);
+      if (!etaMarkdown.utils.isValidEntityCode(code)) return match;
+      return code === 0xa0 ? ' ' : etaMarkdown.utils.fromCodePoint(code);
+    }
+    const key = named.toLowerCase();
+    return Object.hasOwn(NAMED_HTML_ENTITIES, key) ? NAMED_HTML_ENTITIES[key] : match;
+  });
+}
+
+function isHtmlSuppressed(openTags) {
+  return openTags.some(entry => entry.suppressed);
+}
+
+function popHtmlTag(openTags, tagName) {
+  for (let i = openTags.length - 1; i >= 0; i--) {
+    if (openTags[i].tag === tagName) {
+      openTags.length = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+function scanHtmlTag(html, start) {
+  const len = html.length;
+  if (start + 1 >= len || html[start] !== '<') return null;
+
+  if (html.startsWith('<!--', start)) {
+    if (html[start + 4] === '>') return { kind: 'comment', end: start + 5 };
+    if (html.startsWith('->', start + 4)) return { kind: 'comment', end: start + 6 };
+    const closeIdx = html.indexOf('-->', start + 4);
+    return { kind: 'comment', end: closeIdx === -1 ? len : closeIdx + 3 };
+  }
+
+  if (html.startsWith('<![CDATA[', start)) {
+    const closeIdx = html.indexOf(']]>', start + 9);
+    return { kind: 'ignore', end: closeIdx === -1 ? len : closeIdx + 3 };
+  }
+
+  if (html[start + 1] === '?') {
+    const closeIdx = html.indexOf('?>', start + 2);
+    return { kind: 'ignore', end: closeIdx === -1 ? len : closeIdx + 2 };
+  }
+
+  if (html[start + 1] === '!' && /[A-Za-z]/.test(html[start + 2] || '')) {
+    let pos = start + 2;
+    let quote = '';
+    while (pos < len) {
+      const ch = html[pos++];
+      if (quote) {
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        return { kind: 'ignore', end: pos };
+      }
+    }
+    return { kind: 'ignore', end: len };
+  }
+
+  if (html[start + 1] === '/') {
+    const nameStart = start + 2;
+    if (nameStart >= len || !/[A-Za-z]/.test(html[nameStart])) return null;
+    let pos = nameStart + 1;
+    while (pos < len && /[A-Za-z0-9-]/.test(html[pos])) pos++;
+    const tag = html.slice(nameStart, pos).toLowerCase();
+    while (pos < len && /\s/.test(html[pos])) pos++;
+    if (pos >= len || html[pos] !== '>') return null;
+    return { kind: 'close', tag, end: pos + 1 };
+  }
+
+  if (!/[A-Za-z]/.test(html[start + 1])) return null;
+  let pos = start + 2;
+  while (pos < len && /[A-Za-z0-9-]/.test(html[pos])) pos++;
+  const tag = html.slice(start + 1, pos).toLowerCase();
+  if (pos >= len || !/[\s/>]/.test(html[pos])) return null;
+
+  let hidden = false;
+  let href = '';
+  let selfClosing = false;
+
+  while (pos < len) {
+    while (pos < len && /\s/.test(html[pos])) pos++;
+    if (pos >= len) return null;
+    if (html[pos] === '>') {
+      return { kind: 'open', tag, hidden, href, selfClosing, end: pos + 1 };
+    }
+    if (html[pos] === '/') {
+      let afterSlash = pos + 1;
+      while (afterSlash < len && /\s/.test(html[afterSlash])) afterSlash++;
+      if (afterSlash < len && html[afterSlash] === '>') {
+        selfClosing = true;
+        return { kind: 'open', tag, hidden, href, selfClosing, end: afterSlash + 1 };
+      }
+      pos++;
+      continue;
+    }
+
+    const attrStart = pos;
+    while (pos < len && !/[\s=/>"'<]/.test(html[pos])) pos++;
+    if (pos === attrStart) {
+      pos++;
+      continue;
+    }
+    const attrName = html.slice(attrStart, pos).toLowerCase();
+    while (pos < len && /\s/.test(html[pos])) pos++;
+
+    let attrVal = '';
+    if (pos < len && html[pos] === '=') {
+      pos++;
+      while (pos < len && /\s/.test(html[pos])) pos++;
+      if (pos < len && (html[pos] === '"' || html[pos] === "'")) {
+        const quote = html[pos++];
+        const valStart = pos;
+        while (pos < len && html[pos] !== quote) pos++;
+        if (pos >= len) return null;
+        attrVal = html.slice(valStart, pos);
+        pos++;
+      } else {
+        const valStart = pos;
+        while (pos < len && !/[\s>"'`<]/.test(html[pos])) {
+          if (html[pos] === '/' && html[pos + 1] === '>') break;
+          pos++;
+        }
+        attrVal = html.slice(valStart, pos);
+      }
+    }
+
+    if (attrName === 'hidden') {
+      hidden = true;
+    } else if (attrName === 'href' && !href) {
+      href = decodeHtmlText(attrVal).trim();
+    }
+  }
+  return null;
+}
+
+function stripLeadingHtmlComments(content) {
+  let pos = 0;
+  let stripped = false;
+  while (pos < content.length) {
+    while (pos < content.length && /\s/.test(content[pos])) pos++;
+    if (!content.startsWith('<!--', pos)) break;
+    const parsed = scanHtmlTag(content, pos);
+    if (!parsed || parsed.kind !== 'comment') break;
+    pos = parsed.end;
+    stripped = true;
+  }
+  return stripped ? content.slice(pos) : null;
 }
 
 function findClosingHtmlAnchor(tokens, openIdx) {
   let depth = 1;
   for (let j = openIdx + 1; j < tokens.length; j++) {
     if (tokens[j].type !== 'html_inline') continue;
-    const content = tokens[j].content || '';
-    if (/^<a(?:\s|>)/i.test(content) && !/\/\s*>$/.test(content)) {
+    const parsed = scanHtmlTag(tokens[j].content || '', 0);
+    if (!parsed) continue;
+    if (parsed.kind === 'open' && parsed.tag === 'a' && !parsed.selfClosing) {
       depth++;
-    } else if (/^<\/a\s*>$/i.test(content)) {
+    } else if (parsed.kind === 'close' && parsed.tag === 'a') {
       depth--;
       if (depth === 0) return j;
     }
@@ -810,17 +992,19 @@ function formatLinkProse(href, inner, sameRepoIssueUrlRe, safeRepo) {
   return ISSUE_LINK_SENTINEL;
 }
 
-function inlineTokensToProse(children, sameRepoIssueUrlRe, safeRepo) {
+function inlineTokensToProse(children, sameRepoIssueUrlRe, safeRepo, outerOpenTags = []) {
   let out = '';
   let strikeDepth = 0;
-  let skipHtmlDepth = 0;
+  const localOpenTags = [];
   const list = Array.isArray(children) ? children : [];
+  const isSuppressed = () =>
+    strikeDepth > 0 || isHtmlSuppressed(outerOpenTags) || isHtmlSuppressed(localOpenTags);
 
   for (let i = 0; i < list.length; i++) {
     const token = list[i];
     if (token.type === 's_open') {
+      if (!isSuppressed()) out += ISSUE_LINK_SENTINEL;
       strikeDepth++;
-      out += ISSUE_LINK_SENTINEL;
       continue;
     }
     if (token.type === 's_close') {
@@ -828,33 +1012,65 @@ function inlineTokensToProse(children, sameRepoIssueUrlRe, safeRepo) {
       continue;
     }
     if (token.type === 'html_inline') {
-      const raw = token.content || '';
-      if (/^<!--/.test(raw)) {
-        out += ISSUE_LINK_SENTINEL;
-      } else if (/^<(?:code|pre|del|s|script|style)\b(?![^>]*\/\s*>)[^>]*>$/i.test(raw)) {
-        skipHtmlDepth++;
-        out += ISSUE_LINK_SENTINEL;
-      } else if (/^<\/(?:code|pre|del|s|script|style)\s*>$/i.test(raw)) {
-        skipHtmlDepth = Math.max(0, skipHtmlDepth - 1);
-      } else if (strikeDepth === 0 && skipHtmlDepth === 0) {
-        if (/^<br\b[^>]*\/?>$/i.test(raw)) {
-          out += '\n';
-        } else if (/^<a(?:\s|>|\/)/i.test(raw)) {
-          const href = extractHtmlAnchorHref(raw);
-          if (/\/\s*>$/.test(raw)) {
-            out += formatLinkProse(href, '', sameRepoIssueUrlRe, safeRepo);
-          } else {
-            const closeIdx = findClosingHtmlAnchor(list, i);
-            const innerEnd = closeIdx === -1 ? list.length : closeIdx;
-            const inner = inlineTokensToProse(list.slice(i + 1, innerEnd), sameRepoIssueUrlRe, safeRepo).trim();
-            out += formatLinkProse(href, inner, sameRepoIssueUrlRe, safeRepo);
-            i = closeIdx === -1 ? list.length - 1 : closeIdx;
-          }
+      const parsed = scanHtmlTag(token.content || '', 0);
+      if (!parsed || parsed.kind === 'comment' || parsed.kind === 'ignore') {
+        continue;
+      }
+      if (parsed.kind === 'close') {
+        if (!popHtmlTag(localOpenTags, parsed.tag)) {
+          popHtmlTag(outerOpenTags, parsed.tag);
         }
+        if (!isSuppressed() && BLOCK_BOUNDARY_HTML_TAGS.has(parsed.tag)) {
+          out += '\n';
+        }
+        continue;
+      }
+
+      const wasSuppressed = isSuppressed();
+      const tagSuppressed = parsed.hidden || SUPPRESSED_HTML_TAGS.has(parsed.tag);
+      if (tagSuppressed) {
+        if (!wasSuppressed) out += ISSUE_LINK_SENTINEL;
+        if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
+          localOpenTags.push({ tag: parsed.tag, suppressed: true });
+        }
+        continue;
+      }
+      if (wasSuppressed) {
+        if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
+          localOpenTags.push({ tag: parsed.tag, suppressed: false });
+        }
+        continue;
+      }
+      if (parsed.tag === 'a') {
+        if (parsed.selfClosing) {
+          out += formatLinkProse(parsed.href, '', sameRepoIssueUrlRe, safeRepo);
+        } else {
+          const closeIdx = findClosingHtmlAnchor(list, i);
+          const innerEnd = closeIdx === -1 ? list.length : closeIdx;
+          const inner = inlineTokensToProse(
+            list.slice(i + 1, innerEnd),
+            sameRepoIssueUrlRe,
+            safeRepo,
+            outerOpenTags
+          ).trim();
+          out += formatLinkProse(parsed.href, inner, sameRepoIssueUrlRe, safeRepo);
+          i = closeIdx === -1 ? list.length - 1 : closeIdx;
+        }
+        continue;
+      }
+      if (parsed.tag === 'img' || parsed.tag === 'input') {
+        out += ISSUE_LINK_SENTINEL;
+        continue;
+      }
+      if (BLOCK_BOUNDARY_HTML_TAGS.has(parsed.tag)) {
+        out += '\n';
+      }
+      if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
+        localOpenTags.push({ tag: parsed.tag, suppressed: false });
       }
       continue;
     }
-    if (strikeDepth > 0 || skipHtmlDepth > 0) continue;
+    if (isSuppressed()) continue;
 
     if (token.type === 'code_inline' || token.type === 'image') {
       out += ISSUE_LINK_SENTINEL;
@@ -872,7 +1088,7 @@ function inlineTokensToProse(children, sameRepoIssueUrlRe, safeRepo) {
       const closeIdx = findMatchingClose(list, i);
       const href = typeof token.attrGet === 'function' ? (token.attrGet('href') || '').trim() : '';
       const inner = closeIdx !== -1
-        ? inlineTokensToProse(list.slice(i + 1, closeIdx), sameRepoIssueUrlRe, safeRepo).trim()
+        ? inlineTokensToProse(list.slice(i + 1, closeIdx), sameRepoIssueUrlRe, safeRepo, outerOpenTags).trim()
         : '';
       out += formatLinkProse(href, inner, sameRepoIssueUrlRe, safeRepo);
       if (closeIdx !== -1) i = closeIdx;
@@ -885,7 +1101,160 @@ function inlineTokensToProse(children, sameRepoIssueUrlRe, safeRepo) {
   return out;
 }
 
-function extractProseLinesFromTokens(tokens, sameRepoIssueUrlRe, safeRepo, lines = [], depth = 0) {
+function extractProseFromHtmlBlock(html, sameRepoIssueUrlRe, safeRepo, htmlState) {
+  const openTags = htmlState.openTags;
+  let out = '';
+  let activeAnchor = null;
+  let pos = 0;
+
+  const append = value => {
+    if (!value) return;
+    if (activeAnchor) {
+      activeAnchor.inner += value;
+    } else {
+      out += value;
+    }
+  };
+
+  const flushAnchor = () => {
+    if (!activeAnchor) return;
+    const formatted = formatLinkProse(
+      activeAnchor.href,
+      activeAnchor.inner.trim(),
+      sameRepoIssueUrlRe,
+      safeRepo
+    );
+    activeAnchor = null;
+    out += formatted;
+  };
+
+  const emitText = rawText => {
+    if (!rawText || isHtmlSuppressed(openTags)) return;
+    const decoded = decodeHtmlText(rawText).replace(/[\r\n]+/g, ' ');
+    if (decoded) append(decoded);
+  };
+
+  while (pos < html.length) {
+    const ltIdx = html.indexOf('<', pos);
+    if (ltIdx === -1) {
+      emitText(html.slice(pos));
+      break;
+    }
+    if (ltIdx > pos) {
+      emitText(html.slice(pos, ltIdx));
+    }
+
+    const parsed = scanHtmlTag(html, ltIdx);
+    if (!parsed) {
+      emitText('<');
+      pos = ltIdx + 1;
+      continue;
+    }
+    pos = parsed.end;
+
+    if (parsed.kind === 'comment' || parsed.kind === 'ignore') {
+      continue;
+    }
+
+    if (parsed.kind === 'close') {
+      if (activeAnchor && parsed.tag === 'a') {
+        popHtmlTag(openTags, 'a');
+        activeAnchor.depth--;
+        if (activeAnchor.depth === 0) {
+          flushAnchor();
+        }
+        continue;
+      }
+      popHtmlTag(openTags, parsed.tag);
+      if (activeAnchor && openTags.length <= activeAnchor.startOpenLen) {
+        flushAnchor();
+      }
+      if (!isHtmlSuppressed(openTags) && BLOCK_BOUNDARY_HTML_TAGS.has(parsed.tag)) {
+        append('\n');
+      }
+      continue;
+    }
+
+    const wasSuppressed = isHtmlSuppressed(openTags);
+    const tagSuppressed = parsed.hidden || SUPPRESSED_HTML_TAGS.has(parsed.tag);
+
+    if (RAW_TEXT_HTML_TAGS.has(parsed.tag) && !parsed.selfClosing) {
+      if (!wasSuppressed) append(ISSUE_LINK_SENTINEL);
+      const closeRe = new RegExp(`<\\/${parsed.tag}\\s*>`, 'gi');
+      closeRe.lastIndex = pos;
+      const closeMatch = closeRe.exec(html);
+      if (closeMatch) {
+        pos = closeMatch.lastIndex;
+      } else {
+        openTags.push({ tag: parsed.tag, suppressed: true });
+        pos = html.length;
+      }
+      continue;
+    }
+
+    if (tagSuppressed) {
+      if (!wasSuppressed) append(ISSUE_LINK_SENTINEL);
+      if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
+        openTags.push({ tag: parsed.tag, suppressed: true });
+      }
+      continue;
+    }
+
+    if (wasSuppressed) {
+      if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
+        openTags.push({ tag: parsed.tag, suppressed: false });
+      }
+      continue;
+    }
+
+    if (parsed.tag === 'a') {
+      if (parsed.selfClosing) {
+        append(formatLinkProse(parsed.href, '', sameRepoIssueUrlRe, safeRepo));
+      } else if (activeAnchor) {
+        activeAnchor.depth++;
+        openTags.push({ tag: 'a', suppressed: false });
+      } else {
+        activeAnchor = {
+          href: parsed.href,
+          depth: 1,
+          inner: '',
+          startOpenLen: openTags.length
+        };
+        openTags.push({ tag: 'a', suppressed: false });
+      }
+      continue;
+    }
+
+    if (parsed.tag === 'img' || parsed.tag === 'input') {
+      append(ISSUE_LINK_SENTINEL);
+      continue;
+    }
+
+    if (BLOCK_BOUNDARY_HTML_TAGS.has(parsed.tag)) {
+      append('\n');
+    }
+
+    if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
+      openTags.push({ tag: parsed.tag, suppressed: false });
+    }
+  }
+
+  if (activeAnchor) {
+    popHtmlTag(openTags, 'a');
+    flushAnchor();
+  }
+
+  return out;
+}
+
+function extractProseLinesFromTokens(
+  tokens,
+  sameRepoIssueUrlRe,
+  safeRepo,
+  lines = [],
+  depth = 0,
+  htmlState = { openTags: [] }
+) {
   for (const token of tokens || []) {
     if (token.type === 'fence' || token.type === 'code_block') {
       lines.push(ISSUE_LINK_SENTINEL);
@@ -893,27 +1262,36 @@ function extractProseLinesFromTokens(tokens, sameRepoIssueUrlRe, safeRepo, lines
     }
     if (token.type === 'html_block') {
       const content = token.content || '';
-      if (depth < 4 && content.trimStart().startsWith('<!--')) {
-        let rest = content;
-        while (/^\s*<!--/.test(rest)) {
-          rest = rest.replace(/^\s*<!--[\s\S]*?(?:-->|$)/, '');
+      if (depth < 4 && !isHtmlSuppressed(htmlState.openTags)) {
+        const afterLeadingComments = stripLeadingHtmlComments(content);
+        if (afterLeadingComments !== null) {
+          const trimmedRest = afterLeadingComments.trim();
+          if (trimmedRest && trimmedRest !== content.trim()) {
+            extractProseLinesFromTokens(
+              etaMarkdown.parse(trimmedRest, {}),
+              sameRepoIssueUrlRe,
+              safeRepo,
+              lines,
+              depth + 1,
+              htmlState
+            );
+          }
+          continue;
         }
-        const trimmedRest = rest.trim();
-        if (trimmedRest && trimmedRest !== content.trim()) {
-          extractProseLinesFromTokens(etaMarkdown.parse(trimmedRest, {}), sameRepoIssueUrlRe, safeRepo, lines, depth + 1);
-        } else {
-          lines.push(ISSUE_LINK_SENTINEL);
+      }
+      const prose = extractProseFromHtmlBlock(content, sameRepoIssueUrlRe, safeRepo, htmlState);
+      if (prose) {
+        for (const subline of prose.split('\n')) {
+          if (subline) lines.push(subline);
         }
-      } else {
-        lines.push(ISSUE_LINK_SENTINEL);
       }
       continue;
     }
     if (token.type === 'inline') {
-      const prose = inlineTokensToProse(token.children, sameRepoIssueUrlRe, safeRepo);
+      const prose = inlineTokensToProse(token.children, sameRepoIssueUrlRe, safeRepo, htmlState.openTags);
       if (prose) {
         for (const subline of prose.split('\n')) {
-          lines.push(subline);
+          if (subline) lines.push(subline);
         }
       }
     }

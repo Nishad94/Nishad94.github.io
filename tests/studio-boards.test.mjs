@@ -1106,6 +1106,69 @@ test('PR-to-issue linking handles HTML anchors, CommonMark softbreaks, parenthes
   );
 });
 
+test('PR-to-issue linking handles uppercase conjunctions, compound negations, inline HTML comments, and block HTML prose', () => {
+  // 1. Case-insensitive conjunctions in issue reference lists (including Oxford commas and negated lists).
+  assert.deepEqual(extractReferencedIssueNumbers('FIXES #20 AND #21'), [20, 21]);
+  assert.deepEqual(extractReferencedIssueNumbers('FIXES #20, #21, AND #22'), [20, 21, 22]);
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes (#20, #21, And #22)'), [20, 21, 22]);
+  assert.deepEqual(extractReferencedIssueNumbers('Does not close #20 AND #21'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('Does not close #20 AND #21', undefined, { allowBareRefs: true }), []);
+
+  // 2. Compound negation ("no longer", "not yet") suppresses linking in bodies and PR titles.
+  assert.deepEqual(extractReferencedIssueNumbers('No longer fixes #78'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('This PR no longer closes #20 and no longer relates to #21.'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('**No longer** fixes #20, #21, AND #22'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('No\nlonger\nfixes #78'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('Does not yet fix #78'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('No longer fixes #78', undefined, { allowBareRefs: true }), []);
+  assert.deepEqual(extractReferencedIssueNumbers('No longer fixes #78 (#77)', undefined, { allowBareRefs: true }), [77]);
+
+  // 3. Invisible HTML comments are skipped without breaking linking or negation.
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes <!-- note --> #77'), [77]);
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes <!--\nnote\n--> #77'), [77]);
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes <!-- Fixes #94 --> #77'), [77]);
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes #20 <!-- note --> AND #21'), [20, 21]);
+  assert.deepEqual(extractReferencedIssueNumbers('Does not <!-- note --> close #20'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('Does not <!-- note --> close #20', undefined, { allowBareRefs: true }), []);
+  assert.deepEqual(extractReferencedIssueNumbers('No <!-- note --> longer fixes #78'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('<!-- Fixes #94 -->'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes <!-- #94 -->'), []);
+
+  // 4. Visible prose inside block HTML links normally while comments, code, strikethrough, hidden tags, and foreign links stay excluded.
+  assert.deepEqual(extractReferencedIssueNumbers('<div>Fixes #77</div>'), [77]);
+  assert.deepEqual(extractReferencedIssueNumbers('<div>\nFixes #77\n</div>'), [77]);
+  assert.deepEqual(extractReferencedIssueNumbers('<!-- banner --><div>Fixes #77</div>'), [77]);
+  assert.deepEqual(extractReferencedIssueNumbers('<details><summary>Linked</summary>\nFIXES #20 AND #21\n</details>'), [20, 21]);
+  assert.deepEqual(extractReferencedIssueNumbers('<div>Fixes <!-- note --> #77</div>'), [77]);
+  assert.deepEqual(extractReferencedIssueNumbers('<div>Does not <!-- note --> close #20</div>'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('<div>No longer fixes #78</div>'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('<div>Fixes #77 &amp; #78</div>'), [77, 78]);
+  assert.deepEqual(extractReferencedIssueNumbers('<div>Doesn&#39;t fix #78</div>'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('<p>Fixes <code>#99</code> and <del>Fixes #98</del> and Fixes #77</p>'), [77]);
+  assert.deepEqual(extractReferencedIssueNumbers('<pre>Fixes #99</pre>'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('<pre><code>Fixes #99</code></pre> Fixes #77'), [77]);
+  assert.deepEqual(
+    extractReferencedIssueNumbers('<script>Fixes #99</script>\n<style>/* Fixes #98 */</style>\n<textarea>Fixes #97</textarea>'),
+    []
+  );
+  assert.deepEqual(extractReferencedIssueNumbers('<div hidden>Fixes #99</div>'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('<div title="a > b" data-note="Fixes #99">Fixes #77</div>'), [77]);
+  assert.deepEqual(extractReferencedIssueNumbers('<div>Fixes #74<br>#78 is untouched</div>'), [74]);
+  assert.deepEqual(extractReferencedIssueNumbers('<table><tr><td>Fixes #74</td><td>#78</td></tr></table>'), [74]);
+  assert.deepEqual(extractReferencedIssueNumbers('<div>Fixes #74</div>\n#78 is untouched'), [74]);
+  assert.deepEqual(
+    extractReferencedIssueNumbers(
+      `<div>Fixes <a href="${REPO_BASE}/issues/77">#77</a>, <a href="https://github.com/other/repo/issues/96">#96</a>, <a href="${REPO_BASE}/pull/97">#97</a></div>`
+    ),
+    [77]
+  );
+  assert.deepEqual(
+    extractReferencedIssueNumbers(`<div><a href="${REPO_BASE}/issues/79"><b>Fixes #79</b></a></div>`),
+    [79]
+  );
+  assert.deepEqual(extractReferencedIssueNumbers('<del>\n\nFixes #99\n\n</del>\n\nFixes #77'), [77]);
+});
+
 test('linked PR fetch failure falls back to empty linked_prs without breaking the snapshot', async () => {
   const execImpl = async (_cmd, args) => {
     const route = args.at(-1);
