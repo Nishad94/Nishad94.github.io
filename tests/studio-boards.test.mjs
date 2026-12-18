@@ -1151,6 +1151,10 @@ test('PR-to-issue linking handles uppercase conjunctions, compound negations, in
     extractReferencedIssueNumbers('<script>Fixes #99</script>\n<style>/* Fixes #98 */</style>\n<textarea>Fixes #97</textarea>'),
     []
   );
+  // Raw-text suppressed elements resume scanning immediately after their closing tag.
+  assert.deepEqual(extractReferencedIssueNumbers('<div><textarea>example</textarea>Fixes #77</div>'), [77]);
+  assert.deepEqual(extractReferencedIssueNumbers('<div><script>Fixes #99</script>Fixes #77</div>'), [77]);
+  assert.deepEqual(extractReferencedIssueNumbers('<div><style>/* Fixes #99 */</style>Fixes #77</div>'), [77]);
   assert.deepEqual(extractReferencedIssueNumbers('<div hidden>Fixes #99</div>'), []);
   assert.deepEqual(extractReferencedIssueNumbers('<div title="a > b" data-note="Fixes #99">Fixes #77</div>'), [77]);
   assert.deepEqual(extractReferencedIssueNumbers('<div>Fixes #74<br>#78 is untouched</div>'), [74]);
@@ -1165,6 +1169,35 @@ test('PR-to-issue linking handles uppercase conjunctions, compound negations, in
   assert.deepEqual(
     extractReferencedIssueNumbers(`<div><a href="${REPO_BASE}/issues/79"><b>Fixes #79</b></a></div>`),
     [79]
+  );
+  // Multi-block HTML anchors spanning blank lines preserve their destination filter until </a>.
+  assert.deepEqual(
+    extractReferencedIssueNumbers('<a href="https://github.com/other/repo/issues/96">\n\nFixes #96\n\n</a>'),
+    []
+  );
+  assert.deepEqual(
+    extractReferencedIssueNumbers(`<a href="${REPO_BASE}/pull/97">\n\nFixes #97\n\n</a>`),
+    []
+  );
+  assert.deepEqual(
+    extractReferencedIssueNumbers(`<a href="${REPO_BASE}/issues/77">\n\nFixes #77\n\n</a>`),
+    [77]
+  );
+  assert.deepEqual(
+    extractReferencedIssueNumbers(`<a href="${REPO_BASE}/issues/80">\n\nFixes #11\n\n</a>`),
+    [80]
+  );
+  assert.deepEqual(
+    extractReferencedIssueNumbers('<a href="https://github.com/other/repo/issues/96">\n\nFixes #96 </a> Fixes #77'),
+    [77]
+  );
+  assert.deepEqual(
+    extractReferencedIssueNumbers('Intro <a href="https://github.com/other/repo/issues/96">\n\nFixes #96\n\n</a>'),
+    []
+  );
+  assert.deepEqual(
+    extractReferencedIssueNumbers('<div>\n<a href="https://github.com/other/repo/issues/96">\n\nFixes #96\n\n</div>\n\nFixes #77'),
+    [77]
   );
   assert.deepEqual(extractReferencedIssueNumbers('<del>\n\nFixes #99\n\n</del>\n\nFixes #77'), [77]);
 });

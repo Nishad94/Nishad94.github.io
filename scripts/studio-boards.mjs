@@ -992,18 +992,64 @@ function formatLinkProse(href, inner, sameRepoIssueUrlRe, safeRepo) {
   return ISSUE_LINK_SENTINEL;
 }
 
-function inlineTokensToProse(children, sameRepoIssueUrlRe, safeRepo, outerOpenTags = []) {
+function startActiveAnchor(htmlState, href, currentOut) {
+  const lastNl = currentOut.lastIndexOf('\n');
+  const prefix = lastNl === -1 ? currentOut : currentOut.slice(lastNl + 1);
+  const remainingOut = lastNl === -1 ? '' : currentOut.slice(0, lastNl + 1);
+  htmlState.activeAnchor = {
+    href,
+    depth: 1,
+    prefix,
+    inner: '',
+    startOpenLen: htmlState.openTags.length
+  };
+  htmlState.openTags.push({ tag: 'a', suppressed: false });
+  return remainingOut;
+}
+
+function flushActiveAnchor(htmlState, sameRepoIssueUrlRe, safeRepo) {
+  const anchor = htmlState.activeAnchor;
+  if (!anchor) return '';
+  htmlState.activeAnchor = null;
+  const formatted = formatLinkProse(
+    anchor.href,
+    anchor.inner.trim(),
+    sameRepoIssueUrlRe,
+    safeRepo
+  );
+  return `${anchor.prefix}${formatted}`;
+}
+
+function inlineTokensToProse(
+  children,
+  sameRepoIssueUrlRe,
+  safeRepo,
+  htmlState = { openTags: [], activeAnchor: null }
+) {
+  const outerOpenTags = htmlState.openTags;
   let out = '';
   let strikeDepth = 0;
   const localOpenTags = [];
   const list = Array.isArray(children) ? children : [];
   const isSuppressed = () =>
     strikeDepth > 0 || isHtmlSuppressed(outerOpenTags) || isHtmlSuppressed(localOpenTags);
+  const append = value => {
+    if (!value) return;
+    if (htmlState.activeAnchor) {
+      htmlState.activeAnchor.inner += value;
+    } else {
+      out += value;
+    }
+  };
+
+  if (htmlState.activeAnchor && htmlState.activeAnchor.inner && !htmlState.activeAnchor.inner.endsWith('\n')) {
+    htmlState.activeAnchor.inner += '\n';
+  }
 
   for (let i = 0; i < list.length; i++) {
     const token = list[i];
     if (token.type === 's_open') {
-      if (!isSuppressed()) out += ISSUE_LINK_SENTINEL;
+      if (!isSuppressed()) append(ISSUE_LINK_SENTINEL);
       strikeDepth++;
       continue;
     }
@@ -1017,11 +1063,26 @@ function inlineTokensToProse(children, sameRepoIssueUrlRe, safeRepo, outerOpenTa
         continue;
       }
       if (parsed.kind === 'close') {
+        if (htmlState.activeAnchor && parsed.tag === 'a') {
+          if (!popHtmlTag(localOpenTags, 'a')) {
+            popHtmlTag(outerOpenTags, 'a');
+          }
+          htmlState.activeAnchor.depth--;
+          if (htmlState.activeAnchor.depth === 0) {
+            localOpenTags.length = 0;
+            out += flushActiveAnchor(htmlState, sameRepoIssueUrlRe, safeRepo);
+          }
+          continue;
+        }
         if (!popHtmlTag(localOpenTags, parsed.tag)) {
           popHtmlTag(outerOpenTags, parsed.tag);
+          if (htmlState.activeAnchor && outerOpenTags.length <= htmlState.activeAnchor.startOpenLen) {
+            localOpenTags.length = 0;
+            out += flushActiveAnchor(htmlState, sameRepoIssueUrlRe, safeRepo);
+          }
         }
         if (!isSuppressed() && BLOCK_BOUNDARY_HTML_TAGS.has(parsed.tag)) {
-          out += '\n';
+          append('\n');
         }
         continue;
       }
@@ -1029,7 +1090,7 @@ function inlineTokensToProse(children, sameRepoIssueUrlRe, safeRepo, outerOpenTa
       const wasSuppressed = isSuppressed();
       const tagSuppressed = parsed.hidden || SUPPRESSED_HTML_TAGS.has(parsed.tag);
       if (tagSuppressed) {
-        if (!wasSuppressed) out += ISSUE_LINK_SENTINEL;
+        if (!wasSuppressed) append(ISSUE_LINK_SENTINEL);
         if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
           localOpenTags.push({ tag: parsed.tag, suppressed: true });
         }
@@ -1043,27 +1104,33 @@ function inlineTokensToProse(children, sameRepoIssueUrlRe, safeRepo, outerOpenTa
       }
       if (parsed.tag === 'a') {
         if (parsed.selfClosing) {
-          out += formatLinkProse(parsed.href, '', sameRepoIssueUrlRe, safeRepo);
+          append(formatLinkProse(parsed.href, '', sameRepoIssueUrlRe, safeRepo));
+        } else if (htmlState.activeAnchor) {
+          htmlState.activeAnchor.depth++;
+          outerOpenTags.push({ tag: 'a', suppressed: false });
         } else {
           const closeIdx = findClosingHtmlAnchor(list, i);
-          const innerEnd = closeIdx === -1 ? list.length : closeIdx;
-          const inner = inlineTokensToProse(
-            list.slice(i + 1, innerEnd),
-            sameRepoIssueUrlRe,
-            safeRepo,
-            outerOpenTags
-          ).trim();
-          out += formatLinkProse(parsed.href, inner, sameRepoIssueUrlRe, safeRepo);
-          i = closeIdx === -1 ? list.length - 1 : closeIdx;
+          if (closeIdx !== -1) {
+            const inner = inlineTokensToProse(
+              list.slice(i + 1, closeIdx),
+              sameRepoIssueUrlRe,
+              safeRepo,
+              { openTags: [...outerOpenTags], activeAnchor: null }
+            ).trim();
+            append(formatLinkProse(parsed.href, inner, sameRepoIssueUrlRe, safeRepo));
+            i = closeIdx;
+          } else {
+            out = startActiveAnchor(htmlState, parsed.href, out);
+          }
         }
         continue;
       }
       if (parsed.tag === 'img' || parsed.tag === 'input') {
-        out += ISSUE_LINK_SENTINEL;
+        append(ISSUE_LINK_SENTINEL);
         continue;
       }
       if (BLOCK_BOUNDARY_HTML_TAGS.has(parsed.tag)) {
-        out += '\n';
+        append('\n');
       }
       if (!parsed.selfClosing && !VOID_HTML_TAGS.has(parsed.tag)) {
         localOpenTags.push({ tag: parsed.tag, suppressed: false });
@@ -1073,29 +1140,34 @@ function inlineTokensToProse(children, sameRepoIssueUrlRe, safeRepo, outerOpenTa
     if (isSuppressed()) continue;
 
     if (token.type === 'code_inline' || token.type === 'image') {
-      out += ISSUE_LINK_SENTINEL;
+      append(ISSUE_LINK_SENTINEL);
       continue;
     }
     if (token.type === 'softbreak') {
-      out += ' ';
+      append(' ');
       continue;
     }
     if (token.type === 'hardbreak') {
-      out += '\n';
+      append('\n');
       continue;
     }
     if (token.type === 'link_open') {
       const closeIdx = findMatchingClose(list, i);
       const href = typeof token.attrGet === 'function' ? (token.attrGet('href') || '').trim() : '';
       const inner = closeIdx !== -1
-        ? inlineTokensToProse(list.slice(i + 1, closeIdx), sameRepoIssueUrlRe, safeRepo, outerOpenTags).trim()
+        ? inlineTokensToProse(
+          list.slice(i + 1, closeIdx),
+          sameRepoIssueUrlRe,
+          safeRepo,
+          { openTags: [...outerOpenTags], activeAnchor: null }
+        ).trim()
         : '';
-      out += formatLinkProse(href, inner, sameRepoIssueUrlRe, safeRepo);
+      append(formatLinkProse(href, inner, sameRepoIssueUrlRe, safeRepo));
       if (closeIdx !== -1) i = closeIdx;
       continue;
     }
     if (token.type === 'text') {
-      out += token.content;
+      append(token.content);
     }
   }
   return out;
@@ -1104,28 +1176,15 @@ function inlineTokensToProse(children, sameRepoIssueUrlRe, safeRepo, outerOpenTa
 function extractProseFromHtmlBlock(html, sameRepoIssueUrlRe, safeRepo, htmlState) {
   const openTags = htmlState.openTags;
   let out = '';
-  let activeAnchor = null;
   let pos = 0;
 
   const append = value => {
     if (!value) return;
-    if (activeAnchor) {
-      activeAnchor.inner += value;
+    if (htmlState.activeAnchor) {
+      htmlState.activeAnchor.inner += value;
     } else {
       out += value;
     }
-  };
-
-  const flushAnchor = () => {
-    if (!activeAnchor) return;
-    const formatted = formatLinkProse(
-      activeAnchor.href,
-      activeAnchor.inner.trim(),
-      sameRepoIssueUrlRe,
-      safeRepo
-    );
-    activeAnchor = null;
-    out += formatted;
   };
 
   const emitText = rawText => {
@@ -1157,17 +1216,17 @@ function extractProseFromHtmlBlock(html, sameRepoIssueUrlRe, safeRepo, htmlState
     }
 
     if (parsed.kind === 'close') {
-      if (activeAnchor && parsed.tag === 'a') {
+      if (htmlState.activeAnchor && parsed.tag === 'a') {
         popHtmlTag(openTags, 'a');
-        activeAnchor.depth--;
-        if (activeAnchor.depth === 0) {
-          flushAnchor();
+        htmlState.activeAnchor.depth--;
+        if (htmlState.activeAnchor.depth === 0) {
+          out += flushActiveAnchor(htmlState, sameRepoIssueUrlRe, safeRepo);
         }
         continue;
       }
       popHtmlTag(openTags, parsed.tag);
-      if (activeAnchor && openTags.length <= activeAnchor.startOpenLen) {
-        flushAnchor();
+      if (htmlState.activeAnchor && openTags.length <= htmlState.activeAnchor.startOpenLen) {
+        out += flushActiveAnchor(htmlState, sameRepoIssueUrlRe, safeRepo);
       }
       if (!isHtmlSuppressed(openTags) && BLOCK_BOUNDARY_HTML_TAGS.has(parsed.tag)) {
         append('\n');
@@ -1184,7 +1243,7 @@ function extractProseFromHtmlBlock(html, sameRepoIssueUrlRe, safeRepo, htmlState
       closeRe.lastIndex = pos;
       const closeMatch = closeRe.exec(html);
       if (closeMatch) {
-        pos = closeMatch.lastIndex;
+        pos = closeRe.lastIndex;
       } else {
         openTags.push({ tag: parsed.tag, suppressed: true });
         pos = html.length;
@@ -1210,17 +1269,11 @@ function extractProseFromHtmlBlock(html, sameRepoIssueUrlRe, safeRepo, htmlState
     if (parsed.tag === 'a') {
       if (parsed.selfClosing) {
         append(formatLinkProse(parsed.href, '', sameRepoIssueUrlRe, safeRepo));
-      } else if (activeAnchor) {
-        activeAnchor.depth++;
+      } else if (htmlState.activeAnchor) {
+        htmlState.activeAnchor.depth++;
         openTags.push({ tag: 'a', suppressed: false });
       } else {
-        activeAnchor = {
-          href: parsed.href,
-          depth: 1,
-          inner: '',
-          startOpenLen: openTags.length
-        };
-        openTags.push({ tag: 'a', suppressed: false });
+        out = startActiveAnchor(htmlState, parsed.href, out);
       }
       continue;
     }
@@ -1239,11 +1292,6 @@ function extractProseFromHtmlBlock(html, sameRepoIssueUrlRe, safeRepo, htmlState
     }
   }
 
-  if (activeAnchor) {
-    popHtmlTag(openTags, 'a');
-    flushAnchor();
-  }
-
   return out;
 }
 
@@ -1253,11 +1301,15 @@ function extractProseLinesFromTokens(
   safeRepo,
   lines = [],
   depth = 0,
-  htmlState = { openTags: [] }
+  htmlState = { openTags: [], activeAnchor: null }
 ) {
   for (const token of tokens || []) {
     if (token.type === 'fence' || token.type === 'code_block') {
-      lines.push(ISSUE_LINK_SENTINEL);
+      if (htmlState.activeAnchor) {
+        htmlState.activeAnchor.inner += ISSUE_LINK_SENTINEL;
+      } else {
+        lines.push(ISSUE_LINK_SENTINEL);
+      }
       continue;
     }
     if (token.type === 'html_block') {
@@ -1288,11 +1340,20 @@ function extractProseLinesFromTokens(
       continue;
     }
     if (token.type === 'inline') {
-      const prose = inlineTokensToProse(token.children, sameRepoIssueUrlRe, safeRepo, htmlState.openTags);
+      const prose = inlineTokensToProse(token.children, sameRepoIssueUrlRe, safeRepo, htmlState);
       if (prose) {
         for (const subline of prose.split('\n')) {
           if (subline) lines.push(subline);
         }
+      }
+    }
+  }
+  if (depth === 0 && htmlState.activeAnchor) {
+    popHtmlTag(htmlState.openTags, 'a');
+    const trailing = flushActiveAnchor(htmlState, sameRepoIssueUrlRe, safeRepo);
+    if (trailing) {
+      for (const subline of trailing.split('\n')) {
+        if (subline) lines.push(subline);
       }
     }
   }
