@@ -54,7 +54,7 @@ async function stubExternal(page) {
   await page.route('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/**', route =>
     route.fulfill({ contentType: 'application/javascript', body: TINY_ADDON_STUB })
   );
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/sev2/code-review', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/sev2/code-review', route =>
     route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({
@@ -62,7 +62,7 @@ async function stubExternal(page) {
       })
     })
   );
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/sev2/design-review', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/sev2/design-review', route =>
     route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({
@@ -70,7 +70,7 @@ async function stubExternal(page) {
       })
     })
   );
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/sev2/chat', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/sev2/chat', route =>
     route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({
@@ -78,7 +78,7 @@ async function stubExternal(page) {
       })
     })
   );
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/tts', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/tts', route =>
     route.fulfill({ status: 204, body: '' })
   );
 }
@@ -153,7 +153,7 @@ test('SEV-2 gameplay loop: briefing, Python IDE + Staff Review, Chaos Lab, Trivi
   await expect(page.locator('#py-ac-popup')).toBeVisible();
   await expect(page.locator('#py-ac-popup')).toContainText('return');
   // Verify Live Coding Interviewer Q&A + Hint Penalty Points System!
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/sev2/interviewer-ask', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/sev2/interviewer-ask', route =>
     route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({
@@ -192,10 +192,10 @@ test('SEV-2 gameplay loop: briefing, Python IDE + Staff Review, Chaos Lab, Trivi
   await expect(page.locator('#stat-gates')).toHaveText('1 / 4');
 
   // Verify NPC live AI Q&A automatically streams from self-hosted Qwen3.5-9B if Cloudflare Workers AI hits daily neuron cap!
-  await page.route('https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/sev2/chat', route =>
+  await page.route('https://nishad-sev1-ai.nishad-ai.workers.dev/sev2/chat', route =>
     route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'ai_failed' }) })
   );
-  await page.route('https://nishad-ai-laptop.nishad-dawkhar94.workers.dev**', route =>
+  await page.route('https://nishad-ai-laptop.nishad-ai.workers.dev**', route =>
     route.fulfill({
       status: 200,
       contentType: 'text/event-stream',

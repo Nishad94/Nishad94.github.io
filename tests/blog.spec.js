@@ -132,7 +132,7 @@ test('homepage activity renders build-time commits without calling the GitHub AP
       url: `https://github.com/Nishad94/Nishad94.github.io/commit/${sha}`
     }]
   } }));
-  await page.route('https://nishad-ai-proxy.nishad-dawkhar94.workers.dev/activity', route => route.fulfill({ json: {
+  await page.route('https://nishad-ai-proxy.nishad-ai.workers.dev/activity', route => route.fulfill({ json: {
     schema: 'nishad.visitor-activity.v1',
     generated_at: new Date().toISOString(),
     retention_days: 90,

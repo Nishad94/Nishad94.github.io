@@ -13,7 +13,7 @@ export const GAIN_LEVELS = Object.freeze({
 const MUTE_KEY = 'nishad_sev2_muted';
 const VOICE_KEY = 'nishad_sev2_voice_enabled';
 const TTS_URL_KEY = 'nishad_sev2_tts_url';
-const TTS_ENDPOINT_DEFAULT = 'https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/tts';
+const TTS_ENDPOINT_DEFAULT = 'https://nishad-sev1-ai.nishad-ai.workers.dev/tts';
 
 // ~94 BPM, six beats per bar => ~3.83s bar. Twelve eighth-note steps per bar.
 const BPM = 94;

@@ -13,7 +13,7 @@ export const GAME_META = {
   title: 'Soundcheck at Monsoon Lake',
   subtitle: 'A Playable Systems Mystery at Dusk',
   route: '/sev1/',
-  defaultWorkersAiEndpoint: 'https://nishad-sev1-ai.nishad-dawkhar94.workers.dev/chat'
+  defaultWorkersAiEndpoint: 'https://nishad-sev1-ai.nishad-ai.workers.dev/chat'
 };
 
 export const ZONES = {

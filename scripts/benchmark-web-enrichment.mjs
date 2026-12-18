@@ -4,7 +4,7 @@ import { applyWebIntent, createSiteKnowledge, parseWebIntent, webIntentMessages 
 import { readChatStream } from '../assets/chat-stream.js';
 
 const gateway = new URL(process.argv[2] || 'http://127.0.0.1:8094/');
-const searchEndpoint = new URL(process.argv[3] || 'https://nishad-ai-proxy.nishad-dawkhar94.workers.dev/search');
+const searchEndpoint = new URL(process.argv[3] || 'https://nishad-ai-proxy.nishad-ai.workers.dev/search');
 if (gateway.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(gateway.hostname)) {
   throw new Error('The Qwen benchmark endpoint must be a loopback HTTP gateway.');
 }
