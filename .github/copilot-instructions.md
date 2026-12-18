@@ -1,6 +1,6 @@
 # Copilot Instructions — `nishad://multiverse` (`nishad.ai`)
 
-Static personal site, interactive AI terminal, technical blog, 3D engineering games (`/sev1/`, `/sev2/`, `/fogsplit/`), and Game AI Studio (`/studio/`). Detailed reference docs live in `AGENTS.md`, `MEMORY.md`, and `.github/skills/issue-tracking/SKILL.md`.
+Static personal site, interactive AI terminal, technical blog, 3D engineering games (`/sev1/`, `/sev2/`, `/fogsplit/`), and Game AI Studio (`/studio/`). Detailed reference docs live in `AGENTS.md`, `MEMORY.md`, `.github/skills/issue-tracking/SKILL.md`, and `.github/skills/chronicle-harness/SKILL.md`.
 
 ## Build, Test & Windows Worktree Setup
 
@@ -76,6 +76,6 @@ When capturing gameplay promos or trailers for `/sev1/`, `/sev2/`, or `/fogsplit
 ## Staging, Prod, PR Merging & Safety Boundaries
 
 - **Staging vs. Prod:** `"push to staging"` means local loopback changes and verification only; `"push to prod"` means deploying live via `origin/master` and verifying Pages.
-- **PR merging:** Merging verified, passing PRs into `master` is permitted without waiting for manual owner review at this stage (keep PRs focused and verify syntax, build, and relevant tests pass first).
-- **Hard boundaries:** Never publish Cloudflare tunnels, provision paid cloud resources/GPUs, bypass IT/admin blocks on corporate machines, or expose secrets, credentials, internal logs, phone numbers, or private data in git or public GitHub Issues (confidential issues belong in a private repository).
-- **Backlog tracking:** Follow `.github/skills/issue-tracking/SKILL.md` for GitHub Issues (start with an `epic` + checklist before splitting sub-issues, assign `Nishad94` on read/claim, remove all competing `status:*` labels on every transition, and clear stale `Blocked:` titles as soon as work resumes).
+- **PR merging:** Merging verified, passing PRs into `master` is permitted without waiting for manual owner review at this stage (keep PRs focused and verify syntax, build, and relevant tests pass first) — **with a strict exception for `uber-feature` & Chronicle AI-harness PRs**: any issue or PR carrying the `uber-feature` label or created by the Chronicle daily harness workflow (`.github/skills/chronicle-harness/SKILL.md`) is **owner-approval-only**; agents must leave it open in `status:needs-review` and never merge without explicit `@Nishad94` approval.
+- **Hard boundaries:** Never publish Cloudflare tunnels, silently activate recurring cron jobs/scheduled automations without owner approval, provision paid cloud resources/GPUs, bypass IT/admin blocks on corporate machines, or expose secrets, credentials, session transcripts, raw prompts, internal logs, phone numbers, or private data in git or public GitHub Issues (confidential issues belong in a private repository).
+- **Backlog tracking:** Follow `.github/skills/issue-tracking/SKILL.md` for GitHub Issues (start with an `epic` + checklist before splitting sub-issues, assign `Nishad94` on read/claim, remove all competing `status:*` labels on every transition, clear stale `Blocked:` titles as soon as work resumes, and apply `uber-feature` with sanitized output-artifact sections for Chronicle harness work).

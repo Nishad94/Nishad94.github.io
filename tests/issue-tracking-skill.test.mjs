@@ -37,7 +37,8 @@ test('issue-tracking skill has valid frontmatter and complete tracking protocol'
     'priority:p2',
     'priority:p3',
     'ops-tracking',
-    'epic'
+    'epic',
+    'uber-feature'
   ]) {
     assert.ok(body.includes(label), `SKILL.md missing label ${label}`);
   }
@@ -49,6 +50,41 @@ test('issue-tracking skill has valid frontmatter and complete tracking protocol'
   assert.match(body, /Blocked:/);
   assert.match(body, /Status Update/);
   assert.match(body, /master/);
+  assert.match(body, /What this change is meant for/i);
+  assert.match(body, /What it will achieve/i);
+  assert.match(body, /owner-approval-only/i);
+});
+
+test('chronicle-harness skill codifies non-interactive session_store_sql workflow, privacy, and strict merge gate', () => {
+  const raw = readFileSync('.github/skills/chronicle-harness/SKILL.md', 'utf8');
+  const { fields, body } = parseFrontmatter(raw);
+
+  assert.equal(fields.name, 'chronicle-harness');
+  assert.ok(fields.description && fields.description.length > 40, 'description must be descriptive');
+  assert.match(fields.description, /chronicle/i);
+  assert.match(fields.description, /uber-feature/);
+
+  assert.match(body, /session_store_sql/);
+  assert.match(body, /\/chronicle tips/);
+  assert.match(body, /\/chronicle improve/);
+  assert.match(body, /interactive-only/i);
+  assert.match(body, /uber-feature/);
+  assert.match(body, /status:needs-review/);
+  assert.match(body, /What this change is meant for/i);
+  assert.match(body, /What it will achieve/i);
+  assert.match(body, /NEVER merge/i);
+  assert.match(body, /shell\(gh pr\)/);
+  assert.match(body, /09:00/);
+  assert.doesNotMatch(body, /C:\\Users\\[a-zA-Z0-9._-]+/, 'must not leak local user paths into public repo skill');
+});
+
+test('AGENTS.md, copilot-instructions.md, and MEMORY.md enforce uber-feature owner-only merge gate', () => {
+  for (const file of ['AGENTS.md', '.github/copilot-instructions.md', 'MEMORY.md']) {
+    const content = readFileSync(file, 'utf8');
+    assert.match(content, /uber-feature/, `${file} missing uber-feature merge gate`);
+    assert.match(content, /\.github\/skills\/chronicle-harness\/SKILL\.md/, `${file} missing chronicle-harness skill reference`);
+    assert.match(content, /status:needs-review/, `${file} missing status:needs-review hold requirement`);
+  }
 });
 
 test('AGENTS.md codifies the GitHub Issues & Backlog Tracking Protocol', () => {

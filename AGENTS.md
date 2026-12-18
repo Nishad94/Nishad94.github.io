@@ -40,6 +40,7 @@ Use `window.history` (a local `history` variable shadows the global). Tests must
 | `AGENTS.md` | This file. |
 | `MEMORY.md` | Inference hosting operational memory and software-factory backlog tracking pointer. |
 | `.github/skills/issue-tracking/SKILL.md` | Reusable repo skill codifying the GitHub Issues tracking checklist, label taxonomy, `gh` CLI commands, and status update template. |
+| `.github/skills/chronicle-harness/SKILL.md` | Reusable repo skill & runbook for the privacy-safe daily Chronicle AI-harness audit, `uber-feature` issue artifacts, and owner-gated PRs. |
 | `CNAME` | Pins the custom domain `nishad.ai` for GitHub Pages. |
 | `posts/*.md` | Technical articles: JSON frontmatter (`title`, `date`, `description`, `tags`, `draft`) between `---` lines. Filename is the stable slug. |
 | `scripts/build-site.mjs` | Validates posts, safely renders Markdown/highlighting/TOC, generates listing, permalinks, 404 and sitemap, copies public files. |
@@ -239,10 +240,19 @@ triaging issues, or reporting progress in the `nishad.ai` software factory:
   Confidential issues belong in a **private repository** (a private GitHub
   Project over public-repository issues does not make those issues private). Use
   least-privilege access before enabling automation. Never push directly to
-  `master` (use feature branches + PRs), provision private infrastructure, or
-  incur paid resources without explicit owner authorization; verified, passing
-  PRs may be merged to `master` without waiting for manual owner review at this
-  stage.
+  `master` (use feature branches + PRs), enable recurring scheduled automations,
+  provision private infrastructure, or incur paid resources without explicit
+  owner authorization; verified, passing PRs may be merged to `master` without
+  waiting for manual owner review at this stage, **except `uber-feature` and
+  Chronicle AI-harness PRs** (see below).
+- **Strict owner-approval-only merge gate (`uber-feature` / Chronicle harness):**
+  Issues and PRs labeled `uber-feature`—including all output-artifact issues
+  and follow-up PRs produced by the daily Chronicle AI-harness workflow
+  (`.github/skills/chronicle-harness/SKILL.md`)—are **strictly excluded from
+  agent auto-merge**. Agents must clearly document what each change is meant
+  for, what it will achieve, and sanitized repo-only evidence, open the PR in
+  `status:needs-review`, and **never merge** without explicit `@Nishad94`
+  approval.
 
 ## Fast Multi-Agent Development Loop
 

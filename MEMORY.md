@@ -239,9 +239,12 @@ repo skill at `.github/skills/issue-tracking/SKILL.md`:
   milestones, blockers, completion, and active feature deltas—and answer
   `Status?` pings promptly with real branch/PR/commit links (evidence-backed
   ETAs only; no empty heartbeat spam).
-- Never put private data, credentials, or internal logs in public issues
-  (confidential items belong in a private repo, not a private project over
-  public issues). Never push directly to `master` or provision paid/private
+- Never put private data, credentials, raw session prompts/transcripts, or
+  internal logs in public issues (confidential items belong in a private repo,
+  not a private project over public issues). Never push directly to `master`,
+  enable recurring scheduled automations, or provision paid/private
   infrastructure without explicit owner authorization; verified, passing PRs
   may be merged to `master` without waiting for manual owner review at this
-  stage.
+  stage, **except `uber-feature` / Chronicle AI-harness PRs**
+  (`.github/skills/chronicle-harness/SKILL.md`), which must stay open in
+  `status:needs-review` until `@Nishad94` explicitly approves and merges them.
