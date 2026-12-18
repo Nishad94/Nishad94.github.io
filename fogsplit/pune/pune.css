@@ -52,6 +52,12 @@
 .map-landmark.pune-label { font-size: 11px; opacity: 0.95; }
 .map-landmark.pune-label[data-tier="1"] { font-weight: 700; font-size: 12px; }
 .map-landmark.pune-label[data-tier="far"] { font-style: italic; opacity: 0.8; }
+.map-landmark.pune-label.is-gateway {
+  font-style: normal; opacity: 0.94; padding: 2px 9px;
+  border-color: rgba(86, 245, 204, 0.55); background: rgba(12, 26, 40, 0.84); color: #8af7da;
+}
+body:not(.interior-active) .map-landmark.pune-label.is-gateway { pointer-events: auto; cursor: pointer; }
+body:not(.interior-active) .map-landmark.pune-label.is-gateway:hover { background: rgba(34, 227, 184, 0.92); color: #06211a; }
 .map-landmark.pune-label[hidden] { display: none; }
 
 /* Fidelity legend (Measured / Derived / Artistic) & Guide trigger row. */

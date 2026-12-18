@@ -9,6 +9,18 @@ import { createTerrainField, WATER_BED_Y } from '../fogsplit/pune/terrain.js';
 import { planBuildings, planTowers, INSTANCE_STRIDE } from '../fogsplit/pune/buildings.js';
 import { planTrees } from '../fogsplit/pune/vegetation.js';
 import { planBridges, planMetro, SEGMENT_STRIDE } from '../fogsplit/pune/structures.js';
+import { planRegionMesh } from '../fogsplit/pune/region.js';
+import {
+  RESERVOIRS,
+  FRONTIER_RESERVOIRS,
+  CONTRAST_CONNECTORS,
+  getReservoirSpec,
+  planReservoirs,
+  planContrastConnectors,
+  planGatewayFlyover,
+  sampleGatewayFlyover,
+  getFrontierWorldBounds
+} from '../fogsplit/pune/connectors.js';
 import { MAPS, createInitialState, step, TICK_MS, computeDirectionalEta, isWaterPoint, safeLandPoint } from '../fogsplit/sim.js';
 import { compileCityPrompt } from '../fogsplit/city-mutator.js';
 import { PUNE_SIM_DATA } from '../fogsplit/pune/sim-data.js';
@@ -359,4 +371,116 @@ test('sim data: when baked, rivers/crossings/hills are consistent with the Pune 
   const near = computeDirectionalEta('pune', { x: 300, y: 300 }, { x: 330, y: 300 }, 0);
   assert.ok(eta.etaMs > near.etaMs);
   for (const c of PUNE_SIM_DATA.crossings) assert.equal(isWaterPoint('pune', c.x, c.y), false, `${c.name || c.id} deck must be dry`);
+});
+
+// ---- Frontier reservoirs (#26) & Sahyadri Contrast Connectors + Gateway Flyover (#29) ----
+test('reservoirs: every frontier lake landmark is planned with finite terrain-anchored water that never leaks past its dam', () => {
+  const lakeLandmarks = LANDMARKS.filter(l => l.model === 'lake');
+  assert.deepEqual(
+    lakeLandmarks.map(l => l.id).sort(),
+    ['khadakwasla', 'manikdoh', 'mulshi-lake', 'pawna-lake']
+  );
+  for (const l of lakeLandmarks) {
+    const spec = getReservoirSpec(l.id);
+    assert.ok(spec && spec.zone === 'frontier', `missing frontier reservoir spec for ${l.id}`);
+    assert.equal(spec.lon, l.lon);
+    assert.equal(spec.lat, l.lat);
+  }
+  assert.equal(FRONTIER_RESERVOIRS.length, 4);
+
+  // Synthetic valley terrain: elevated basin with ridges and lower valleys so dam clamping & shoreline depth are exercised.
+  const valleyField = createTerrainField({
+    elevationM: (x, z) => 595 + Math.sin(x * 0.25) * 45 + Math.cos(z * 0.22) * 35,
+    waterMask: null
+  });
+  const plans = planReservoirs(valleyField, RESERVOIRS);
+  assert.equal(plans.length, RESERVOIRS.length);
+
+  for (const p of plans) {
+    assert.ok(p.water.triangleCount >= 20, `${p.id} should emit a sculpted multi-triangle surface (got ${p.water.triangleCount})`);
+    assert.ok(p.surfaceY > p.basinY, `${p.id} water surface must sit above basin floor`);
+    assert.ok(p.dam.worldTopY > p.surfaceY, `${p.id} dam crest must rise above water level`);
+    assert.ok(Number.isFinite(p.bounds.radius) && p.bounds.radius > 0, `${p.id} valid world bounds`);
+    if (p.id === 'pashan-lake') {
+      assert.ok(p.bounds.radius < 0.45, `core Pashan Lake must stay compact (got radius ${p.bounds.radius})`);
+    } else {
+      assert.ok(p.bounds.radius > 1.0 && p.bounds.radius < 8.5, `frontier reservoir ${p.id} radius ${p.bounds.radius}`);
+    }
+    assert.equal(p.water.depth.length, p.water.shore.length, `${p.id} depth attribute matches vertex count`);
+    const [unx, unz] = p.dam.upstreamNormal;
+    for (let i = 0; i < p.water.positions.length; i++) {
+      assert.ok(Number.isFinite(p.water.positions[i]), `${p.id} water vertex ${i} must be finite`);
+    }
+    // Every emitted water triangle vertex must stay upstream of the dam crest plane (never leaking downstream).
+    const used = new Set(p.water.indices);
+    for (const idx of used) {
+      const vx = p.water.positions[idx * 3];
+      const vz = p.water.positions[idx * 3 + 2];
+      const damDist = (vx - p.dam.localX) * unx + (vz - p.dam.localZ) * unz;
+      assert.ok(damDist >= -1e-4, `${p.id} water vertex leaked downstream past dam (damDist=${damDist})`);
+      assert.ok(p.water.shore[idx] >= 0 && p.water.shore[idx] <= 1, `${p.id} shore mask in [0,1]`);
+    }
+  }
+});
+
+test('contrast connectors: 3 Sahyadri connectors bridge Pune core to frontier reservoirs and Gateway Flyover clears ridges', () => {
+  assert.equal(CONTRAST_CONNECTORS.length, 3);
+  const byId = new Map(LANDMARKS.map(l => [l.id, l]));
+  const ids = new Set();
+  for (const c of CONTRAST_CONNECTORS) {
+    assert.ok(!ids.has(c.id), `duplicate connector id ${c.id}`);
+    ids.add(c.id);
+    const fromLm = byId.get(c.from.landmarkId);
+    const toLm = byId.get(c.to.landmarkId);
+    assert.ok(fromLm && inCore(fromLm.lon, fromLm.lat), `${c.id} must start inside Pune core`);
+    assert.ok(toLm && !inCore(toLm.lon, toLm.lat), `${c.id} must end in Sahyadri frontier`);
+    assert.notEqual(c.from.biome, c.to.biome, `${c.id} must connect two distinct biomes`);
+  }
+
+  const ridgeField = createTerrainField({
+    elevationM: (x, z) => (Math.abs(x) > 7 || Math.abs(z) > 7 ? 900 + Math.sin(x * 0.2 + z * 0.15) * 350 : 565),
+    waterMask: null
+  });
+  const planned = planContrastConnectors(ridgeField);
+  assert.equal(planned.length, 3);
+  const frontierBounds = getFrontierWorldBounds();
+  assert.ok(frontierBounds.minX < -20 && frontierBounds.maxX > 15 && frontierBounds.minZ < -50 && frontierBounds.maxZ > 10);
+
+  for (const conn of planned) {
+    assert.ok(conn.path.length >= 20, `${conn.id} path points`);
+    assert.ok(conn.urbanMarkers.length >= 4 && conn.ghatGroves.length >= 20, `${conn.id} dual-biome accents`);
+    for (const g of conn.ghatGroves) {
+      assert.ok(g.radius > 0 && g.height > 0 && Number.isFinite(g.x) && Number.isFinite(g.y) && Number.isFinite(g.z));
+    }
+    assert.equal(conn.label.kind, 'gateway');
+    assert.equal(conn.label.tier, 'far');
+    assert.equal(conn.label.connectorId, conn.id);
+    assert.ok(Number.isFinite(conn.gateway.x) && Number.isFinite(conn.gateway.y) && Number.isFinite(conn.gateway.z));
+
+    const tour = planGatewayFlyover(conn.id, ridgeField);
+    assert.equal(tour.connectorId, conn.id);
+    assert.ok(tour.durationSec >= 10 && tour.durationSec <= 25);
+    // Reduced-motion overlook must be finite and above local terrain.
+    const rmPos = tour.reducedMotionView.position;
+    assert.ok(rmPos.every(Number.isFinite));
+    assert.ok(rmPos[1] > ridgeField.heightAt(rmPos[0], rmPos[2]) + 1.0, `${conn.id} reduced-motion shot clears ground`);
+
+    const start = sampleGatewayFlyover(tour, 0);
+    const mid = sampleGatewayFlyover(tour, 0.5);
+    const end = sampleGatewayFlyover(tour, 1);
+    assert.equal(start.phase, 'urban');
+    assert.equal(end.phase, 'frontier');
+    assert.ok(Math.hypot(end.position[0] - start.position[0], end.position[2] - start.position[2]) > 4, `${conn.id} flyover sweeps across the crossing`);
+    for (const s of [start, mid, end, sampleGatewayFlyover(tour, 0.25), sampleGatewayFlyover(tour, 0.75)]) {
+      assert.ok(s.position.every(Number.isFinite) && s.target.every(Number.isFinite));
+      const ground = ridgeField.heightAt(s.position[0], s.position[2]);
+      assert.ok(s.position[1] >= ground + 1.1, `${conn.id} camera must stay above terrain at t=${s.progress} (${s.position[1]} vs ground ${ground})`);
+    }
+  }
+
+  const region = planRegionMesh({ field: ridgeField, elevationM: (x, z) => (Math.abs(x) > 7 ? 740 : 560), cell: 2.5 });
+  assert.ok(region.indices.length > 0);
+  for (let i = 0; i < region.colors.length; i++) {
+    assert.ok(Number.isFinite(region.colors[i]) && region.colors[i] >= 0 && region.colors[i] <= 1.2);
+  }
 });

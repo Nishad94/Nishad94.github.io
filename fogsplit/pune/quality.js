@@ -11,7 +11,7 @@ export function choosePuneQuality({ search = globalThis.location?.search || '', 
 }
 
 export const QUALITY = Object.freeze({
-  high:   Object.freeze({ ground: 4096, terrainSeg: 256, regionCell: 0.28, trees: 7000, bridgeDetail: true,  crowd: 140 }),
-  medium: Object.freeze({ ground: 2048, terrainSeg: 192, regionCell: 0.35, trees: 3500, bridgeDetail: true,  crowd: 80 }),
-  low:    Object.freeze({ ground: 1536, terrainSeg: 128, regionCell: 0.56, trees: 1200, bridgeDetail: false, crowd: 36 })
+  high:   Object.freeze({ ground: 4096, terrainSeg: 256, regionCell: 0.22, trees: 7000, bridgeDetail: true,  crowd: 140 }),
+  medium: Object.freeze({ ground: 2048, terrainSeg: 192, regionCell: 0.28, trees: 3500, bridgeDetail: true,  crowd: 80 }),
+  low:    Object.freeze({ ground: 1536, terrainSeg: 128, regionCell: 0.44, trees: 1200, bridgeDetail: false, crowd: 36 })
 });
