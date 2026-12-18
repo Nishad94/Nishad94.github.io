@@ -250,7 +250,7 @@ html, body {
 
 .telemetry-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  grid-template-columns: repeat(5, minmax(0, 1fr)) auto;
   gap: 10px;
   align-items: stretch;
   background: var(--bg-elev);
@@ -259,6 +259,29 @@ html, body {
   padding: 10px 14px;
 }
 .telemetry-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.telemetry-link {
+  text-decoration: none;
+  color: inherit;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  margin: -5px -7px;
+  padding: 4px 6px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.telemetry-link:hover {
+  border-color: var(--mint);
+  background: var(--bg-card);
+}
+.telemetry-link:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 2px;
+}
+.telemetry-link .kpi-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.telemetry-link-arrow { color: var(--mint); }
 .telemetry-value {
   font-family: var(--font-mono);
   font-size: 1.05rem;
@@ -267,10 +290,12 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.telemetry-value-blue { color: var(--blue); }
 .telemetry-value.is-unavailable { color: var(--text-dim); }
 .telemetry-actions { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 4px; }
 @media (max-width: 860px) {
   .telemetry-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .telemetry-link { grid-column: 1 / -1; }
   .telemetry-actions { grid-column: 1 / -1; flex-direction: row; justify-content: space-between; align-items: center; }
 }
 

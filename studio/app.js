@@ -3423,7 +3423,7 @@ function skillsSuffix(skills) {
   return `${skills.total} ${skills.total === 1 ? 'skill' : 'skills'}`;
 }
 
-function renderTelemetry({ release, catalog, metrics, skills, checkedAt }) {
+function renderTelemetry({ release, catalog, metrics, skills, boards, checkedAt }) {
   if (release) {
     setTelemetry('tele-release', release.sha, { title: release.subject });
     const sub = document.getElementById('tele-release-sub');
@@ -3465,6 +3465,25 @@ function renderTelemetry({ release, catalog, metrics, skills, checkedAt }) {
     setTelemetry('tele-services', 'Inference metrics unreachable', { unavailable: true });
     setTelemetry('tele-latency', UNAVAILABLE, { unavailable: true });
     setTelemetry('tele-queue', 'Queue unavailable', { unavailable: true });
+  }
+
+  if (boards) {
+    const boardsTitle = boards.generatedAt
+      ? `Open public taskboard · snapshot ${boards.generatedAt}`
+      : 'Open public taskboard';
+    setTelemetry('tele-boards', `${boards.open} open`, { title: boardsTitle });
+    const parts = [
+      `${boards.inProgress} active`,
+      `${boards.needsReview} review`,
+      `${boards.blocked} blocked`
+    ];
+    if (boards.ready > 0) parts.push(`${boards.ready} ready`);
+    if (boards.untriaged > 0) parts.push(`${boards.untriaged} untriaged`);
+    const boardsSub = parts.join(' · ');
+    setTelemetry('tele-boards-sub', boardsSub, { title: boardsSub });
+  } else {
+    setTelemetry('tele-boards', UNAVAILABLE, { unavailable: true });
+    setTelemetry('tele-boards-sub', 'Board snapshot unreachable', { unavailable: true });
   }
   setTelemetry('tele-checked', `Checked ${shortTime(checkedAt)}`);
 }
