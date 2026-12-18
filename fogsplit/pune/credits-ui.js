@@ -51,6 +51,17 @@ function isFocusableVisible(node) {
   return true;
 }
 
+function isInside(container, node) {
+  if (!container || !node) return false;
+  if (typeof container.contains === 'function') return container.contains(node);
+  let cur = node;
+  while (cur) {
+    if (cur === container) return true;
+    cur = cur.parentNode;
+  }
+  return false;
+}
+
 export function createCreditsModal({
   credits = PUNE_CREDITS,
   fidelityLabels = FIDELITY_LABELS,
@@ -273,6 +284,9 @@ export function createCreditsModal({
 
   function handleKeydown(e) {
     if (backdrop.hidden) return;
+    // Yield keyboard handling while a higher-layer modal (such as the Command Palette) is open above Credits.
+    const topPalette = doc.querySelector?.('.cmd-palette');
+    if (topPalette && !topPalette.hidden) return;
     if (e.key === 'Escape') {
       e.preventDefault?.();
       e.stopPropagation?.();
@@ -286,7 +300,10 @@ export function createCreditsModal({
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       const active = doc.activeElement;
-      if (e.shiftKey && (active === first || active === dialog)) {
+      if (!isInside(dialog, active)) {
+        e.preventDefault?.();
+        focusSafely(e.shiftKey ? last : first);
+      } else if (e.shiftKey && (active === first || active === dialog)) {
         e.preventDefault?.();
         focusSafely(last);
       } else if (!e.shiftKey && active === last) {
@@ -308,7 +325,7 @@ export function createCreditsModal({
     backdrop.remove?.();
   }
 
-  return { el: backdrop, dialog, open, close, isOpen, destroy };
+  return { el: backdrop, dialog, open, close, isOpen, focus: () => focusSafely(closeBtn), destroy };
 }
 
 export function attachCreditsUi({

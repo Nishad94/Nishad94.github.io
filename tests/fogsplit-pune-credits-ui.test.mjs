@@ -65,6 +65,14 @@ function createFakeDocument() {
     }
     click() { return this.dispatchEvent({ type: 'click', target: this }); }
     focus() { this.ownerDocument.activeElement = this; }
+    contains(target) {
+      let cur = target;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
     closest(selector) {
       let cur = this;
       while (cur) {
@@ -117,6 +125,7 @@ function createFakeDocument() {
     body: null,
     createElement(tag) { return new FakeElement(tag, doc); },
     getElementById(id) { return doc.body.querySelector(`#${id}`); },
+    querySelector(sel) { return doc.body.querySelector(sel); },
     addEventListener(type, fn) {
       if (!docListeners.has(type)) docListeners.set(type, new Set());
       docListeners.get(type).add(fn);
@@ -324,6 +333,58 @@ test('createCreditsModal: Escape, buttons, backdrop click, focus restoration and
   assert.equal(modal.el.isConnected, false);
   const afterDestroy = doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
   assert.equal(afterDestroy.propagationStopped, false);
+});
+
+test('createCreditsModal: Tab pulls escaped focus back inside dialog and yields while Command Palette is open', () => {
+  const doc = createFakeDocument();
+  const outsideBtn = doc.createElement('button');
+  outsideBtn.id = 'btn-outside';
+  doc.body.appendChild(outsideBtn);
+
+  const palette = doc.createElement('div');
+  palette.className = 'cmd-palette';
+  palette.hidden = true;
+  const cmdInput = doc.createElement('input');
+  cmdInput.className = 'cmd-input';
+  palette.appendChild(cmdInput);
+  doc.body.appendChild(palette);
+
+  const modal = createCreditsModal({ doc });
+  modal.open(outsideBtn);
+  const focusables = modal.dialog.querySelectorAll('a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])');
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+
+  // If focus escapes to background (or body/null) while Credits is open, Tab / Shift+Tab pulls it back in
+  outsideBtn.focus();
+  const tabFromOutside = doc.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false });
+  assert.equal(tabFromOutside.defaultPrevented, true);
+  assert.equal(doc.activeElement, first);
+
+  doc.activeElement = doc.body;
+  const shiftTabFromBody = doc.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: true });
+  assert.equal(shiftTabFromBody.defaultPrevented, true);
+  assert.equal(doc.activeElement, last);
+
+  // While Command Palette is open on top of Credits, Credits yields Escape & Tab
+  palette.hidden = false;
+  cmdInput.focus();
+  const escInPalette = doc.dispatchEvent({ type: 'keydown', key: 'Escape' });
+  assert.equal(escInPalette.propagationStopped, false);
+  assert.equal(modal.isOpen(), true);
+
+  const tabInPalette = doc.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false });
+  assert.equal(tabInPalette.defaultPrevented, false);
+  assert.equal(doc.activeElement, cmdInput);
+
+  // Once Command Palette closes (even if focus falls back to body), Tab immediately re-traps inside Credits
+  palette.hidden = true;
+  doc.activeElement = doc.body;
+  const tabAfterPalette = doc.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false });
+  assert.equal(tabAfterPalette.defaultPrevented, true);
+  assert.equal(doc.activeElement, first);
+
+  modal.destroy();
 });
 
 test('attachCreditsUi and source wiring: Guide, More menu and Command Palette all expose Data Credits without innerHTML', () => {

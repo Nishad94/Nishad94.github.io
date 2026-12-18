@@ -31,7 +31,7 @@ if (dock && moreBtn && moreMenu) {
   document.body.appendChild(palette);
   const input = palette.querySelector('.cmd-input');
   const list = palette.querySelector('.cmd-list');
-  let items = [], shown = [], active = 0;
+  let items = [], shown = [], active = 0, returnFocusEl = null;
 
   const label = btn => (btn.textContent || btn.title || btn.id).trim().replace(/\s+/g, ' ');
   function collect() {
@@ -71,12 +71,24 @@ if (dock && moreBtn && moreMenu) {
       list.appendChild(li);
     });
   }
-  function run(item) { close(); item.run(); }
+  function run(item) { close({ restoreFocus: false }); item.run(); }
   function open() {
+    returnFocusEl = document.activeElement;
     items = collect(); active = 0; input.value = ''; render();
     palette.hidden = false; input.focus();
   }
-  function close() { palette.hidden = true; }
+  function close({ restoreFocus = true } = {}) {
+    if (palette.hidden) return;
+    palette.hidden = true;
+    const prev = returnFocusEl;
+    returnFocusEl = null;
+    if (!restoreFocus) return;
+    if (prev && prev.isConnected && !prev.hidden && !prev.closest?.('[hidden]')) {
+      prev.focus?.();
+    } else if (creditsUi.isOpen()) {
+      creditsUi.focus?.();
+    }
+  }
   input.addEventListener('input', () => { active = 0; render(); });
   input.addEventListener('keydown', e => {
     if (e.key === 'ArrowDown') { active = Math.min(shown.length - 1, active + 1); render(); e.preventDefault(); }
@@ -84,9 +96,10 @@ if (dock && moreBtn && moreMenu) {
     else if (e.key === 'Enter' && shown[active]) { run(shown[active]); e.preventDefault(); }
     else if (e.key === 'Escape') { close(); e.preventDefault(); e.stopPropagation(); }
   });
-  palette.addEventListener('pointerdown', e => { if (e.target === palette) close(); });
+  palette.addEventListener('pointerdown', e => { if (e.target === palette) { e.preventDefault(); close(); } });
   document.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette.hidden ? open() : close(); }
+    else if (e.key === 'Escape' && !palette.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
     else if (e.key === 'Escape' && !moreMenu.hidden) setOpen(false);
   });
 }
