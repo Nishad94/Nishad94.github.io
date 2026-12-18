@@ -1055,6 +1055,57 @@ test('PR-to-issue linking accepts explicit closing/relation syntax and titles wh
   assert.equal(linked.get(78)?.some(p => p.is_uber_feature), false);
 });
 
+test('PR-to-issue linking handles HTML anchors, CommonMark softbreaks, parenthesized lists, and foreign-repo refs in lists', () => {
+  // 1. HTML <a> anchors enforce the same same-repo issue validation as Markdown links.
+  assert.deepEqual(
+    extractReferencedIssueNumbers([
+      'Fixes <a href="https://github.com/other/repo/issues/96">#96</a>',
+      `Fixes <a href="${REPO_BASE}/pull/97">#97</a>`,
+      'Fixes <a href="https://evil.example/issues/98">#98</a>',
+      `Fixes <a data-href="${REPO_BASE}/issues/99">#99</a>`,
+      'Fixes <a href="https://github.com/other/repo/issues/95"><b>#95</b></a>',
+      `Closes <a href="${REPO_BASE}/issues/78">#78</a>`,
+      `<a href='${REPO_BASE}/issues/79'>Fixes #79</a>`,
+      `Relates to <a target="_blank" href="${REPO_BASE}/issues/80">spoofed #11</a>`
+    ].join('\n\n')),
+    [78, 79, 80]
+  );
+
+  // 2. CommonMark softbreaks normalize to spaces while hardbreaks, <br>, and block boundaries stay isolated.
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes\n#77'), [77]);
+  assert.deepEqual(extractReferencedIssueNumbers('Refs #74,\n#20'), [20, 74]);
+  assert.deepEqual(extractReferencedIssueNumbers('Relates\nto\n#61'), [61]);
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes #74  \n#78 is untouched'), [74]);
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes #74\\\n#78 is untouched'), [74]);
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes #74<br>#78 is untouched'), [74]);
+  assert.deepEqual(extractReferencedIssueNumbers('### Fixes\n#78 is untouched'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('| Col A | Col B |\n|---|---|\n| Fixes #74 | #78 |'), [74]);
+
+  // 3. Parenthesized multi-issue lists link every same-repo ref while rejecting non-list prose inside parens.
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes (#20, #21)'), [20, 21]);
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes (#20, #21, and #22)'), [20, 21, 22]);
+  assert.deepEqual(extractReferencedIssueNumbers('Related epic: (#20,\n#21)'), [20, 21]);
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes (#78 is separate)'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('Fixes (#20, unlike #78)'), []);
+  assert.deepEqual(extractReferencedIssueNumbers('Does not close (#20, #21)'), []);
+
+  // 4. Foreign-repository refs in lists are consumed and skipped without dropping subsequent same-repo refs.
+  assert.deepEqual(extractReferencedIssueNumbers('Refs #74, other/repo#66, #20'), [20, 74]);
+  assert.deepEqual(extractReferencedIssueNumbers('Refs other/repo#66, #20'), [20]);
+  assert.deepEqual(
+    extractReferencedIssueNumbers(`Refs https://github.com/other/repo/issues/66 and ${REPO_BASE}/issues/20`),
+    [20]
+  );
+  assert.deepEqual(
+    extractReferencedIssueNumbers('Refs #74, <a href="https://github.com/other/repo/issues/66">#66</a>, #20'),
+    [20, 74]
+  );
+  assert.deepEqual(
+    extractReferencedIssueNumbers('Refs (#74, [#66](https://github.com/other/repo/issues/66), #20)'),
+    [20, 74]
+  );
+});
+
 test('linked PR fetch failure falls back to empty linked_prs without breaking the snapshot', async () => {
   const execImpl = async (_cmd, args) => {
     const route = args.at(-1);
