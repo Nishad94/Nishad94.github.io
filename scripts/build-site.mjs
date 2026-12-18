@@ -12,7 +12,7 @@ import typescript from 'highlight.js/lib/languages/typescript';
 import json from 'highlight.js/lib/languages/json';
 import python from 'highlight.js/lib/languages/python';
 import { PRIVATE_DASHBOARD_ORIGIN, ANALYTICS_ENDPOINT, PUBLIC_ACTIVITY_ENDPOINT } from '../deployment.js';
-import { collectAgentCatalog } from './studio-server.mjs';
+import { collectAgentCatalog, collectSkillCatalog } from './studio-server.mjs';
 import { publishedRuns } from './studio-history.mjs';
 import { fetchBoardsSnapshot } from './studio-boards.mjs';
 
@@ -317,7 +317,7 @@ export async function buildSite() {
   }
   // Only the playground ships to Pages. Never copy a local Studio data directory.
   await mkdir(join(output, 'studio', 'boards'), { recursive: true });
-  for (const name of ['index.html', 'styles.css', 'access.js', 'app.js', 'agent-chat.js', 'history.js', 'timeline.js', 'history.css']) {
+  for (const name of ['index.html', 'styles.css', 'access.js', 'app.js', 'agent-chat.js', 'orchestrator.js', 'history.js', 'timeline.js', 'history.css']) {
     await cp(join(root, 'studio', name), join(output, 'studio', name));
   }
   for (const name of ['index.html', 'boards.js', 'boards.css']) {
@@ -326,6 +326,8 @@ export async function buildSite() {
   const catalog = await collectAgentCatalog();
   const agents = catalog.agents.filter(agent => agent.builtIn && agent.id !== 'sentinel-monitor');
   pages.set('studio/data/agents-catalog.json', JSON.stringify({ ...catalog, agents, count: agents.length }));
+  const skillsCatalog = await collectSkillCatalog();
+  pages.set('studio/data/skills-catalog.json', JSON.stringify(skillsCatalog) + '\n');
   const boardsSnapshot = await fetchBoardsSnapshot();
   pages.set('studio/data/boards.json', JSON.stringify(boardsSnapshot) + '\n');
   const { stdout } = await execFileAsync('git', ['log', '-1', '--format=%H%n%s']);

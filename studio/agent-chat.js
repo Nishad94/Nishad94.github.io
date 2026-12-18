@@ -61,6 +61,10 @@ function studioContext({ includeContext = true, snapshot = null, planStream = nu
   return ctxLines.length ? '\n[Current Game AI Studio Workspace Context]\n' + ctxLines.join('\n') : '';
 }
 
+export function buildStudioContextText(options = {}) {
+  return studioContext(options);
+}
+
 export function buildAgentSystemPrompt(agent, options = {}) {
   const parts = [
     `You are "${agent.name}" (role_id: ${agent.id}, category: ${agent.category}).`,
@@ -228,38 +232,13 @@ export function buildOfflinePersonaDraft(agent, prompt, { syndicateSummary = '' 
   ].join('\n');
 }
 
-export async function sendDirectAgentPrompt({
-  agent,
-  prompt,
-  history = [],
-  includeContext = true,
-  snapshot = null,
-  planStream = null,
-  factoryActiveNames = [],
+export async function sendRawStudioMessages({
+  messages,
   liveMode = false,
   liveOrigin = '',
   signal,
   onDelta
 }) {
-  const systemPrompt = buildAgentSystemPrompt(agent, {
-    includeContext,
-    snapshot,
-    planStream,
-    factoryActiveNames
-  });
-
-  // Bound conversation memory to last 8 messages (4 exchanges) to fit 8K context cleanly
-  const boundedHistory = history
-    .filter(m => m && (m.role === 'user' || m.role === 'assistant') && m.content)
-    .slice(-8)
-    .map(m => ({ role: m.role, content: String(m.content).slice(0, 2400) }));
-
-  const messages = [
-    { role: 'system', content: systemPrompt },
-    ...boundedHistory,
-    { role: 'user', content: String(prompt || '').trim() }
-  ];
-
   const errors = [];
 
   // 1. If user explicitly supplied a BYOK OpenAI key, honor it first
@@ -295,4 +274,39 @@ export async function sendDirectAgentPrompt({
   }
 
   throw new Error(`No live AI backend responded (${errors.join(' | ')}). Start your local Qwen inference service or set an optional BYOK OpenAI key in the Agent Hub header.`);
+}
+
+export async function sendDirectAgentPrompt({
+  agent,
+  prompt,
+  history = [],
+  includeContext = true,
+  snapshot = null,
+  planStream = null,
+  factoryActiveNames = [],
+  liveMode = false,
+  liveOrigin = '',
+  signal,
+  onDelta
+}) {
+  const systemPrompt = buildAgentSystemPrompt(agent, {
+    includeContext,
+    snapshot,
+    planStream,
+    factoryActiveNames
+  });
+
+  // Bound conversation memory to last 8 messages (4 exchanges) to fit 8K context cleanly
+  const boundedHistory = history
+    .filter(m => m && (m.role === 'user' || m.role === 'assistant') && m.content)
+    .slice(-8)
+    .map(m => ({ role: m.role, content: String(m.content).slice(0, 2400) }));
+
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    ...boundedHistory,
+    { role: 'user', content: String(prompt || '').trim() }
+  ];
+
+  return sendRawStudioMessages({ messages, liveMode, liveOrigin, signal, onDelta });
 }
