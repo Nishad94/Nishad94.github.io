@@ -20,7 +20,8 @@ import { SUBWAY_STATIONS } from './subway.js';
 import {
   createSurfaceDetailController,
   createMultisampledComposerTarget,
-  configureComposerSinglePassMsaa
+  configureComposerSinglePassMsaa,
+  detailQualityFromDeviceTier
 } from './surface-detail.js';
 import { detectDeviceProfile, createScaleLodManager } from './scale-lod.js';
 import { createOdditiesManager } from './oddities.js';
@@ -772,6 +773,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   const surfaceDetail = createSurfaceDetailController({
     THREE,
     renderer,
+    quality: detailQualityFromDeviceTier(deviceProfile.tier),
     width: initW,
     height: initH,
     dpr: Math.min(window.devicePixelRatio || 1, deviceProfile.dprCap)

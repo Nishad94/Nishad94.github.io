@@ -73,13 +73,27 @@ export function computeEffectivePixelRatio({
       capped = true;
     }
   }
-  if (!capped) return Math.round(target * 100) / 100;
+  if (!capped) return target;
   // Floor when capped so quantized backing pixels never exceed maxPixels (including viewports > 4K at DPR 1).
   let quantized = Math.floor((target + 1e-12) * 100) / 100;
   if (safeW * safeH * quantized * quantized > maxPixels) {
     quantized = Math.floor(target * 100) / 100;
   }
   return quantized > 0 ? quantized : target;
+}
+
+const DEVICE_TIER_TO_DETAIL_QUALITY = Object.freeze({
+  'desktop-max': 'high',
+  'mobile-mid': 'medium',
+  'mobile-ios': 'low',
+  'mobile-low': 'low'
+});
+
+export function detailQualityFromDeviceTier(tier) {
+  if (typeof tier !== 'string') return null;
+  const normalized = tier.trim().toLowerCase();
+  if (DETAIL_TIERS[normalized]) return normalized;
+  return DEVICE_TIER_TO_DETAIL_QUALITY[normalized] || null;
 }
 
 // Steps MSAA sample count down (desired -> 4 -> 2 -> 0) before reducing native DPR so 4K/high-DPI displays keep full pixel sharpness.
@@ -115,9 +129,7 @@ export function resolveDeviceDetailBudget({
   memory = globalThis.navigator?.deviceMemory || 4,
   cores = globalThis.navigator?.hardwareConcurrency || 4
 } = {}) {
-  let tier = typeof quality === 'string' && DETAIL_TIERS[quality.toLowerCase()]
-    ? quality.toLowerCase()
-    : null;
+  let tier = detailQualityFromDeviceTier(quality);
   if (!tier) {
     if (coarsePointer || width < 760 || memory <= 2 || cores <= 4) tier = (width < 760 || memory <= 2) ? 'low' : 'medium';
     else tier = (memory >= 8 && cores >= 8 && dpr <= 2.5) ? 'high' : 'medium';

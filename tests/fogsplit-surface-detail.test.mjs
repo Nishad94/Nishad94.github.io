@@ -9,6 +9,7 @@ import {
   OCTAVE_CHANNEL_GAINS,
   clampAnisotropy,
   computeEffectivePixelRatio,
+  detailQualityFromDeviceTier,
   resolveViewportMsaaSamples,
   resolveDeviceDetailBudget,
   computeZoomLodWeights,
@@ -24,6 +25,7 @@ import {
   syncRendererResolution,
   createSurfaceDetailController
 } from '../fogsplit/surface-detail.js';
+import { detectDeviceProfile } from '../fogsplit/scale-lod.js';
 
 function createMockThree() {
   let textureCount = 0;
@@ -259,6 +261,64 @@ test('device budgets, anisotropy clamping, and DPR resize cap protect mobile and
   // Capped DPR must never round upward above maxPixels even when exact sqrt is just below a hundredth
   const nearHundredth = computeEffectivePixelRatio({ dpr: 2.0, maxDpr: 2.0, width: 2561, height: 1440 });
   assert.ok(2561 * 1440 * nearHundredth * nearHundredth <= DEFAULT_MAX_BACKING_PIXELS, `capped DPR ${nearHundredth} must not round upward past budget`);
+
+  // Uncapped fractional DPR must be preserved without rounding upward past maxPixels (2540x1440 @ 1.505 -> 8.28M <= 8.29M; 1.51 would exceed 8.33M)
+  const fracUncapped = computeEffectivePixelRatio({ dpr: 1.505, maxDpr: 2.0, width: 2540, height: 1440 });
+  assert.equal(fracUncapped, 1.505, 'preserves native uncapped fractional DPR without rounding up');
+  assert.ok(2540 * 1440 * fracUncapped * fracUncapped <= DEFAULT_MAX_BACKING_PIXELS, 'uncapped fractional DPR must stay <= 4K pixel budget');
+
+  // Device-tier -> detail quality mapping keeps initial render, ?tier= overrides, and narrow-to-maximized desktop resizes aligned with deviceProfile
+  assert.equal(detailQualityFromDeviceTier('desktop-max'), 'high');
+  assert.equal(detailQualityFromDeviceTier('mobile-mid'), 'medium');
+  assert.equal(detailQualityFromDeviceTier('mobile-ios'), 'low');
+  assert.equal(detailQualityFromDeviceTier('mobile-low'), 'low');
+  assert.equal(detailQualityFromDeviceTier('high'), 'high');
+  assert.equal(detailQualityFromDeviceTier('unknown'), null);
+
+  // Desktop opened narrow (<760px) with unreported deviceMemory still gets high tier (maxDpr 2.5) and hits 2.5x DPR when maximized to 1440x900
+  const narrowDesktop = detectDeviceProfile({
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+    coarsePointer: false,
+    maxTouchPoints: 0,
+    deviceMemory: undefined,
+    hardwareConcurrency: 4,
+    viewportWidth: 640,
+    viewportHeight: 700,
+    devicePixelRatio: 2.5
+  });
+  assert.equal(narrowDesktop.tier, 'desktop-max');
+  const desktopBudget = resolveDeviceDetailBudget({
+    quality: detailQualityFromDeviceTier(narrowDesktop.tier),
+    width: 640,
+    dpr: Math.min(2.5, narrowDesktop.dprCap),
+    memory: undefined,
+    cores: 4,
+    maxAnisotropy: 16,
+    maxSamples: 4,
+    isWebGL2: true
+  });
+  assert.equal(desktopBudget.tier, 'high');
+  assert.equal(desktopBudget.maxDpr, 2.5);
+  assert.equal(
+    computeEffectivePixelRatio({ dpr: Math.min(2.5, narrowDesktop.dprCap), maxDpr: desktopBudget.maxDpr, width: 1440, height: 900 }),
+    2.5,
+    'maximized 1440x900 desktop @ 2.5x DPR keeps full 2.5x DPR within 4K pixel budget'
+  );
+
+  // ?tier=mobile-low override propagates into low surface-detail tier (msaaSamples 2, crownDetail low)
+  const forcedLow = detectDeviceProfile({ search: '?tier=mobile-low', devicePixelRatio: 2.5, viewportWidth: 1440, viewportHeight: 900 });
+  assert.equal(forcedLow.tier, 'mobile-low');
+  const forcedLowBudget = resolveDeviceDetailBudget({
+    quality: detailQualityFromDeviceTier(forcedLow.tier),
+    width: 1440,
+    dpr: Math.min(2.5, forcedLow.dprCap),
+    maxAnisotropy: 16,
+    maxSamples: 4,
+    isWebGL2: true
+  });
+  assert.equal(forcedLowBudget.tier, 'low');
+  assert.equal(forcedLowBudget.msaaSamples, 2);
+  assert.equal(forcedLowBudget.crownDetail, 'low');
 
   // MSAA steps down (4 -> 2 -> 0) BEFORE reducing native DPR so 4K & Retina viewports retain full sharpness within <= 122 MiB color VRAM
   const dpr4k = computeEffectivePixelRatio({ dpr: 1, maxDpr: 2.5, width: 3840, height: 2160 });
