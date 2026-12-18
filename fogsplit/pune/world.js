@@ -8,6 +8,7 @@ import { INSTANCE_STRIDE } from './buildings.js';
 import { SEGMENT_STRIDE } from './structures.js';
 import { TREE_STRIDE } from './vegetation.js';
 import { createPeople } from './people.js';
+import { createSurfaceDetailController } from '../surface-detail.js';
 import { computeZoomScale } from '../scale-lod.js';
 
 function facadeTextures(kind = 'modern') {
@@ -224,95 +225,19 @@ function pierInstances(data, count, material) {
   return mesh;
 }
 
-// Pure-Three BufferGeometry merger for organic multi-lobe canopies (no external addon import required).
-function mergeSimpleGeometries(geos) {
-  const flat = geos.map(g => (g.index ? g.toNonIndexed() : g));
-  let totalVerts = 0;
-  for (const g of flat) totalVerts += g.attributes.position.count;
-  const pos = new Float32Array(totalVerts * 3);
-  const nor = new Float32Array(totalVerts * 3);
-  let off = 0;
-  for (const g of flat) {
-    if (!g.attributes.normal) g.computeVertexNormals();
-    const gp = g.attributes.position.array, gn = g.attributes.normal.array;
-    pos.set(gp, off);
-    nor.set(gn, off);
-    off += gp.length;
-    g.dispose();
-  }
-  for (const g of geos) g.dispose();
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
-  return out;
-}
-
-function createCanopyGeometry() {
-  const lobe = (r, sx, sy, sz, x, y, z) => {
-    const g = new THREE.IcosahedronGeometry(r, 1);
-    g.scale(sx, sy, sz);
-    g.translate(x, y, z);
-    return g;
-  };
-  return mergeSimpleGeometries([
-    lobe(0.84, 1.05, 0.78, 1.05, 0, 0.06, 0),
-    lobe(0.62, 1.0, 0.74, 0.96, 0.46, -0.06, 0.24),
-    lobe(0.58, 0.96, 0.72, 1.0, -0.44, -0.05, -0.26),
-    lobe(0.50, 0.95, 0.72, 0.95, -0.14, 0.34, 0.24)
-  ]);
-}
-
-// Realistic 2-draw-call instanced trees: tapered dark-bark trunks + multi-lobe canopies in Deccan monsoon greens & ~10% Gulmohar blooms.
-function treeInstances(data, count, track) {
-  const container = new THREE.Group();
-  const trunkGeo = track(new THREE.CylinderGeometry(0.11, 0.21, 1.0, 6));
-  const trunkMat = track(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.96, metalness: 0.02 }));
-  const canopyGeo = track(createCanopyGeometry());
-  const canopyMat = track(new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.92, metalness: 0.02 }));
-
-  const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, Math.max(1, count));
-  const canopies = new THREE.InstancedMesh(canopyGeo, canopyMat, Math.max(1, count));
-  trunks.count = canopies.count = count;
-
-  const m = new THREE.Matrix4(), p = new THREE.Vector3(), s = new THREE.Vector3(), q = new THREE.Quaternion(), c = new THREE.Color();
-  const up = new THREE.Vector3(0, 1, 0);
-  const greens = ['#234d28', '#2d5e31', '#3a6e38', '#28542e', '#476e34'];
-  const gulmohar = ['#c94a2b', '#d95d32', '#bf4326'];
-  const barks = ['#3d2c20', '#4a3526', '#35271d'];
-
-  for (let i = 0; i < count; i++) {
-    const o = i * TREE_STRIDE;
-    const x = data[o], y = data[o + 1], z = data[o + 2], r = data[o + 3], h = data[o + 4], tint = data[o + 5];
-    const rotY = tint * 44.8 + i * 0.73;
-    q.setFromAxisAngle(up, rotY);
-
-    const trunkH = h * 0.56;
-    p.set(x, y + trunkH * 0.5 - 0.002, z);
-    s.set(r, trunkH, r);
-    m.compose(p, q, s);
-    trunks.setMatrixAt(i, m);
-    trunks.setColorAt(i, c.set(barks[i % barks.length]));
-
-    p.set(x, y + h * 0.62, z);
-    s.set(r * 1.08, h * 0.52, r * 1.08);
-    m.compose(p, q, s);
-    canopies.setMatrixAt(i, m);
-    if (tint > 0.90) {
-      canopies.setColorAt(i, c.set(gulmohar[Math.floor((tint - 0.90) * 30) % gulmohar.length]));
-    } else {
-      canopies.setColorAt(i, c.set(greens[Math.floor((tint / 0.90) * greens.length) % greens.length]));
-    }
-  }
-  trunks.instanceMatrix.needsUpdate = true;
-  canopies.instanceMatrix.needsUpdate = true;
-  if (trunks.instanceColor) trunks.instanceColor.needsUpdate = true;
-  if (canopies.instanceColor) canopies.instanceColor.needsUpdate = true;
-  trunks.castShadow = canopies.castShadow = false;
-  canopies.receiveShadow = true;
-  trunks.computeBoundingSphere();
-  canopies.computeBoundingSphere();
-  container.add(trunks, canopies);
-  return container;
+// Realistic 2-draw-call instanced trees via the shared base detail module: tapered dark-bark trunks + zoom-adaptive
+// multi-lobe leafy canopies in Deccan monsoon greens & ~10% Gulmohar blooms.
+function treeInstances(data, count, detail, quality) {
+  return detail.createFoliageInstancedGroup({
+    data,
+    count,
+    stride: TREE_STRIDE,
+    greens: ['#234d28', '#2d5e31', '#3a6e38', '#28542e', '#476e34'],
+    blossoms: ['#c94a2b', '#d95d32', '#bf4326'],
+    blossomThreshold: 0.9,
+    barks: ['#3d2c20', '#4a3526', '#35271d'],
+    quality
+  });
 }
 
 function createRadialGlowTexture(innerRgba, midRgba, outerRgba, size = 128) {
@@ -537,10 +462,12 @@ function addSahyadriMist(group, field, track) {
   return clouds;
 }
 
-export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, focusCamera, streetLevel, asphaltNor = null, deviceProfile = null }) {
+export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail = null, camera, dom, focusCamera, streetLevel, asphaltNor = null, deviceProfile = null }) {
   const { field, ground, terrain, region, buildings, towers, bridges, metro, trees, quality } = prepared;
   const disposables = [];
   const track = o => { disposables.push(o); return o; };
+  const ownsDetail = !surfaceDetail;
+  const detail = surfaceDetail || track(createSurfaceDetailController({ THREE, quality }));
 
   // --- core terrain (heights precomputed in prepare.js) ---
   const seg = terrain.seg;
@@ -549,16 +476,16 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
   const pos = tGeo.attributes.position;
   for (let i = 0; i < pos.count; i++) pos.setY(i, terrain.heights[i]);
   tGeo.computeVertexNormals();
-  const groundTex = track(new THREE.CanvasTexture(ground));
-  groundTex.colorSpace = THREE.SRGBColorSpace;
-  groundTex.anisotropy = anisotropy;
-  groundTex.generateMipmaps = true;
-  const terrainMat = track(new THREE.MeshStandardMaterial({
-    map: groundTex,
-    ...(asphaltNor ? { normalMap: asphaltNor, normalScale: new THREE.Vector2(0.24, 0.24) } : {}),
-    roughness: 0.85,
-    metalness: 0.06
-  }));
+  const groundTex = detail.configureTexture(track(new THREE.CanvasTexture(ground)), { srgb: true, clamp: true, anisotropy });
+  const terrainMat = track(detail.enhanceGroundMaterial(
+    new THREE.MeshStandardMaterial({
+      map: groundTex,
+      ...(asphaltNor ? { normalMap: asphaltNor, normalScale: new THREE.Vector2(0.24, 0.24) } : {}),
+      roughness: 0.85,
+      metalness: 0.06
+    }),
+    { baseScale: 1.0, grassStrength: 1.32, grainStrength: 0.44, slopeRelief: 0.88, bumpStrength: 0.84 }
+  ));
   const terrainMesh = new THREE.Mesh(tGeo, terrainMat);
   terrainMesh.receiveShadow = true;
   group.add(terrainMesh);
@@ -578,10 +505,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
     const c2d = canvas.getContext('2d');
     c2d.drawImage(sat.north, 0, 0);
     c2d.drawImage(sat.south, 0, sat.north.height);
-    const tex = track(new THREE.CanvasTexture(canvas));
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = anisotropy;
-    tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+    const tex = detail.configureTexture(track(new THREE.CanvasTexture(canvas)), { srgb: true, clamp: true, anisotropy });
     const count = region.positions.length / 3;
     const uv = new Float32Array(count * 2);
     const { west, east, south, north } = FRONTIER_IMAGE_BBOX;
@@ -591,9 +515,15 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
       uv[i * 2 + 1] = Math.min(1, Math.max(0, (lat - south) / (north - south)));
     }
     rGeo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    frontierMat = track(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.94, metalness: 0, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }));
+    frontierMat = track(detail.enhanceGroundMaterial(
+      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.94, metalness: 0, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }),
+      { baseScale: 0.45, grassStrength: 1.05, grainStrength: 0.36, slopeRelief: 0.9, bumpStrength: 0.65 }
+    ));
   } else {
-    frontierMat = track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }));
+    frontierMat = track(detail.enhanceGroundMaterial(
+      new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }),
+      { baseScale: 0.45, grassStrength: 1.05, grainStrength: 0.36, slopeRelief: 0.9, bumpStrength: 0.65 }
+    ));
   }
   rGeo.computeVertexNormals();
   const frontier = new THREE.Mesh(rGeo, frontierMat);
@@ -651,8 +581,11 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
     trains.push({ mesh, line, cum, length, speed: 0.22 + trains.length * 0.03, offset: trains.length * 0.37 });
   }
 
-  // --- realistic multi-part trees + Gulmohar blooms ---
-  if (trees.count) group.add(treeInstances(trees.instances, trees.count, track));
+  // --- realistic multi-part zoom-adaptive trees + Gulmohar blooms ---
+  if (trees.count) {
+    const foliage = track(treeInstances(trees.instances, trees.count, detail, quality));
+    group.add(foliage.group);
+  }
 
   // --- warm golden streetlamps & Pune street cafés / chai tapris ---
   addStreetlamps(group, field, track);
@@ -696,6 +629,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, camera, dom, f
   function animate(t, focus, camDist) {
     const dt = lastT == null ? 0.016 : Math.min(0.1, Math.max(0, t - lastT));
     lastT = t;
+    if (ownsDetail && Number.isFinite(camDist)) detail.update(camDist);
     people?.update(dt, t, focus || { x: 0, z: 0 }, camDist);
     const trainScale = computeZoomScale('pune', 'train', camDist ?? 12);
     for (const tr of trains) {
