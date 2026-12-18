@@ -83,6 +83,9 @@ test('chronicle-harness skill codifies non-interactive session_store_sql workflo
   assert.match(body, /required_approving_review_count:\s*0/);
   assert.match(body, /shell\(gh pr\)/);
   assert.match(body, /gh api/);
+  assert.match(body, /gh api --paginate "repos\/Nishad94\/Nishad94\.github\.io\/issues\?state=open&per_page=100"/);
+  assert.match(body, /both open issues and open PRs/i);
+  assert.doesNotMatch(body, /gh (?:issue|pr) list\b/, 'deduplication must paginate all open issues and PRs instead of using 30-item list commands');
   assert.match(body, /git push origin HEAD:master/);
   assert.match(body, /NOT approved or supported for unattended issue\/PR/i);
   assert.match(body, /--deny-tool shell --deny-tool write/);

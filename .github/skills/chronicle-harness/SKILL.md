@@ -65,10 +65,13 @@ GitHub Issue, PR, comment, or committed file:
   tests).
 
 ### 3. Deduplicate & Cap Backlog Output
-- Check existing open items first:
+- Paginate **all** open repository issues and pull requests without a label
+  filter before deciding a finding is new (GitHub's REST Issues API returns
+  both open issues and open PRs, avoiding the default 30-item CLI list cap
+  and label filters that hide older or unlabeled harness work):
   ```bash
-  gh issue list --repo Nishad94/Nishad94.github.io --label uber-feature --state open
-  gh pr list --repo Nishad94/Nishad94.github.io --label uber-feature --state open
+  gh api --paginate "repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=100" \
+    --jq '.[] | {number, kind: (if has("pull_request") then "pr" else "issue" end), title, labels: [.labels[].name]}'
   ```
 - Never duplicate an existing open issue or PR.
 - Create **at most 1–2** high-signal actionable issues per daily run (create
