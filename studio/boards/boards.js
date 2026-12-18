@@ -531,12 +531,14 @@ export function renderBoardsApp(snapshot, root = document) {
 
   function currentViewUrl() {
     if (!win?.location) return '';
+    if (isUnavailable) return win.location.href;
     const { origin, pathname } = win.location;
     return `${origin}${pathname}${serializeBoardViewParams(state)}`;
   }
 
   function syncUrl() {
-    if (!win?.location || !win.history?.replaceState) return;
+    // Without a loaded snapshot the area list is empty; keep the shared link intact.
+    if (isUnavailable || !win?.location || !win.history?.replaceState) return;
     const hash = win.location.hash && !win.location.hash.includes('=') ? win.location.hash : '';
     const next = `${win.location.pathname}${serializeBoardViewParams(state)}${hash}`;
     if (next !== `${win.location.pathname}${win.location.search}${win.location.hash}`) {

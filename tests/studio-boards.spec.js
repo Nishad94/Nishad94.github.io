@@ -438,3 +438,11 @@ test('Copy view link shows accessible manual fallback when clipboard is unavaila
   const widths = await page.evaluate(() => ({ inner: window.innerWidth, scroll: document.documentElement.scrollWidth }));
   expect(widths.scroll).toBeLessThanOrEqual(widths.inner);
 });
+
+test('unavailable snapshot never rewrites a shared deep-link', async ({ page }) => {
+  await page.route('**/studio/data/boards.json', route => route.fulfill({ status: 503, body: 'down' }));
+  await page.goto('/studio/boards/?area=pune&sort=upvotes');
+  await expect(page.locator('#snapshot-freshness-text')).toHaveText('Snapshot unavailable');
+  await page.locator('#board-sort').selectOption('updated');
+  expect(new URL(page.url()).search).toBe('?area=pune&sort=upvotes');
+});
