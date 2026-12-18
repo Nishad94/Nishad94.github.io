@@ -297,7 +297,7 @@ open-data core + Sahyadri frontier + Shaniwar Wada interior + AI street locals).
 ## Game AI Fallback & Cross-Platform Local LLM Runbook (`/sev1/` & `/sev2/`)
 
 Interactive 3D games live at `/sev1/` (*Soundcheck at Monsoon Lake*) and `/sev2/`
-(*The Sovereign Clearinghouse* — Revolut/FinTech Senior SWE prep with Pyodide
+(*Triple Point* — three virtual cities (Pune monsoon, San Francisco fog, New York steam), one ledger: FinTech Senior SWE practice with Pyodide
 Python 3.12 Web Worker, 4 locked security gates, Chaos Labs, and Staff AI review).
 
 ### Two-Tier AI Routing & Quota Failover

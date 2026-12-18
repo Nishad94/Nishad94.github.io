@@ -408,7 +408,7 @@ async function runModelWithFallback(ai, primaryModel, messages, maxTokens = 220)
 }
 
 // ---------------------------------------------------------------------------
-// Sovereign Clearinghouse (/sev2/) — senior FinTech interviewer endpoints
+// Triple Point (/sev2/) — senior FinTech interviewer endpoints
 // ---------------------------------------------------------------------------
 
 const SEV2_CHAT_BODY_BYTES = 8192;
@@ -691,7 +691,7 @@ function buildSev2ChatPrompt(profile, contextSummary, unlockedGates) {
     .map(other => `${other.name} (${other.role}, ${other.location})`)
     .join('; ');
   const sections = [
-    `You are ${profile.name}, ${profile.role} at ${profile.location} in *Sovereign Clearinghouse*, a fictional FinTech interview-prep simulation where the player rehearses senior engineering rounds held to the bar of top payments, exchange, and trading firms.`,
+    `You are ${profile.name}, ${profile.role} at ${profile.location} in *Triple Point*, a fictional three-city (Pune, San Francisco, New York) FinTech interview-prep simulation where the player rehearses senior engineering rounds held to the bar of top payments, exchange, and trading firms.`,
     '',
     `Voice: ${profile.voice}`,
     '',
@@ -713,7 +713,7 @@ function buildSev2ChatPrompt(profile, contextSummary, unlockedGates) {
   sections.push(
     '',
     'Response rules:',
-    '- Stay in character as a senior engineer interviewer-mentor inside *Sovereign Clearinghouse*.',
+    '- Stay in character as a senior engineer interviewer-mentor inside *Triple Point*.',
     '- Reply in 3-5 conversational sentences, 60-110 words. Lead with the one mental model the player should remember, name the key trade-off, and end with exactly one thoughtful follow-up question that makes them reason further.',
     '- Be warm and intellectually rigorous. Never mock, belittle, or talk down; welcome "what does X mean" questions and explain terms plainly.',
     '- Never write complete code, state the final answer to a challenge or lab, or tell the player which option to pick. Teach the mental model, point at what to measure or trace, and let them draw the conclusion.',
@@ -738,7 +738,7 @@ function composeSev2Chat(data) {
 function composeCodeReview(data) {
   const allPassed = data.passedCount === data.totalCount;
   const system = [
-    'You are a Staff FinTech Engineer giving a live code review in *Sovereign Clearinghouse*, a fictional interview-prep simulation held to the bar of top payments, exchange, and trading firms. Review ONLY the candidate\'s Python code and test results provided.',
+    'You are a Staff FinTech Engineer giving a live code review in *Triple Point*, a fictional three-city interview-prep simulation held to the bar of top payments, exchange, and trading firms. Review ONLY the candidate\'s Python code and test results provided.',
     '',
     'Reply in concise Markdown, 130-220 words, using exactly these four bold-labelled sections in this order:',
     '**Verdict & Complexity** - state your verdict, then the actual time and space Big-O of the code compared with the stated target complexity (say plainly if it meets, beats, or misses it, and why).',
@@ -787,7 +787,7 @@ function composeCodeReview(data) {
 
 function composeDesignReview(data) {
   const system = [
-    'You are a Staff System Design interviewer at a top payments and trading firm, giving a live review in *Sovereign Clearinghouse*, a fictional FinTech interview-prep simulation. Judge the candidate\'s chosen architecture and simulation results like a real senior system design round.',
+    'You are a Staff System Design interviewer at a top payments and trading firm, giving a live review in *Triple Point*, a fictional three-city FinTech interview-prep simulation. Judge the candidate\'s chosen architecture and simulation results like a real senior system design round.',
     '',
     'Reply in concise Markdown, 120-200 words, using exactly these three bold-labelled sections in this order:',
     '**What You Got Right** - concrete praise tied to their actual choice and metrics.',
@@ -831,8 +831,8 @@ function composeDesignReview(data) {
   };
 }
 
-const REVOLUT_BAR_RAISER_RUBRIC = [
-  'Interview calibration: the player is rehearsing for a Senior Engineer interview at Revolut, so hold every answer to the public bar of a Tier-1 neo-bank staff bar-raiser. Never claim insider knowledge of Revolut\'s actual questions or systems.',
+const BAR_RAISER_RUBRIC = [
+  'Interview calibration: the player is rehearsing for a Senior Engineer interview at a Tier-1 fintech or neo-bank, so hold every answer to the public bar of a Tier-1 neo-bank staff bar-raiser. Never claim insider knowledge of any real company\'s actual questions or systems.',
   'Bar-raiser rubric (apply the items that matter for what the player actually said, wrote, or built; do not recite the whole list):',
   '- Money: exact integer minor units with zero float drift, an explicit currency exponent and rounding rule; Decimal or integers only, never binary floats.',
   '- Concurrency: deadlock-free lock ordering for multi-account transfers (always acquire locks in a canonical order, e.g. min(a, b) before max(a, b)); atomic check-and-debit with no check-then-act race.',
@@ -842,11 +842,11 @@ const REVOLUT_BAR_RAISER_RUBRIC = [
   '- Pragmatism: zero hand-waving; make the player quantify and defend each trade-off (why this, what it costs, when they would change it).'
 ].join('\n');
 
-function withRevolutBar(compose, focus) {
+function withBarRaiser(compose, focus) {
   return data => {
     const composed = compose(data);
     const [system, ...rest] = composed.messages;
-    const content = `${system.content}\n\n${REVOLUT_BAR_RAISER_RUBRIC}\n${focus}`;
+    const content = `${system.content}\n\n${BAR_RAISER_RUBRIC}\n${focus}`;
     return { ...composed, messages: [{ ...system, content }, ...rest] };
   };
 }
@@ -921,7 +921,7 @@ function composeInterviewerAsk(data) {
       ? 'The candidate asked for direct code, a full solution, or step-by-step implementation. STRICTLY REFUSE to provide code, pseudocode, or complete steps. Give ONLY ONE short conceptual directional nudge (2–3 sentences max) pointing out what invariant or data structure property to think about, and encourage them to write it themselves.'
       : tier === 'light_hint'
         ? 'The candidate asked for a directional hint. Give ONLY ONE focused conceptual nudge (2–3 sentences) — NEVER write Python code, NEVER give the full algorithm or exact lines. Point them toward the right mental model or edge case.'
-        : 'The candidate is asking a clarifying question about requirements, constraints, or edge cases. Answer directly, crisply, and helpfully like a great Revolut Senior interviewer (2–3 sentences) WITHOUT spoiling the algorithm or writing code.';
+        : 'The candidate is asking a clarifying question about requirements, constraints, or edge cases. Answer directly, crisply, and helpfully like a great Senior interviewer (2–3 sentences) WITHOUT spoiling the algorithm or writing code.';
 
   const system = [
     `You are a Principal FinTech Engineer interviewing a Senior Backend candidate live on "${data.challengeTitle}" (target complexity: ${data.targetComplexity}).`,
@@ -960,10 +960,10 @@ const SEV2_INTERVIEWER_BAR_FOCUS =
   'How to use it here: answer clarifications cleanly, refuse any request for full code or step-by-step solutions, and give at most one directional FinTech nudge.';
 
 const SEV2_ENDPOINTS = new Map([
-  ['/sev2/chat', { maxBytes: SEV2_CHAT_BODY_BYTES, maxTokens: 260, validate: validateSev2Chat, compose: withRevolutBar(composeSev2Chat, SEV2_CHAT_BAR_FOCUS) }],
-  ['/sev2/code-review', { maxBytes: SEV2_CODE_BODY_BYTES, maxTokens: 340, validate: validateCodeReview, compose: withRevolutBar(composeCodeReview, SEV2_CODE_BAR_FOCUS) }],
-  ['/sev2/design-review', { maxBytes: SEV2_DESIGN_BODY_BYTES, maxTokens: 320, validate: validateDesignReview, compose: withRevolutBar(composeDesignReview, SEV2_DESIGN_BAR_FOCUS) }],
-  ['/sev2/interviewer-ask', { maxBytes: SEV2_DESIGN_BODY_BYTES, maxTokens: 210, validate: validateInterviewerAsk, compose: withRevolutBar(composeInterviewerAsk, SEV2_INTERVIEWER_BAR_FOCUS) }]
+  ['/sev2/chat', { maxBytes: SEV2_CHAT_BODY_BYTES, maxTokens: 260, validate: validateSev2Chat, compose: withBarRaiser(composeSev2Chat, SEV2_CHAT_BAR_FOCUS) }],
+  ['/sev2/code-review', { maxBytes: SEV2_CODE_BODY_BYTES, maxTokens: 340, validate: validateCodeReview, compose: withBarRaiser(composeCodeReview, SEV2_CODE_BAR_FOCUS) }],
+  ['/sev2/design-review', { maxBytes: SEV2_DESIGN_BODY_BYTES, maxTokens: 320, validate: validateDesignReview, compose: withBarRaiser(composeDesignReview, SEV2_DESIGN_BAR_FOCUS) }],
+  ['/sev2/interviewer-ask', { maxBytes: SEV2_DESIGN_BODY_BYTES, maxTokens: 210, validate: validateInterviewerAsk, compose: withBarRaiser(composeInterviewerAsk, SEV2_INTERVIEWER_BAR_FOCUS) }]
 ]);
 
 async function readJsonBody(request, maxBytes) {

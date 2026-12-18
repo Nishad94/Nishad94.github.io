@@ -121,7 +121,7 @@ Start-ScheduledTask -TaskName 'Nishad Local Inference'
 
 ## Game AI failover (`/sev2/` & `/sev1/`) and macOS quick recovery
 
-- `/sev2/` (*The Sovereign Clearinghouse*) uses Cloudflare Workers AI
+- `/sev2/` (*Triple Point*) uses Cloudflare Workers AI
   (`nishad-sev1-ai`: `/sev2/chat`, `/sev2/code-review`, `/sev2/design-review`,
   `/sev2/interviewer-ask`) as primary and **automatically fails over** to
   `INFERENCE_CHAT_ENDPOINT` (the self-hosted Qwen gateway using `{ mode: "chat", messages }` SSE streaming) whenever Workers AI hits Cloudflare's
