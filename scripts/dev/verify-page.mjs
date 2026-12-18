@@ -70,26 +70,33 @@ async function verifyViewport(browser, name, target, opts, outDir) {
   return result;
 }
 
-export async function main(argv = process.argv.slice(2)) {
+// `launch` and `serve` are injectable so cleanup on a failed launch can be unit-tested without a real browser or port.
+export async function main(argv = process.argv.slice(2), { launch = launchBrowser, serve = startStaticServer } = {}) {
   const opts = parseArgs(argv);
   const outDir = resolve(opts.out);
   await mkdir(outDir, { recursive: true });
-  const server = opts.url ? null : await startStaticServer({ root: opts.root });
-  const target = opts.url || server.base + opts.path;
   const started = Date.now();
-  const { browser, gl, renderer, software } = await launchBrowser();
-  const report = { target, gl: { profile: gl, renderer, software }, root: opts.url ? null : opts.root, runs: [] };
-  console.error(`[gl] ${gl}: ${renderer}${software ? ' (SOFTWARE - expect slow runs)' : ''}`);
+  let server = null, browser = null;
+  const report = { target: opts.url || null, gl: null, root: opts.url ? null : opts.root, runs: [] };
   try {
+    server = opts.url ? null : await serve({ root: opts.root });
+    const target = opts.url || server.base + opts.path;
+    report.target = target;
+    const launched = await launch();
+    browser = launched.browser;
+    const { gl, renderer, software } = launched;
+    report.gl = { profile: gl, renderer, software };
+    console.error(`[gl] ${gl}: ${renderer}${software ? ' (SOFTWARE - expect slow runs)' : ''}`);
     for (const name of opts.viewports) {
       const run = await verifyViewport(browser, name, target, opts, outDir);
       report.runs.push(run);
       console.error(`[${name}] load ${run.loadMs ?? '-'} ms, screenshot ${run.screenshot?.ms ?? 'FAILED'} ms, ${run.errors.length} console errors`);
     }
   } finally {
+    // A failed launch must still release the static server, or its open handle keeps the process alive forever.
     report.wallMs = Date.now() - started;
-    await writeFile(join(outDir, 'report.json'), JSON.stringify(report, null, 2));
-    await browser.close();
+    if (report.runs.length) await writeFile(join(outDir, 'report.json'), JSON.stringify(report, null, 2));
+    await browser?.close().catch(() => {});
     await server?.close();
   }
   const bad = report.runs.some(r => r.readyError || !r.screenshot?.file || r.errors.some(e => e.startsWith('pageerror')));

@@ -86,6 +86,37 @@ export const ROSTER = [
 ];
 
 export const ROSTER_BY_ID = Object.fromEntries(ROSTER.map(p => [p.id, p]));
+
+// --- fictional personas for background pedestrians ------------------------------------------------------------------
+// Anyone you tap on the street can be talked to. Background walkers get a complete persona on demand, derived only from the
+// walker slot and its current look, so the same person keeps the same name and voice for as long as they stay on screen.
+const FEMALE_NAMES = ['Anjali', 'Sneha', 'Pooja', 'Rutuja', 'Shruti', 'Nisha', 'Kiran', 'Madhuri', 'Tanvi', 'Farah', 'Ishita', 'Vaishali'];
+const MALE_NAMES = ['Aditya', 'Omkar', 'Sagar', 'Vikram', 'Tushar', 'Nikhil', 'Prasad', 'Yash', 'Rahul', 'Mohsin', 'Akash', 'Dinesh'];
+const FAMILY_NAMES = ['Patil', 'Kulkarni', 'Joshi', 'Shinde', 'Jadhav', 'Bhosale', 'Deshpande', 'Naik', 'Khan', 'Iyer', 'Gokhale', 'Sawant'];
+const BACKGROUND_ROLES = [
+  { role: 'Commuter on the way to the IT park', topics: ['commute', 'traffic', 'it park', 'metro'], voice: 'tired but cheerful, jokes about stand-ups and the Nagar Road jam', greeting: 'Hi! Running late again, but I can spare a minute. Traffic here is a personality trait.' },
+  { role: 'Chai-stall regular', topics: ['chai', 'tapri', 'cricket', 'monsoon'], voice: 'chatty, opinionated about chai and cricket, Marathi-English mix', greeting: 'Chai, bhau? Best conversations in Pune happen at a tapri, not in meetings.' },
+  { role: 'Schoolteacher heading to class', topics: ['school', 'students', 'exams', 'books'], voice: 'patient, precise, gently corrects grammar', greeting: 'Good morning! I have a class to reach, but ask me quickly - I like questions.' },
+  { role: 'Delivery rider on a short break', topics: ['delivery', 'shortcuts', 'rain', 'traffic'], voice: 'quick, practical, knows every lane and every pothole', greeting: 'Bas, five minutes break. Ask away - I know every shortcut between here and the next signal.' },
+  { role: 'Shopkeeper stepping out for lunch', topics: ['market', 'shop', 'festival', 'prices'], voice: 'friendly, haggles playfully, knows the whole neighbourhood', greeting: 'Namaste! If you need anything nearby, my shop is two lanes over. What are you looking for?' },
+  { role: 'Retired bank clerk on an evening walk', topics: ['walk', 'old pune', 'bank', 'cricket'], voice: 'gentle, nostalgic, loves comparing old Pune with new Pune', greeting: 'Walking is the only exercise Pune lets me do in peace. Join me for a few steps?' },
+  { role: 'College student between lectures', topics: ['college', 'exams', 'canteen', 'metro'], voice: 'curious, quick-witted, campus slang', greeting: 'Hey! Between lectures, so you caught me at a good time. What is up?' },
+  { role: 'Vegetable vendor on the morning round', topics: ['vegetables', 'market', 'monsoon', 'farm'], voice: 'warm, loud, sells with a smile and a Marathi proverb', greeting: 'Taaje bhaji, taaji! Straight from the farm this morning. Where are you headed?' },
+  { role: 'Yoga instructor on the way to the park', topics: ['yoga', 'park', 'health', 'sunrise'], voice: 'calm, encouraging, breathes a lot between sentences', greeting: 'Take a breath - Pune mornings are kind. I am on my way to the park; how can I help?' },
+  { role: 'Software tester walking to a cafe', topics: ['cafe', 'coffee', 'bugs', 'balewadi'], voice: 'dry humour, finds problems in everything, affectionately', greeting: 'Hi! I am off to find a cafe with working wifi. It is an unsolved problem.' }
+];
+
+export function backgroundPersona(walker) {
+  const look = walker.look || {};
+  const key = `${walker.id}|${look.skin}|${look.hair}|${look.top}|${look.bottom}`;
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619);
+  const rnd = mulberry32(h >>> 0);
+  const names = (look.flags & FLAG_BITS.skirt) ? FEMALE_NAMES : MALE_NAMES;
+  const base = BACKGROUND_ROLES[Math.floor(rnd() * BACKGROUND_ROLES.length)];
+  const name = `${names[Math.floor(rnd() * names.length)]} ${FAMILY_NAMES[Math.floor(rnd() * FAMILY_NAMES.length)]}`;
+  return { id: `walker-${walker.id}-${(h >>> 0).toString(36)}`, name, kind: 'agent', role: base.role, greeting: base.greeting, voice: base.voice, topics: base.topics, height: walker.height || 1 };
+}
 // Realistic proportions: people share the buildings' vertical exaggeration (BUILDING_EXAGGERATION), so a 1.7 m person stands
 // next to a 7 m house at the real 1 : 4 ratio. At this true scale the crowd is only visible at street level, which is the point.
 export const PERSON_SCALE = 1.7 * WORLD_PER_M * BUILDING_EXAGGERATION; // world units for a 1.0 tall character (~0.0138)
@@ -267,6 +298,7 @@ export function createCrowd({ net, seed = 1, pool = 300, radius = 3.2, roster = 
       w.lane = (rnd() < 0.5 ? -1 : 1) * (0.0022 + rnd() * 0.0016);
       w.speed = (0.022 + rnd() * 0.02) * SPEED_K * speedScale;
       w.look = lookFor();
+      w.person = null; // a recycled slot is a different pedestrian, so any persona given on selection is dropped
       w.height = 0.9 + rnd() * 0.22;
       w.phase = rnd() * 6.28;
       w.state = rnd() < 0.12 ? 'stand' : 'walk';

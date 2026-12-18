@@ -44,6 +44,7 @@ export async function checkProduction() {
 // Production telemetry strip. Each source is summarized independently; null means the
 // source was unavailable or malformed and must be shown as such, never as zero.
 const finite = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+const nonNegativeInt = value => (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? (value === 0 ? 0 : value) : null);
 const isPlainObject = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const isSafeKey = value => typeof value === 'string' && value.trim().length > 0
   && value !== '__proto__' && !Object.hasOwn(Object.prototype, value);
@@ -51,6 +52,13 @@ const isOptionalString = value => value === undefined || value === null || typeo
 const isOptionalFinite = value => value === undefined || value === null || (typeof value === 'number' && Number.isFinite(value));
 const isOptionalStarterPrompts = value => value === undefined
   || (Array.isArray(value) && value.every(prompt => typeof prompt === 'string'));
+const BOARD_STATUS_KEYS = ['in-progress', 'ready', 'needs-review', 'blocked', 'untriaged'];
+
+function safeIsoTimestamp(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const ts = Date.parse(value);
+  return Number.isFinite(ts) && ts > 0 && ts <= 8.64e15 ? new Date(ts).toISOString() : null;
+}
 
 export function isValidAgentEntry(entry) {
   return Boolean(
@@ -120,6 +128,33 @@ export function summarizeSkillsCatalog(data) {
   return { total: data.skills.length };
 }
 
+export function summarizeBoards(data) {
+  if (!isPlainObject(data)) return null;
+  if (data.source === 'unavailable') return null;
+  if (data.source !== undefined && data.source !== null && typeof data.source !== 'string') return null;
+  if (data.schema !== undefined && data.schema !== 'nishad.studio-boards.v1') return null;
+  if (!isPlainObject(data.summary) || !isPlainObject(data.summary.by_status)) return null;
+  if (!Object.hasOwn(data.summary, 'open_total')) return null;
+  const open = nonNegativeInt(data.summary.open_total);
+  if (open === null) return null;
+  const counts = {};
+  for (const key of BOARD_STATUS_KEYS) {
+    if (!Object.hasOwn(data.summary.by_status, key)) return null;
+    const count = nonNegativeInt(data.summary.by_status[key]);
+    if (count === null) return null;
+    counts[key] = count;
+  }
+  return {
+    open,
+    inProgress: counts['in-progress'],
+    ready: counts.ready,
+    needsReview: counts['needs-review'],
+    blocked: counts.blocked,
+    untriaged: counts.untriaged,
+    generatedAt: safeIsoTimestamp(data.generated_at)
+  };
+}
+
 export function summarizeMetrics(data) {
   if (!data || data.schema !== 'nishad.inference-operations.v1') return null;
   const service = name => {
@@ -143,11 +178,12 @@ export async function loadTelemetry({ metricsUrl, fetchImpl = fetch, timeoutMs =
     if (!res.ok) throw new Error(`Telemetry request failed (${res.status}).`);
     return res.json();
   };
-  const [release, catalog, metrics, skills] = await Promise.allSettled([
+  const [release, catalog, metrics, skills, boards] = await Promise.allSettled([
     get(`./data/releases.json?check=${now()}`),
     get('./data/agents-catalog.json'),
     metricsUrl ? get(metricsUrl) : Promise.reject(new Error('Metrics disabled.')),
-    get('./data/skills-catalog.json')
+    get('./data/skills-catalog.json'),
+    get('./data/boards.json')
   ]);
   const value = (result, summarize) => {
     if (result.status !== 'fulfilled') return null;
@@ -158,6 +194,7 @@ export async function loadTelemetry({ metricsUrl, fetchImpl = fetch, timeoutMs =
     catalog: value(catalog, summarizeCatalog),
     metrics: value(metrics, summarizeMetrics),
     skills: value(skills, summarizeSkillsCatalog),
+    boards: value(boards, summarizeBoards),
     checkedAt: now()
   };
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isValidAgentEntry, loadTelemetry, relativeAge, summarizeCatalog, summarizeMetrics, summarizeRelease, summarizeSkillsCatalog } from '../studio/timeline.js';
+import { isValidAgentEntry, loadTelemetry, relativeAge, summarizeBoards, summarizeCatalog, summarizeMetrics, summarizeRelease, summarizeSkillsCatalog } from '../studio/timeline.js';
 import { metricsFixture } from './inference-metrics-fixture.mjs';
 
 const head = 'a'.repeat(40);
@@ -87,6 +87,7 @@ test('loadTelemetry isolates failures per source', async () => {
   assert.equal(result.release.sha, 'aaaaaaa');
   assert.equal(result.catalog, null);
   assert.equal(result.metrics, null);
+  assert.equal(result.boards, null);
   assert.equal(result.checkedAt, now);
 
   const disabled = await loadTelemetry({ metricsUrl: '', fetchImpl, now: () => now });
@@ -124,4 +125,136 @@ test('loadTelemetry fetches skills catalog independently of the agent catalog', 
   const recovered = await loadTelemetry({ metricsUrl: '', fetchImpl, now: () => now });
   assert.deepEqual(recovered.skills, { total: 1 });
   assert.equal(recovered.catalog.total, 1);
+});
+
+test('summarizeBoards validates counts and returns null on unavailable or malformed snapshots', () => {
+  const validByStatus = { 'in-progress': 17, ready: 0, 'needs-review': 3, blocked: 3, untriaged: 0 };
+  assert.deepEqual(summarizeBoards({
+    schema: 'nishad.studio-boards.v1',
+    source: 'github-api',
+    generated_at: '2026-12-18T06:00:00Z',
+    summary: { open_total: 23, by_status: validByStatus }
+  }), {
+    open: 23,
+    inProgress: 17,
+    ready: 0,
+    needsReview: 3,
+    blocked: 3,
+    untriaged: 0,
+    generatedAt: '2026-12-18T06:00:00.000Z'
+  });
+
+  // Legitimate empty backlog (0 open issues) without unavailable marker is valid.
+  assert.deepEqual(summarizeBoards({
+    summary: {
+      open_total: 0,
+      by_status: { 'in-progress': 0, ready: 0, 'needs-review': 0, blocked: 0, untriaged: 0 }
+    },
+    generated_at: '<img src=x onerror=alert(1)>'
+  }), {
+    open: 0,
+    inProgress: 0,
+    ready: 0,
+    needsReview: 0,
+    blocked: 0,
+    untriaged: 0,
+    generatedAt: null
+  });
+
+  // Build-time unavailable snapshot must never report fabricated zeroes.
+  assert.equal(summarizeBoards({
+    schema: 'nishad.studio-boards.v1',
+    source: 'unavailable',
+    summary: {
+      open_total: 0,
+      by_status: { 'in-progress': 0, ready: 0, 'needs-review': 0, blocked: 0, untriaged: 0 }
+    }
+  }), null);
+
+  assert.equal(summarizeBoards(null), null);
+  assert.equal(summarizeBoards(undefined), null);
+  assert.equal(summarizeBoards([]), null);
+  assert.equal(summarizeBoards('boards'), null);
+  assert.equal(summarizeBoards({ schema: 'other', summary: { open_total: 1, by_status: validByStatus } }), null);
+  assert.equal(summarizeBoards({ source: 42, summary: { open_total: 1, by_status: validByStatus } }), null);
+  assert.equal(summarizeBoards({ summary: null }), null);
+  assert.equal(summarizeBoards({ summary: { open_total: 1, by_status: [] } }), null);
+
+  // Missing required status keys must return null instead of defaulting to zero.
+  for (const key of ['in-progress', 'ready', 'needs-review', 'blocked', 'untriaged']) {
+    const partial = { ...validByStatus };
+    delete partial[key];
+    assert.equal(summarizeBoards({ summary: { open_total: 23, by_status: partial } }), null, `missing ${key}`);
+  }
+
+  // Inherited prototype properties must not satisfy required counts.
+  const inheritedStatus = Object.create(validByStatus);
+  assert.equal(summarizeBoards({ summary: { open_total: 23, by_status: inheritedStatus } }), null);
+
+  // Non-integer, negative, non-finite, or wrong-typed counts must return null.
+  for (const bad of [-1, 1.5, NaN, Infinity, -Infinity, '3', null, undefined, true, {}, [], Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(summarizeBoards({ summary: { open_total: bad, by_status: validByStatus } }), null);
+    assert.equal(summarizeBoards({ summary: { open_total: 5, by_status: { ...validByStatus, blocked: bad } } }), null);
+  }
+});
+
+test('loadTelemetry fetches boards snapshot independently of other telemetry sources', async () => {
+  const validBoards = {
+    schema: 'nishad.studio-boards.v1',
+    source: 'github-api',
+    generated_at: '2026-12-18T06:00:00.000Z',
+    summary: {
+      open_total: 23,
+      by_status: { 'in-progress': 17, ready: 0, 'needs-review': 3, blocked: 3, untriaged: 0 }
+    }
+  };
+
+  let boardsMode = 'down';
+  let othersOk = true;
+  const fetchImpl = async url => {
+    if (url === './data/boards.json') {
+      if (boardsMode === 'down') return { ok: false, status: 503 };
+      if (boardsMode === 'malformed') return { ok: true, json: async () => ({ summary: { open_total: -1 } }) };
+      if (boardsMode === 'unavailable') return { ok: true, json: async () => ({ ...validBoards, source: 'unavailable' }) };
+      return { ok: true, json: async () => validBoards };
+    }
+    if (!othersOk) throw new TypeError('network down');
+    if (url.startsWith('./data/releases.json')) return { ok: true, json: async () => ({ head, subject: 's', releases: [] }) };
+    if (url === './data/agents-catalog.json') return { ok: true, json: async () => ({ agents: [{ id: 'a', name: 'A' }] }) };
+    if (url === './data/skills-catalog.json') return { ok: true, json: async () => ({ skills: [{ id: 's', name: 'S' }] }) };
+    throw new TypeError('unexpected url');
+  };
+
+  const down = await loadTelemetry({ metricsUrl: '', fetchImpl, now: () => now });
+  assert.equal(down.boards, null);
+  assert.equal(down.release.sha, 'aaaaaaa');
+  assert.equal(down.catalog.total, 1);
+  assert.equal(down.skills.total, 1);
+
+  boardsMode = 'malformed';
+  const malformed = await loadTelemetry({ metricsUrl: '', fetchImpl, now: () => now });
+  assert.equal(malformed.boards, null);
+  assert.equal(malformed.catalog.total, 1);
+
+  boardsMode = 'unavailable';
+  const unavailable = await loadTelemetry({ metricsUrl: '', fetchImpl, now: () => now });
+  assert.equal(unavailable.boards, null);
+  assert.equal(unavailable.catalog.total, 1);
+
+  boardsMode = 'healthy';
+  othersOk = false;
+  const onlyBoards = await loadTelemetry({ metricsUrl: 'https://metrics.invalid/metrics', fetchImpl, now: () => now });
+  assert.deepEqual(onlyBoards.boards, {
+    open: 23,
+    inProgress: 17,
+    ready: 0,
+    needsReview: 3,
+    blocked: 3,
+    untriaged: 0,
+    generatedAt: '2026-12-18T06:00:00.000Z'
+  });
+  assert.equal(onlyBoards.release, null);
+  assert.equal(onlyBoards.catalog, null);
+  assert.equal(onlyBoards.skills, null);
+  assert.equal(onlyBoards.metrics, null);
 });

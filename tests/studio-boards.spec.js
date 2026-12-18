@@ -329,6 +329,46 @@ test('renders /studio/boards/ cleanly from synthetic snapshot with filters, epic
   expect(errors).toEqual([]);
 });
 
+test('renders linked open PR pills with draft/owner-gate flags, drops unsafe PR URLs, and matches PR search', async ({ page }) => {
+  const errors = [];
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  page.on('pageerror', err => errors.push(String(err)));
+
+  const snapshot = structuredClone(SYNTHETIC_SNAPSHOT);
+  const pr76 = { number: 76, url: 'https://github.com/Nishad94/Nishad94.github.io/pull/76', title: 'Studio boards view', is_draft: true, is_uber_feature: true };
+  const pr63 = { number: 63, url: 'https://github.com/Nishad94/Nishad94.github.io/pull/63', title: 'Pune epic slice', is_draft: false, is_uber_feature: false };
+  snapshot.epics[0].linked_prs = [pr63];
+  snapshot.issues.find(i => i.number === 20).linked_prs = [pr63];
+  snapshot.issues.find(i => i.number === 34).linked_prs = [pr76];
+  snapshot.issues.find(i => i.number === 25).linked_prs = [
+    { number: 5, url: 'javascript:alert(3)', title: 'bad', is_draft: false, is_uber_feature: false },
+    { number: 6, url: 'https://evil.example/Nishad94/Nishad94.github.io/pull/6', title: 'bad', is_draft: false, is_uber_feature: false },
+    { number: 7, url: 'https://github.com/Nishad94/Nishad94.github.io/issues/7', title: 'not a pr', is_draft: false, is_uber_feature: false }
+  ];
+
+  await page.route('**/studio/data/boards.json', route => route.fulfill({ json: snapshot }));
+  await page.goto('/studio/boards/');
+
+  const reviewPill = page.locator('.issue-card[data-issue-number="34"] .pr-pill');
+  await expect(reviewPill).toHaveText('PR #76');
+  await expect(reviewPill).toHaveAttribute('href', pr76.url);
+  await expect(reviewPill).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(reviewPill).toHaveAttribute('target', '_blank');
+  await expect(page.locator('.issue-card[data-issue-number="34"] .pr-flag-draft')).toHaveText('Draft');
+  await expect(page.locator('.issue-card[data-issue-number="34"] .pr-flag-gate')).toHaveText('Owner Gate');
+
+  await expect(page.locator('#epics-grid .epic-card .pr-pill')).toHaveText('PR #63');
+  await expect(page.locator('#epics-grid .epic-card .pr-flag')).toHaveCount(0);
+  await expect(page.locator('.issue-card[data-issue-number="25"] .pr-row')).toHaveCount(0);
+  await expect(page.locator('.issue-card[data-issue-number="35"] .pr-row')).toHaveCount(0);
+
+  await page.locator('#board-search').fill('PR #76');
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="34"]')).toBeVisible();
+
+  expect(errors).toEqual([]);
+});
+
 test('renders honest degraded notice when snapshot is unavailable', async ({ page }) => {
   const errors = [];
   page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
@@ -496,5 +536,165 @@ test('clamps overlong (>200 char) search input so live filtering, copied link, a
   await expect(search).toHaveValue(prefix200);
   await expect(page.locator('#results-summary')).toContainText('Showing 1 of 5');
   await expect(page.locator('.issue-card[data-issue-number="25"]')).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
+test('PR & Owner Gate filter pills ignore unsafe PRs, persist via Copy view link, and reset with Clear filters', async ({ page }) => {
+  const errors = [];
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  page.on('pageerror', err => errors.push(String(err)));
+
+  await page.addInitScript(() => {
+    window.__copied = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: text => { window.__copied.push(text); return Promise.resolve(); } }
+    });
+  });
+
+  const snapshot = structuredClone(SYNTHETIC_SNAPSHOT);
+  const pr63 = { number: 63, url: 'https://github.com/Nishad94/Nishad94.github.io/pull/63', title: 'Pune epic slice', is_draft: false, is_uber_feature: false };
+  const pr76 = { number: 76, url: 'https://github.com/Nishad94/Nishad94.github.io/pull/76', title: 'Owner gate slice', is_draft: true, is_uber_feature: true };
+  snapshot.issues.find(i => i.number === 20).linked_prs = [pr63];
+  snapshot.issues.find(i => i.number === 34).linked_prs = [pr76];
+  snapshot.issues.find(i => i.number === 25).linked_prs = [
+    { number: 5, url: 'javascript:alert(1)', title: 'bad', is_draft: false, is_uber_feature: true },
+    { number: 6, url: 'https://evil.example/Nishad94/Nishad94.github.io/pull/6', title: 'bad', is_draft: false, is_uber_feature: true }
+  ];
+
+  await page.route('**/studio/data/boards.json', route => route.fulfill({ json: snapshot }));
+  await page.goto('/studio/boards/');
+
+  const allPrBtn = page.locator('[data-pr-filter="all"]');
+  const openPrBtn = page.locator('[data-pr-filter="open"]');
+  const gatePrBtn = page.locator('[data-pr-filter="owner-gate"]');
+
+  await expect(allPrBtn).toHaveText('All PRs');
+  await expect(allPrBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(openPrBtn).toHaveText('Has Open PR (2)');
+  await expect(gatePrBtn).toHaveText('Owner Gate (1)');
+
+  // Filter to Has Open PR (unsafe PRs on #25 are excluded)
+  await openPrBtn.focus();
+  await page.keyboard.press('Enter');
+  await expect(openPrBtn).toHaveAttribute('aria-pressed', 'true');
+  expect(await openPrBtn.evaluate(el => document.activeElement === el)).toBe(true);
+  await expect(page.locator('#results-summary')).toContainText('Showing 2 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="20"]')).toBeVisible();
+  await expect(page.locator('.issue-card[data-issue-number="34"]')).toBeVisible();
+  await expect(page.locator('.issue-card[data-issue-number="25"]')).toHaveCount(0);
+  await expect(page.locator('#clear-filters-btn')).toBeVisible();
+  await expect.poll(() => new URL(page.url()).search).toBe('?pr=open');
+
+  // Filter to Owner Gate
+  await gatePrBtn.click();
+  await expect(gatePrBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(openPrBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="34"]')).toBeVisible();
+  await expect.poll(() => new URL(page.url()).search).toBe('?pr=owner-gate');
+
+  // Copy view link persists ?pr=owner-gate across reload
+  await page.locator('#copy-view-link-btn').click();
+  await expect(page.locator('#copy-link-status')).toHaveText('View link copied ✓');
+  const [copiedUrl] = await page.evaluate(() => window.__copied);
+  expect(new URL(copiedUrl).search).toBe('?pr=owner-gate');
+
+  await page.goto(copiedUrl);
+  await expect(gatePrBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="34"]')).toBeVisible();
+  await expect(page.locator('#clear-filters-btn')).toBeVisible();
+
+  // Clear filters resets PR filter and URL
+  await page.locator('#clear-filters-btn').click();
+  await expect(allPrBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(gatePrBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#results-summary')).toContainText('Showing 5 of 5');
+  await expect(page.locator('#clear-filters-btn')).toBeHidden();
+  await expect.poll(() => new URL(page.url()).search).toBe('');
+
+  expect(errors).toEqual([]);
+});
+
+test('clickable KPI cards filter status via mouse and keyboard, sort by upvotes non-destructively, and stay responsive at 320px', async ({ page }) => {
+  const errors = [];
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  page.on('pageerror', err => errors.push(String(err)));
+
+  await page.route('**/studio/data/boards.json', route => route.fulfill({ json: SYNTHETIC_SNAPSHOT }));
+  await page.goto('/studio/boards/');
+
+  // Existing KPI IDs and values preserved
+  await expect(page.locator('#kpi-open')).toHaveText('5');
+  await expect(page.locator('#kpi-in-progress')).toHaveText('1');
+  await expect(page.locator('#kpi-ready')).toHaveText('1');
+  await expect(page.locator('#kpi-needs-review')).toHaveText('1');
+  await expect(page.locator('#kpi-blocked')).toHaveText('1');
+  await expect(page.locator('#kpi-upvotes')).toHaveText('11');
+
+  const kpiAll = page.locator('[data-kpi-status="all"]');
+  const kpiInProgress = page.locator('[data-kpi-status="in-progress"]');
+  const kpiReady = page.locator('[data-kpi-status="ready"]');
+  const kpiNeedsReview = page.locator('[data-kpi-status="needs-review"]');
+  const kpiBlocked = page.locator('[data-kpi-status="blocked"]');
+  const kpiUpvotes = page.locator('[data-kpi-sort="upvotes"]');
+
+  await expect(kpiAll).toHaveAttribute('aria-pressed', 'true');
+  await expect(kpiInProgress).toHaveAttribute('aria-pressed', 'false');
+  await expect(kpiUpvotes).toHaveAttribute('aria-pressed', 'false');
+
+  // Click Needs Review KPI card
+  await kpiNeedsReview.click();
+  await expect(kpiNeedsReview).toHaveAttribute('aria-pressed', 'true');
+  await expect(kpiAll).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('[data-status-filter="needs-review"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="34"]')).toBeVisible();
+  await expect.poll(() => new URL(page.url()).search).toBe('?status=needs-review');
+
+  // Click Upvotes KPI card: non-destructively switches sort while keeping status filter active
+  await kpiUpvotes.click();
+  await expect(kpiUpvotes).toHaveAttribute('aria-pressed', 'true');
+  await expect(kpiNeedsReview).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#board-sort')).toHaveValue('upvotes');
+  await expect.poll(() => new URL(page.url()).search).toBe('?status=needs-review&sort=upvotes');
+
+  // Changing sort dropdown back clears Upvotes KPI pressed state
+  await page.locator('#board-sort').selectOption('priority');
+  await expect(kpiUpvotes).toHaveAttribute('aria-pressed', 'false');
+
+  // Keyboard Enter on Blocked KPI card preserves focus and filters
+  await kpiBlocked.focus();
+  await page.keyboard.press('Enter');
+  await expect(kpiBlocked).toHaveAttribute('aria-pressed', 'true');
+  await expect(kpiNeedsReview).toHaveAttribute('aria-pressed', 'false');
+  expect(await kpiBlocked.evaluate(el => document.activeElement === el)).toBe(true);
+  await expect(page.locator('.issue-card[data-issue-number="35"]')).toBeVisible();
+  await expect.poll(() => new URL(page.url()).search).toBe('?status=blocked');
+
+  // Keyboard Space on Ready KPI card
+  await kpiReady.focus();
+  await page.keyboard.press('Space');
+  await expect(kpiReady).toHaveAttribute('aria-pressed', 'true');
+  expect(await kpiReady.evaluate(el => document.activeElement === el)).toBe(true);
+  await expect(page.locator('.issue-card[data-issue-number="25"]')).toBeVisible();
+
+  // Keyboard Space on Open Issues KPI card restores all columns
+  await kpiAll.focus();
+  await page.keyboard.press('Space');
+  await expect(kpiAll).toHaveAttribute('aria-pressed', 'true');
+  await expect(kpiReady).toHaveAttribute('aria-pressed', 'false');
+  expect(await kpiAll.evaluate(el => document.activeElement === el)).toBe(true);
+  await expect(page.locator('#results-summary')).toContainText('Showing 5 of 5');
+  await expect.poll(() => new URL(page.url()).search).toBe('');
+
+  // Responsive check at 320px width with KPI cards + PR filter row visible
+  await page.setViewportSize({ width: 320, height: 800 });
+  const widths = await page.evaluate(() => ({
+    inner: window.innerWidth,
+    scroll: document.documentElement.scrollWidth
+  }));
+  expect(widths.scroll).toBeLessThanOrEqual(widths.inner);
   expect(errors).toEqual([]);
 });

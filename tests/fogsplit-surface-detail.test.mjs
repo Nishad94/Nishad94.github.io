@@ -559,11 +559,23 @@ test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shade
     assert.doesNotMatch(gShader.fragmentShader, /if \(\s*px < 1e-7[\s\S]*?return surfNorm/, 'sdPerturbNormal has no early return before derivatives');
     assert.match(gShader.fragmentShader, /min\(\s*roughnessFactor,\s*0\.22\s*\)/, 'preserves wet base roughness below 0.22');
 
-    const foliage = ctrl.createFoliageInstancedGroup({ data: treeData, count: 2, stride: 6 });
+    const foliage = ctrl.createFoliageInstancedGroup({
+      data: treeData,
+      count: 2,
+      stride: 6,
+      greens: ['#234d28', '#3a6e38'],
+      blossoms: ['#c94a2b'],
+      blossomThreshold: 0.75,
+      barks: ['#3d2c20', '#4a3526']
+    });
     assert.equal(foliage.crownMesh.customProgramCacheKey, undefined);
     assert.ok(foliage.crownMesh.material.customProgramCacheKey().endsWith(`|${FOLIAGE_DETAIL_CACHE_KEY}`));
     assert.equal(foliage.crownMesh.count, 2);
     assert.equal(foliage.trunkMesh.count, 2);
+    assert.equal(foliage.crownMesh.colors[0].hex, '#234d28', 'tint <= threshold uses monsoon green palette');
+    assert.equal(foliage.crownMesh.colors[1].hex, '#c94a2b', 'tint > threshold uses Gulmohar blossom palette');
+    assert.equal(foliage.trunkMesh.colors[0].hex, '#3d2c20', 'per-instance bark palette applied');
+    assert.equal(foliage.trunkMesh.colors[1].hex, '#4a3526', 'per-instance bark palette alternates');
 
     const fShader = sampleMeshStandardShader();
     foliage.crownMesh.material.onBeforeCompile(fShader, renderer);

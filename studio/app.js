@@ -2,6 +2,8 @@ import {
   sendDirectAgentPrompt,
   sendRawStudioMessages,
   sendCopilotPrompt,
+  clearCopilotThread,
+  COPILOT_ORCHESTRATION_THREAD_PREFIX,
   buildStudioContextText,
   buildAgentSystemPrompt,
   buildOfflinePersonaDraft,
@@ -10,9 +12,11 @@ import {
 } from './agent-chat.js';
 import {
   AUTO_AGENT_ID,
+  DEFAULT_MAX_SPECIALISTS,
   buildCompactCatalogManifest,
   runOrchestration,
-  compilePromptToFactoryGraph
+  compilePromptToFactoryGraph,
+  doesAutoWireMatchActiveGraph
 } from './orchestrator.js';
 import { mountHistory } from './history.js';
 import { checkProduction, isValidAgentEntry, loadTelemetry } from './timeline.js';
@@ -1136,6 +1140,12 @@ function findFactoryNode(nodeId) {
   return null;
 }
 
+function invalidateStaleAutoWire(f = state.factory) {
+  if (f.lastAutoWire && !doesAutoWireMatchActiveGraph(f.lastAutoWire, f.activeIds)) {
+    f.lastAutoWire = null;
+  }
+}
+
 function purchaseOrToggleFactoryNode(nodeId) {
   const found = findFactoryNode(nodeId);
   if (!found) return;
@@ -1163,6 +1173,7 @@ function purchaseOrToggleFactoryNode(nodeId) {
   if (f.ownedIds.has(nodeId)) {
     if (f.activeIds.has(nodeId)) f.activeIds.delete(nodeId);
     else f.activeIds.add(nodeId);
+    invalidateStaleAutoWire(f);
     renderWorkspace();
     return;
   }
@@ -1178,6 +1189,7 @@ function purchaseOrToggleFactoryNode(nodeId) {
   f.spentTokens = Number((f.spentTokens + node.cost).toFixed(2));
   f.ownedIds.add(nodeId);
   f.activeIds.add(nodeId);
+  invalidateStaleAutoWire(f);
 
   const rail = FACTORY_RAILS[f.rail] || FACTORY_RAILS.STUDIO;
   f.receipts.unshift({
@@ -1196,6 +1208,7 @@ function purchaseOrToggleFactoryNode(nodeId) {
 
 function executeCustomFactoryGraph() {
   const f = state.factory;
+  invalidateStaleAutoWire(f);
   const byLayer = l => FACTORY_LAYERS[l - 1].nodes.filter(n => f.activeIds.has(n.id));
   const l1 = byLayer(1);
   const l2 = byLayer(2);
@@ -1293,6 +1306,7 @@ function autoWireFactoryFromPrompt(rawPrompt) {
 
 function renderNodeFactoryView() {
   const f = state.factory;
+  invalidateStaleAutoWire(f);
   const activeCount = f.activeIds.size;
   const activeNodes = [...f.activeIds].map(id => findFactoryNode(id)).filter(Boolean);
   const runComputeTokens = Number(activeNodes.reduce((sum, x) => sum + x.node.cost * 0.15, 0).toFixed(2));
@@ -1466,6 +1480,7 @@ function syncCustomAgentsIntoFactory(agents) {
       });
       state.factory.ownedIds.add(nodeId);
       state.factory.activeIds.add(nodeId);
+      invalidateStaleAutoWire(state.factory);
     }
   }
 }
@@ -1540,9 +1555,10 @@ function renderOrchestrationTraceHtml(orch, { isLatest = false, catalog = [], st
   const roleLabel = role => role === 'critic' ? '1-Pass Critic' : role === 'synthesizer' ? 'Synthesizer' : 'Specialist';
   const stepMap = new Map((orch.steps || []).map(s => [s.stepId, s]));
 
-  const currentSpecialists = orch.overrideAgentIds ?? plan.specialistIds ?? [];
+  const currentSpecialists = (orch.overrideAgentIds ?? plan.specialistIds ?? []).slice(0, DEFAULT_MAX_SPECIALISTS);
   const currentSkills = orch.overrideSkillIds ?? plan.skills ?? [];
   const addableAgents = catalog.filter(a => !currentSpecialists.includes(a.id));
+  const atSpecialistCap = currentSpecialists.length >= DEFAULT_MAX_SPECIALISTS;
 
   const wavesHtml = (plan.waves || []).map((wave, wIdx) => `
     <div class="orch-wave">
@@ -1596,12 +1612,13 @@ function renderOrchestrationTraceHtml(orch, { isLatest = false, catalog = [], st
         `).join('')}
       </div>
       <div class="orch-override-actions">
-        <select class="agent-select orch-add-select" id="orch-add-agent-select" aria-label="Add specialist agent to orchestration">
-          <option value="">+ Add specialist…</option>
+        <select class="agent-select orch-add-select" id="orch-add-agent-select" aria-label="Add specialist agent to orchestration" ${atSpecialistCap ? `disabled title="Max ${DEFAULT_MAX_SPECIALISTS} specialists — remove an existing specialist chip first"` : ''}>
+          <option value="">${atSpecialistCap ? `Max ${DEFAULT_MAX_SPECIALISTS} specialists — remove one first` : '+ Add specialist…'}</option>
           ${addableAgents.map(a => `<option value="${esc(a.id)}">${esc(a.name)} [${esc(a.id)}]</option>`).join('')}
         </select>
         <button type="button" class="btn-ghost" id="btn-orch-rerun" style="padding:4px 10px;font-size:0.74rem;">↻ Re-run Plan</button>
       </div>
+      ${atSpecialistCap ? `<div class="orch-cap-note" role="status">Max ${DEFAULT_MAX_SPECIALISTS} specialists reached — remove an existing specialist chip before adding another.</div>` : ''}
     </div>
   ` : '';
 
@@ -2028,7 +2045,7 @@ async function handleAutoOrchestratedSend(rawPrompt, { forcedAgentIds = null, fo
     factoryActiveNames: getActiveFactoryNodeNames()
   });
 
-  // Serial on local Qwen CPU (1 active slot); parallel on OpenAI BYOK
+  // Serial on local Qwen CPU (1 active slot); parallel on OpenAI BYOK (Qwen fallback serialized in agent-chat.js)
   const transport = copilot ? 'copilot' : getSavedByokKey() ? 'byok' : 'keyless';
   const maxConcurrency = transport === 'byok' ? 3 : 1;
 
@@ -2045,7 +2062,7 @@ async function handleAutoOrchestratedSend(rawPrompt, { forcedAgentIds = null, fo
       forcedSkillIds,
       studioContextText,
       signal: hub.abortController.signal,
-      invokeLlm: async ({ kind, agent, messages, signal, onDelta }) => {
+      invokeLlm: async ({ kind, step, agent, skillIds = [], messages, signal, onDelta }) => {
         if (copilot) {
           if (kind === 'route') {
             throw new Error('Using fast local BM25 router for Copilot text bridge');
@@ -2054,6 +2071,11 @@ async function handleAutoOrchestratedSend(rawPrompt, { forcedAgentIds = null, fo
           return sendCopilotPrompt({
             agent,
             prompt: userMsg,
+            orchestration: {
+              scope: 'auto',
+              role: step?.role || 'specialist',
+              skillIds
+            },
             includeContext: hub.includeContext,
             snapshot: state.snapshot,
             planStream: state.planStream,
@@ -2741,19 +2763,20 @@ function renderWorkspace() {
       const threadKey = isAutoSelected() ? AUTO_AGENT_ID : getSelectedAgent()?.id;
       if (!threadKey) return;
       if (hub.useCopilot) {
-        if (threadKey === AUTO_AGENT_ID) {
-          hub.copilotThreads[AUTO_AGENT_ID] = [];
-        } else {
-          try {
-            const res = await fetch('/api/copilot', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ agentId: threadKey, clear: true })
-            });
-            if (!res.ok) throw new Error(`Cannot clear Copilot thread (${res.status}).`);
+        try {
+          if (threadKey === AUTO_AGENT_ID) {
+            await clearCopilotThread({ scope: 'auto' });
+            hub.copilotThreads[AUTO_AGENT_ID] = [];
+            const prefix = `${COPILOT_ORCHESTRATION_THREAD_PREFIX}auto:`;
+            for (const key of Object.keys(hub.copilotThreads)) {
+              if (key.startsWith(prefix)) delete hub.copilotThreads[key];
+            }
+          } else {
+            await clearCopilotThread({ agentId: threadKey });
             delete hub.copilotThreads[threadKey];
-          } catch (err) {
-            window.alert(err.message);
           }
+        } catch (err) {
+          window.alert(err.message);
         }
       } else {
         hub.threads[threadKey] = [];
@@ -2797,12 +2820,16 @@ function renderWorkspace() {
         container.querySelector('#orch-add-agent-select')?.addEventListener('change', e => {
           const aid = e.target.value;
           if (!aid) return;
-          const base = orch.overrideAgentIds || [...orch.plan.specialistIds];
-          if (!base.includes(aid)) orch.overrideAgentIds = [...base, aid].slice(0, 4);
+          const base = (orch.overrideAgentIds || [...orch.plan.specialistIds]).slice(0, DEFAULT_MAX_SPECIALISTS);
+          if (base.length >= DEFAULT_MAX_SPECIALISTS) {
+            e.target.value = '';
+            return;
+          }
+          if (!base.includes(aid)) orch.overrideAgentIds = [...base, aid].slice(0, DEFAULT_MAX_SPECIALISTS);
           renderWorkspace();
         });
         container.querySelector('#btn-orch-rerun')?.addEventListener('click', () => {
-          const ids = orch.overrideAgentIds || orch.plan.specialistIds;
+          const ids = (orch.overrideAgentIds || orch.plan.specialistIds).slice(0, DEFAULT_MAX_SPECIALISTS);
           const sids = orch.overrideSkillIds ?? orch.plan.skills;
           handleAutoOrchestratedSend(orch.prompt, { forcedAgentIds: ids, forcedSkillIds: sids });
         });
@@ -3423,7 +3450,7 @@ function skillsSuffix(skills) {
   return `${skills.total} ${skills.total === 1 ? 'skill' : 'skills'}`;
 }
 
-function renderTelemetry({ release, catalog, metrics, skills, checkedAt }) {
+function renderTelemetry({ release, catalog, metrics, skills, boards, checkedAt }) {
   if (release) {
     setTelemetry('tele-release', release.sha, { title: release.subject });
     const sub = document.getElementById('tele-release-sub');
@@ -3465,6 +3492,25 @@ function renderTelemetry({ release, catalog, metrics, skills, checkedAt }) {
     setTelemetry('tele-services', 'Inference metrics unreachable', { unavailable: true });
     setTelemetry('tele-latency', UNAVAILABLE, { unavailable: true });
     setTelemetry('tele-queue', 'Queue unavailable', { unavailable: true });
+  }
+
+  if (boards) {
+    const boardsTitle = boards.generatedAt
+      ? `Open public taskboard · snapshot ${boards.generatedAt}`
+      : 'Open public taskboard';
+    setTelemetry('tele-boards', `${boards.open} open`, { title: boardsTitle });
+    const parts = [
+      `${boards.inProgress} active`,
+      `${boards.needsReview} review`,
+      `${boards.blocked} blocked`
+    ];
+    if (boards.ready > 0) parts.push(`${boards.ready} ready`);
+    if (boards.untriaged > 0) parts.push(`${boards.untriaged} untriaged`);
+    const boardsSub = parts.join(' · ');
+    setTelemetry('tele-boards-sub', boardsSub, { title: boardsSub });
+  } else {
+    setTelemetry('tele-boards', UNAVAILABLE, { unavailable: true });
+    setTelemetry('tele-boards-sub', 'Board snapshot unreachable', { unavailable: true });
   }
   setTelemetry('tele-checked', `Checked ${shortTime(checkedAt)}`);
 }

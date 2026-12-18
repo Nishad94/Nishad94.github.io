@@ -17,7 +17,7 @@ function inside(pts, x, y) {
   return c;
 }
 
-export function planTrees(vectors, { field, count = 3500, seed = 20260 } = {}) {
+export function planTrees(vectors, { field, count = 3500, seed = 20260, exclude = [] } = {}) {
   const q = vectors.q, rnd = lcg(seed);
   const polys = [];
   let totalWeight = 0;
@@ -47,6 +47,9 @@ export function planTrees(vectors, { field, count = 3500, seed = 20260 } = {}) {
       if (!inside(poly.pts, gx, gy)) continue;
       const wx = (gx / GRID_SIZE - 0.5) * WORLD_SPAN, wz = (gy / GRID_SIZE - 0.5) * WORLD_SPAN;
       if (field.wetness(wx, wz) > 0.2) continue;
+      let blocked = false;
+      for (const e of exclude) if (Math.hypot(wx - e.x, wz - e.z) < e.r) { blocked = true; break; }
+      if (blocked) continue;
       const r = 0.018 + rnd() * 0.02 + (poly.w >= 3 ? 0.008 : 0);
       out.push(wx, field.heightAt(wx, wz), wz, r, r * (1.5 + rnd() * 1.1), rnd());
       placed++;

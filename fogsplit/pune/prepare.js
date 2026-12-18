@@ -25,8 +25,8 @@ export const PUNE_PHASES = [
 const COMPUTE_WEIGHT = { imagery: 1200000, buildings: 800000, landmarks: 300000 };
 const nextFrame = () => new Promise(r => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 0)));
 
-// Hand-modelled landmarks keep their footprint clear of the generic massing.
-const EXCLUDE_RADIUS = { wada: 0.2, mall: 0.2, colony: 0.16, highstreet: 0.18, metro: 0.1, campus: 0.17, palace: 0.14 };
+// Hand-modelled landmarks keep their footprint clear of the generic massing and stray park trees.
+const EXCLUDE_RADIUS = { wada: 0.30, mall: 0.22, colony: 0.17, highstreet: 0.22, metro: 0.11, campus: 0.22, palace: 0.19 };
 export function landmarkExclusions(landmarks = LANDMARKS) {
   return landmarks.filter(l => EXCLUDE_RADIUS[l.model]).map(l => { const w = worldOf(l); return { x: w.x, z: w.z, r: EXCLUDE_RADIUS[l.model] }; });
 }
@@ -81,7 +81,7 @@ export async function preparePune({ quality = 'medium', signal, onTracker } = {}
     await nextFrame();
 
     tracker.begin('landmarks');
-    const trees = planTrees(vectors, { field, count: q.trees });
+    const trees = planTrees(vectors, { field, count: q.trees, exclude });
     tracker.report('landmarks', COMPUTE_WEIGHT.landmarks * 0.5, COMPUTE_WEIGHT.landmarks);
     await nextFrame();
     const region = planRegionMesh({ field, elevationM, cell: q.regionCell });

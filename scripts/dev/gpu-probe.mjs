@@ -3,6 +3,7 @@
 // Prints, per candidate flag set: the WebGL renderer string, a fill-rate benchmark (frames/s on a full-viewport shader) and launch time.
 import { chromium } from '@playwright/test';
 import { GL_PROFILES } from './gl-profiles.mjs';
+import { isMain } from './is-main.mjs';
 
 export { GL_PROFILES };
 
@@ -44,7 +45,7 @@ export async function probe(name, args) {
   }
 }
 
-if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}`) {
+if (isMain(import.meta.url)) {
   const results = [];
   const onlyHere = { d3d11: 'win32', warp: 'win32', d3d12: 'win32', metal: 'darwin' };
   for (const [name, args] of Object.entries(GL_PROFILES)) if (!onlyHere[name] || onlyHere[name] === process.platform) results.push(await probe(name, args));

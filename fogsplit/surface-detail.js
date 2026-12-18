@@ -1249,6 +1249,9 @@ export function createSurfaceDetailController({
     count,
     stride = 6,
     greens = DEFAULT_BOTANICAL_GREENS,
+    blossoms = null,
+    blossomThreshold = 0.9,
+    barks = null,
     quality: overrideQuality = null,
     withTrunks = budget.withTrunks
   }) {
@@ -1261,12 +1264,14 @@ export function createSurfaceDetailController({
     const crownMesh = new THREE.InstancedMesh(crownGeo, crownMat, safeCount);
     crownMesh.count = count | 0;
 
+    const hasBlossoms = Array.isArray(blossoms) && blossoms.length > 0;
+    const hasBarks = Array.isArray(barks) && barks.length > 0;
     let trunkGeo = null;
     let trunkMat = null;
     let trunkMesh = null;
     if (withTrunks && count > 0) {
       trunkGeo = createFoliageTrunkGeometry({ THREE, detail });
-      trunkMat = new THREE.MeshStandardMaterial({ color: '#5b4330', roughness: 0.96, metalness: 0.0 });
+      trunkMat = new THREE.MeshStandardMaterial({ color: hasBarks ? '#ffffff' : '#5b4330', roughness: 0.96, metalness: 0.02 });
       trunkMesh = new THREE.InstancedMesh(trunkGeo, trunkMat, safeCount);
       trunkMesh.count = count | 0;
     }
@@ -1294,19 +1299,26 @@ export function createSurfaceDetailController({
       e.set(tiltX, yaw, tiltZ);
       q.setFromEuler(e);
 
-      const crownY = wy + height * 0.54;
+      const crownY = wy + height * 0.56;
       p.set(wx, crownY, wz);
       s.set(radius * 1.06, height * 0.56, radius * 1.06);
       m.compose(p, q, s);
       crownMesh.setMatrixAt(i, m);
-      crownMesh.setColorAt(i, c.set(greens[Math.floor(tint * greens.length) % greens.length]));
+      if (hasBlossoms && tint > blossomThreshold) {
+        const bIdx = Math.floor(((tint - blossomThreshold) / Math.max(1e-6, 1 - blossomThreshold)) * blossoms.length) % blossoms.length;
+        crownMesh.setColorAt(i, c.set(blossoms[bIdx]));
+      } else {
+        const gFrac = hasBlossoms ? Math.min(0.999999, tint / Math.max(1e-6, blossomThreshold)) : tint;
+        crownMesh.setColorAt(i, c.set(greens[Math.floor(gFrac * greens.length) % greens.length]));
+      }
 
       if (trunkMesh) {
-        const trunkH = height * 0.52;
-        p.set(wx, wy + trunkH * 0.5, wz);
+        const trunkH = height * 0.54;
+        p.set(wx, wy + trunkH * 0.5 - 0.002, wz);
         s.set(radius * 0.52, trunkH, radius * 0.52);
         m.compose(p, q, s);
         trunkMesh.setMatrixAt(i, m);
+        if (hasBarks) trunkMesh.setColorAt(i, c.set(barks[i % barks.length]));
       }
     }
 
@@ -1319,6 +1331,7 @@ export function createSurfaceDetailController({
 
     if (trunkMesh) {
       trunkMesh.instanceMatrix.needsUpdate = true;
+      if (trunkMesh.instanceColor) trunkMesh.instanceColor.needsUpdate = true;
       trunkMesh.castShadow = false;
       trunkMesh.receiveShadow = true;
       trunkMesh.computeBoundingSphere?.();

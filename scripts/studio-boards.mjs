@@ -739,6 +739,66 @@ function compareUpdatedDesc(a, b) {
   return tsB - tsA;
 }
 
+const MAX_LINKED_PRS_PER_ISSUE = 5;
+const MAX_PR_SCAN_CHARS = 20000;
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function extractReferencedIssueNumbers(text, repo = DEFAULT_REPO) {
+  if (typeof text !== 'string' || !text) return [];
+  const scan = stripFencedCodeBlocks(text.slice(0, MAX_PR_SCAN_CHARS));
+  const found = new Set();
+  const shortRef = /(?:^|[^\w/&#])#(\d{1,7})\b/g;
+  const urlRef = new RegExp(`https://github\\.com/${escapeRegExp(repo)}/issues/(\\d{1,7})\\b`, 'gi');
+  for (const re of [shortRef, urlRef]) {
+    let match;
+    while ((match = re.exec(scan)) !== null) {
+      const num = Number(match[1]);
+      if (Number.isInteger(num) && num > 0) found.add(num);
+    }
+  }
+  return [...found].sort((a, b) => a - b);
+}
+
+export function normalizePullRequest(raw, repo = DEFAULT_REPO) {
+  if (!raw || typeof raw !== 'object') return null;
+  const number = Math.trunc(Number(raw.number));
+  if (!Number.isInteger(number) || number <= 0) return null;
+  if (raw.state && String(raw.state).toLowerCase() !== 'open') return null;
+  const url = sanitizeGitHubUrl(raw.html_url, repo);
+  if (!url) return null;
+  const expectedPath = `/${repo}/pull/${number}`.toLowerCase();
+  if (new URL(url).pathname.toLowerCase() !== expectedPath) return null;
+  return {
+    number,
+    url,
+    title: sanitizeText(raw.title || `PR #${number}`, 160),
+    is_draft: raw.draft === true,
+    is_uber_feature: normalizeLabels(raw.labels).some(l => l.name.toLowerCase() === 'uber-feature')
+  };
+}
+
+export function buildLinkedPrsByIssue(pullRequests = [], repo = DEFAULT_REPO) {
+  const byIssue = new Map();
+  for (const raw of Array.isArray(pullRequests) ? pullRequests : []) {
+    const pr = normalizePullRequest(raw, repo);
+    if (!pr) continue;
+    const text = `${typeof raw.title === 'string' ? raw.title : ''}\n${typeof raw.body === 'string' ? raw.body : ''}`;
+    for (const issueNum of extractReferencedIssueNumbers(text, repo)) {
+      if (issueNum === pr.number) continue;
+      const list = byIssue.get(issueNum) || [];
+      if (!list.some(existing => existing.number === pr.number)) list.push(pr);
+      byIssue.set(issueNum, list);
+    }
+  }
+  for (const [issueNum, list] of byIssue) {
+    byIssue.set(issueNum, list.sort((a, b) => a.number - b.number).slice(0, MAX_LINKED_PRS_PER_ISSUE));
+  }
+  return byIssue;
+}
+
 export function buildUnavailableSnapshot({
   repo = DEFAULT_REPO,
   reason = 'GitHub API was unreachable during build.',
@@ -772,6 +832,7 @@ export function buildUnavailableSnapshot({
 export function buildBoardsSnapshot({
   issues = [],
   comments = [],
+  pullRequests = [],
   repo = DEFAULT_REPO,
   source = 'github-api',
   notice = null,
@@ -780,6 +841,7 @@ export function buildBoardsSnapshot({
 } = {}) {
   const safeRepo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) ? repo : DEFAULT_REPO;
   const commentsByIssue = new Map();
+  const linkedPrsByIssue = buildLinkedPrsByIssue(pullRequests, safeRepo);
 
   for (const comment of Array.isArray(comments) ? comments : []) {
     if (!comment || typeof comment !== 'object') continue;
@@ -905,6 +967,7 @@ export function buildBoardsSnapshot({
       assignees: record.assignees,
       eta: record.eta,
       progress,
+      linked_prs: (linkedPrsByIssue.get(record.number) || []).map(pr => ({ ...pr })),
       latest_update: record.latest_update,
       created_at: record.created_at,
       updated_at: record.updated_at
@@ -963,6 +1026,7 @@ export function buildBoardsSnapshot({
 
 const DEFAULT_PER_PAGE = 100;
 const DEFAULT_MAX_PAGES = 20;
+const MAX_PR_PAGES = 3;
 const GH_PAGE_MAX_BUFFER = 16 * 1024 * 1024;
 
 function normalizePerPage(perPage) {
@@ -1246,10 +1310,20 @@ async function fetchViaRestApi({ repo, fetchImpl, token = '', timeoutMs = 8000, 
   const commentsResult = await fetchAllPagesFromGitHubApi(commentsUrl, {
     fetchImpl, token, timeoutMs, perPage: safePerPage, maxPages, allowPartial: true
   });
+  let pullRequests = [];
+  try {
+    const pullsResult = await fetchAllPagesFromGitHubApi(`${base}/pulls?state=open&per_page=${safePerPage}`, {
+      fetchImpl, token, timeoutMs, perPage: safePerPage, maxPages: Math.min(normalizeMaxPages(maxPages), MAX_PR_PAGES), allowPartial: true
+    });
+    pullRequests = pullsResult.items;
+  } catch {
+    pullRequests = [];
+  }
 
   return {
     issues,
     comments: commentsResult.items,
+    pullRequests,
     commentsPartial: commentsResult.partial,
     notice: commentsResult.partial ? buildPartialCommentsNotice(commentsResult) : null
   };
@@ -1372,10 +1446,20 @@ async function fetchViaGhCli({ repo, execImpl, timeoutMs = 8000, perPage = DEFAU
   const commentsResult = await fetchAllPagesFromGhCli(commentsRoute, {
     execImpl, timeoutMs, perPage: safePerPage, maxPages, allowPartial: true
   });
+  let pullRequests = [];
+  try {
+    const pullsResult = await fetchAllPagesFromGhCli(`repos/${repo}/pulls?state=open&per_page=${safePerPage}&page=1`, {
+      execImpl, timeoutMs, perPage: safePerPage, maxPages: Math.min(normalizeMaxPages(maxPages), MAX_PR_PAGES), allowPartial: true
+    });
+    pullRequests = pullsResult.items;
+  } catch {
+    pullRequests = [];
+  }
 
   return {
     issues,
     comments: commentsResult.items,
+    pullRequests,
     commentsPartial: commentsResult.partial,
     notice: commentsResult.partial ? buildPartialCommentsNotice(commentsResult) : null
   };
@@ -1406,11 +1490,11 @@ export async function fetchBoardsSnapshot({
 
   if (token && typeof fetchImpl === 'function') {
     try {
-      const { issues, comments, commentsPartial, notice } = await fetchViaRestApi({
+      const { issues, comments, pullRequests, commentsPartial, notice } = await fetchViaRestApi({
         repo: safeRepo, fetchImpl, token, timeoutMs, perPage, maxPages
       });
       return buildBoardsSnapshot({
-        issues, comments, repo: safeRepo, source: 'github-api', notice, commentsPartial, generatedAt
+        issues, comments, pullRequests, repo: safeRepo, source: 'github-api', notice, commentsPartial, generatedAt
       });
     } catch (error) {
       errors.push(`authenticated API: ${describeFetchError(error)}`);
@@ -1419,11 +1503,11 @@ export async function fetchBoardsSnapshot({
 
   if (typeof execImpl === 'function') {
     try {
-      const { issues, comments, commentsPartial, notice } = await fetchViaGhCli({
+      const { issues, comments, pullRequests, commentsPartial, notice } = await fetchViaGhCli({
         repo: safeRepo, execImpl, timeoutMs, perPage, maxPages
       });
       return buildBoardsSnapshot({
-        issues, comments, repo: safeRepo, source: 'gh-cli', notice, commentsPartial, generatedAt
+        issues, comments, pullRequests, repo: safeRepo, source: 'gh-cli', notice, commentsPartial, generatedAt
       });
     } catch (error) {
       errors.push(`gh CLI: ${describeFetchError(error)}`);
@@ -1432,11 +1516,11 @@ export async function fetchBoardsSnapshot({
 
   if (typeof fetchImpl === 'function') {
     try {
-      const { issues, comments, commentsPartial, notice } = await fetchViaRestApi({
+      const { issues, comments, pullRequests, commentsPartial, notice } = await fetchViaRestApi({
         repo: safeRepo, fetchImpl, token: '', timeoutMs, perPage, maxPages
       });
       return buildBoardsSnapshot({
-        issues, comments, repo: safeRepo, source: 'github-api', notice, commentsPartial, generatedAt
+        issues, comments, pullRequests, repo: safeRepo, source: 'github-api', notice, commentsPartial, generatedAt
       });
     } catch (error) {
       errors.push(`public API: ${describeFetchError(error)}`);

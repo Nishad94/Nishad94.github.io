@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { PERSON_SCALE, CAT_SCALE, createCrowd, buildWalkNet } from './people-data.js';
+import { PERSON_SCALE, CAT_SCALE, createCrowd, buildWalkNet, backgroundPersona } from './people-data.js';
 
 const FLAG = { skirt: 1, tunic: 2, bag: 4, cap: 8, shawl: 16, topi: 32, apron: 64 };
 
@@ -305,21 +305,24 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
   function select(w) {
     if (selected && selected !== w) { selected.state = 'walk'; selected.face = null; }
     selected = w || null;
+    // Background pedestrians have no persona until someone wants to talk to them.
+    if (selected && !selected.person) selected.person = backgroundPersona(selected);
     if (selected) { selected.state = 'talk'; selected.face = camera.position; }
     onSelect?.(selected);
   }
 
   // Pointer handling: left-click (mouse) or tap (touch) selects in People mode; hover highlights.
   let touch = null;
+  let suspended = false;
   const onDown = e => {
-    if (!peopleMode) return;
+    if (!peopleMode || suspended) return;
     if (e.pointerType === 'touch') { touch = { x: e.clientX, y: e.clientY, id: e.pointerId }; return; }
     if (e.button !== 0) return;
     const w = pick(e.clientX, e.clientY);
     if (w) select(w); else if (selected) select(null);
   };
   const onUp = e => {
-    if (!peopleMode || !touch || touch.id !== e.pointerId) return;
+    if (!peopleMode || suspended || !touch || touch.id !== e.pointerId) return;
     const moved = Math.hypot(e.clientX - touch.x, e.clientY - touch.y);
     touch = null;
     if (moved > 8) return;
@@ -327,7 +330,7 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
     if (w) select(w); else if (selected) select(null);
   };
   const onMove = e => {
-    if (!peopleMode || e.pointerType === 'touch') return;
+    if (!peopleMode || suspended || e.pointerType === 'touch') return;
     const w = pick(e.clientX, e.clientY);
     if (w !== hovered) { hovered = w; dom.style.cursor = w ? 'pointer' : ''; onHover?.(w); }
   };
@@ -337,16 +340,41 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
 
   function setPeopleMode(on) {
     peopleMode = Boolean(on);
-    layer.classList.toggle('is-active', peopleMode);
+    layer.classList.toggle('is-active', peopleMode && !suspended);
     if (!peopleMode) { if (selected) select(null); hovered = null; dom.style.cursor = ''; }
     onMode?.(peopleMode);
+  }
+
+  function setSuspended(flag) {
+    suspended = Boolean(flag);
+    layer.hidden = suspended;
+    layer.inert = suspended;
+    layer.setAttribute('aria-hidden', String(suspended));
+    layer.classList.toggle('is-active', peopleMode && !suspended);
+    if (suspended) {
+      touch = null;
+      if (selected) select(null);
+      hovered = null;
+      dom.style.cursor = '';
+    }
   }
 
   return {
     group, crowd, mesh,
     get peopleMode() { return peopleMode; },
+    get suspended() { return suspended; },
     get selected() { return selected; },
-    named, update, pick, select, setPeopleMode,
+    named, update, pick, select, setPeopleMode, setSuspended,
+    // Closest active unnamed pedestrian to a world point; lets checks tap "anyone on the street" without screen coordinates.
+    nearestBackground(p) {
+      let best = null, bd = Infinity;
+      for (const w of walkers) {
+        if (w.named || !w.active) continue;
+        const d = Math.hypot(w.x - p.x, w.z - p.z);
+        if (d < bd) { bd = d; best = w; }
+      }
+      return best;
+    },
     stats: () => ({ pool, total, active: walkers.filter(w => w.active).length, named: named.length, drawCalls: 1, cat: catInfo.source, catError: catInfo.error || null, catAttached: Boolean(catHolder && catHolder.parent), catPose: catHolder ? { pos: catHolder.position.toArray().map(n => +n.toFixed(3)), scale: +catHolder.scale.x.toFixed(2), size: new THREE.Box3().setFromObject(catHolder).getSize(new THREE.Vector3()).toArray().map(n => +n.toFixed(4)), visible: catHolder.visible } : null, chains: net.chains.length }),
     dispose() {
       abort.abort();
