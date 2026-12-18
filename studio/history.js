@@ -6,6 +6,7 @@ const windows = [[30, '30 min'], [60, '1 hour'], [120, '2 hours'], [240, '4 hour
 const HOUR_MS = 60 * 60000;
 const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = 7 * DAY_MS;
+const CADENCE_WINDOW_MINUTES = '10080';
 const UNAVAILABLE = 'Unavailable';
 const date = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' });
 const localTime = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
@@ -327,6 +328,33 @@ function createCadenceStrip() {
   return { section, render };
 }
 
+export async function fetchOwnerProdEvents(fetchPage, signal) {
+  const events = [];
+  let before = null;
+  let end = null;
+  while (!signal?.aborted) {
+    const params = new URLSearchParams({ minutes: CADENCE_WINDOW_MINUTES, scope: 'prod' });
+    if (before != null) {
+      params.set('before', String(before));
+      params.set('end', String(end));
+    }
+    const data = await fetchPage(`?${params}`, signal);
+    if (signal?.aborted) break;
+    if (end == null) end = data.end;
+    for (const group of data.groups || []) {
+      for (const event of group.events || []) events.push(event);
+    }
+    const nextBefore = data.nextBefore;
+    if (nextBefore == null) break;
+    if (typeof nextBefore !== 'number' || !Number.isFinite(nextBefore) ||
+        (before != null && nextBefore >= before)) {
+      throw new Error('Invalid history pagination cursor');
+    }
+    before = nextBefore;
+  }
+  return { events, nowMs: end ?? Date.now() };
+}
+
 async function fetchProdEvents(isPublic, signal) {
   if (isPublic) {
     const response = await fetch(`./data/releases.json?check=${Date.now()}`, { cache: 'no-store', signal });
@@ -335,24 +363,7 @@ async function fetchProdEvents(isPublic, signal) {
     if (!data || !Array.isArray(data.releases)) throw new Error('Invalid release record');
     return { events: data.releases, nowMs: Date.now() };
   }
-  const events = [];
-  let before = null;
-  let end = null;
-  for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
-    const params = new URLSearchParams({ minutes: '8640', scope: 'prod' });
-    if (before != null) {
-      params.set('before', String(before));
-      params.set('end', String(end));
-    }
-    const data = await request(`?${params}`, signal);
-    if (end == null) end = data.end;
-    for (const group of data.groups || []) {
-      for (const event of group.events || []) events.push(event);
-    }
-    before = data.nextBefore;
-    if (before == null) break;
-  }
-  return { events, nowMs: end ?? Date.now() };
+  return fetchOwnerProdEvents(request, signal);
 }
 
 export function mountHistory(container, { copilot = false, owner = false } = {}) {

@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { summarizeReleaseCadence } from '../studio/history.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHistory } from '../scripts/studio-history.mjs';
+import { fetchOwnerProdEvents, summarizeReleaseCadence } from '../studio/history.js';
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -153,4 +157,79 @@ test('summarizeReleaseCadence computes exact median interval for odd and even co
   ], NOW);
   assert.equal(five.medianIntervalMs, 3 * HOUR);
   assert.equal(five.medianIntervalLabel, '3h');
+});
+
+test('owner history API accepts 10080-minute 7-day window and includes 6.5-day-old prod releases', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'studio-cadence-7d-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const end = Date.now() - 60_000;
+  const releases = [
+    { type: 'prod', ts: end - 1 * HOUR, head: 'a'.repeat(40), note: 'Recent prod release' },
+    { type: 'prod', ts: end - (6 * DAY + 12 * HOUR), head: 'b'.repeat(40), note: '6.5 days ago release' },
+    { type: 'prod', ts: end - (7 * DAY + 12 * HOUR), head: 'c'.repeat(40), note: 'Older than 7d window' }
+  ];
+  const history = createHistory(dir, { releases: async () => releases });
+  const requestedWindows = [];
+
+  const { events, nowMs } = await fetchOwnerProdEvents(async path => {
+    const params = Object.fromEntries(new URLSearchParams(path.slice(1)));
+    requestedWindows.push(params.minutes);
+    const response = await history.request('feed', { ...params, end: params.end ?? end });
+    assert.equal(response.status, 200, `expected HTTP 200 for minutes=${params.minutes}`);
+    return response.body;
+  });
+
+  assert.deepEqual(requestedWindows, ['10080']);
+  const summary = summarizeReleaseCadence(events, nowMs);
+  assert.equal(summary.releases24h, 1);
+  assert.equal(summary.releases7d, 2);
+  assert.equal(summary.freshness, 'Fresh');
+  assert.equal(summary.medianIntervalMs, 6 * DAY + 11 * HOUR);
+  assert.equal(summary.medianIntervalLabel, '6d 11h');
+});
+
+test('fetchOwnerProdEvents paginates past 20 pages without truncating release totals or median', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'studio-cadence-pages-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const end = Date.now() - 60_000;
+  // 205 releases in 205 distinct 15-minute buckets (spaced 30m apart) => 21 pages at 10 buckets/page.
+  const releases = Array.from({ length: 205 }, (_, i) => ({
+    type: 'prod',
+    ts: end - i * 30 * MINUTE,
+    head: i.toString(16).padStart(40, '0'),
+    note: `Release #${i}`
+  }));
+  const history = createHistory(dir, { releases: async () => releases });
+  let pageCount = 0;
+
+  const { events, nowMs } = await fetchOwnerProdEvents(async path => {
+    pageCount++;
+    const params = Object.fromEntries(new URLSearchParams(path.slice(1)));
+    const response = await history.request('feed', { ...params, end: params.end ?? end });
+    assert.equal(response.status, 200);
+    return response.body;
+  });
+
+  assert.equal(pageCount, 21);
+  assert.equal(events.length, 205);
+  const summary = summarizeReleaseCadence(events, nowMs);
+  assert.equal(summary.totalProd, 205);
+  assert.equal(summary.releases24h, 49);
+  assert.equal(summary.releases7d, 205);
+  assert.equal(summary.medianIntervalMs, 30 * MINUTE);
+  assert.equal(summary.medianIntervalLabel, '30m');
+});
+
+test('fetchOwnerProdEvents rejects non-decreasing pagination cursors instead of looping or truncating', async () => {
+  let calls = 0;
+  await assert.rejects(
+    () => fetchOwnerProdEvents(async () => {
+      calls++;
+      return { end: NOW, groups: [], nextBefore: NOW - 15 * MINUTE };
+    }),
+    /Invalid history pagination cursor/
+  );
+  assert.equal(calls, 2);
 });

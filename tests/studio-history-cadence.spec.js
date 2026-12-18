@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { INFERENCE_METRICS_ENDPOINT } from '../deployment.js';
+import { groupEvents } from '../studio/timeline.js';
 
 const HEAD = 'c'.repeat(40);
 const HOUR = 60 * 60_000;
@@ -132,4 +133,102 @@ test('20s Prod History degrades honestly to Unavailable when releases.json is un
 
   const overflow = await strip.evaluate(el => el.scrollWidth - el.clientWidth);
   expect(overflow).toBeLessThanOrEqual(1);
+});
+
+test('owner mode paginates all >20 pages and counts 6.5-day-old releases in Prod · 7d', async ({ page }) => {
+  const end = Date.now() - 60_000;
+  // 204 releases spaced 30m apart starting 1h before `end` + 1 release 6.5d before `end` = 205 distinct buckets (21 pages).
+  const prodReleases = [
+    ...Array.from({ length: 204 }, (_, i) => ({
+      type: 'prod',
+      ts: end - (HOUR + i * 30 * 60_000),
+      head: i.toString(16).padStart(40, 'a'),
+      runId: 5000 + i,
+      note: `Owner prod deploy #${i}`
+    })),
+    {
+      type: 'prod',
+      ts: end - (6 * DAY + 12 * HOUR),
+      head: 'b'.repeat(40),
+      runId: 4999,
+      note: '6.5 days ago owner prod deploy'
+    }
+  ];
+
+  // Prevent EventSource onerror from reloading the page during mocked owner sessions.
+  await page.addInitScript(() => {
+    window.EventSource = class MockEventSource {
+      addEventListener() {}
+      close() {}
+    };
+  });
+
+  await page.route(INFERENCE_METRICS_ENDPOINT, route => route.abort('failed'));
+  await page.route('**/studio/data/releases.json*', route =>
+    route.fulfill({ json: { head: HEAD, subject: 'Owner snapshot', releases: [] } }));
+  await page.route('**/studio/data/agents-catalog.json', route =>
+    route.fulfill({
+      json: {
+        schema: 'sev1.studio-agents.v1',
+        count: 1,
+        agents: [{ id: 'story-creative', name: 'Story Creative', category: 'studios', builtIn: true, starterPrompts: ['Hi'] }]
+      }
+    }));
+  await page.route('**/api/session', route => route.fulfill({
+    json: { authenticated: true, role: 'super_admin', copilot: false, expiresAt: Date.now() + 600_000 }
+  }));
+  await page.route('**/api/live', route => route.fulfill({
+    json: {
+      run_id: 'owner-cadence-test',
+      mode: 'lean',
+      generated_at: new Date(end).toISOString(),
+      source_revision: HEAD,
+      stats: {},
+      stages: [],
+      summaries: {}
+    }
+  }));
+  await page.route('**/api/agents', route => route.fulfill({
+    json: {
+      schema: 'sev1.studio-agents.v1',
+      count: 1,
+      agents: [{ id: 'story-creative', name: 'Story Creative', category: 'studios', builtIn: true, starterPrompts: ['Hi'] }]
+    }
+  }));
+  await page.route('**/api/plan', route => route.fulfill({ status: 404, body: '' }));
+
+  let cadencePages = 0;
+  await page.route('**/api/history*', route => {
+    const url = new URL(route.request().url());
+    const minutes = Number(url.searchParams.get('minutes'));
+    const scope = url.searchParams.get('scope') || 'all';
+    const reqEnd = Number(url.searchParams.get('end') || end);
+    const before = Number(url.searchParams.get('before') || reqEnd + 1);
+    if (![30, 60, 120, 240, 720, 8640, 10080].includes(minutes)) {
+      return route.fulfill({ status: 400, json: { error: 'Invalid history window.' } });
+    }
+    if (minutes === 10080 && scope === 'prod') cadencePages++;
+    const pageData = groupEvents(prodReleases, { minutes, scope, end: reqEnd, before });
+    const groups = pageData.groups.slice(0, 10);
+    return route.fulfill({
+      json: {
+        ...pageData,
+        groups,
+        warning: null,
+        nextBefore: groups.length < pageData.groups.length ? groups.at(-1).start : null
+      }
+    });
+  });
+
+  await page.goto('/studio/?tab=history');
+  const strip = page.locator('.hist-cadence');
+  await expect(strip).toBeVisible({ timeout: 20000 });
+  await expect(strip).toHaveAttribute('aria-busy', 'false');
+
+  expect(cadencePages).toBe(21);
+  await expect(strip.locator('[data-cadence="freshness"]')).toHaveText('Fresh');
+  await expect(strip.locator('[data-cadence="24h"]')).toHaveText('47');
+  await expect(strip.locator('[data-cadence="7d"]')).toHaveText('205');
+  await expect(strip.locator('[data-cadence="latest"]')).toHaveText('1h ago');
+  await expect(strip.locator('[data-cadence="median"]')).toHaveText('30m');
 });
