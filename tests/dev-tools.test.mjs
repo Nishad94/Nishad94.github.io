@@ -48,6 +48,14 @@ test('static server: serves files with MIME types, 404s, and refuses to leave ro
   }
 });
 
+test('playwright config: PLAYWRIGHT_GL is opt-in (unset leaves Chromium flags untouched, set adds the GPU profile)', async () => {
+  const { createPlaywrightConfig } = await import('../playwright.config.js');
+  const chromium = config => config.projects.find(p => p.name === 'chromium').use;
+  assert.equal(chromium(createPlaywrightConfig(18765, {}, 'linux')).launchOptions, undefined);
+  assert.equal(chromium(createPlaywrightConfig(18765, { PLAYWRIGHT_GL: 'nope' }, 'linux')).launchOptions, undefined);
+  assert.deepEqual(chromium(createPlaywrightConfig(18765, { PLAYWRIGHT_GL: 'd3d11' }, 'win32')).launchOptions.args, GL_PROFILES.d3d11);
+});
+
 test('verify-page: argument parsing validates viewports and numbers and keeps defaults', () => {
   const d = parseArgs([]);
   assert.deepEqual(d.viewports, ['desktop', 'mobile']);

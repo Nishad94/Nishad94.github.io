@@ -7,7 +7,8 @@ import {
   setSavedByokKey
 } from './agent-chat.js';
 import { mountHistory } from './history.js';
-import { checkProduction } from './timeline.js';
+import { checkProduction, isValidAgentEntry, loadTelemetry } from './timeline.js';
+import { INFERENCE_METRICS_ENDPOINT } from '../deployment.js';
 
 let timeline;
 
@@ -66,7 +67,7 @@ function loadLocalCustomAgents() {
   try {
     const raw = localStorage.getItem(CUSTOM_AGENTS_STORAGE);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? parsed.filter(isValidAgentEntry) : [];
   } catch {
     return [];
   }
@@ -84,7 +85,7 @@ function loadAgentThreads() {
   try {
     const raw = localStorage.getItem(AGENT_THREADS_STORAGE);
     const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -217,6 +218,7 @@ const state = {
     serverAgents: [],
     localCustomAgents: [],
     catalog: [],
+    catalogError: null,
     selectedId: 'story-creative',
     categoryFilter: 'all',
     search: '',
@@ -1349,7 +1351,7 @@ function renderNodeFactoryView() {
 
 function syncCustomAgentsIntoFactory(agents) {
   for (const agent of agents) {
-    if (agent.builtIn || !agent.factoryLayer) continue;
+    if (agent.builtIn || !Number.isInteger(agent.factoryLayer)) continue;
     const layerObj = FACTORY_LAYERS[agent.factoryLayer - 1];
     if (!layerObj) continue;
     const nodeId = `custom-${agent.id}`;
@@ -1370,18 +1372,21 @@ function syncCustomAgentsIntoFactory(agents) {
 function syncMergedAgentCatalog() {
   const hub = state.agentsHub;
   const byId = new Map();
-  for (const a of hub.serverAgents) byId.set(a.id, a);
+  for (const a of hub.serverAgents) {
+    if (isValidAgentEntry(a)) byId.set(a.id, a);
+  }
   for (const a of hub.localCustomAgents) {
+    if (!isValidAgentEntry(a)) continue;
     if (!byId.has(a.id) || !byId.get(a.id).builtIn) {
       byId.set(a.id, { ...a, builtIn: false });
     }
   }
   const order = { custom: 0, studios: 1, universe: 2, craft: 3, review: 4, coordination: 5 };
   hub.catalog = [...byId.values()].sort((a, b) => {
-    const ca = a.builtIn ? (order[a.category] ?? 9) : -1;
-    const cb = b.builtIn ? (order[b.category] ?? 9) : -1;
+    const ca = a.builtIn ? (Object.hasOwn(order, a.category) ? order[a.category] : 9) : -1;
+    const cb = b.builtIn ? (Object.hasOwn(order, b.category) ? order[b.category] : 9) : -1;
     if (ca !== cb) return ca - cb;
-    return a.name.localeCompare(b.name);
+    return String(a.name || '').localeCompare(String(b.name || ''));
   });
   syncCustomAgentsIntoFactory(hub.catalog);
   if (!hub.catalog.some(a => a.id === hub.selectedId) && hub.catalog.length) {
@@ -1515,14 +1520,14 @@ function renderAgentHubView() {
   const counts = { all: agents.length, custom: 0, studios: 0, universe: 0, craft: 0, review: 0, coordination: 0 };
   for (const a of agents) {
     if (!a.builtIn) counts.custom++;
-    if (counts[a.category] !== undefined && a.builtIn) counts[a.category]++;
+    if (a.builtIn && Object.hasOwn(counts, a.category)) counts[a.category]++;
   }
 
   const filtered = agents.filter(a => {
     if (hub.categoryFilter === 'custom' && a.builtIn) return false;
     if (hub.categoryFilter !== 'all' && hub.categoryFilter !== 'custom' && a.category !== hub.categoryFilter) return false;
     if (q) {
-      const hay = `${a.id} ${a.name} ${a.tagline || ''} ${a.lens || ''} ${a.category}`.toLowerCase();
+      const hay = `${a.id} ${a.name} ${a.tagline || ''} ${a.lens || ''} ${a.category || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1530,7 +1535,10 @@ function renderAgentHubView() {
 
   const selected = getSelectedAgent();
   const threads = hub.useCopilot ? hub.copilotThreads : hub.threads;
-  const thread = selected ? (threads[selected.id] || []) : [];
+  const getThread = id => (threads && Object.hasOwn(threads, id) && Array.isArray(threads[id])
+    ? threads[id].filter(msg => msg && typeof msg === 'object')
+    : []);
+  const thread = selected ? getThread(selected.id) : [];
   const hasByok = Boolean(getSavedByokKey());
   const routeBadge = hasByok
     ? '🔑 OpenAI BYOK Active'
@@ -1541,7 +1549,7 @@ function renderAgentHubView() {
   // Build grouped <optgroup> options for the explicit Agent Selector dropdown
   const grouped = { custom: [], studios: [], universe: [], craft: [], review: [], coordination: [] };
   for (const a of agents) {
-    const key = !a.builtIn ? 'custom' : (grouped[a.category] ? a.category : 'custom');
+    const key = !a.builtIn ? 'custom' : (Object.hasOwn(grouped, a.category) ? a.category : 'custom');
     grouped[key].push(a);
   }
   const selectGroupsHtml = Object.entries(grouped)
@@ -1572,6 +1580,13 @@ function renderAgentHubView() {
       })
     : '';
 
+  const catalogErrorNotice = hub.catalogError
+    ? `<div class="empty-box" id="agent-catalog-unavailable" role="status" aria-live="polite" style="padding:18px;">
+        <strong>Agent catalog unavailable</strong><br>
+        <span>${esc(hub.catalogError)} Use <strong>Refresh</strong> to retry.</span>
+      </div>`
+    : '';
+
   return `
     <div class="agent-hub-grid">
       <section class="agent-catalog-panel" aria-label="Studio Agent Catalog">
@@ -1595,14 +1610,16 @@ function renderAgentHubView() {
               <strong class="catalog-card-name">Sentinel Admin →</strong>
               <span class="catalog-card-lens">${state.liveMode ? 'Diagnostics, history and GPU approval' : 'Open the local Studio and confirm with GitHub CLI.'}</span>
             </a>` : ''}
+          ${catalogErrorNotice}
           ${filtered.length ? filtered.map(a => {
             const isSel = selected && a.id === selected.id;
-            const catMeta = AGENT_CATEGORY_META[a.builtIn ? a.category : 'custom'] || { tagCls: 'tag' };
-            const msgCount = (threads[a.id] || []).length;
+            const catKey = a.builtIn && typeof a.category === 'string' && a.category ? a.category : 'custom';
+            const catMeta = Object.hasOwn(AGENT_CATEGORY_META, catKey) ? AGENT_CATEGORY_META[catKey] : { tagCls: 'tag' };
+            const msgCount = getThread(a.id).length;
             return `
               <button type="button" class="catalog-card ${isSel ? 'selected' : ''}" data-select-agent="${esc(a.id)}">
                 <div class="catalog-card-top">
-                  <span class="tag ${esc(catMeta.tagCls)}">${esc(a.builtIn ? a.category : 'custom')}</span>
+                  <span class="tag ${esc(catMeta.tagCls)}">${esc(catKey)}</span>
                   <span style="font-family:var(--font-mono);font-size:0.67rem;color:var(--text-dim);">
                     ${msgCount ? `💬 ${msgCount} · ` : ''}${esc(a.id)}
                   </span>
@@ -1611,7 +1628,7 @@ function renderAgentHubView() {
                 <div class="catalog-card-lens">${esc(a.lens || a.tagline || '')}</div>
               </button>
             `;
-          }).join('') : '<div class="empty-box" style="padding:18px;">No agents match this filter. Click <strong>+ Create Agent</strong> to build one!</div>'}
+          }).join('') : (hub.catalogError && !agents.length ? '' : '<div class="empty-box" style="padding:18px;">No agents match this filter. Click <strong>+ Create Agent</strong> to build one!</div>')}
         </div>
       </section>
 
@@ -1619,8 +1636,8 @@ function renderAgentHubView() {
         <div class="chat-topbar">
           <div class="agent-selector-wrap">
             <label for="agent-chat-selector">Talk to Agent:</label>
-            <select id="agent-chat-selector" class="agent-select">
-              ${selectGroupsHtml || '<option value="">Loading catalog...</option>'}
+            <select id="agent-chat-selector" class="agent-select" ${!selectGroupsHtml && hub.catalogError ? 'disabled' : ''}>
+              ${selectGroupsHtml || (hub.catalogError ? '<option value="">Catalog unavailable</option>' : '<option value="">Loading catalog...</option>')}
             </select>
           </div>
           <div class="factory-actions">
@@ -1661,7 +1678,7 @@ function renderAgentHubView() {
           </div>
 
           <div class="chat-starters">
-            ${(selected.starterPrompts || []).slice(0, 3).map(sp => `
+            ${(Array.isArray(selected.starterPrompts) ? selected.starterPrompts : []).slice(0, 3).map(sp => `
               <button type="button" class="starter-chip" data-starter-prompt="${esc(sp)}">✦ ${esc(sp)}</button>
             `).join('')}
           </div>
@@ -1691,7 +1708,12 @@ function renderAgentHubView() {
               ? `<button type="button" class="btn-ghost" id="btn-stop-agent-stream" style="border-color:var(--danger);color:var(--danger);">■ Stop</button>`
               : `<button type="submit" class="btn-primary-studio" id="btn-send-agent-prompt">Send →</button>`}
           </form>
-        ` : '<div class="empty-box">Loading studio agent catalog...</div>'}
+        ` : hub.catalogError
+          ? `<div class="empty-box" id="agent-chat-unavailable" role="status">
+              <strong>Agent catalog unavailable</strong><br>
+              ${esc(hub.catalogError)} Production telemetry remains active; use <strong>Refresh</strong> to retry or create a local custom agent.
+            </div>`
+          : '<div class="empty-box">Loading studio agent catalog...</div>'}
       </section>
     </div>
   `;
@@ -2829,12 +2851,14 @@ function applySnapshot(snapshot, isLive) {
 }
 
 function applyAgentsCatalog(payload) {
-  if (!payload || !Array.isArray(payload.agents)) return;
+  if (!payload || !Array.isArray(payload.agents) || !payload.agents.every(isValidAgentEntry)) return false;
   state.agentsHub.serverAgents = payload.agents;
+  state.agentsHub.catalogError = null;
   syncMergedAgentCatalog();
   if (state.activeView === 'agents' && !state.agentsHub.streaming) {
     renderWorkspace();
   }
+  return true;
 }
 
 function openCreateAgentModal() {
@@ -2869,8 +2893,98 @@ function slugifyClient(val) {
 
 async function loadJson(url) {
   const res = await fetch(url, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`Studio request failed (${res.status}).`);
+  if (!res.ok) {
+    const error = new Error(`Studio request failed (${res.status}).`);
+    error.status = res.status;
+    throw error;
+  }
   return res.json();
+}
+
+function catalogUnavailableMessage(error) {
+  return Number.isInteger(error?.status)
+    ? `Agent catalog unavailable (HTTP ${error.status}).`
+    : 'Agent catalog unavailable.';
+}
+
+async function loadAgentsCatalog(url) {
+  const payload = await loadJson(url);
+  if (!applyAgentsCatalog(payload)) throw new Error('Invalid agent catalog.');
+}
+
+const UNAVAILABLE = 'Unavailable';
+
+function setTelemetry(id, text, { unavailable = false, title = '' } = {}) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text;
+  el.title = title;
+  el.classList.toggle('is-unavailable', unavailable);
+}
+
+function upLabel(value) {
+  return value === true ? 'up' : value === false ? 'down' : 'unknown';
+}
+
+function renderTelemetry({ release, catalog, metrics, checkedAt }) {
+  if (release) {
+    setTelemetry('tele-release', release.sha, { title: release.subject });
+    const sub = document.getElementById('tele-release-sub');
+    if (release.deployedAt) {
+      sub.dateTime = release.deployedAt;
+      setTelemetry('tele-release-sub', `${release.age} · ${release.deployedAt}`, { title: release.deployedAt });
+    } else {
+      sub.removeAttribute('datetime');
+      setTelemetry('tele-release-sub', 'Release time unavailable', { unavailable: true });
+    }
+  } else {
+    setTelemetry('tele-release', UNAVAILABLE, { unavailable: true });
+    document.getElementById('tele-release-sub')?.removeAttribute('datetime');
+    setTelemetry('tele-release-sub', 'Release record unreachable', { unavailable: true });
+  }
+
+  if (catalog) {
+    setTelemetry('tele-agents', String(catalog.total));
+    const breakdown = catalog.categories
+      .map(({ name, count }) => `${AGENT_CATEGORY_META[name]?.label || name} ${count}`).join(' · ');
+    setTelemetry('tele-agents-sub', breakdown || 'No categories', { title: breakdown });
+  } else {
+    setTelemetry('tele-agents', UNAVAILABLE, { unavailable: true });
+    setTelemetry('tele-agents-sub', 'Agent catalog unreachable', { unavailable: true });
+  }
+
+  if (metrics) {
+    const pct = metrics.availability;
+    setTelemetry('tele-availability', pct === null ? UNAVAILABLE : `${Math.round(pct * 10) / 10}%`, { unavailable: pct === null });
+    setTelemetry('tele-services', `Gateway ${upLabel(metrics.gateway)} · Model ${upLabel(metrics.model)}`);
+    const ms = metrics.latencyMs;
+    setTelemetry('tele-latency', ms === null ? UNAVAILABLE : `${Math.round(ms)} ms p50`, { unavailable: ms === null });
+    const queue = metrics.active === null || metrics.waiting === null
+      ? 'Queue unavailable' : `Queue ${metrics.active} active · ${metrics.waiting} waiting`;
+    setTelemetry('tele-queue', queue, { unavailable: metrics.active === null || metrics.waiting === null });
+  } else {
+    setTelemetry('tele-availability', UNAVAILABLE, { unavailable: true });
+    setTelemetry('tele-services', 'Inference metrics unreachable', { unavailable: true });
+    setTelemetry('tele-latency', UNAVAILABLE, { unavailable: true });
+    setTelemetry('tele-queue', 'Queue unavailable', { unavailable: true });
+  }
+  setTelemetry('tele-checked', `Checked ${shortTime(checkedAt)}`);
+}
+
+let telemetryPending = null;
+function refreshTelemetry() {
+  if (telemetryPending) return telemetryPending;
+  const strip = document.getElementById('telemetry-strip');
+  strip?.setAttribute('aria-busy', 'true');
+  setTelemetry('tele-checked', 'Refreshing…');
+  telemetryPending = loadTelemetry({ metricsUrl: INFERENCE_METRICS_ENDPOINT })
+    .then(renderTelemetry)
+    .catch(() => setTelemetry('tele-checked', 'Telemetry unavailable', { unavailable: true }))
+    .finally(() => {
+      strip?.setAttribute('aria-busy', 'false');
+      telemetryPending = null;
+    });
+  return telemetryPending;
 }
 
 function applyPlanStream(planPayload, isLive) {
@@ -2933,11 +3047,20 @@ export async function startStudio({ owner, copilot, tab, askCopilot, gpu }) {
   state.activeView = Array.from(document.querySelectorAll('.view-tab')).some(button => button.dataset.view === tab)
     && (owner || ['agents', 'factory', 'history'].includes(tab)) ? tab : 'agents';
   syncViewTabs();
+  refreshTelemetry();
   if (!owner) {
     hub.localCustomAgents = loadLocalCustomAgents().filter(a => a.id !== 'sentinel-monitor');
     hub.threads = loadAgentThreads();
-    applyAgentsCatalog(await loadJson('./data/agents-catalog.json'));
-    document.getElementById('live-status-text').textContent = 'Public catalog';
+    try {
+      await loadAgentsCatalog('./data/agents-catalog.json');
+      document.getElementById('live-status-text').textContent = 'Public catalog';
+      document.getElementById('live-indicator')?.classList.remove('static');
+    } catch (error) {
+      hub.catalogError = catalogUnavailableMessage(error);
+      syncMergedAgentCatalog();
+      document.getElementById('live-status-text').textContent = 'Catalog unavailable';
+      document.getElementById('live-indicator')?.classList.add('static');
+    }
     const badge = document.getElementById('production-check');
     badge.hidden = false;
     const check = async () => {
@@ -3147,14 +3270,34 @@ document.getElementById('blind-mode-toggle').addEventListener('change', event =>
 });
 
 document.getElementById('refresh-btn').addEventListener('click', async () => {
-  try {
-    if (state.liveMode) applySnapshot(await loadJson('/api/live'), true);
-    applyAgentsCatalog(await loadJson(state.liveMode ? '/api/agents' : './data/agents-catalog.json'));
-  } catch (error) {
-    document.getElementById('live-status-text').textContent = error.message;
+  const telemetry = refreshTelemetry();
+  let liveError = null;
+  if (state.liveMode) {
+    try {
+      applySnapshot(await loadJson('/api/live'), true);
+    } catch (error) {
+      liveError = error;
+    }
   }
+  try {
+    await loadAgentsCatalog(state.liveMode ? '/api/agents' : './data/agents-catalog.json');
+    if (!state.liveMode) {
+      document.getElementById('live-status-text').textContent = 'Public catalog';
+      document.getElementById('live-indicator')?.classList.remove('static');
+    }
+  } catch (error) {
+    state.agentsHub.catalogError = catalogUnavailableMessage(error);
+    syncMergedAgentCatalog();
+    document.getElementById('live-status-text').textContent = state.liveMode ? error.message : 'Catalog unavailable';
+    if (!state.liveMode) document.getElementById('live-indicator')?.classList.add('static');
+    if (state.activeView === 'agents' && !state.agentsHub.streaming) renderWorkspace();
+  }
+  if (liveError) document.getElementById('live-status-text').textContent = liveError.message;
   await fetchPlanStreamNow();
+  await telemetry;
 });
+
+document.getElementById('telemetry-refresh')?.addEventListener('click', () => refreshTelemetry());
 
 document.querySelectorAll('.mini-tab').forEach(btn => {
   btn.addEventListener('click', () => {

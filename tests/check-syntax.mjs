@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 
 const files = [
   ...readdirSync('.').filter(file => /\.(js|html)$/.test(file)),
-  ...['assets', 'metrics', 'inference', 'worker', 'blog', 'scripts', 'scripts/pune', 'sev1', 'sev2', 'fogsplit', 'fogsplit/pune', 'studio', 'tests', 'dashboard/web'].flatMap(directory =>
+  ...['assets', 'metrics', 'inference', 'worker', 'blog', 'scripts', 'scripts/dev', 'scripts/pune', 'sev1', 'sev2', 'fogsplit', 'fogsplit/pune', 'studio', 'studio/boards', 'tests', 'dashboard/web'].flatMap(directory =>
     readdirSync(directory).filter(file => /\.(m?js)$/.test(file)).map(file => `${directory}/${file}`))
 ];
 for (const file of files) {

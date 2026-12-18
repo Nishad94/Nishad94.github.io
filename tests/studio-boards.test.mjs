@@ -1,0 +1,611 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  SCHEMA_VERSION,
+  STATUS_COLUMNS,
+  buildBoardsSnapshot,
+  buildUnavailableSnapshot,
+  computeSubIssueProgress,
+  extractEta,
+  fetchBoardsSnapshot,
+  parseChecklistSubIssues,
+  parseNextLink,
+  parsePaginatedJsonPages,
+  sanitizeGitHubUrl,
+  summarizeMarkdown
+} from '../scripts/studio-boards.mjs';
+import {
+  loadLocalBoardsSnapshot,
+  resolveLocalStudioAsset
+} from '../scripts/studio-server.mjs';
+import {
+  DEFAULT_VIEW,
+  MAX_QUERY_LENGTH,
+  filterIssues,
+  formatRelativeTime,
+  groupIssuesByStatus,
+  isSafeGitHubUrl,
+  normalizeBoardQuery,
+  parseBoardViewParams,
+  serializeBoardViewParams,
+  sortIssues
+} from '../studio/boards/boards.js';
+
+test('buildBoardsSnapshot parses open issues, excludes PRs/closed items, and maps status, priority, upvotes, and latest comments', () => {
+  const snapshot = buildBoardsSnapshot({
+    generatedAt: '2026-12-18T00:00:00Z',
+    source: 'github-api',
+    issues: [
+      {
+        number: 20,
+        title: 'Epic: Pune world',
+        html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/20',
+        state: 'open',
+        labels: [
+          { name: 'epic', color: '5319e7' },
+          { name: 'status:in-progress', color: '1d76db' },
+          { name: 'priority:p1', color: 'e99695' },
+          { name: 'pune', color: 'fbca04' }
+        ],
+        assignees: [{ login: 'Nishad94' }],
+        reactions: { '+1': 5 },
+        comments: 2,
+        sub_issues_summary: { total: 4, completed: 1, percent_completed: 25 },
+        body: '| **ETA** | Unknown until #21 |\n- [x] #21 Feasibility\n- [ ] #22 Bake\n- [ ] #25 HUD\n- [ ] #30 Crowd',
+        created_at: '2026-12-17T10:00:00Z',
+        updated_at: '2026-12-17T22:00:00Z'
+      },
+      {
+        number: 25,
+        title: 'Calm HUD',
+        html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/25',
+        parent_issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/20',
+        state: 'open',
+        labels: [
+          { name: 'status:ready', color: '0e8a16' },
+          { name: 'priority:p2', color: 'fbca04' },
+          { name: 'pune', color: 'fbca04' }
+        ],
+        assignees: [{ login: 'Nishad94' }],
+        reactions: { '+1': 2 },
+        comments: 0,
+        body: 'Part of epic #20.\n\nDeclutter HUD controls.\n\nProgress/ETA are reported on #20.',
+        created_at: '2026-12-17T11:00:00Z',
+        updated_at: '2026-12-17T21:00:00Z'
+      },
+      {
+        number: 41,
+        title: 'Untriaged brainstorm',
+        html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/41',
+        state: 'open',
+        labels: [{ name: 'studio', color: '006b75' }],
+        assignees: [],
+        reactions: { '+1': 1 },
+        comments: 0,
+        body: 'Explore telemetry strip.',
+        created_at: '2026-12-17T12:00:00Z',
+        updated_at: '2026-12-17T20:00:00Z'
+      },
+      {
+        number: 39,
+        title: 'PR should be excluded',
+        html_url: 'https://github.com/Nishad94/Nishad94.github.io/pull/39',
+        state: 'open',
+        pull_request: { url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/pulls/39' },
+        labels: [{ name: 'status:needs-review', color: 'fbca04' }]
+      },
+      {
+        number: 19,
+        title: 'Closed issue should be excluded',
+        html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/19',
+        state: 'closed',
+        labels: []
+      }
+    ],
+    comments: [
+      {
+        issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/20',
+        html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/20#issuecomment-1',
+        user: { login: 'Nishad94' },
+        body: '### Status #1\n**ETA:** Unknown',
+        created_at: '2026-12-17T21:00:00Z',
+        updated_at: '2026-12-17T21:00:00Z'
+      },
+      {
+        issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/20',
+        html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/20#issuecomment-2',
+        user: { login: 'Nishad94' },
+        body: '### Status #2 — Active slice\n**ETA:** 2026-12-22 after #21/#22\n---\n<sub>telemetry footer</sub>',
+        created_at: '2026-12-17T22:30:00Z',
+        updated_at: '2026-12-17T22:30:00Z'
+      }
+    ]
+  });
+
+  assert.equal(snapshot.schema, SCHEMA_VERSION);
+  assert.equal(snapshot.source, 'github-api');
+  assert.equal(snapshot.summary.open_total, 3);
+  assert.equal(snapshot.summary.epics, 1);
+  assert.equal(snapshot.summary.total_upvotes, 8);
+  assert.deepEqual(snapshot.summary.by_status, {
+    'in-progress': 1,
+    ready: 1,
+    'needs-review': 0,
+    blocked: 0,
+    untriaged: 1
+  });
+  assert.deepEqual(snapshot.areas, ['epic', 'pune', 'studio']);
+
+  const epic = snapshot.epics[0];
+  assert.equal(epic.number, 20);
+  assert.equal(epic.eta, '2026-12-22 after #21/#22');
+  assert.deepEqual(epic.progress, {
+    completed: 1,
+    total: 4,
+    percent: 25,
+    source: 'github-sub-issues'
+  });
+  assert.equal(epic.breakdown.done, 1);
+  assert.equal(epic.breakdown.ready, 1);
+  assert.equal(epic.latest_update.kind, 'comment');
+  assert.ok(epic.latest_update.summary.includes('Status #2'));
+  assert.ok(!epic.latest_update.summary.includes('telemetry footer'));
+
+  const child = snapshot.issues.find(i => i.number === 25);
+  assert.equal(child.parent_issue, 20);
+  assert.equal(child.eta, null, 'must not falsely treat "Progress/ETA are reported on #20." as an ETA');
+  assert.equal(child.latest_update.kind, 'issue');
+});
+
+test('sub-issue checklist parsing and progress calculation handle checklists, fenced code blocks, and parent links', () => {
+  const body = [
+    '### Tasks',
+    '- [x] #101 Build parser',
+    '- [X] #102 Wire build script',
+    '- [ ] #103 Add Playwright test',
+    '- [ ] #103 Duplicate reference ignored',
+    '```md',
+    '- [x] #999 Ignored inside code fence',
+    '```'
+  ].join('\n');
+
+  const items = parseChecklistSubIssues(body);
+  assert.equal(items.length, 3);
+  assert.deepEqual(items.map(i => [i.number, i.checked]), [[101, true], [102, true], [103, false]]);
+
+  const checklistProgress = computeSubIssueProgress({ body });
+  assert.deepEqual(checklistProgress.progress, {
+    completed: 2,
+    total: 3,
+    percent: 67,
+    source: 'checklist'
+  });
+
+  const parentOnlyProgress = computeSubIssueProgress(
+    { body: 'Epic with native parent links only' },
+    {
+      linkedChildren: [
+        { number: 51, title: 'Child A', state: 'open', status: 'in-progress', url: 'https://github.com/Nishad94/Nishad94.github.io/issues/51' },
+        { number: 52, title: 'Child B', state: 'open', status: 'blocked', url: 'https://github.com/Nishad94/Nishad94.github.io/issues/52' }
+      ]
+    }
+  );
+  assert.deepEqual(parentOnlyProgress.progress, {
+    completed: 0,
+    total: 2,
+    percent: 0,
+    source: 'parent-links'
+  });
+  assert.equal(parentOnlyProgress.breakdown['in-progress'], 1);
+  assert.equal(parentOnlyProgress.breakdown.blocked, 1);
+});
+
+test('extractEta prefers newest comment with ETA, supports table and field formats, and ignores prose/code fences', () => {
+  assert.equal(
+    extractEta('**ETA:** Next Tuesday (pending bake)', '| **ETA** | Unknown |'),
+    'Next Tuesday (pending bake)'
+  );
+  assert.equal(
+    extractEta(['Pushed first commit!', '**ETA:** Dec 22 after verification'], '| **ETA** | Unknown |'),
+    'Dec 22 after verification'
+  );
+  assert.equal(
+    extractEta('Quick progress check without timeline', '| **ETA** | **Unknown.** First range after #21 |'),
+    'Unknown. First range after #21'
+  );
+  assert.equal(
+    extractEta('', 'Progress/ETA are reported on #20.\n```\nETA: fake\n```'),
+    null
+  );
+});
+
+test('URL sanitization and markdown summarization block XSS and unsafe protocols', () => {
+  const valid = 'https://github.com/Nishad94/Nishad94.github.io/issues/34#issuecomment-123';
+  assert.equal(sanitizeGitHubUrl(valid), valid);
+  assert.equal(isSafeGitHubUrl(valid), true);
+
+  for (const unsafe of [
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'http://github.com/Nishad94/Nishad94.github.io/issues/34',
+    'https://evil.example/Nishad94/Nishad94.github.io/issues/34',
+    'https://github.com/other/repo/issues/1',
+    'https://user:pass@github.com/Nishad94/Nishad94.github.io/issues/34',
+    'https://github.com/Nishad94/Nishad94.github.io/issues/34\ninjected'
+  ]) {
+    assert.equal(sanitizeGitHubUrl(unsafe), null, `expected null for ${unsafe}`);
+    assert.equal(isSafeGitHubUrl(unsafe), false, `expected false for ${unsafe}`);
+  }
+
+  const sanitized = summarizeMarkdown(
+    '<!-- hidden --><script>alert(1)</script><img src=x onerror=alert(1)>**Hello** [world](javascript:alert(1))<sub>noise</sub>'
+  );
+  assert.equal(sanitized, 'Hello world');
+
+  const snap = buildBoardsSnapshot({
+    issues: [{
+      number: 77,
+      title: 'Unsafe URL test',
+      html_url: 'javascript:alert(1)',
+      state: 'open',
+      labels: []
+    }]
+  });
+  assert.equal(snap.issues[0].url, 'https://github.com/Nishad94/Nishad94.github.io/issues/77');
+});
+
+test('fetchBoardsSnapshot degrades gracefully offline and on rate-limit/errors without inventing data', async () => {
+  const offline = await fetchBoardsSnapshot({
+    env: { STUDIO_BOARDS_OFFLINE: '1' },
+    now: () => '2026-12-18T00:00:00Z'
+  });
+  assert.equal(offline.schema, SCHEMA_VERSION);
+  assert.equal(offline.source, 'unavailable');
+  assert.equal(offline.summary.open_total, 0);
+  assert.deepEqual(offline.issues, []);
+  assert.deepEqual(offline.epics, []);
+  assert.match(offline.notice, /unavailable/i);
+  for (const col of STATUS_COLUMNS) assert.equal(offline.summary.by_status[col], 0);
+
+  const failed = await fetchBoardsSnapshot({
+    env: { GH_TOKEN: 'synthetic-token' },
+    fetchImpl: async () => ({ ok: false, status: 403 }),
+    execImpl: async () => { throw new Error('gh missing'); },
+    now: () => '2026-12-18T00:00:00Z'
+  });
+  assert.equal(failed.source, 'unavailable');
+  assert.equal(failed.issues.length, 0);
+  assert.ok(!failed.notice.includes('synthetic-token'), 'must never leak tokens into notice');
+
+  // Token failure falls back to public REST API if available
+  const recovered = await fetchBoardsSnapshot({
+    env: { GH_TOKEN: 'bad-scope-token' },
+    fetchImpl: async (_url, opts) => {
+      if (opts?.headers?.Authorization) return { ok: false, status: 401 };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ([{ number: 34, title: 'Boards', state: 'open', labels: [{ name: 'status:in-progress' }] }])
+      };
+    },
+    execImpl: async () => { throw new Error('no gh'); },
+    now: () => '2026-12-18T00:00:00Z'
+  });
+  assert.equal(recovered.source, 'github-api');
+  assert.equal(recovered.summary.open_total, 1);
+
+  const explicitUnavailable = buildUnavailableSnapshot({ reason: 'timeout' });
+  assert.equal(explicitUnavailable.source, 'unavailable');
+  assert.equal(explicitUnavailable.summary.open_total, 0);
+});
+
+test('client board helpers filter, group, format time, and enforce read-only DOM safety', async () => {
+  const sample = [
+    { number: 20, title: 'Epic Pune', status: 'in-progress', area_labels: ['epic', 'pune'], labels: [{ name: 'pune' }], assignees: ['Nishad94'], eta: 'Dec 22' },
+    { number: 34, title: 'Studio Boards', status: 'ready', area_labels: ['studio', 'pune'], labels: [{ name: 'studio' }], assignees: ['Nishad94'], eta: null },
+    { number: 35, title: 'Verification', status: 'blocked', area_labels: ['testing'], labels: [{ name: 'testing' }], assignees: [], eta: null }
+  ];
+
+  assert.equal(filterIssues(sample, { status: 'ready' }).length, 1);
+  assert.equal(filterIssues(sample, { area: 'pune' }).length, 2);
+  assert.equal(filterIssues(sample, { query: '#34' })[0].number, 34);
+  assert.equal(filterIssues(sample, { query: 'dec 22' })[0].number, 20);
+
+  const grouped = groupIssuesByStatus(sample);
+  assert.equal(grouped['in-progress'].length, 1);
+  assert.equal(grouped.ready.length, 1);
+  assert.equal(grouped.blocked.length, 1);
+  assert.equal(grouped['needs-review'].length, 0);
+
+  const nowMs = Date.parse('2026-12-18T12:00:00Z');
+  assert.equal(formatRelativeTime('2026-12-18T11:45:00Z', nowMs), '15m ago');
+  assert.equal(formatRelativeTime('2026-12-18T09:00:00Z', nowMs), '3h ago');
+  assert.equal(formatRelativeTime('2026-12-15T12:00:00Z', nowMs), '3d ago');
+  assert.equal(formatRelativeTime('2026-11-01T00:00:00Z', nowMs), '2026-11-01');
+
+  const clientSource = await readFile(new URL('../studio/boards/boards.js', import.meta.url), 'utf8');
+  assert.ok(!/\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write)\b/.test(clientSource), 'client JS must not use unsafe HTML sinks');
+  assert.ok(!/api\.github\.com/i.test(clientSource), 'client JS must not call GitHub API directly');
+  assert.ok(!/method\s*:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/i.test(clientSource), 'client JS must be strictly read-only');
+});
+
+test('REST path paginates both issues and comments across multiple pages and rejects untrusted Link hosts', async () => {
+  assert.equal(
+    parseNextLink('<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?page=2>; rel="next", <https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?page=3>; rel="last"'),
+    'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?page=2'
+  );
+  assert.equal(parseNextLink('<https://evil.example/issues?page=2>; rel="next"'), null);
+
+  const requestedUrls = [];
+  const fetchImpl = async url => {
+    requestedUrls.push(url);
+    const pageNum = new URL(url).searchParams.get('page') || '1';
+    if (url.includes('/issues/comments')) {
+      if (pageNum === '1') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({
+            Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=created&direction=desc&per_page=2&page=2>; rel="next"'
+          }),
+          json: async () => ([
+            {
+              id: 201,
+              issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/1',
+              html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/1#issuecomment-201',
+              user: { login: 'Nishad94' },
+              body: 'Page 1 comment',
+              updated_at: '2026-12-18T02:00:00Z'
+            }
+          ])
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => ([
+          {
+            id: 202,
+            issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/3',
+            html_url: 'https://github.com/Nishad94/Nishad94.github.io/issues/3#issuecomment-202',
+            user: { login: 'Nishad94' },
+            body: '**ETA:** Dec 24 from page 2 comment',
+            updated_at: '2026-12-18T01:00:00Z'
+          }
+        ])
+      };
+    }
+
+    if (pageNum === '1') {
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=2&sort=updated&direction=desc&page=2>; rel="next"'
+        }),
+        json: async () => ([
+          { id: 1, number: 1, title: 'Issue 1', state: 'open', labels: [{ name: 'status:in-progress' }], reactions: { '+1': 2 } },
+          { id: 2, number: 2, title: 'Issue 2', state: 'open', labels: [{ name: 'status:ready' }], reactions: { '+1': 1 } }
+        ])
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=2&sort=updated&direction=desc&page=1>; rel="prev"'
+      }),
+      json: async () => ([
+        { id: 2, number: 2, title: 'Issue 2 duplicate across page shift', state: 'open', labels: [{ name: 'status:ready' }], reactions: { '+1': 1 } },
+        { id: 3, number: 3, title: 'Older Issue 3 on page 2', state: 'open', labels: [{ name: 'status:blocked' }], reactions: { '+1': 4 } }
+      ])
+    };
+  };
+
+  const snap = await fetchBoardsSnapshot({
+    env: { GH_TOKEN: 'test-token' },
+    fetchImpl,
+    execImpl: null,
+    perPage: 2,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+
+  assert.equal(snap.source, 'github-api');
+  assert.equal(snap.summary.open_total, 3);
+  assert.equal(snap.summary.total_upvotes, 7);
+  assert.equal(snap.issues.find(i => i.number === 3)?.eta, 'Dec 24 from page 2 comment');
+  assert.equal(requestedUrls.filter(u => u.includes('/issues?')).length, 2);
+  assert.equal(requestedUrls.filter(u => u.includes('/issues/comments')).length, 2);
+});
+
+test('gh CLI fallback uses --paginate --slurp and aggregates multi-page issues and comments', async () => {
+  assert.deepEqual(parsePaginatedJsonPages('[[1,2],[3]]'), [1, 2, 3]);
+  assert.deepEqual(parsePaginatedJsonPages('[1,2]'), [1, 2]);
+
+  const calls = [];
+  const execImpl = async (cmd, args) => {
+    calls.push({ cmd, args });
+    const route = args.at(-1);
+    if (route.includes('/issues/comments')) {
+      return {
+        stdout: JSON.stringify([
+          [{ id: 10, issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/101', body: 'First page comment', updated_at: '2026-12-18T01:00:00Z' }],
+          [{ id: 11, issue_url: 'https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/102', body: '**ETA:** Jan 2 from CLI page 2', updated_at: '2026-12-18T02:00:00Z' }]
+        ])
+      };
+    }
+    return {
+      stdout: JSON.stringify([
+        [{ id: 101, number: 101, title: 'CLI Page 1 Issue', state: 'open', labels: [{ name: 'status:ready' }] }],
+        [{ id: 102, number: 102, title: 'CLI Page 2 Issue', state: 'open', labels: [{ name: 'status:in-progress' }] }]
+      ])
+    };
+  };
+
+  const snap = await fetchBoardsSnapshot({
+    env: {},
+    fetchImpl: null,
+    execImpl,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+
+  assert.equal(snap.source, 'gh-cli');
+  assert.equal(snap.summary.open_total, 2);
+  assert.equal(snap.issues.find(i => i.number === 102)?.eta, 'Jan 2 from CLI page 2');
+  assert.equal(calls.length, 2);
+  for (const call of calls) {
+    assert.equal(call.cmd, 'gh');
+    assert.ok(call.args.includes('--paginate'), 'must pass --paginate');
+    assert.ok(call.args.includes('--slurp'), 'must pass --slurp');
+  }
+});
+
+test('local Studio server narrowly allows /studio/boards/ assets and public snapshot without exposing private studio/data/', async () => {
+  assert.deepEqual(resolveLocalStudioAsset('/studio/boards'), { redirect: '/studio/boards/' });
+  assert.deepEqual(resolveLocalStudioAsset('/studio/boards/'), { asset: '/studio/boards/index.html' });
+  assert.deepEqual(resolveLocalStudioAsset('/studio/boards/index.html'), { asset: '/studio/boards/index.html' });
+  assert.deepEqual(resolveLocalStudioAsset('/studio/boards/boards.js'), { asset: '/studio/boards/boards.js' });
+  assert.deepEqual(resolveLocalStudioAsset('/studio/boards/boards.css'), { asset: '/studio/boards/boards.css' });
+  assert.deepEqual(resolveLocalStudioAsset('/studio/data/boards.json'), { boardsSnapshot: true });
+
+  for (const blocked of [
+    '/studio/data/plan-stream.json',
+    '/studio/data/run-snapshot.json',
+    '/studio/data/agents-catalog.json',
+    '/studio/boards/../data/plan-stream.json',
+    '/studio/boards/secret.json',
+    '/studio/boards/sub/index.html'
+  ]) {
+    assert.equal(resolveLocalStudioAsset(blocked), null, `expected 404 for ${blocked}`);
+  }
+
+  const dir = await mkdtemp(join(tmpdir(), 'studio-boards-local-'));
+  try {
+    // Private studio/data/boards.json must NEVER be read; only _site/studio/data/boards.json or fetchSnapshot.
+    await mkdir(join(dir, 'studio', 'data'), { recursive: true });
+    await writeFile(join(dir, 'studio', 'data', 'boards.json'), JSON.stringify({ schema: SCHEMA_VERSION, source: 'private-leak' }));
+
+    let fetched = 0;
+    const fallbackSnap = await loadLocalBoardsSnapshot({
+      repoRoot: dir,
+      fetchSnapshot: async () => {
+        fetched++;
+        return buildUnavailableSnapshot({ reason: 'synthetic-fallback' });
+      }
+    });
+    assert.equal(fetched, 1);
+    assert.equal(fallbackSnap.source, 'unavailable');
+
+    await mkdir(join(dir, '_site', 'studio', 'data'), { recursive: true });
+    const builtSnap = buildBoardsSnapshot({ issues: [{ number: 34, title: 'Built public snapshot', state: 'open', labels: [] }] });
+    await writeFile(join(dir, '_site', 'studio', 'data', 'boards.json'), JSON.stringify(builtSnap));
+
+    const loaded = await loadLocalBoardsSnapshot({
+      repoRoot: dir,
+      fetchSnapshot: async () => { throw new Error('should use built public artifact'); }
+    });
+    assert.equal(loaded.summary.open_total, 1);
+    assert.equal(loaded.issues[0].title, 'Built public snapshot');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('parseBoardViewParams reads query and hash deep-links and ignores invalid values', () => {
+  const areas = ['pune', 'Studio'];
+  assert.deepEqual(parseBoardViewParams('', '', { areas }), DEFAULT_VIEW);
+  assert.deepEqual(
+    parseBoardViewParams('?status=Blocked&area=studio&q=%20bake%20&sort=upvotes', '', { areas }),
+    { status: 'blocked', area: 'Studio', query: ' bake ', sort: 'upvotes' }
+  );
+  assert.deepEqual(
+    parseBoardViewParams('', '#status=ready&area=pune&sort=updated', { areas }),
+    { status: 'ready', area: 'pune', query: '', sort: 'updated' }
+  );
+  assert.equal(parseBoardViewParams('?status=ready', '#status=blocked', { areas }).status, 'ready');
+  assert.deepEqual(
+    parseBoardViewParams('?status=done&area=secret&sort=random&q=%3Cscript%3E', '', { areas }),
+    { ...DEFAULT_VIEW, query: '<script>' }
+  );
+  assert.equal(parseBoardViewParams(`?q=${'x'.repeat(500)}`).query.length, 200);
+});
+
+test('serializeBoardViewParams omits defaults and round-trips through parse', () => {
+  assert.equal(serializeBoardViewParams(DEFAULT_VIEW), '');
+  const view = { status: 'needs-review', area: 'pune', query: 'p0 & more', sort: 'updated' };
+  const text = serializeBoardViewParams(view);
+  assert.equal(text, '?status=needs-review&area=pune&q=p0+%26+more&sort=updated');
+  assert.deepEqual(parseBoardViewParams(text, '', { areas: ['pune'] }), view);
+  assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, sort: 'bogus', query: '   ' }), '');
+});
+
+test('overlong search queries clamp consistently across input normalization, filtering, and URL round-trips', async () => {
+  assert.equal(MAX_QUERY_LENGTH, 200);
+  const matchingPrefix = `pune-deep-link-${'a'.repeat(MAX_QUERY_LENGTH - 'pune-deep-link-'.length)}`;
+  assert.equal(matchingPrefix.length, MAX_QUERY_LENGTH);
+  const overlongQuery = `${matchingPrefix}-unmatched-suffix`;
+
+  assert.equal(normalizeBoardQuery(overlongQuery), matchingPrefix);
+  assert.equal(normalizeBoardQuery(`abc\u0000\u001f\u007fdef`), 'abcdef');
+
+  const issues = [
+    { number: 20, title: `Epic ${matchingPrefix}`, status: 'in-progress', area_labels: ['pune'], labels: [], assignees: [] },
+    { number: 25, title: 'Other unrelated ticket', status: 'ready', area_labels: ['studio'], labels: [], assignees: [] }
+  ];
+
+  const liveMatches = filterIssues(issues, { query: overlongQuery });
+  const serialized = serializeBoardViewParams({ ...DEFAULT_VIEW, query: overlongQuery });
+  const restored = parseBoardViewParams(serialized);
+  const restoredMatches = filterIssues(issues, restored);
+
+  assert.equal(restored.query, matchingPrefix);
+  assert.deepEqual(liveMatches.map(i => i.number), [20]);
+  assert.deepEqual(restoredMatches.map(i => i.number), liveMatches.map(i => i.number));
+
+  const html = await readFile(new URL('../studio/boards/index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="board-search"[^>]*maxlength="200"/);
+
+  // Surrogate-pair boundary: 199 ASCII chars + 👍 (UTF-16 length 201) must drop the split high surrogate instead of turning into U+FFFD.
+  const emojiPrefix = 'a'.repeat(MAX_QUERY_LENGTH - 1);
+  const emojiBoundaryQuery = `${emojiPrefix}👍`;
+  assert.equal(normalizeBoardQuery(emojiBoundaryQuery), emojiPrefix);
+  assert.equal(normalizeBoardQuery(`${'a'.repeat(MAX_QUERY_LENGTH - 2)}👍`), `${'a'.repeat(MAX_QUERY_LENGTH - 2)}👍`);
+
+  const emojiIssues = [
+    { number: 30, title: emojiBoundaryQuery, status: 'ready', area_labels: ['pune'], labels: [], assignees: [] }
+  ];
+  const emojiSerialized = serializeBoardViewParams({ ...DEFAULT_VIEW, query: emojiBoundaryQuery });
+  const emojiParsed = parseBoardViewParams(`?q=${encodeURIComponent(emojiBoundaryQuery)}`);
+  const emojiRoundTripped = parseBoardViewParams(emojiSerialized);
+
+  assert.equal(emojiParsed.query, emojiPrefix);
+  assert.equal(emojiRoundTripped.query, emojiPrefix);
+  assert.ok(!emojiRoundTripped.query.includes('\uFFFD'));
+  assert.ok(!emojiSerialized.includes('%EF%BF%BD'));
+  assert.deepEqual(
+    filterIssues(emojiIssues, { query: emojiBoundaryQuery }).map(i => i.number),
+    filterIssues(emojiIssues, emojiRoundTripped).map(i => i.number)
+  );
+  assert.deepEqual(filterIssues(emojiIssues, emojiRoundTripped).map(i => i.number), [30]);
+});
+
+test('sortIssues orders by priority, upvotes, and recency with stable tie-breaks', () => {
+  const issues = [
+    { number: 5, priority: 'p2', upvotes: 9, updated_at: '2026-12-17T10:00:00Z' },
+    { number: 3, priority: null, upvotes: 1, updated_at: 'not-a-date' },
+    { number: 4, priority: 'p0', upvotes: 0, updated_at: '2026-12-16T10:00:00Z' },
+    { number: 2, priority: 'P1', upvotes: 9, updated_at: '2026-12-18T10:00:00Z' },
+    { number: 1, priority: 'p1', upvotes: 9, updated_at: '2026-12-18T10:00:00Z' }
+  ];
+  const nums = list => list.map(i => i.number);
+  assert.deepEqual(nums(sortIssues(issues, 'priority')), [4, 1, 2, 5, 3]);
+  assert.deepEqual(nums(sortIssues(issues, 'upvotes')), [1, 2, 5, 3, 4]);
+  assert.deepEqual(nums(sortIssues(issues, 'updated')), [1, 2, 5, 4, 3]);
+  assert.deepEqual(nums(sortIssues(issues, 'unknown')), [4, 1, 2, 5, 3]);
+  assert.deepEqual(nums(issues), [5, 3, 4, 2, 1], 'input is not mutated');
+  assert.deepEqual(sortIssues(null), []);
+});

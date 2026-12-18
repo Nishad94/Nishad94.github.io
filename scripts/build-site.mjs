@@ -14,6 +14,7 @@ import python from 'highlight.js/lib/languages/python';
 import { PRIVATE_DASHBOARD_ORIGIN, ANALYTICS_ENDPOINT, PUBLIC_ACTIVITY_ENDPOINT } from '../deployment.js';
 import { collectAgentCatalog } from './studio-server.mjs';
 import { publishedRuns } from './studio-history.mjs';
+import { fetchBoardsSnapshot } from './studio-boards.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const origin = 'https://nishad.ai';
@@ -242,7 +243,7 @@ export function renderBlog(allPosts) {
     title: 'Page not found', description: 'This page is not available.', path: '/404.html', notFound: true,
     body: '<div class="page-heading"><p class="eyebrow">404</p><h1>Page not found</h1><p>This URL does not match a published page. The post may be unpublished, removed, or the link may be incorrect.</p><p><a href="/blog/">Browse published posts</a> or <a href="/">go home</a>.</p></div>'
   }));
-  files.set('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/blog/', '/sev1/', '/sev2/', '/fogsplit/', '/studio/', '/metrics/', ...posts.map(post => `/blog/${post.slug}/`)].map(path => `<url><loc>${origin}${path}</loc></url>`).join('')}</urlset>\n`);
+  files.set('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${['/', '/blog/', '/sev1/', '/sev2/', '/fogsplit/', '/studio/', '/studio/boards/', '/metrics/', ...posts.map(post => `/blog/${post.slug}/`)].map(path => `<url><loc>${origin}${path}</loc></url>`).join('')}</urlset>\n`);
   return files;
 }
 
@@ -304,27 +305,33 @@ export async function buildSite() {
     knowledge.documents.push({ id: `page-${index}`, title, description, url: filename === 'index.html' ? '/' : '/' + filename, sections });
   }
   pages.set('site-knowledge.json', JSON.stringify(knowledge) + '\n');
+  pages.set('ads.txt', (await readFile(join(root, 'ads.txt'), 'utf8')).replace(/\r\n/g, '\n'));
   const output = join(root, '_site');
   // Validate every post before replacing output; a bad draft also fails the build.
   await rm(output, { recursive: true, force: true });
   await mkdir(output, { recursive: true });
   for (const path of ['index.html', 'ontology.js', 'spotify.js', 'spotify-ui.js', 'report-client.js',
     'spotify-callback.html', 'spotify-privacy.html', 'preview.html', 'pipeline-smoke.html', 'assets', 'night-shift', 'CNAME', '.nojekyll',
-    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'ads.txt', 'metrics', 'shell', 'fogsplit']) {
+    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'metrics', 'shell', 'fogsplit']) {
     await cp(join(root, path), join(output, path), { recursive: true });
   }
   // Only the playground ships to Pages. Never copy a local Studio data directory.
-  await mkdir(join(output, 'studio'), { recursive: true });
+  await mkdir(join(output, 'studio', 'boards'), { recursive: true });
   for (const name of ['index.html', 'styles.css', 'access.js', 'app.js', 'agent-chat.js', 'history.js', 'timeline.js', 'history.css']) {
     await cp(join(root, 'studio', name), join(output, 'studio', name));
+  }
+  for (const name of ['index.html', 'boards.js', 'boards.css']) {
+    await cp(join(root, 'studio', 'boards', name), join(output, 'studio', 'boards', name));
   }
   const catalog = await collectAgentCatalog();
   const agents = catalog.agents.filter(agent => agent.builtIn && agent.id !== 'sentinel-monitor');
   pages.set('studio/data/agents-catalog.json', JSON.stringify({ ...catalog, agents, count: agents.length }));
+  const boardsSnapshot = await fetchBoardsSnapshot();
+  pages.set('studio/data/boards.json', JSON.stringify(boardsSnapshot) + '\n');
   const { stdout } = await execFileAsync('git', ['log', '-1', '--format=%H%n%s']);
   const [head, subject] = stdout.trim().split(/\r?\n/);
   // A new entrypoint must not import a cached module from an older Pages release.
-  for (const directory of ['studio', 'fogsplit', 'fogsplit/pune']) {
+  for (const directory of ['studio', 'studio/boards', 'fogsplit', 'fogsplit/pune']) {
     for (const name of await readdir(join(output, directory))) {
       if (!/\.(html|js)$/.test(name)) continue;
       const file = join(output, directory, name);

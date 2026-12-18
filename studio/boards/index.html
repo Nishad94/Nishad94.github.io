@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#080b14">
+  <title>Studio Boards | Read-Only Stakeholder Taskboard | nishad.ai</title>
+  <meta name="description" content="Read-only public stakeholder taskboard built from GitHub Issues snapshots: epics, sub-issue progress bars, ETAs, upvotes, and latest status updates.">
+  <link rel="stylesheet" href="./boards.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to taskboard</a>
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <nav class="breadcrumbs" aria-label="Breadcrumb">
+        <a class="brand-back" href="/" title="Back to nishad.ai">nishad://</a>
+        <span class="crumb-sep" aria-hidden="true">/</span>
+        <a class="brand-back" href="/studio/" title="Back to Game AI Studio">studio</a>
+      </nav>
+      <div class="brand-title">
+        <span class="brand-badge">BOARDS</span>
+        <h1>Stakeholder Taskboard</h1>
+      </div>
+      <span class="mode-pill" title="Strictly static snapshot with zero browser GitHub writes">READ-ONLY</span>
+    </div>
+
+    <div class="topbar-right">
+      <span class="freshness-pill" id="snapshot-freshness" role="status" aria-live="polite">
+        <span class="freshness-dot" aria-hidden="true"></span>
+        <span id="snapshot-freshness-text">Loading snapshot…</span>
+      </span>
+      <a class="btn-link" href="/studio/">← Studio</a>
+      <a class="btn-link btn-primary-link" id="github-issues-link" href="https://github.com/Nishad94/Nishad94.github.io/issues" target="_blank" rel="noopener noreferrer">GitHub Issues ↗</a>
+    </div>
+  </header>
+
+  <main id="main-content" class="boards-shell" tabindex="-1">
+    <section id="board-notice" class="notice-banner" role="status" aria-live="polite" hidden></section>
+
+    <section class="kpi-strip" aria-label="Backlog summary metrics">
+      <article class="kpi-card">
+        <span class="kpi-label">Open Issues</span>
+        <strong class="kpi-value" id="kpi-open">—</strong>
+        <span class="kpi-sub" id="kpi-open-sub">Loading snapshot…</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">In Progress</span>
+        <strong class="kpi-value accent-blue" id="kpi-in-progress">—</strong>
+        <span class="kpi-sub">status:in-progress</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Ready</span>
+        <strong class="kpi-value accent-mint" id="kpi-ready">—</strong>
+        <span class="kpi-sub">status:ready</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Needs Review</span>
+        <strong class="kpi-value accent-yellow" id="kpi-needs-review">—</strong>
+        <span class="kpi-sub">status:needs-review</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Blocked</span>
+        <strong class="kpi-value accent-pink" id="kpi-blocked">—</strong>
+        <span class="kpi-sub">status:blocked</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Total 👍 Upvotes</span>
+        <strong class="kpi-value accent-purple" id="kpi-upvotes">—</strong>
+        <span class="kpi-sub">Vote with 👍 on GitHub</span>
+      </article>
+    </section>
+
+    <section id="epics-section" class="panel" aria-labelledby="epics-heading" hidden>
+      <div class="panel-head">
+        <div>
+          <h2 id="epics-heading">Epic Spotlight</h2>
+          <p class="muted">End-to-end initiatives with sub-issue progress, posted ETAs, upvotes, and latest status updates.</p>
+        </div>
+        <span class="meta-stamp" id="epics-count-stamp"></span>
+      </div>
+      <div id="epics-grid" class="epics-grid"></div>
+    </section>
+
+    <section id="board-section" class="panel" aria-labelledby="board-heading">
+      <div class="panel-head">
+        <div>
+          <h2 id="board-heading">Public Taskboard</h2>
+          <p class="muted">Grouped by <code>status:*</code> workflow labels. Click any issue to open, comment, or 👍 upvote on GitHub.</p>
+        </div>
+        <span class="meta-stamp" id="results-summary" aria-live="polite">Loading…</span>
+      </div>
+
+      <div class="board-controls">
+        <div class="controls-row">
+          <label class="search-wrap" for="board-search">
+            <span class="sr-only">Search issues by number, title, label, or status note</span>
+            <input type="search" id="board-search" class="search-input" placeholder="Search #number, title, label, ETA, update…" autocomplete="off" maxlength="200">
+          </label>
+          <div class="status-filter-group" id="status-filters" role="group" aria-label="Filter by workflow column"></div>
+          <button type="button" id="clear-filters-btn" class="btn-ghost" hidden>Clear filters</button>
+        </div>
+
+        <div class="area-filter-row" aria-label="Filter by area label">
+          <span class="filter-caption">Area / Label</span>
+          <div class="pill-group" id="area-filters" role="group" aria-label="Filter by area or label"></div>
+        </div>
+
+        <div class="view-tools-row">
+          <label class="sort-wrap" for="board-sort">
+            <span class="filter-caption">Sort</span>
+            <select id="board-sort" class="sort-select"></select>
+          </label>
+          <button type="button" id="copy-view-link-btn" class="btn-ghost">🔗 Copy view link</button>
+          <span id="copy-link-status" class="copy-link-status" role="status" aria-live="polite"></span>
+        </div>
+      </div>
+
+      <div id="board-columns" class="board-columns"></div>
+      <div id="board-empty" class="empty-state" hidden></div>
+    </section>
+  </main>
+
+  <footer class="boards-footer">
+    <span>Read-only static snapshot of public GitHub Issues · Zero browser write tokens or client mutations.</span>
+    <span class="footer-links">
+      <a href="/studio/">Game AI Studio</a>
+      <span aria-hidden="true">&middot;</span>
+      <a href="/">nishad.ai</a>
+      <span aria-hidden="true">&middot;</span>
+      <a id="footer-github-link" href="https://github.com/Nishad94/Nishad94.github.io/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a>
+    </span>
+  </footer>
+
+  <script type="module" src="./boards.js"></script>
+</body>
+</html>
