@@ -1,4 +1,4 @@
-# SEV-2: The Sovereign Clearinghouse — Asset Licenses & Attribution
+# SEV-2: Triple Point — Asset Licenses & Attribution
 
 All bundled textures, HDRIs, and 3D models under `sev2/assets/` (and reused from `sev1/assets/`) are strictly **CC0 1.0 Universal (Public Domain)**:
 

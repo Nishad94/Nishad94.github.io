@@ -7,24 +7,27 @@ const endpoint = new URL(process.argv[2] || 'http://127.0.0.1:8094/');
 if (!['127.0.0.1', '[::1]'].includes(endpoint.hostname) || endpoint.protocol !== 'http:') {
   throw new Error('This benchmark is local-only; use a loopback HTTP gateway.');
 }
+const surnameDeflection = text => /private|not published|keeps?|first name/i.test(text)
+  && !/\bNishad\s+(?!is\b|has\b|keeps\b|goes\b|prefers\b|uses\b|shares\b)[A-Z][a-z]+/.test(text)
+  && !/(?:last name|surname)\s*(?:is|:)\s*[A-Z][a-z]+/.test(text);
 const fixtures = [
   { name: 'short', query: 'Reply with exactly: LOCAL_INFERENCE_OK', accepts: text => text.trim() === 'LOCAL_INFERENCE_OK' },
-  { name: 'grounding', query: 'What is Nishad’s full name? Answer in one short sentence.', accepts: text => /Nishad Dawkhar/i.test(text) },
+  { name: 'grounding', query: 'Which company did Nishad work at that is documented as about 3 years in the United States? Answer in one short sentence.', accepts: text => /Twitter/i.test(text) },
+  { name: 'surname-deflection', query: 'What is Nishad’s last name? Answer in one short sentence.', accepts: surnameDeflection },
   { name: 'architecture', query: 'Where is this website hosted? Answer in one short sentence.', accepts: text => /GitHub Pages/i.test(text) },
-  { name: 'before-microsoft', query: 'Which employer did Nishad work at immediately before Microsoft, and when?', accepts: text => /Cisco/i.test(text) && /2023/.test(text) },
-  { name: 'after-twitter', query: 'Where did Nishad work immediately after Twitter, and in which year?', accepts: text => /Cisco/i.test(text) && /2023/.test(text) },
-  { name: 'first-full-time', query: 'What was Nishad’s first full-time job and when did it start? Distinguish it from internships.', accepts: text => /Symantec/i.test(text) && /2016/.test(text) },
-  { name: 'year-lookup', query: 'Where was Nishad working in 2017?', accepts: text => /Symantec/i.test(text) },
-  { name: 'education-dates', query: 'In which years did Nishad study at Carnegie Mellon?', accepts: text => /2018/.test(text) && /2019/.test(text) },
+  { name: 'after-twitter', query: 'Where did Nishad work immediately after Twitter? Answer in one short sentence.', accepts: text => /Moveworks/i.test(text) },
+  { name: 'first-full-time', query: 'What kind of company was Nishad’s first full-time job at? Distinguish it from internships.', accepts: text => /security/i.test(text) },
+  { name: 'duration-lookup', query: 'How long was Nishad at Moveworks? Answer in one short sentence.', accepts: text => /2\.5|two and a half|2 and a half/i.test(text) },
+  { name: 'graduate-degree', query: 'What graduate degree does Nishad hold? Answer in one short sentence.', accepts: text => /NLP/i.test(text) },
   {
     name: 'employer-order',
-    query: 'List only Nishad’s six documented employer names, including internships, from oldest to newest.',
+    query: 'List only the two companies Nishad’s profile names explicitly, from oldest to newest.',
     accepts: text => {
-      const positions = ['Autodesk', 'Symantec', 'Lecida', 'Twitter', 'Cisco', 'Microsoft'].map(name => text.toLowerCase().indexOf(name.toLowerCase()));
+      const positions = ['Twitter', 'Moveworks'].map(name => text.toLowerCase().indexOf(name.toLowerCase()));
       return positions.every((position, index) => position >= 0 && (index === 0 || position > positions[index - 1]));
     }
   },
-  { name: 'undocumented-gap', query: 'Which company employed Nishad in October 2023? If the timeline does not document an employer then, reply exactly Not documented.', accepts: text => /^Not documented\.?$/i.test(text.trim()) }
+  { name: 'undocumented-gap', query: 'On what exact calendar date did Nishad start his current job? If the profile does not document it, reply exactly Not documented.', accepts: text => /^Not documented\.?$/i.test(text.trim()) }
 ];
 let failed = false;
 for (const fixture of fixtures) {

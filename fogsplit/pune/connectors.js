@@ -524,7 +524,7 @@ export const CONTRAST_CONNECTORS = Object.freeze([
     name: 'Pune–Nashik → Junnar, Manikdoh & Bhimashankar',
     shortName: 'Northern Sahyadri Gateway',
     from: Object.freeze({
-      landmarkId: 'microsoft-yerawada',
+      landmarkId: 'commerzone-yerawada',
       label: 'Yerawada · Deccan Plateau',
       biome: 'Deccan Urban Plateau',
       accent: '#fb923c',

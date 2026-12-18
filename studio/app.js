@@ -1528,7 +1528,7 @@ function getSelectedAgent() {
 const AUTO_STARTER_PROMPTS = [
   'Create viral gameplay video ideas for FOGSPLIT across TikTok, Instagram Reels and Reddit',
   'Plan a new Pune world feature epic with GitHub issue tracking and retention critique',
-  'Pitch a high-signal LinkedIn and Twitter/X demo for SEV-2 Revolut Clearinghouse'
+  'Pitch a high-signal LinkedIn and Twitter/X demo for SEV-2 Triple Point (Pune, SF and NYC)'
 ];
 
 function renderOrchestrationTraceHtml(orch, { isLatest = false, catalog = [], streaming = false } = {}) {

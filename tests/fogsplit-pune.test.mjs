@@ -155,7 +155,7 @@ test('data: decodeHeightPng keeps the bitmap size after close() (browsers zero i
 test('landmarks: the requested places exist with provenance, inside the core or the frontier, with unique ids', () => {
   const ids = new Set(LANDMARKS.map(l => l.id));
   assert.equal(ids.size, LANDMARKS.length);
-  for (const required of ['shaniwar-wada', 'west-end-mall', 'wireless-colony', 'balewadi-high-street', 'balewadi-metro', 'microsoft-yerawada', 'aundh', 'baner', 'yerawada',
+  for (const required of ['shaniwar-wada', 'west-end-mall', 'wireless-colony', 'balewadi-high-street', 'balewadi-metro', 'commerzone-yerawada', 'aundh', 'baner', 'yerawada',
     'bhimashankar', 'junnar', 'shivneri', 'narayangaon', 'alephata', 'pawna-lake', 'mulshi-lake', 'western-ghats']) {
     assert.ok(ids.has(required), `missing landmark ${required}`);
   }
