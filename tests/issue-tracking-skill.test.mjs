@@ -65,6 +65,11 @@ test('chronicle-harness skill codifies non-interactive session_store_sql workflo
   assert.match(fields.description, /uber-feature/);
 
   assert.match(body, /session_store_sql/);
+  assert.match(body, /INTERVAL '24 hours'/);
+  assert.match(body, /INTERVAL '7 days'/);
+  assert.match(body, /julianday\(created_at\)\s*>=\s*julianday\('now',\s*'-24 hours'\)/);
+  assert.match(body, /julianday\('now',\s*'-7 days'\)/);
+  assert.doesNotMatch(body, /substr\(created_at,\s*1,\s*10\)/, 'must use rolling full-timestamp comparisons rather than calendar-date prefixes');
   assert.match(body, /\/chronicle tips/);
   assert.match(body, /\/chronicle improve/);
   assert.match(body, /interactive-only/i);

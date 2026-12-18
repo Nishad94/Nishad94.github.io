@@ -39,15 +39,18 @@ GitHub Issue, PR, comment, or committed file:
 ## Daily Workflow Steps
 
 ### 1. Gather Repo-Scoped Session Evidence (`session_store_sql`)
-- Query the last **24 hours** first (widen to **7 days** only if fewer than 3
-  sessions matched this repo in the last 24 hours).
+- Query an exact rolling **24-hour** window first (widen to a rolling **7-day**
+  window only if fewer than 3 sessions matched this repo in the last 24 hours).
 - Query cloud materialized views (`sessions`, `tool_executions`,
-  `session_usage`, `session_files`, `checkpoints`) using DuckDB syntax
-  (`now() - INTERVAL '1 day'`, `completed_at >= started_at` for durations).
-- Supplement with `source: "local"` using SQLite syntax
-  (`substr(created_at, 1, 10) >= date('now', '-1 day')`) to include current
-  machine sessions from `~/.copilot/session-store.db` (`sessions`, `turns`,
-  `checkpoints`, `session_files`, `session_refs`).
+  `session_usage`, `session_files`, `checkpoints`) using DuckDB full-timestamp
+  comparisons (`created_at >= now() - INTERVAL '24 hours'`, falling back to
+  `INTERVAL '7 days'`, and `completed_at >= started_at` for durations).
+- Supplement with `source: "local"` using SQLite `julianday()` full-timestamp
+  comparisons (`julianday(created_at) >= julianday('now', '-24 hours')`,
+  falling back to `julianday('now', '-7 days')` — handling both ISO `T...Z` and
+  space-separated SQLite timestamps without calendar-date truncation) to include
+  current machine sessions from `~/.copilot/session-store.db` (`sessions`,
+  `turns`, `checkpoints`, `session_files`, `session_refs`).
 
 ### 2. Run Both Retrospective Passes
 - **Pass A — Usage & Friction Tips (`/chronicle tips` equivalent):**
