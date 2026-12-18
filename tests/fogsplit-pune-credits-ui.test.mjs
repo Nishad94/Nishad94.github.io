@@ -384,6 +384,19 @@ test('createCreditsModal: Tab pulls escaped focus back inside dialog and yields 
   assert.equal(tabAfterPalette.defaultPrevented, true);
   assert.equal(doc.activeElement, first);
 
+  // Closing Credits with { restoreFocus: false } (e.g. before running Room · Save from Command Palette)
+  // hides Credits without stealing focus back to the old trigger and releases its Tab trap
+  const mpInput = doc.createElement('input');
+  mpInput.id = 'mp-room-input';
+  doc.body.appendChild(mpInput);
+  modal.close({ restoreFocus: false });
+  assert.equal(modal.isOpen(), false);
+  assert.notEqual(doc.activeElement, outsideBtn);
+  mpInput.focus();
+  const tabInMp = doc.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey: false });
+  assert.equal(tabInMp.defaultPrevented, false);
+  assert.equal(doc.activeElement, mpInput);
+
   modal.destroy();
 });
 
@@ -422,4 +435,5 @@ test('attachCreditsUi and source wiring: Guide, More menu and Command Palette al
   const hudSrc = readFileSync(new URL('../fogsplit/calm-hud.js', import.meta.url), 'utf8');
   assert.match(hudSrc, /from '\.\/pune\/credits-ui\.js'/, 'calm-hud.js must import credits-ui.js');
   assert.match(hudSrc, /Data Credits & Licenses/, 'Command Palette must include Data Credits & Licenses');
+  assert.match(hudSrc, /creditsUi\.close\(\{\s*restoreFocus:\s*false\s*\}\)/, 'Command Palette must close Credits without restoring focus before launching another command');
 });

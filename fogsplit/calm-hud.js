@@ -50,6 +50,7 @@ if (dock && moreBtn && moreMenu) {
     out.push({
       text: '📜 Data Credits & Licenses (Pune fidelity legend)',
       hint: 'OpenStreetMap, Copernicus Sentinel-2, AWS Terrarium, Measured / Derived / Artistic licences & attribution',
+      keepCredits: true,
       run: () => creditsUi.open(moreBtn)
     });
     return out;
@@ -71,7 +72,11 @@ if (dock && moreBtn && moreMenu) {
       list.appendChild(li);
     });
   }
-  function run(item) { close({ restoreFocus: false }); item.run(); }
+  function run(item) {
+    close({ restoreFocus: false });
+    if (creditsUi.isOpen() && !item.keepCredits) creditsUi.close({ restoreFocus: false });
+    item.run();
+  }
   function open() {
     returnFocusEl = document.activeElement;
     items = collect(); active = 0; input.value = ''; render();

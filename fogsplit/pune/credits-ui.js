@@ -273,12 +273,12 @@ export function createCreditsModal({
     onOpen?.();
   }
 
-  function close({ restore = true } = {}) {
+  function close({ restore = true, restoreFocus: shouldRestore = restore } = {}) {
     if (backdrop.hidden) return;
     backdrop.hidden = true;
     const prev = returnFocusEl;
     returnFocusEl = null;
-    if (restore) restoreFocus(prev);
+    if (shouldRestore) restoreFocus(prev);
     onClose?.();
   }
 
