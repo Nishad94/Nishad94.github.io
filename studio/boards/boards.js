@@ -74,6 +74,106 @@ export function filterIssues(issues, { status = 'all', area = 'all', query = '' 
   });
 }
 
+export const SORT_OPTIONS = [
+  { id: 'priority', label: 'Priority (P0 → P3)' },
+  { id: 'upvotes', label: 'Most upvoted (👍)' },
+  { id: 'updated', label: 'Recently updated' }
+];
+export const DEFAULT_VIEW = Object.freeze({ status: 'all', area: 'all', query: '', sort: 'priority' });
+const SORT_IDS = new Set(SORT_OPTIONS.map(opt => opt.id));
+const MAX_QUERY_LENGTH = 200;
+
+function readParams(raw) {
+  const text = String(raw || '').replace(/^[?#]/, '');
+  try {
+    return new URLSearchParams(text);
+  } catch {
+    return new URLSearchParams();
+  }
+}
+
+export function parseBoardViewParams(search = '', hash = '', { areas = [] } = {}) {
+  const view = { ...DEFAULT_VIEW };
+  const fromSearch = readParams(search);
+  const fromHash = readParams(hash);
+  const pick = key => (fromSearch.has(key) ? fromSearch.get(key) : fromHash.get(key));
+
+  const status = String(pick('status') ?? '').trim().toLowerCase();
+  if (status === 'all' || COLUMN_BY_ID.has(status)) view.status = status;
+
+  const area = String(pick('area') ?? '').trim().toLowerCase();
+  if (area && area !== 'all') {
+    const match = (Array.isArray(areas) ? areas : []).find(a => String(a).toLowerCase() === area);
+    if (match !== undefined) view.area = String(match);
+  }
+
+  const query = pick('q');
+  if (typeof query === 'string') view.query = query.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, MAX_QUERY_LENGTH);
+
+  const sort = String(pick('sort') ?? '').trim().toLowerCase();
+  if (SORT_IDS.has(sort)) view.sort = sort;
+
+  return view;
+}
+
+export function serializeBoardViewParams(view = {}) {
+  const params = new URLSearchParams();
+  if (view.status && view.status !== DEFAULT_VIEW.status) params.set('status', view.status);
+  if (view.area && view.area !== DEFAULT_VIEW.area) params.set('area', view.area);
+  const query = String(view.query || '').trim();
+  if (query) params.set('q', query.slice(0, MAX_QUERY_LENGTH));
+  if (view.sort && view.sort !== DEFAULT_VIEW.sort && SORT_IDS.has(view.sort)) params.set('sort', view.sort);
+  const text = params.toString();
+  return text ? `?${text}` : '';
+}
+
+const PRIORITY_RANK = { p0: 0, p1: 1, p2: 2, p3: 3 };
+
+function priorityRank(issue) {
+  const rank = PRIORITY_RANK[String(issue?.priority || '').toLowerCase()];
+  return rank === undefined ? 4 : rank;
+}
+
+function upvoteCount(issue) {
+  const n = Number(issue?.upvotes);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function updatedMs(issue) {
+  const ts = Date.parse(issue?.updated_at || '');
+  return Number.isFinite(ts) ? ts : -Infinity;
+}
+
+function issueNumber(issue) {
+  const n = Number(issue?.number);
+  return Number.isFinite(n) ? n : Infinity;
+}
+
+export function sortIssues(issues, sort = DEFAULT_VIEW.sort) {
+  const list = Array.isArray(issues) ? [...issues] : [];
+  const mode = SORT_IDS.has(sort) ? sort : DEFAULT_VIEW.sort;
+  const byNumber = (a, b) => issueNumber(a) - issueNumber(b);
+  const byPriority = (a, b) => priorityRank(a) - priorityRank(b);
+  const byUpvotes = (a, b) => upvoteCount(b) - upvoteCount(a);
+  const byUpdated = (a, b) => {
+    const ua = updatedMs(a);
+    const ub = updatedMs(b);
+    return ua === ub ? 0 : ub > ua ? 1 : -1;
+  };
+  const chains = {
+    priority: [byPriority, byUpvotes, byNumber],
+    upvotes: [byUpvotes, byPriority, byNumber],
+    updated: [byUpdated, byPriority, byNumber]
+  };
+  return list.sort((a, b) => {
+    for (const cmp of chains[mode]) {
+      const diff = cmp(a, b);
+      if (diff) return diff;
+    }
+    return 0;
+  });
+}
+
 export function groupIssuesByStatus(issues) {
   const groups = Object.fromEntries(COLUMN_META.map(col => [col.id, []]));
   for (const issue of Array.isArray(issues) ? issues : []) {
@@ -411,8 +511,14 @@ export function renderBoardsApp(snapshot, root = document) {
     }
   }
 
-  const state = { status: 'all', area: 'all', query: '' };
+  const win = root.defaultView || (typeof window !== 'undefined' ? window : null);
+  const state = win?.location
+    ? parseBoardViewParams(win.location.search, win.location.hash, { areas })
+    : { ...DEFAULT_VIEW };
   const searchInput = root.getElementById('board-search');
+  const sortSelect = root.getElementById('board-sort');
+  const copyBtn = root.getElementById('copy-view-link-btn');
+  const copyStatus = root.getElementById('copy-link-status');
   const statusContainer = root.getElementById('status-filters');
   const areaContainer = root.getElementById('area-filters');
   const clearBtn = root.getElementById('clear-filters-btn');
@@ -422,6 +528,31 @@ export function renderBoardsApp(snapshot, root = document) {
 
   const statusButtons = new Map();
   const areaButtons = new Map();
+
+  function currentViewUrl() {
+    if (!win?.location) return '';
+    const { origin, pathname } = win.location;
+    return `${origin}${pathname}${serializeBoardViewParams(state)}`;
+  }
+
+  function syncUrl() {
+    if (!win?.location || !win.history?.replaceState) return;
+    const hash = win.location.hash && !win.location.hash.includes('=') ? win.location.hash : '';
+    const next = `${win.location.pathname}${serializeBoardViewParams(state)}${hash}`;
+    if (next !== `${win.location.pathname}${win.location.search}${win.location.hash}`) {
+      try {
+        win.history.replaceState(win.history.state, '', next);
+      } catch {
+        // URL sync is a progressive enhancement; the board still works without it.
+      }
+    }
+  }
+
+  function setCopyStatus(text, ok) {
+    if (!copyStatus) return;
+    copyStatus.textContent = text;
+    copyStatus.classList.toggle('is-error', !ok);
+  }
 
   function syncFilterControls() {
     for (const [id, btn] of statusButtons) {
@@ -433,6 +564,7 @@ export function renderBoardsApp(snapshot, root = document) {
     if (clearBtn) {
       clearBtn.hidden = state.status === 'all' && state.area === 'all' && !state.query.trim();
     }
+    if (sortSelect) sortSelect.value = state.sort;
   }
 
   function initFilterControls() {
@@ -483,7 +615,8 @@ export function renderBoardsApp(snapshot, root = document) {
   }
 
   function renderColumns() {
-    const filtered = filterIssues(issues, state);
+    syncUrl();
+    const filtered = sortIssues(filterIssues(issues, state), state.sort);
     if (resultsSummary) {
       resultsSummary.textContent = isUnavailable
         ? 'Snapshot unavailable'
@@ -551,6 +684,7 @@ export function renderBoardsApp(snapshot, root = document) {
   }
 
   if (searchInput) {
+    searchInput.value = state.query;
     searchInput.addEventListener('input', event => {
       state.query = event.target.value || '';
       if (clearBtn) {
@@ -568,6 +702,33 @@ export function renderBoardsApp(snapshot, root = document) {
       if (searchInput) searchInput.value = '';
       syncFilterControls();
       renderColumns();
+    });
+  }
+
+  if (sortSelect) {
+    sortSelect.replaceChildren(...SORT_OPTIONS.map(opt => el('option', { value: opt.id, textContent: opt.label })));
+    sortSelect.value = state.sort;
+    sortSelect.addEventListener('change', event => {
+      const next = event.target.value;
+      state.sort = SORT_OPTIONS.some(opt => opt.id === next) ? next : DEFAULT_VIEW.sort;
+      renderColumns();
+    });
+  }
+
+  if (copyBtn) {
+    copyBtn.addEventListener('click', async () => {
+      const url = currentViewUrl();
+      const clipboard = win?.navigator?.clipboard;
+      if (!url || !clipboard || typeof clipboard.writeText !== 'function') {
+        setCopyStatus(`Clipboard unavailable — copy this link manually: ${url || 'address bar URL'}`, false);
+        return;
+      }
+      try {
+        await clipboard.writeText(url);
+        setCopyStatus('View link copied ✓', true);
+      } catch {
+        setCopyStatus(`Copy blocked — copy this link manually: ${url}`, false);
+      }
     });
   }
 

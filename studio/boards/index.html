@@ -105,6 +105,15 @@
           <span class="filter-caption">Area / Label</span>
           <div class="pill-group" id="area-filters" role="group" aria-label="Filter by area or label"></div>
         </div>
+
+        <div class="view-tools-row">
+          <label class="sort-wrap" for="board-sort">
+            <span class="filter-caption">Sort</span>
+            <select id="board-sort" class="sort-select"></select>
+          </label>
+          <button type="button" id="copy-view-link-btn" class="btn-ghost">🔗 Copy view link</button>
+          <span id="copy-link-status" class="copy-link-status" role="status" aria-live="polite"></span>
+        </div>
       </div>
 
       <div id="board-columns" class="board-columns"></div>

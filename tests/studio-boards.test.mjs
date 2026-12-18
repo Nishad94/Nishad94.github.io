@@ -22,10 +22,14 @@ import {
   resolveLocalStudioAsset
 } from '../scripts/studio-server.mjs';
 import {
+  DEFAULT_VIEW,
   filterIssues,
   formatRelativeTime,
   groupIssuesByStatus,
-  isSafeGitHubUrl
+  isSafeGitHubUrl,
+  parseBoardViewParams,
+  serializeBoardViewParams,
+  sortIssues
 } from '../studio/boards/boards.js';
 
 test('buildBoardsSnapshot parses open issues, excludes PRs/closed items, and maps status, priority, upvotes, and latest comments', () => {
@@ -507,4 +511,49 @@ test('local Studio server narrowly allows /studio/boards/ assets and public snap
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('parseBoardViewParams reads query and hash deep-links and ignores invalid values', () => {
+  const areas = ['pune', 'Studio'];
+  assert.deepEqual(parseBoardViewParams('', '', { areas }), DEFAULT_VIEW);
+  assert.deepEqual(
+    parseBoardViewParams('?status=Blocked&area=studio&q=%20bake%20&sort=upvotes', '', { areas }),
+    { status: 'blocked', area: 'Studio', query: ' bake ', sort: 'upvotes' }
+  );
+  assert.deepEqual(
+    parseBoardViewParams('', '#status=ready&area=pune&sort=updated', { areas }),
+    { status: 'ready', area: 'pune', query: '', sort: 'updated' }
+  );
+  assert.equal(parseBoardViewParams('?status=ready', '#status=blocked', { areas }).status, 'ready');
+  assert.deepEqual(
+    parseBoardViewParams('?status=done&area=secret&sort=random&q=%3Cscript%3E', '', { areas }),
+    { ...DEFAULT_VIEW, query: '<script>' }
+  );
+  assert.equal(parseBoardViewParams(`?q=${'x'.repeat(500)}`).query.length, 200);
+});
+
+test('serializeBoardViewParams omits defaults and round-trips through parse', () => {
+  assert.equal(serializeBoardViewParams(DEFAULT_VIEW), '');
+  const view = { status: 'needs-review', area: 'pune', query: 'p0 & more', sort: 'updated' };
+  const text = serializeBoardViewParams(view);
+  assert.equal(text, '?status=needs-review&area=pune&q=p0+%26+more&sort=updated');
+  assert.deepEqual(parseBoardViewParams(text, '', { areas: ['pune'] }), view);
+  assert.equal(serializeBoardViewParams({ ...DEFAULT_VIEW, sort: 'bogus', query: '   ' }), '');
+});
+
+test('sortIssues orders by priority, upvotes, and recency with stable tie-breaks', () => {
+  const issues = [
+    { number: 5, priority: 'p2', upvotes: 9, updated_at: '2026-12-17T10:00:00Z' },
+    { number: 3, priority: null, upvotes: 1, updated_at: 'not-a-date' },
+    { number: 4, priority: 'p0', upvotes: 0, updated_at: '2026-12-16T10:00:00Z' },
+    { number: 2, priority: 'P1', upvotes: 9, updated_at: '2026-12-18T10:00:00Z' },
+    { number: 1, priority: 'p1', upvotes: 9, updated_at: '2026-12-18T10:00:00Z' }
+  ];
+  const nums = list => list.map(i => i.number);
+  assert.deepEqual(nums(sortIssues(issues, 'priority')), [4, 1, 2, 5, 3]);
+  assert.deepEqual(nums(sortIssues(issues, 'upvotes')), [1, 2, 5, 3, 4]);
+  assert.deepEqual(nums(sortIssues(issues, 'updated')), [1, 2, 5, 4, 3]);
+  assert.deepEqual(nums(sortIssues(issues, 'unknown')), [4, 1, 2, 5, 3]);
+  assert.deepEqual(nums(issues), [5, 3, 4, 2, 1], 'input is not mutated');
+  assert.deepEqual(sortIssues(null), []);
 });
