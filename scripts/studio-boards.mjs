@@ -2,8 +2,10 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import MarkdownIt from 'markdown-it';
 
 const execFileAsync = promisify(execFile);
+const etaMarkdown = new MarkdownIt({ html: true, linkify: false });
 
 export const DEFAULT_REPO = 'Nishad94/Nishad94.github.io';
 export const SCHEMA_VERSION = 'nishad.studio-boards.v1';
@@ -57,35 +59,17 @@ export function safeIsoTimestamp(value) {
 
 export function stripFencedCodeBlocks(markdown) {
   if (typeof markdown !== 'string') return '';
+  if (!markdown.includes('```') && !markdown.includes('~~~')) return markdown;
   const lines = markdown.split(/\r?\n/);
-  const out = [];
-  let fence = null;
-
-  for (const line of lines) {
-    if (!fence) {
-      const openMatch = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-      if (openMatch) {
-        const marker = openMatch[1][0];
-        const info = openMatch[2];
-        // CommonMark §4.5: backtick fence info strings cannot contain backticks (inline code span instead).
-        if (!(marker === '`' && info.includes('`'))) {
-          fence = { marker, len: openMatch[1].length };
-          out.push('');
-          continue;
-        }
-      }
-      out.push(line);
-      continue;
+  const tokens = etaMarkdown.parse(markdown, {});
+  for (const token of tokens) {
+    if (token.type !== 'fence' || !Array.isArray(token.map)) continue;
+    const [start, end] = token.map;
+    for (let lineIdx = Math.max(0, start); lineIdx < Math.min(lines.length, end); lineIdx++) {
+      lines[lineIdx] = '';
     }
-
-    const closeMatch = line.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
-    if (closeMatch && closeMatch[1][0] === fence.marker && closeMatch[1].length >= fence.len) {
-      fence = null;
-    }
-    out.push('');
   }
-
-  return out.join('\n');
+  return lines.join('\n');
 }
 
 export function summarizeMarkdown(raw, maxLen = 220) {
@@ -219,95 +203,325 @@ export function extractParentIssueNumber(issue, repo = DEFAULT_REPO) {
   return null;
 }
 
-const TABLE_ETA_RE = /^\|\s*(?:(\*{1,2}|_{1,2})ETA\s*:?\1|ETA)\s*:?\s*\|\s*(.+?)\s*\|$/id;
-const FIELD_ETA_RE = /^(?:>\s*)?(?:[-*•]\s+)?(?:(\*{1,3}|_{1,3})ETA\s*:\s*\1|(\*{1,3}|_{1,3})ETA\2\s*:|ETA\s*:)\s*(.+)$/id;
-const INLINE_EMPHASIZED_ETA_RE =
-  /(?<![A-Za-z0-9*])\*\*\*ETA\s*:\s*((?:[^*]|\*(?!\*\*))+?)\*\*\*(?!\*)|(?<![A-Za-z0-9*])\*\*ETA\s*:\s*((?:[^*]|\*(?!\*))+?)\*\*(?!\*)|(?<![A-Za-z0-9*])\*ETA\s*:\s*([^*]+?)\*(?!\*)|(?<![A-Za-z0-9_])__ETA\s*:\s*((?:[^_]|_(?!_))+?)__(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])_ETA\s*:\s*([^_]+?)_(?![A-Za-z0-9_])/gid;
-
-// Replace CommonMark inline code spans (including multiline spans within a paragraph) with same-length
-// placeholders while preserving \r and \n so line/column indices map 1:1 to the original text.
-function maskInlineCodeSpans(text) {
-  if (!text.includes('`')) return text;
-  let out = '';
-  let i = 0;
-  while (i < text.length) {
-    if (text[i] !== '`') {
-      out += text[i++];
-      continue;
-    }
-    let tickEnd = i;
-    while (tickEnd < text.length && text[tickEnd] === '`') tickEnd++;
-    const tickLen = tickEnd - i;
-    let closeStart = -1;
-    let j = tickEnd;
-    while (j < text.length) {
-      if (text[j] === '\n' || text[j] === '\r') {
-        let k = j + (text[j] === '\r' && text[j + 1] === '\n' ? 2 : 1);
-        while (k < text.length && (text[k] === ' ' || text[k] === '\t')) k++;
-        if (k < text.length && (text[k] === '\n' || text[k] === '\r')) break;
-        j++;
-        continue;
-      }
-      if (text[j] !== '`') {
-        j++;
-        continue;
-      }
-      let runEnd = j;
-      while (runEnd < text.length && text[runEnd] === '`') runEnd++;
-      if (runEnd - j === tickLen) {
-        closeStart = j;
-        break;
-      }
-      j = runEnd;
-    }
-    if (closeStart !== -1) {
-      const spanEnd = closeStart + tickLen;
-      out += text.slice(i, spanEnd).replace(/[^\r\n]/g, '\uE000');
-      i = spanEnd;
-    } else {
-      out += text.slice(i, tickEnd);
-      i = tickEnd;
+function findMatchingClose(tokens, openIdx) {
+  const openType = tokens[openIdx].type;
+  const closeType = openType.replace(/_open$/, '_close');
+  let depth = 0;
+  for (let i = openIdx; i < tokens.length; i++) {
+    if (tokens[i].type === openType) depth++;
+    else if (tokens[i].type === closeType) {
+      depth--;
+      if (depth === 0) return i;
     }
   }
-  return out;
+  return -1;
 }
 
-function findEtaInText(text) {
-  if (typeof text !== 'string' || !text.trim()) return null;
-  const unfenced = stripFencedCodeBlocks(text);
-  const maskedText = maskInlineCodeSpans(unfenced).replace(/<!--[\s\S]*?-->/g, m => m.replace(/[^\r\n]/g, ' '));
-  const rawLines = unfenced.split(/\r?\n/);
-  const maskedLines = maskedText.split(/\r?\n/);
+function tokensToPlainText(tokens) {
+  let out = '';
+  let strikeDepth = 0;
+  for (const token of tokens || []) {
+    if (token.type === 's_open') {
+      strikeDepth++;
+      continue;
+    }
+    if (token.type === 's_close') {
+      strikeDepth = Math.max(0, strikeDepth - 1);
+      continue;
+    }
+    if (strikeDepth > 0) continue;
+    if (token.type === 'text' || token.type === 'code_inline') {
+      out += token.content;
+    } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
+      out += ' ';
+    } else if (token.type === 'image') {
+      out += token.children ? tokensToPlainText(token.children) : (token.content || '');
+    }
+  }
+  const cleaned = sanitizeText(out, 180);
+  if (!cleaned || /^[-*_]{3,}$/.test(cleaned)) return '';
+  return cleaned;
+}
 
-  for (let idx = 0; idx < rawLines.length; idx++) {
-    const rawMasked = maskedLines[idx];
-    const masked = rawMasked.trim();
-    if (!masked) continue;
-    const leadWs = rawMasked.length - rawMasked.trimStart().length;
-    const line = rawLines[idx].slice(leadWs, leadWs + masked.length);
+function extractEtaLabelKind(tokens) {
+  let out = '';
+  let strikeDepth = 0;
+  for (const token of tokens || []) {
+    if (token.type === 's_open') {
+      strikeDepth++;
+      continue;
+    }
+    if (token.type === 's_close') {
+      strikeDepth = Math.max(0, strikeDepth - 1);
+      continue;
+    }
+    if (strikeDepth > 0) return null;
+    if (token.type === 'code_inline' || token.type === 'image') return null;
+    if (token.type === 'text') {
+      out += token.content;
+    } else if (token.type === 'softbreak' || token.type === 'hardbreak') {
+      out += ' ';
+    }
+  }
+  const trimmed = out.trim();
+  if (/^ETA\s*:$/i.test(trimmed)) return 'with-colon';
+  if (/^ETA$/i.test(trimmed)) return 'bare';
+  return null;
+}
 
-    const tableMatch = masked.match(TABLE_ETA_RE);
-    if (tableMatch?.indices?.[2]) {
-      const [start, end] = tableMatch.indices[2];
-      const value = summarizeMarkdown(line.slice(start, end), 180);
-      if (value) return value;
+function isPrecededByAlnum(children, openIdx) {
+  for (let i = openIdx - 1; i >= 0; i--) {
+    const t = children[i];
+    if (t.type === 'html_inline' || t.type === 'strong_open' || t.type === 'em_open') continue;
+    if (t.type === 'text') {
+      if (!t.content) continue;
+      return /[A-Za-z0-9]$/.test(t.content);
+    }
+    return false;
+  }
+  return false;
+}
+
+function extractBoundedEmphasizedEta(innerTokens) {
+  let i = 0;
+  while (i < innerTokens.length) {
+    const t = innerTokens[i];
+    if (t.type === 'html_inline' || t.type === 'strong_open' || t.type === 'em_open') {
+      i++;
+      continue;
+    }
+    if (t.type === 'text' && !t.content) {
+      i++;
+      continue;
+    }
+    break;
+  }
+  if (i >= innerTokens.length || innerTokens[i].type !== 'text') return null;
+  const match = innerTokens[i].content.match(/^\s*ETA\s*:\s*([\s\S]*)$/i);
+  if (!match) return null;
+  const rest = [
+    ...(match[1] ? [{ type: 'text', content: match[1] }] : []),
+    ...innerTokens.slice(i + 1)
+  ];
+  return tokensToPlainText(rest) || null;
+}
+
+function extractStandalonePipeRowEta(lineTokens) {
+  const nonEmpty = lineTokens.filter(t => t.type !== 'html_inline' && !(t.type === 'text' && !t.content));
+  if (!nonEmpty.length) return null;
+  const first = nonEmpty[0];
+  const last = nonEmpty[nonEmpty.length - 1];
+  if (first.type !== 'text' || !first.content.trimStart().startsWith('|')) return null;
+  if (last.type !== 'text' || !last.content.trimEnd().endsWith('|')) return null;
+
+  // Split only text tokens on '|' so pipes inside code_inline spans stay intact.
+  const cells = [[]];
+  for (const token of lineTokens) {
+    if (token.type !== 'text') {
+      cells[cells.length - 1].push(token);
+      continue;
+    }
+    const parts = token.content.split('|');
+    for (let p = 0; p < parts.length; p++) {
+      if (p > 0) cells.push([]);
+      if (parts[p]) cells[cells.length - 1].push({ type: 'text', content: parts[p] });
+    }
+  }
+  cells.shift();
+  cells.pop();
+  if (cells.length < 2) return null;
+
+  if (!extractEtaLabelKind(cells[0])) return null;
+  const values = cells.slice(1).map(tokensToPlainText).filter(Boolean);
+  return sanitizeText(values.join(' · '), 180) || null;
+}
+
+function extractStartOfLineFieldEta(lineTokens) {
+  let idx = 0;
+  let strikeDepth = 0;
+  while (idx < lineTokens.length) {
+    const t = lineTokens[idx];
+    if (t.type === 's_open') {
+      strikeDepth++;
+      idx++;
+      continue;
+    }
+    if (t.type === 's_close') {
+      strikeDepth = Math.max(0, strikeDepth - 1);
+      idx++;
+      continue;
+    }
+    if (t.type === 'html_inline') {
+      idx++;
+      continue;
+    }
+    if (t.type === 'text') {
+      const stripped = t.content.replace(/^\s*(?:•\s+)?/, '');
+      if (!stripped) {
+        idx++;
+        continue;
+      }
+      if (strikeDepth > 0) return null;
+      const plainMatch = stripped.match(/^ETA\s*:\s*([\s\S]*)$/i);
+      if (plainMatch) {
+        const rest = [
+          ...(plainMatch[1] ? [{ type: 'text', content: plainMatch[1] }] : []),
+          ...lineTokens.slice(idx + 1)
+        ];
+        return tokensToPlainText(rest) || null;
+      }
+      return null;
+    }
+    if (strikeDepth > 0) return null;
+    if (t.type === 'strong_open' || t.type === 'em_open') {
+      const closeIdx = findMatchingClose(lineTokens, idx);
+      if (closeIdx === -1) return null;
+      const labelKind = extractEtaLabelKind(lineTokens.slice(idx + 1, closeIdx));
+      if (!labelKind) return null;
+      const after = lineTokens.slice(closeIdx + 1);
+      if (labelKind === 'with-colon') {
+        return tokensToPlainText(after) || null;
+      }
+      let a = 0;
+      while (a < after.length && (after[a].type === 'html_inline' || (after[a].type === 'text' && !after[a].content))) {
+        a++;
+      }
+      if (a >= after.length || after[a].type !== 'text') return null;
+      const colonMatch = after[a].content.match(/^\s*:\s*([\s\S]*)$/);
+      if (!colonMatch) return null;
+      const rest = [
+        ...(colonMatch[1] ? [{ type: 'text', content: colonMatch[1] }] : []),
+        ...after.slice(a + 1)
+      ];
+      return tokensToPlainText(rest) || null;
+    }
+    return null;
+  }
+  return null;
+}
+
+function findEtaInInline(inlineToken) {
+  const children = inlineToken?.children;
+  if (!Array.isArray(children) || !children.length) return null;
+
+  const lines = [];
+  let lineStart = 0;
+  for (let i = 0; i < children.length; i++) {
+    if (children[i].type === 'softbreak' || children[i].type === 'hardbreak') {
+      lines.push([lineStart, i]);
+      lineStart = i + 1;
+    }
+  }
+  lines.push([lineStart, children.length]);
+
+  let strikeDepth = 0;
+  for (const [start, end] of lines) {
+    const lineTokens = children.slice(start, end);
+    if (strikeDepth === 0) {
+      const pipeEta = extractStandalonePipeRowEta(lineTokens);
+      if (pipeEta) return pipeEta;
+
+      const fieldEta = extractStartOfLineFieldEta(lineTokens);
+      if (fieldEta) return fieldEta;
     }
 
-    const fieldMatch = masked.match(FIELD_ETA_RE);
-    if (fieldMatch?.indices?.[3]) {
-      const [start, end] = fieldMatch.indices[3];
-      const value = summarizeMarkdown(line.slice(start, end), 180);
-      if (value) return value;
-    }
-
-    for (const inlineMatch of masked.matchAll(INLINE_EMPHASIZED_ETA_RE)) {
-      const span = inlineMatch.indices?.slice(1).find(Boolean);
-      if (!span) continue;
-      const value = summarizeMarkdown(line.slice(span[0], span[1]), 180);
+    for (let pos = start; pos < end; pos++) {
+      const token = children[pos];
+      if (token.type === 's_open') {
+        strikeDepth++;
+        continue;
+      }
+      if (token.type === 's_close') {
+        strikeDepth = Math.max(0, strikeDepth - 1);
+        continue;
+      }
+      if (strikeDepth > 0) continue;
+      if (token.type !== 'strong_open' && token.type !== 'em_open') continue;
+      if (isPrecededByAlnum(children, pos)) continue;
+      const closePos = findMatchingClose(children, pos);
+      if (closePos === -1) continue;
+      const value = extractBoundedEmphasizedEta(children.slice(pos + 1, closePos));
       if (value) return value;
     }
   }
   return null;
+}
+
+function findEtaInTokens(tokens) {
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+
+    if (token.type === 'fence' || token.type === 'code_block') continue;
+
+    // Type-2 HTML comment blocks may carry visible trailing Markdown after '-->' on the closing line.
+    if (token.type === 'html_block') {
+      if (token.content.trimStart().startsWith('<!--')) {
+        let rest = token.content;
+        while (/^\s*<!--/.test(rest)) {
+          rest = rest.replace(/^\s*<!--[\s\S]*?(?:-->|$)/, '');
+        }
+        const trimmedRest = rest.trim();
+        if (trimmedRest && trimmedRest !== token.content.trim()) {
+          const found = findEtaInTokens(etaMarkdown.parse(trimmedRest, {}));
+          if (found) return found;
+        }
+      }
+      continue;
+    }
+
+    if (token.type === 'table_open') {
+      const tableEnd = findMatchingClose(tokens, i);
+      const limit = tableEnd === -1 ? tokens.length : tableEnd;
+      for (let r = i + 1; r < limit; r++) {
+        if (tokens[r].type !== 'tr_open') continue;
+        const rowEnd = findMatchingClose(tokens, r);
+        const rowLimit = rowEnd === -1 ? limit : rowEnd;
+        const cells = [];
+        for (let c = r + 1; c < rowLimit; c++) {
+          if (tokens[c].type === 'th_open' || tokens[c].type === 'td_open') {
+            const cellEnd = findMatchingClose(tokens, c);
+            const cellLimit = cellEnd === -1 ? rowLimit : cellEnd;
+            let cellInline = null;
+            for (let k = c + 1; k < cellLimit; k++) {
+              if (tokens[k].type === 'inline') {
+                cellInline = tokens[k];
+                break;
+              }
+            }
+            cells.push(cellInline);
+            if (cellEnd !== -1) c = cellEnd;
+          }
+        }
+        if (cells.length >= 2 && cells[0] && extractEtaLabelKind(cells[0].children)) {
+          const values = cells
+            .slice(1)
+            .map(cell => tokensToPlainText(cell?.children || []))
+            .filter(Boolean);
+          const value = sanitizeText(values.join(' · '), 180);
+          if (value) return value;
+        }
+        for (const cell of cells) {
+          if (!cell) continue;
+          const inlineEta = findEtaInInline(cell);
+          if (inlineEta) return inlineEta;
+        }
+        if (rowEnd !== -1) r = rowEnd;
+      }
+      if (tableEnd !== -1) i = tableEnd;
+      continue;
+    }
+
+    if (token.type === 'inline') {
+      const found = findEtaInInline(token);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function findEtaInText(text) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  return findEtaInTokens(etaMarkdown.parse(text, {}));
 }
 
 export function extractEta(commentBodies = [], issueBody = '') {

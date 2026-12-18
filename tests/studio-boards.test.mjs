@@ -15,6 +15,7 @@ import {
   parseNextLink,
   parsePaginatedJsonPages,
   sanitizeGitHubUrl,
+  stripFencedCodeBlocks,
   summarizeMarkdown
 } from '../scripts/studio-boards.mjs';
 import {
@@ -381,6 +382,49 @@ test('extractEta handles CommonMark line-aware fences and multiline inline code 
     extractEta('Typo `unclosed\n\n**ETA: Real**\n\nAnother `typo', ''),
     'Real'
   );
+
+  // Container fences (blockquotes and list items) must be ignored by both extractEta and stripFencedCodeBlocks
+  const quotedFence = '> ~~~md\n> **ETA: example only**\n> ~~~\n\n**ETA: Friday**';
+  assert.equal(extractEta(quotedFence, ''), 'Friday');
+  assert.ok(!stripFencedCodeBlocks(quotedFence).includes('example only'));
+
+  const listIndentedFence = '- item\n  ~~~md\n  **ETA: example only**\n  ~~~\n\n**ETA: Saturday**';
+  assert.equal(extractEta(listIndentedFence, ''), 'Saturday');
+  assert.ok(!stripFencedCodeBlocks(listIndentedFence).includes('example only'));
+
+  const orderedListFence = '1. item\n   ```md\n   **ETA: list indented**\n   ```\n\n**ETA: Sunday**';
+  assert.equal(extractEta(orderedListFence, ''), 'Sunday');
+
+  // Escaped opening backticks must not open a code span and mask a visible ETA
+  assert.equal(
+    extractEta('Literal \\` marker. **ETA: real** plus `build`', ''),
+    'real'
+  );
+  assert.equal(
+    extractEta('Literal \\\\`**ETA: fake**` **ETA: real**', ''),
+    'real'
+  );
+
+  // HTML comments must not leak fences/backticks into visible Markdown, while code-span comment text stays literal
+  assert.equal(extractEta('<!--\n~~~\n-->\n**ETA: visible**', ''), 'visible');
+  assert.equal(extractEta('<!-- ` --> **ETA: visible** <!-- ` -->', ''), 'visible');
+  assert.equal(extractEta('Text <!-- ` --> **ETA: visible** <!-- ` -->', ''), 'visible');
+  assert.equal(extractEta('Use `<!--` **ETA: visible**', ''), 'visible');
+  assert.equal(extractEta('<!-- ` --> `<!--` **ETA: visible** <!-- ` -->', ''), 'visible');
+  assert.equal(extractEta('<!-- unclosed\n**ETA: hidden**', ''), null);
+
+  // Full GFM table rows, escaped emphasis, strikethrough, and mid-word emphasis
+  assert.equal(
+    extractEta('| Field | Value |\n| --- | --- |\n| **ETA** | **Unknown.** First range after #21 |', ''),
+    'Unknown. First range after #21'
+  );
+  assert.equal(
+    extractEta('| Field | Value |\n| --- | --- |\n| `ETA` | fake |', ''),
+    null
+  );
+  assert.equal(extractEta('\\*\\*ETA: escaped\\*\\*', ''), null);
+  assert.equal(extractEta('foo**ETA: bar**', ''), null);
+  assert.equal(extractEta('~~**ETA: struck**~~', ''), null);
 });
 
 test('URL sanitization and markdown summarization block XSS and unsafe protocols', () => {
