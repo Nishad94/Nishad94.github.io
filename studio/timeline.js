@@ -103,10 +103,7 @@ export function summarizeCatalog(data) {
   if (!data || !Array.isArray(data.agents)) return null;
   const counts = new Map();
   for (const agent of data.agents) {
-    if (!isPlainObject(agent)) return null;
-    if (agent.id !== undefined && !isSafeKey(agent.id)) return null;
-    if (agent.name !== undefined && (typeof agent.name !== 'string' || agent.name.trim().length === 0)) return null;
-    if (!isOptionalString(agent.category) || !isOptionalStarterPrompts(agent.starterPrompts)) return null;
+    if (!isValidAgentEntry(agent)) return null;
     const category = typeof agent.category === 'string' && agent.category ? agent.category : 'other';
     counts.set(category, (counts.get(category) || 0) + 1);
   }

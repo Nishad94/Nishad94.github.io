@@ -30,7 +30,12 @@ test('summarizeRelease returns short SHA, ISO time and relative age for matching
 });
 
 test('summarizeCatalog counts agents by category, largest first', () => {
-  const agents = [{ category: 'review' }, { category: 'craft' }, { category: 'review' }, {}];
+  const agents = [
+    { id: 'review-0', name: 'Critic 0', category: 'review' },
+    { id: 'craft-0', name: 'Crafter', category: 'craft' },
+    { id: 'review-1', name: 'Critic 1', category: 'review' },
+    { id: 'misc-0', name: 'Generalist' }
+  ];
   assert.deepEqual(summarizeCatalog({ agents }), {
     total: 4, categories: [{ name: 'review', count: 2 }, { name: 'craft', count: 1 }, { name: 'other', count: 1 }]
   });
@@ -38,6 +43,8 @@ test('summarizeCatalog counts agents by category, largest first', () => {
   assert.equal(summarizeCatalog({ agents: [null] }), null);
   assert.equal(summarizeCatalog({ agents: ['bad'] }), null);
   assert.equal(summarizeCatalog({ agents: [[]] }), null);
+  assert.equal(summarizeCatalog({ agents: [{ category: 'review' }] }), null);
+  assert.equal(summarizeCatalog({ agents: [{ id: 'review-0', name: 'Critic 0', builtIn: 'true' }] }), null);
   assert.equal(summarizeCatalog({ agents: [{ id: 'review-0', name: 'Critic 0', category: 'review', starterPrompts: 'Hi' }] }), null);
   assert.equal(summarizeCatalog({ agents: [{ id: 'review-0', name: 'Critic 0', starterPrompts: ['Hi', 42] }] }), null);
 });
