@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { createLoadTracker, formatEta, describeSnapshot, failedSnapshot, IDLE_SNAPSHOT } from '../fogsplit/pune/loader.js';
-import { GRID_SIZE, lonLatToGrid, gridToLonLat, lonLatToWorld, worldToLonLat, inCore, REGION_BBOX, encodeTerrarium, decodeTerrarium, elevationToWorldY } from '../fogsplit/pune/geo.js';
+import { GRID_SIZE, WORLD_SPAN, lonLatToGrid, gridToLonLat, lonLatToWorld, worldToLonLat, inCore, REGION_BBOX, encodeTerrarium, decodeTerrarium, elevationToWorldY } from '../fogsplit/pune/geo.js';
 import { LANDMARKS, ZONES, inGrid } from '../fogsplit/pune/landmarks.js';
 import { PUNE_CREDITS, creditForFile, FIDELITY_LABELS } from '../fogsplit/pune/credits.js';
-import { createTerrainField, WATER_BED_Y } from '../fogsplit/pune/terrain.js';
+import { createTerrainField, WATER_BED_Y, WATER_LEVEL_Y } from '../fogsplit/pune/terrain.js';
+import { QUALITY } from '../fogsplit/pune/quality.js';
 import { planBuildings, planTowers, INSTANCE_STRIDE } from '../fogsplit/pune/buildings.js';
 import { planTrees } from '../fogsplit/pune/vegetation.js';
 import { planBridges, planMetro, SEGMENT_STRIDE } from '../fogsplit/pune/structures.js';
@@ -15,10 +16,13 @@ import {
   FRONTIER_RESERVOIRS,
   CONTRAST_CONNECTORS,
   getReservoirSpec,
+  planReservoir,
   planReservoirs,
   planContrastConnectors,
   planGatewayFlyover,
   sampleGatewayFlyover,
+  blendGatewayIntroPose,
+  syncWaterAtmosphereUniforms,
   getFrontierWorldBounds
 } from '../fogsplit/pune/connectors.js';
 import { MAPS, createInitialState, step, TICK_MS, computeDirectionalEta, isWaterPoint, safeLandPoint } from '../fogsplit/sim.js';
@@ -478,9 +482,124 @@ test('contrast connectors: 3 Sahyadri connectors bridge Pune core to frontier re
     }
   }
 
-  const region = planRegionMesh({ field: ridgeField, elevationM: (x, z) => (Math.abs(x) > 7 ? 740 : 560), cell: 2.5 });
+  const region = planRegionMesh({ field: ridgeField, elevationM: (x, z) => (Math.abs(x) > 7 ? 740 : 560), cell: 2.0 });
   assert.ok(region.indices.length > 0);
   for (let i = 0; i < region.colors.length; i++) {
     assert.ok(Number.isFinite(region.colors[i]) && region.colors[i] >= 0 && region.colors[i] <= 1.2);
   }
+});
+
+// ---- PR #100 review regression tests (findings #1-#12) ----
+test('reservoirs: carved core Pashan Lake and its bund stay strictly above the shared water plane', () => {
+  const spec = getReservoirSpec('pashan-lake');
+  const carvedField = { heightAt: () => WATER_BED_Y };
+  const plan = planReservoir(spec, carvedField);
+  assert.ok(plan.surfaceY > WATER_LEVEL_Y + 0.01, `surfaceY ${plan.surfaceY} must sit above WATER_LEVEL_Y (${WATER_LEVEL_Y})`);
+  assert.ok(plan.dam.worldTopY > plan.surfaceY, `dam crest ${plan.dam.worldTopY} must rise above water ${plan.surfaceY}`);
+  assert.ok(plan.origin.y + plan.dam.localTailraceY > WATER_LEVEL_Y, 'core tailrace stays above shared water plane');
+});
+
+test('reservoirs: flood-fill starts from the submerged outlet and never floods a ridge-separated disconnected valley', () => {
+  const spec = getReservoirSpec('pawna-lake');
+  const origin = lonLatToWorld(spec.lon, spec.lat);
+  // Valley A sits near the dam outlet (dx in [-1.2, 0.2]); a steep ridge sits at dx in [-1.9, -1.2];
+  // Valley B sits behind the ridge (dx < -1.9) where some probeOffsets lie — flood-fill must NEVER enter Valley B.
+  const twoValleyField = createTerrainField({
+    elevationM: (wx, _wz) => {
+      const dx = wx - origin.x;
+      if (dx <= -1.2 && dx >= -1.9) return 760;
+      return 600;
+    },
+    waterMask: null
+  });
+  const plan = planReservoir(spec, twoValleyField);
+  assert.ok(plan.water.triangleCount > 0, 'outlet-connected valley must emit triangles');
+  const used = new Set(plan.water.indices);
+  for (const idx of used) {
+    const vx = plan.water.positions[idx * 3];
+    assert.ok(vx > -1.9, `disconnected valley behind ridge must not be flooded (found vx=${vx})`);
+  }
+});
+
+test('contrast connectors: gateway curves interpolate each Ghat Gateway arch at t=0.5 and intro blend clears ridges', () => {
+  const ridgeField = createTerrainField({
+    elevationM: (x, z) => (Math.abs(x) > 7 || Math.abs(z) > 7 ? 950 : 565),
+    waterMask: null
+  });
+  for (const conn of planContrastConnectors(ridgeField)) {
+    const mid = conn.path[Math.floor(conn.path.length / 2)];
+    assert.equal(mid.t, 0.5);
+    assert.ok(Math.hypot(mid.x - conn.gateway.x, mid.z - conn.gateway.z) < 1e-6, `${conn.id} curve must pass through its arch`);
+  }
+
+  // Intro blend between two low valley endpoints across a 1,350 m ridge must stay >= clearance above the ridge.
+  const wallRidge = createTerrainField({
+    elevationM: (x, _z) => (Math.abs(x) < 2 ? 1350 : 560),
+    waterMask: null
+  });
+  const blended = blendGatewayIntroPose([-6, 0.8, 10], [-6, 0.3, 10], [6, 0.8, 10], [6, 0.3, 10], 0.55, wallRidge.heightAt);
+  const midGround = wallRidge.heightAt(blended.position[0], blended.position[2]);
+  assert.ok(blended.position[1] >= midGround + 1.15 - 1e-6, `blended intro Y ${blended.position[1]} must clear ridge ${midGround}`);
+});
+
+test('quality & region: every quality tier regionCell divides WORLD_SPAN evenly and mesh heights match field.heightAt', () => {
+  for (const [tier, qCfg] of Object.entries(QUALITY)) {
+    const ratio = WORLD_SPAN / qCfg.regionCell;
+    assert.ok(Math.abs(ratio - Math.round(ratio)) < 1e-6, `${tier} regionCell ${qCfg.regionCell} must divide WORLD_SPAN (${WORLD_SPAN}) evenly`);
+  }
+  const hillyField = createTerrainField({
+    elevationM: (x, z) => 600 + Math.sin(x * 0.4) * 180 + Math.cos(z * 0.35) * 140,
+    waterMask: null
+  });
+  const region = planRegionMesh({ field: hillyField, elevationM: (x, z) => 600 + Math.sin(x * 0.4) * 180 + Math.cos(z * 0.35) * 140, cell: 0.5 });
+  const cols = region.segX + 1;
+  // Core hole bounds must align symmetrically to [-WORLD_SPAN/2, +WORLD_SPAN/2] with zero seam gap.
+  const nW = Math.round((-WORLD_SPAN / 2 - region.x0) / region.cell);
+  const nN = Math.round((-WORLD_SPAN / 2 - region.z0) / region.cell);
+  const holeSpan = Math.round(WORLD_SPAN / region.cell);
+  assert.ok(Math.abs((region.x0 + (nW + holeSpan) * region.cell) - WORLD_SPAN / 2) < 1e-6, 'east core seam must align exactly');
+  assert.ok(Math.abs((region.z0 + (nN + holeSpan) * region.cell) - WORLD_SPAN / 2) < 1e-6, 'south core seam must align exactly');
+  // Every rendered vertex Y must equal the shared field.heightAt(x, z) sampler (no mesh-only height drift).
+  for (let i = 0; i < region.positions.length; i += 3) {
+    const expectedY = hillyField.heightAt(region.positions[i], region.positions[i + 2]);
+    assert.ok(Math.abs(region.positions[i + 1] - expectedY) < 1e-5, `vertex ${i / 3} Y drifted from shared sampler`);
+  }
+  assert.ok(cols > holeSpan);
+});
+
+test('shaders & water sync: GLSL smoothstep edges are ascending, terrain shades after color_fragment, and water uniforms track live atmosphere', () => {
+  for (const rel of ['../fogsplit/pune/models.js', '../fogsplit/pune/world.js']) {
+    const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    const matches = [...src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g)];
+    assert.ok(matches.length > 0, `${rel} should contain smoothstep calls`);
+    for (const m of matches) {
+      const a = Number(m[1]), b = Number(m[2]);
+      assert.ok(a < b, `${rel} has non-ascending GLSL smoothstep(${a}, ${b}, ...)`);
+    }
+  }
+  const worldSrc = readFileSync(new URL('../fogsplit/pune/world.js', import.meta.url), 'utf8');
+  assert.match(worldSrc, /\.replace\('#include <color_fragment>'/, 'Sahyadri frontier shader must inject after #include <color_fragment>');
+
+  const mkColor = hex => ({ hex, copy(o) { this.hex = o.hex; return this; } });
+  const mkVec = (x, y, z) => ({ x, y, z, copy(o) { this.x = o.x; this.y = o.y; this.z = o.z; return this; }, normalize() { const l = Math.hypot(this.x, this.y, this.z) || 1; this.x /= l; this.y /= l; this.z /= l; return this; } });
+  const reservoirMat = {
+    uniforms: {
+      uFogColor: { value: mkColor('#000') }, uFogDensity: { value: 0.0085 },
+      uZenithColor: { value: mkColor('#000') }, uMidSkyColor: { value: mkColor('#000') }, uHorizonColor: { value: mkColor('#000') },
+      uGlintColor: { value: mkColor('#000') }, uSunDir: { value: mkVec(0, 1, 0) }
+    }
+  };
+  const spillwayMat = { uniforms: { uFogColor: { value: mkColor('#000') }, uFogDensity: { value: 0.0085 }, uSunColor: { value: mkColor('#000') } } };
+  syncWaterAtmosphereUniforms([reservoirMat, spillwayMat], {
+    zenith: { hex: '#050516' }, midSky: { hex: '#1b1038' }, horizon: { hex: '#c93b9b' },
+    sunDir: { x: -3, y: 4, z: 0 }, sunColor: { hex: '#a78bfa' }, fogColor: { hex: '#181030' }, fogDensity: 0.0135
+  });
+  assert.equal(reservoirMat.uniforms.uFogColor.value.hex, '#181030');
+  assert.equal(reservoirMat.uniforms.uFogDensity.value, 0.0135);
+  assert.equal(reservoirMat.uniforms.uHorizonColor.value.hex, '#c93b9b');
+  assert.equal(reservoirMat.uniforms.uGlintColor.value.hex, '#a78bfa');
+  assert.ok(Math.abs(reservoirMat.uniforms.uSunDir.value.x - (-0.6)) < 1e-6);
+  assert.equal(spillwayMat.uniforms.uFogColor.value.hex, '#181030');
+  assert.equal(spillwayMat.uniforms.uFogDensity.value, 0.0135);
+  assert.equal(spillwayMat.uniforms.uSunColor.value.hex, '#a78bfa');
 });

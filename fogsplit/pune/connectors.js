@@ -5,6 +5,7 @@
 // polygons, dam crests, Ghat gateway markers, and biome transition accents are ARTISTIC approximations anchored to the
 // real SRTM Terrarium DEM height field.
 import { lonLatToWorld, REGION_BBOX } from './geo.js';
+import { WATER_LEVEL_Y } from './terrain.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const smoothstep = (a, b, x) => {
@@ -196,7 +197,12 @@ export function planReservoir(spec, field) {
   const basinY = probeHeights.length
     ? probeHeights[Math.floor((probeHeights.length - 1) * 0.2)]
     : groundY;
-  const surfaceY = basinY + spec.waterLift;
+  // Keep core reservoirs (e.g. Pashan Lake) strictly above the shared opaque water plane (WATER_LEVEL_Y = -0.04)
+  // even when the core river/lake waterMask carves their bed down to WATER_BED_Y = -0.10.
+  const rawSurfaceY = basinY + spec.waterLift;
+  const surfaceY = spec.zone === 'core'
+    ? Math.max(rawSurfaceY, WATER_LEVEL_Y + spec.waterLift)
+    : rawSurfaceY;
 
   const [damDx, damDz] = spec.damOffset;
   const [unx, unz] = spec.upstreamNormal;
@@ -207,11 +213,13 @@ export function planReservoir(spec, field) {
   const damWorldZ = origin.z + damDz;
   const downstreamDist = spec.damThickness * 0.6 + spec.tailraceLength * 0.5;
   const damBaseY = Math.min(heightAt(damWorldX, damWorldZ), basinY);
+  const rawTailraceY = heightAt(damWorldX - unx * downstreamDist, damWorldZ - unz * downstreamDist) + 0.006;
+  const minTailraceY = spec.zone === 'core' ? WATER_LEVEL_Y + 0.002 : -Infinity;
   const tailraceY = Math.min(
     surfaceY - spec.waterLift * 0.55,
-    heightAt(damWorldX - unx * downstreamDist, damWorldZ - unz * downstreamDist) + 0.006
+    Math.max(minTailraceY, rawTailraceY)
   );
-  const damTopY = surfaceY + (spec.zone === 'core' ? 0.011 : 0.028);
+  const damTopY = surfaceY + (spec.zone === 'core' ? 0.012 : 0.028);
 
   const sb = spec.searchBounds;
   const minLx = sb.minX, maxLx = sb.maxX, minLz = sb.minZ, maxLz = sb.maxZ;
@@ -265,24 +273,34 @@ export function planReservoir(spec, field) {
     }
   }
 
-  // Connected real-DEM BFS valley flood-fill upstream of the dam wall so every real bay & cove is captured cleanly.
+  // Connected real-DEM BFS valley flood-fill starting strictly from a single submerged cell directly upstream of the
+  // dam outlet, expanding only through connected submerged cells so ridge-separated valleys never flood as part of the lake.
   const wet = new Uint8Array(vertCount);
   const queue = [];
-  const enqueue = (i, j) => {
-    if (i < 0 || i > seg || j < 0 || j > seg) return;
-    const idx = j * cols + i;
-    if (wet[idx]) return;
-    if (damGrid[idx] < -0.04) return;
-    if (envGrid[idx] > fadeMargin) return;
-    wet[idx] = 1;
-    queue.push(idx);
-  };
-  for (const [sx, sz] of spec.probeOffsets) {
-    const si = clamp(Math.round((sx - minLx) / spanX * seg), 0, seg);
-    const sj = clamp(Math.round((sz - minLz) / spanZ * seg), 0, seg);
-    enqueue(si, sj);
-  }
   const floodTol = spec.zone === 'core' ? 0.004 : 0.012;
+  const outletOffset = spec.zone === 'core' ? 0.04 : 0.35;
+  const seedTargetX = damDx + unx * outletOffset;
+  const seedTargetZ = damDz + unz * outletOffset;
+  let outletSeedIdx = -1;
+  let bestSeedDist = Infinity;
+  for (let j = 0; j <= seg; j++) {
+    const vz = minLz + (j / seg) * spanZ;
+    for (let i = 0; i <= seg; i++) {
+      const vx = minLx + (i / seg) * spanX;
+      const idx = j * cols + i;
+      if (damGrid[idx] < 0 || envGrid[idx] > fadeMargin) continue;
+      if (terrainGrid[idx] > surfaceY + floodTol) continue;
+      const dist = Math.hypot(vx - seedTargetX, vz - seedTargetZ);
+      if (dist < bestSeedDist) {
+        bestSeedDist = dist;
+        outletSeedIdx = idx;
+      }
+    }
+  }
+  if (outletSeedIdx >= 0) {
+    wet[outletSeedIdx] = 1;
+    queue.push(outletSeedIdx);
+  }
   let head = 0;
   while (head < queue.length) {
     const cur = queue[head++];
@@ -291,7 +309,7 @@ export function planReservoir(spec, field) {
       const ni = ci + di, nj = cj + dj;
       if (ni < 0 || ni > seg || nj < 0 || nj > seg) continue;
       const nIdx = nj * cols + ni;
-      if (wet[nIdx] || damGrid[nIdx] < -0.04 || envGrid[nIdx] > fadeMargin) continue;
+      if (wet[nIdx] || damGrid[nIdx] < -0.02 || envGrid[nIdx] > fadeMargin) continue;
       if (terrainGrid[nIdx] <= surfaceY + floodTol) {
         wet[nIdx] = 1;
         queue.push(nIdx);
@@ -581,12 +599,17 @@ export function planContrastConnectors(field, connectors = CONTRAST_CONNECTORS) 
     const [tx, tz] = normalize2(toW.x - fromW.x, toW.z - fromW.z);
     const heading = Math.atan2(-tz, tx);
     const [nx, nz] = [-tz, tx];
+    // Control point C = 2*gateW - 0.5*(fromW + toW) guarantees B(0.5) === gateW with tangent parallel to (toW - fromW).
+    const ctrlW = {
+      x: 2 * gateW.x - 0.5 * (fromW.x + toW.x),
+      z: 2 * gateW.z - 0.5 * (fromW.z + toW.z)
+    };
 
     const steps = 28;
     const path = [];
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
-      const p = quadBezier2D(fromW, gateW, toW, t);
+      const p = quadBezier2D(fromW, ctrlW, toW, t);
       path.push({ x: p.x, y: heightAt(p.x, p.z) + 0.045, z: p.z, t });
     }
 
@@ -594,7 +617,7 @@ export function planContrastConnectors(field, connectors = CONTRAST_CONNECTORS) 
     const urbanMarkers = [];
     for (let i = 0; i < 6; i++) {
       const t = 0.16 + (i / 5) * 0.28;
-      const p = quadBezier2D(fromW, gateW, toW, t);
+      const p = quadBezier2D(fromW, ctrlW, toW, t);
       const side = i % 2 === 0 ? 1 : -1;
       const mx = p.x + nx * side * 0.22;
       const mz = p.z + nz * side * 0.22;
@@ -606,7 +629,7 @@ export function planContrastConnectors(field, connectors = CONTRAST_CONNECTORS) 
     const ghatGroves = [];
     for (let attempt = 0; attempt < 180 && ghatGroves.length < 56; attempt++) {
       const t = 0.44 + rng() * 0.46;
-      const p = quadBezier2D(fromW, gateW, toW, t);
+      const p = quadBezier2D(fromW, ctrlW, toW, t);
       const spread = (0.45 + rng() * 2.4) * (rng() < 0.5 ? -1 : 1);
       const along = (rng() - 0.5) * 1.4;
       const gx = p.x + nx * spread + tx * along;
@@ -619,7 +642,7 @@ export function planContrastConnectors(field, connectors = CONTRAST_CONNECTORS) 
     }
 
     const ghatMist = [0.52, 0.74].map((t, mi) => {
-      const p = quadBezier2D(fromW, gateW, toW, t);
+      const p = quadBezier2D(fromW, ctrlW, toW, t);
       return {
         x: p.x,
         y: heightAt(p.x, p.z) + 0.52 + mi * 0.16,
@@ -750,4 +773,47 @@ export function sampleGatewayFlyover(tour, rawProgress) {
     connectorId: tour.connectorId,
     name: tour.name
   };
+}
+
+// Blends the initial camera pose into the sampled Gateway Flyover pose and enforces terrain clearance on the blended
+// position so starting a tour from a low valley viewpoint never clips through an intervening Sahyadri ridge.
+export function blendGatewayIntroPose(startPos, startTarget, samplePos, sampleTarget, elapsedSec, heightAt, { introSec = 1.1, clearance = 1.15 } = {}) {
+  const intro = clamp(introSec > 0 ? elapsedSec / introSec : 1, 0, 1);
+  const ease = intro * intro * (3 - 2 * intro);
+  const pos = [
+    startPos[0] + (samplePos[0] - startPos[0]) * ease,
+    startPos[1] + (samplePos[1] - startPos[1]) * ease,
+    startPos[2] + (samplePos[2] - startPos[2]) * ease
+  ];
+  const target = [
+    startTarget[0] + (sampleTarget[0] - startTarget[0]) * ease,
+    startTarget[1] + (sampleTarget[1] - startTarget[1]) * ease,
+    startTarget[2] + (sampleTarget[2] - startTarget[2]) * ease
+  ];
+  const ground = typeof heightAt === 'function' ? heightAt(pos[0], pos[2]) : NaN;
+  if (Number.isFinite(ground)) {
+    pos[1] = Math.max(pos[1], ground + clearance);
+  }
+  return { position: pos, target, ease };
+}
+
+// Pure synchronizer keeping reservoir water and spillway cascade shader uniforms aligned with live scene lighting,
+// twilight sky dome colors, and atmosphere fog transitions (e.g. applyCityMutation).
+export function syncWaterAtmosphereUniforms(materials, env) {
+  if (!materials?.length || !env) return;
+  for (const mat of materials) {
+    const u = mat?.uniforms;
+    if (!u) continue;
+    if (u.uFogColor?.value && env.fogColor) u.uFogColor.value.copy(env.fogColor);
+    if (u.uFogDensity && Number.isFinite(env.fogDensity)) u.uFogDensity.value = env.fogDensity;
+    if (u.uZenithColor?.value && env.zenith) u.uZenithColor.value.copy(env.zenith);
+    if (u.uMidSkyColor?.value && env.midSky) u.uMidSkyColor.value.copy(env.midSky);
+    if (u.uHorizonColor?.value && env.horizon) u.uHorizonColor.value.copy(env.horizon);
+    if (u.uGlintColor?.value && env.sunColor) u.uGlintColor.value.copy(env.sunColor);
+    if (u.uSunColor?.value && env.sunColor) u.uSunColor.value.copy(env.sunColor);
+    if (u.uSunDir?.value && env.sunDir) {
+      u.uSunDir.value.copy(env.sunDir);
+      if (typeof u.uSunDir.value.normalize === 'function') u.uSunDir.value.normalize();
+    }
+  }
 }

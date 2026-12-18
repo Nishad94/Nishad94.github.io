@@ -10,8 +10,9 @@ export function choosePuneQuality({ search = globalThis.location?.search || '', 
   return memory >= 8 && cores >= 8 && dpr <= 2.5 ? 'high' : 'medium';
 }
 
+// Every `regionCell` divides WORLD_SPAN (14) evenly (56, 50, 35) so planRegionMesh leaves zero seam along the core edges.
 export const QUALITY = Object.freeze({
-  high:   Object.freeze({ ground: 4096, terrainSeg: 256, regionCell: 0.22, trees: 7000, bridgeDetail: true,  crowd: 140 }),
+  high:   Object.freeze({ ground: 4096, terrainSeg: 256, regionCell: 0.25, trees: 7000, bridgeDetail: true,  crowd: 140 }),
   medium: Object.freeze({ ground: 2048, terrainSeg: 192, regionCell: 0.28, trees: 3500, bridgeDetail: true,  crowd: 80 }),
-  low:    Object.freeze({ ground: 1536, terrainSeg: 128, regionCell: 0.44, trees: 1200, bridgeDetail: false, crowd: 36 })
+  low:    Object.freeze({ ground: 1536, terrainSeg: 128, regionCell: 0.4,  trees: 1200, bridgeDetail: false, crowd: 36 })
 });

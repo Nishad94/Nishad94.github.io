@@ -26,7 +26,7 @@ import {
 import { detectDeviceProfile, createScaleLodManager } from './scale-lod.js';
 import { createOdditiesManager } from './oddities.js';
 import { createInteriorExplorer } from './interiors.js';
-import { CONTRAST_CONNECTORS, sampleGatewayFlyover, getFrontierWorldBounds } from './pune/connectors.js';
+import { CONTRAST_CONNECTORS, sampleGatewayFlyover, blendGatewayIntroPose, getFrontierWorldBounds } from './pune/connectors.js';
 
 const WORLD_SPAN = 14; // Generous real-scale peninsula span [-7..+7]
 const MAX_DRIVERS = 48;
@@ -833,8 +833,6 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   let gatewayTour = null; // active Pune Sahyadri Gateway Flyover tour
   let gatewayCycleIdx = 0;
   const puneFrontierBounds = getFrontierWorldBounds();
-  const gatewayPosVec = new THREE.Vector3();
-  const gatewayTargetVec = new THREE.Vector3();
   function stopGatewayTour() { gatewayTour = null; }
   controls.addEventListener('start', () => {
     stopGatewayTour();
@@ -3895,6 +3893,8 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     }
     if (interiors.isActive()) interiors.exit();
     oddities.clearSelection();
+    // Cleanly exit People mode, update #btn-people / people-ui, and close any open Talk panel before resetting orbit limits.
+    puneScene.exitPeopleMode?.();
     let targetId = connectorId;
     if (targetId) {
       const idx = CONTRAST_CONNECTORS.findIndex(c => c.id === targetId);
@@ -4414,12 +4414,16 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
         const p = Math.min(1, gatewayTour.elapsedSec / gatewayTour.durationSec);
         const sample = sampleGatewayFlyover(gatewayTour.tour, p);
         gatewayTour.phase = sample.phase;
-        gatewayPosVec.set(sample.position[0], sample.position[1], sample.position[2]);
-        gatewayTargetVec.set(sample.target[0], sample.target[1], sample.target[2]);
-        const intro = Math.min(1, gatewayTour.elapsedSec / 1.1);
-        const easeIntro = intro * intro * (3 - 2 * intro);
-        camera.position.lerpVectors(gatewayTour.startPos, gatewayPosVec, easeIntro);
-        controls.target.lerpVectors(gatewayTour.startTarget, gatewayTargetVec, easeIntro);
+        const blended = blendGatewayIntroPose(
+          [gatewayTour.startPos.x, gatewayTour.startPos.y, gatewayTour.startPos.z],
+          [gatewayTour.startTarget.x, gatewayTour.startTarget.y, gatewayTour.startTarget.z],
+          sample.position,
+          sample.target,
+          gatewayTour.elapsedSec,
+          gatewayTour.tour.heightAt
+        );
+        camera.position.set(blended.position[0], blended.position[1], blended.position[2]);
+        controls.target.set(blended.target[0], blended.target[1], blended.target[2]);
         if (p >= 1) {
           stopGatewayTour();
           manualView = true;
@@ -4447,7 +4451,17 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     const frameNowMs = performance.now();
     scaleLod.update(camDist, frameNowMs);
     const cityProfile = scaleLod.getCityProfile();
-    if (puneScene && state.mapId === 'pune') puneScene.animate(timeSec, controls.target, camDist, reducedMotion);
+    if (puneScene && state.mapId === 'pune') {
+      puneScene.animate(timeSec, controls.target, camDist, reducedMotion, {
+        zenith: skyMat.uniforms.uZenith.value,
+        midSky: skyMat.uniforms.uMidSky.value,
+        horizon: skyMat.uniforms.uHorizon.value,
+        sunDir: waterMat.uniforms.uSunDir.value,
+        sunColor: sun.color,
+        fogColor: scene.fog.color,
+        fogDensity: scene.fog.density
+      });
+    }
     oddities.update(frameDt, timeSec, controls.target, camDist, reducedMotion);
     if (controls.minDistance < 2.1) {
       // Street-level mode: the near plane follows the camera distance so a far view keeps its depth precision.
@@ -4872,7 +4886,13 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     getPuneInfo() { return puneScene ? { quality: punePrepared?.quality, ...puneScene.stats } : null; },
     flyGateway(id, opts) { return startGatewayTour(id, opts); },
     startGatewayFlyover(id, opts) { return startGatewayTour(id, opts); },
-    stopGatewayFlyover() { stopGatewayTour(); },
+    stopGatewayFlyover() {
+      if (gatewayTour) {
+        stopGatewayTour();
+        manualView = true;
+        camTransitioning = false;
+      }
+    },
     getGatewayFlyoverState() {
       return {
         active: Boolean(gatewayTour),

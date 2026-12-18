@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { WORLD_SPAN, FRONTIER_IMAGE_BBOX, worldToLonLat, lonLatToWorld } from './geo.js';
 import { LANDMARKS, ZONES, worldOf } from './landmarks.js';
 import { buildLandmarkModels } from './models.js';
-import { planContrastConnectors, planGatewayFlyover } from './connectors.js';
+import { planContrastConnectors, planGatewayFlyover, syncWaterAtmosphereUniforms } from './connectors.js';
 import { INSTANCE_STRIDE } from './buildings.js';
 import { SEGMENT_STRIDE } from './structures.js';
 import { TREE_STRIDE } from './vegetation.js';
@@ -304,7 +304,7 @@ float sahFbm(vec2 p) {
   }
   return v;
 }`)
-      .replace('#include <map_fragment>', `#include <map_fragment>
+      .replace('#include <color_fragment>', `#include <color_fragment>
   {
     vec3 wn = normalize(vSahyadriNorm);
     float slope = 1.0 - clamp(wn.y, 0.0, 1.0);
@@ -919,7 +919,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
   }
 
   let lastT = null;
-  function animate(t, focus, camDist, reducedMotion = false) {
+  function animate(t, focus, camDist, reducedMotion = false, env = null) {
     const dt = lastT == null ? 0.016 : Math.min(0.1, Math.max(0, t - lastT));
     lastT = t;
     if (ownsDetail && Number.isFinite(camDist)) detail.update(camDist);
@@ -945,6 +945,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
     for (const wm of reservoirWaterMats) {
       if (wm.uniforms?.uTime) wm.uniforms.uTime.value = waterTime;
     }
+    if (env) syncWaterAtmosphereUniforms(reservoirWaterMats, env);
     if (!reducedMotion) {
       for (const flag of flutterFlags) {
         flag.rotation.y = 0.25 + Math.sin(t * 4.2) * 0.18 + Math.sin(t * 7.5) * 0.06;
@@ -960,6 +961,21 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
     }
   }
 
+  function exitPeopleMode() {
+    if (peopleUi) {
+      peopleUi.setMode(false);
+      peopleUi.close();
+    } else if (people) {
+      people.setPeopleMode(false);
+      people.select(null);
+      if (peopleButton) {
+        peopleButton.setAttribute('aria-pressed', 'false');
+        peopleButton.classList.remove('is-on');
+      }
+      if (typeof document !== 'undefined') document.body.classList.remove('people-mode');
+    }
+  }
+
   return {
     heightAt: field.heightAt,
     labels,
@@ -967,6 +983,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
     reservoirs: landmarks.reservoirs || [],
     connectors: connectorVisuals.plans,
     planGatewayTour(connectorId) { return planGatewayFlyover(connectorId, field); },
+    exitPeopleMode,
     animate,
     get people() { return people; },
     // A getter so late-loading parts (Toffee's GLB) show up in getPuneInfo() instead of a build-time snapshot.

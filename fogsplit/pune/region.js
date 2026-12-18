@@ -59,23 +59,6 @@ export function planRegionMesh({ field, elevationM, cell = 0.35, connectors = CO
     colors[k] = Math.max(0, col[0] * (1 + n * 0.08)); colors[k + 1] = Math.max(0, col[1] * (1 + n * 0.08)); colors[k + 2] = Math.max(0, col[2] * (1 + n * 0.08));
   }
   const holeI0 = nW, holeI1 = nW + Math.round(WORLD_SPAN / cell), holeJ0 = nN, holeJ1 = nN + Math.round(WORLD_SPAN / cell);
-  // Gentle 1-pass weighted Laplacian spike filter strictly inside the frontier (never touching the core seam or outer edge)
-  // so 1-pixel DEM spikes soften into authentic flat-topped Deccan Traps basalt escarpments rather than spiky cones.
-  const rawY = new Float32Array(cols * (segZ + 1));
-  for (let idxY = 0; idxY < rawY.length; idxY++) rawY[idxY] = positions[idxY * 3 + 1];
-  for (let j = 1; j < segZ; j++) {
-    for (let i = 1; i < segX; i++) {
-      if (i >= holeI0 - 1 && i <= holeI1 + 1 && j >= holeJ0 - 1 && j <= holeJ1 + 1) continue;
-      const idx0 = j * cols + i;
-      const c = rawY[idx0];
-      const avg = (
-        rawY[idx0 - 1] + rawY[idx0 + 1] + rawY[idx0 - cols] + rawY[idx0 + cols] +
-        0.5 * (rawY[idx0 - cols - 1] + rawY[idx0 - cols + 1] + rawY[idx0 + cols - 1] + rawY[idx0 + cols + 1])
-      ) / 6;
-      // Preserve flat valleys/reservoir basins while gently rounding isolated sharp ridge spikes.
-      positions[idx0 * 3 + 1] = c * 0.58 + avg * 0.42;
-    }
-  }
   const idx = [];
   for (let j = 0; j < segZ; j++) for (let i = 0; i < segX; i++) {
     if (i >= holeI0 && i < holeI1 && j >= holeJ0 && j < holeJ1) continue;

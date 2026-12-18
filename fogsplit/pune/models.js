@@ -165,9 +165,9 @@ function createReservoirWaterMaterial(palette = { deep: '#041b30', shallow: '#0d
 
         vec3 col = mix(waterBody, reflCol, clamp(fresnel * 0.86 + 0.06, 0.0, 0.90));
 
-        // Delicate organic foam meniscus right along the shallow shoreline
+        // Delicate organic foam meniscus right along the shallow shoreline (strictly ascending GLSL smoothstep edges)
         float foamNoise = snoiseGrad(wp * 18.0 + vec2(uTime * 0.12, -uTime * 0.08)).x;
-        float foamBand = smoothstep(0.012, 0.003, depthClamped) * smoothstep(0.0, 0.004, depthClamped) * smoothstep(0.08, 0.55, foamNoise);
+        float foamBand = (1.0 - smoothstep(0.003, 0.012, depthClamped)) * smoothstep(0.0, 0.004, depthClamped) * smoothstep(0.08, 0.55, foamNoise);
         col = mix(col, vec3(0.76, 0.86, 0.88), foamBand * 0.38);
 
         // Dual twilight solar specular: broad liquid sheen + crisp dancing capillary sparkles
@@ -197,6 +197,7 @@ function createSpillwayCascadeMaterial() {
     polygonOffsetUnits: -3,
     uniforms: {
       uTime: { value: 0 },
+      uSunColor: { value: new THREE.Color('#ffd799') },
       uFogColor: { value: new THREE.Color('#2a364b') },
       uFogDensity: { value: 0.0085 }
     },
@@ -212,19 +213,20 @@ function createSpillwayCascadeMaterial() {
     `,
     fragmentShader: `
       uniform float uTime;
+      uniform vec3 uSunColor;
       uniform vec3 uFogColor;
       uniform float uFogDensity;
       varying vec2 vUv;
       varying vec3 vWorldPos;
       void main() {
-        float edgeX = smoothstep(0.0, 0.14, vUv.x) * smoothstep(1.0, 0.86, vUv.x);
-        float edgeY = smoothstep(0.0, 0.24, vUv.y) * smoothstep(1.0, 0.90, vUv.y);
+        float edgeX = smoothstep(0.0, 0.14, vUv.x) * (1.0 - smoothstep(0.86, 1.0, vUv.x));
+        float edgeY = smoothstep(0.0, 0.24, vUv.y) * (1.0 - smoothstep(0.90, 1.0, vUv.y));
         float streamA = 0.5 + 0.5 * sin(vUv.x * 38.0 + sin(vUv.y * 12.0 + uTime * 3.8) * 1.4);
         float streamB = 0.5 + 0.5 * sin(vUv.x * 64.0 - vUv.y * 18.0 - uTime * 5.2);
         float foam = clamp(streamA * 0.55 + streamB * 0.45, 0.0, 1.0);
-        float plunge = smoothstep(0.45, 0.0, vUv.y);
+        float plunge = 1.0 - smoothstep(0.0, 0.45, vUv.y);
         vec3 baseWater = vec3(0.14, 0.42, 0.50);
-        vec3 whiteFoam = vec3(0.74, 0.86, 0.90);
+        vec3 whiteFoam = mix(vec3(0.74, 0.86, 0.90), uSunColor, 0.22);
         vec3 col = mix(baseWater, whiteFoam, clamp(foam * 0.65 + plunge * 0.45, 0.0, 0.88));
         float camDist = length(cameraPosition - vWorldPos);
         float fogFactor = 1.0 - exp(-pow(uFogDensity * camDist, 2.0));
