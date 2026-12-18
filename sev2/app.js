@@ -1,4 +1,4 @@
-// The Sovereign Clearinghouse (SEV-2) · Desktop AAA FinTech Senior SWE Interview Orchestrator
+// Triple Point (SEV-2) · Desktop AAA FinTech Senior SWE Practice Orchestrator
 // Coordinates: 3D Citadel & Locked Physical Gates, Pyodide Python 3 IDE, Chaos Labs, Trivia Drills, Staff AI Reviews & Aura-2 Voices.
 import {
   WORLD_META,
@@ -802,7 +802,7 @@ function openCodingIdeModal(challenge) {
 
           ${Array.isArray(challenge.interviewFollowUps) && challenge.interviewFollowUps.length ? `
             <details class="hint-drawer" style="border-color:rgba(168,85,247,0.38);background:rgba(88,28,135,0.16)">
-              <summary style="color:#e9d5ff">🎤 Revolut / FinTech Staff Follow-Up Questions (${challenge.interviewFollowUps.length})</summary>
+              <summary style="color:#e9d5ff">🎤 Triple Point / FinTech Staff Follow-Up Questions (${challenge.interviewFollowUps.length})</summary>
               <ul style="margin:8px 0 0;padding-left:18px;font-size:12px;line-height:1.5;color:#ede9fe">
                 ${challenge.interviewFollowUps.map(q => `<li style="margin-bottom:5px">${escapeHtml(q)}</li>`).join('')}
               </ul>
@@ -811,7 +811,7 @@ function openCodingIdeModal(challenge) {
 
           ${reviewText ? `
             <div class="staff-review-box">
-              <div class="eyebrow" style="color:#c084fc;margin-bottom:6px">🧠 STAFF ENGINEER CODE REVIEW (REVOLUT / FINTECH BAR)</div>
+              <div class="eyebrow" style="color:#c084fc;margin-bottom:6px">🧠 STAFF ENGINEER CODE REVIEW (TRIPLE POINT / FINTECH BAR)</div>
               ${escapeHtml(reviewText)}
             </div>
           ` : ''}
@@ -1069,7 +1069,7 @@ function openCodingIdeModal(challenge) {
             {
               role: 'system',
               content:
-                `You are a Principal FinTech Engineer conducting a Revolut-caliber Senior Python code review for "${challenge.title}" (target complexity: ${challenge.targetComplexity}). ` +
+                `You are a Principal FinTech Engineer conducting a Tier-1 fintech caliber Senior Python code review for "${challenge.title}" (target complexity: ${challenge.targetComplexity}). ` +
                 'Be concise (<=180 words), warm, and rigorous: state Time/Space Big-O, 1 strong point, 1 concrete FinTech production edge case (integer minor units, lock ordering, concurrency, memory), and 1 sharp follow-up question. Never dump a full corrected solution if tests failed.'
             },
             {
@@ -1091,7 +1091,7 @@ function openCodingIdeModal(challenge) {
       } catch (_) {
         if (myToken !== modalToken) return;
         reviewText = res?.ok
-          ? `All ${res.passedCount}/${res.totalCount} deterministic tests passed (${res.elapsedMs}ms). Target complexity: ${challenge.targetComplexity}. In a Revolut interview, be ready to defend memory bounds, integer minor-unit precision, and thread-safety under concurrent load.`
+          ? `All ${res.passedCount}/${res.totalCount} deterministic tests passed (${res.elapsedMs}ms). Target complexity: ${challenge.targetComplexity}. In a senior fintech loop, be ready to defend memory bounds, integer minor-unit precision, and thread-safety under concurrent load.`
           : 'AI reviewer temporarily unavailable (daily cloud quota reached and local Qwen gateway unreachable). Check edge cases and re-run tests!';
       } finally {
         reviewing = false;
@@ -1251,7 +1251,7 @@ function openChaosLabModal(lab) {
             {
               role: 'system',
               content:
-                `You are a Principal FinTech Systems Architect reviewing a candidate's architecture for "${lab.title}" (Revolut Senior System Design bar). ` +
+                `You are a Principal FinTech Systems Architect reviewing a candidate's architecture for "${lab.title}" (Tier-1 fintech Senior System Design bar). ` +
                 'Give concise (<=160 words) critique: 1 praise, 1 real production tradeoff/failure probe (CAP, lock ordering, <250ms card auth, outbox, RPO=0), and 1 bar-raiser follow-up question.'
             },
             {
@@ -1435,7 +1435,7 @@ function openNpcModal(person) {
       <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
         <div class="eyebrow" style="color:var(--cyan)">⚡ Live Senior FinTech Mock Interview — Ask or Defend Your Approach</div>
         <form class="ai-ask-form" id="npc-ai-form">
-          <input type="text" id="npc-ai-input" maxlength="340" placeholder="Ask about Revolut LLD, ledgers, order books, or pitch your system design..." autocomplete="off">
+          <input type="text" id="npc-ai-input" maxlength="340" placeholder="Ask about classic LLD, ledgers, order books, or pitch your system design..." autocomplete="off">
           <button type="submit" class="btn-hud primary" id="npc-ai-submit">Ask</button>
         </form>
       </div>
@@ -1479,7 +1479,7 @@ function openNpcModal(person) {
       if (replyBox) replyBox.textContent = `${person.name} is thinking…`;
 
       const fallbackSystem =
-        `You are ${person.name} (${person.role}) inside The Sovereign Clearinghouse, coaching a Senior Backend Engineer preparing for a Revolut FinTech interview. ` +
+        `You are ${person.name} (${person.role}) inside Triple Point, a three-city (Pune, San Francisco, New York) fintech world, coaching a Senior Backend Engineer preparing for a senior fintech interview. ` +
         `Domain expertise: ${person.specialtySummary}. ` +
         'Answer the candidate directly, accurately, and concisely (3–5 crisp sentences, ~70–130 words) with real FinTech production depth (integer minor units, sorted lock ordering, Transactional Outbox, <250ms card auth, Stand-in Processing, RPO=0 failover) and end with 1 sharp follow-up question.';
 
@@ -1535,7 +1535,7 @@ function openMenuModal() {
     modalSheet.innerHTML = `
       <div class="sheet-head">
         <div>
-          <div class="eyebrow">THE SOVEREIGN CLEARINGHOUSE · COMMAND MENU</div>
+          <div class="eyebrow">TRIPLE POINT · COMMAND MENU</div>
           <h2 id="modal-title">Save, Fast-Travel &amp; Worlds</h2>
         </div>
         <button type="button" class="close-btn" id="sheet-close">Close ✕</button>
@@ -1661,7 +1661,7 @@ function openDossierModal() {
     modalSheet.querySelector('#btn-open-trivia-from-dossier').addEventListener('click', () => openTriviaModal('deck_atrium'));
     modalSheet.querySelector('#btn-export-dossier').addEventListener('click', () => {
       const lines = [
-        `# The Sovereign Clearinghouse — Senior FinTech Interview Dossier`,
+        `# Triple Point — Senior FinTech Interview Dossier`,
         ``,
         `- **Hiring Band:** ${rubric.band} (${rubric.total}/${rubric.max})`,
         `- **Security Gates Unsealed:** ${game.unlockedGates.size}/${GATES.length}`,
@@ -1701,7 +1701,7 @@ function enterCitadel(shouldLoadSave = false) {
   objectiveDock.hidden = false;
   world.setPaused(false);
   updateHud();
-  showInsightCard('Welcome to The Sovereign Clearinghouse', 'Solve the Gate 1 Python Rate Limiter + Atrium Incident Triage to drop the Perimeter Laser Curtain!', '🏛️ WING 0 · GRAND ATRIUM');
+  showInsightCard('Welcome to Triple Point', 'Solve the Gate 1 Python Rate Limiter + Atrium Incident Triage to drop the Perimeter Laser Curtain!', '🌧️ WING 0 · PUNE MONSOON ATRIUM');
 }
 
 btnEnterCitadel.addEventListener('click', () => enterCitadel(false));
@@ -1716,7 +1716,7 @@ btnGoalHint.addEventListener('click', () => {
   audio.unlock();
   audio.playUiClick?.();
   const target = getTargetCoords(latestGuidance?.targetEntityId);
-  showToast(target ? `💡 Head to ${target.name} — ${latestGuidance.whisper}` : latestGuidance?.whisper || 'Explore the Sovereign Clearinghouse!');
+  showToast(target ? `💡 Head to ${target.name} — ${latestGuidance.whisper}` : latestGuidance?.whisper || 'Explore Triple Point!');
 });
 
 btnGoalGuide.addEventListener('click', () => {

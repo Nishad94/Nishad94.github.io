@@ -15,10 +15,10 @@ if (!process.env.GATEWAY_TOKEN) throw new Error('Set GATEWAY_TOKEN without print
 
 const knowledgeJson = await readFile(new URL('../_site/site-knowledge.json', import.meta.url), 'utf8');
 const scenarios = [
-  ['identity', 'What is Nishad’s full name? Answer in one short sentence.'],
+  ['identity', 'What is Nishad’s headline on this site? Answer in one short sentence.'],
   ['geography', 'How many years was Nishad in the United States? Answer in one short sentence.'],
   ['career', 'What did Nishad build at Twitter? Answer in one short sentence.'],
-  ['education', 'Where and when did Nishad attend Carnegie Mellon? Answer in one short sentence.'],
+  ['education', 'What graduate degree does Nishad hold? Answer in one short sentence.'],
   ['skills', 'Which programming languages are documented for Nishad? Answer in one short sentence.'],
   ['projects', 'What is Kafka Observer? Answer in one short sentence.'],
   ['site', 'Does Nishad have a blog? Answer in one short sentence.'],

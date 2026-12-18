@@ -2,7 +2,7 @@
 
 **One life. Many branches.** — the source behind [nishad.ai](https://nishad.ai).
 
-A single-page, nerdy personal site by **Nishad Dawkhar** that frames a career/life as a
+A single-page, nerdy personal site by **Nishad** that frames a career/life as a
 git commit graph: canonical timeline, alternate branches, a tongue-in-cheek "Gmail
 Branching Hypothesis," an interactive shell, and an in-browser LLM you can talk to.
 
@@ -23,10 +23,11 @@ The public site stays static. Optional AI and private analytics services are sep
 The semantic router distinguishes general questions from questions about Nishad
 or this site. General answers use a separate general-purpose prompt, no profile
 or personal-source excerpts, and only general conversation history. Personal/site
-answers retain the complete dated employment and education timelines from
-`ontology.js`, ordered oldest to newest, with internships and undocumented gaps
-distinguished, even when no additional retrieval is needed. Detailed technical
-highlights remain query-relevant; no separate résumé copy is maintained in the UI.
+answers retain the complete coarse employment and education timelines from
+`ontology.js`, ordered oldest to newest (durations and country only, no calendar
+dates), with internships and undocumented gaps distinguished, even when no
+additional retrieval is needed. Detailed technical highlights remain
+query-relevant; no separate résumé copy is maintained in the UI.
 The initial source router still sees the public source catalog and bounded
 conversation context to resolve follow-ups; answer and web-intent requests are
 filtered to the selected scope. Public-web addenda inherit that scoped prompt.
@@ -276,10 +277,11 @@ A faux zsh at the bottom of the page. Type `help` for the full list. Highlights:
 | `whoami`, `pwd`, `ls`, `date`, `echo` | basic shell-ish stuff |
 | `cat <file>` | read `README.md`, `about.txt`, `branches.txt`, `status.txt` |
 | `git status` / `git branch` / `git log` | inspect the "life" repo |
-| `timeline`, `branches`, `recruiter`, `linkedin`, `github` | jump around / open links |
+| `timeline`, `branches`, `recruiter`, `github` | jump around / open links |
+| `linkedin` | no profile link is published; see [Privacy / anonymity](#privacy--anonymity) |
 | `blog` | open the technical blog |
 | `brief`, `summary` (`vc`, `founder`, `investor`, `--mode vc` aliases) | render a deterministic technical summary with no model latency |
-| `projects`, `architecture`, `contact` | inspect technical receipts, the current system boundary, and public contact links |
+| `projects`, `architecture`, `contact` | inspect technical receipts, the current system boundary, and the public GitHub issue tracker (the only contact channel) |
 | `roulette`, `chaos`, `toffee`, `palette` | trigger the multiverse controls |
 | `spotify [connect\|status\|disconnect]` | optional Spotify login, consent, status, or local disconnect |
 | `vibe [short\|medium\|long]` | top items and optional music personality, genre guesses, Music MBTI, tarot, shuffle roast |
@@ -328,8 +330,9 @@ avoids per-request model startup; it does not eliminate prompt evaluation or
 generation time. Availability still depends on memory, power, connectivity and
 the Mac remaining awake. See the [Mac bootstrap and recovery runbook](inference/macos/README.md).
 
-The AI's knowledge (Nishad's career, projects, skills, lore, persona) lives in
-**`ontology.js`** — a single, heavily-commented source of truth. `buildSystemPrompt()`
+The AI's knowledge (Nishad's coarse career, projects, skills, lore, persona) lives in
+**`ontology.js`** — a single, heavily-commented source of truth. It holds no email,
+profile links, awards, school names or calendar dates by design. `buildSystemPrompt()`
 assembles the complete reference prompt; `buildChatSystemPrompt()` produces the
 latency-sensitive terminal summary used by Qwen, BYOK and browser fallback. Structured
 Spotify reports keep their separate schema prompt. To change what the AI knows, edit
@@ -342,7 +345,7 @@ Beyond free-form questions, the terminal has playful modes that steer the model:
 | --- | --- |
 | `interview` | an eccentric recruiter interviews Nishad using his real history |
 | `branch <topic>` | invents a detailed **fictional** alternate-timeline story |
-| `roast` | an affectionate roast of the career choices |
+| `roast` | an affectionate roast of the career choices (documented facts only) |
 | `hype` | over-the-top hype-man introduction |
 
 ### 🕹️ MULTIVERSE cheat code (bring-your-own-key)
@@ -388,6 +391,17 @@ When hosted mode is active, a neon badge appears in the terminal's title bar:
 - Spotify is opt-in. Its tokens use tab-scoped `sessionStorage`, not `localStorage`.
 - Optional music reports require a separate per-request data/permission confirmation before metadata goes through the site Worker to Mac-hosted Qwen, or directly to OpenAI only in explicit BYOK mode. Nothing goes to AI automatically. See [Spotify privacy & data flow](spotify-privacy.html).
 - Never commit API keys to this (public) repo.
+
+## Privacy / anonymity
+
+This site is built in public under a **first name only**. The repository and the
+published site deliberately omit a surname, social-profile links, email addresses,
+school and most employer names, exact dates and city-level locations; career facts
+are kept coarse (durations and country). `npm run build` runs
+`scripts/privacy-guard.mjs`, a hashed-token scan of `_site/` that fails the build if
+the surname, LinkedIn profile links, or consumer/corporate email addresses reach
+the published output. Contact is via the
+[public GitHub issue tracker](https://github.com/Nishad94/Nishad94.github.io/issues).
 
 ## Spotify POC: setup and policy prerequisite
 

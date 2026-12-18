@@ -191,9 +191,9 @@ async function run(name, contextOptions, query) {
   if (!result.simAdvanced) fail('Pune passive traffic simulation did not advance');
   flush();
 
-  // Landmark close-ups (hero Shaniwar Wada + West End Mall + Balewadi High Street + Microsoft Commerzone).
+  // Landmark close-ups (hero Shaniwar Wada + West End Mall + Balewadi High Street + Commerzone IT park).
   result.landmarks = [];
-  for (const id of (process.env.PUNE_SHOTS || 'shaniwar-wada,west-end-mall,balewadi-high-street,microsoft-yerawada').split(',')) {
+  for (const id of (process.env.PUNE_SHOTS || 'shaniwar-wada,west-end-mall,balewadi-high-street,commerzone-yerawada').split(',')) {
     const ok = await page.evaluate(i => window.__FOGSPLIT__.flyToLandmark(i, 2.2, true), id);
     await page.waitForTimeout(1200);
     await shot(`07-landmark-${id}`);

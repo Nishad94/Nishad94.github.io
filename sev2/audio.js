@@ -1,4 +1,4 @@
-// nishad://multiverse — SEV-2 "Midnight Clearinghouse" soundscape.
+// nishad://multiverse — SEV-2 "Triple Point" midnight soundscape.
 // 100% original, procedurally synthesized with the Web Audio API. Zero audio assets.
 // Warm analog sub pulse x midnight lounge x clearinghouse vault: calm, focused, never fatiguing.
 

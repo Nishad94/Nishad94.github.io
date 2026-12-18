@@ -130,13 +130,17 @@ cp worker/ai-proxy.js "$BASE/worker/"
 cp assets/inference-metrics-contract.js "$BASE/assets/"
 cp inference/macos/bridge-supervisor.sh "$BASE/bridge-supervisor.sh"
 chmod 700 "$BASE/bridge-supervisor.sh"
+```
 
-cp inference/macos/com.nishad.ai.llama.plist \
-  "$HOME/Library/LaunchAgents/com.nishad.ai.llama.plist"
-cp inference/macos/com.nishad.ai.gateway.plist \
-  "$HOME/Library/LaunchAgents/com.nishad.ai.gateway.plist"
-cp inference/macos/com.nishad.ai.bridge.plist \
-  "$HOME/Library/LaunchAgents/com.nishad.ai.bridge.plist"
+The example plists use the placeholder `/Users/YOUR_MAC_USER/...` for the home
+directory. Substitute your own macOS username before `launchctl bootstrap`; the
+`sed` command below does this with `$HOME` while copying.
+
+```sh
+for SERVICE in llama gateway bridge; do
+  sed "s#/Users/YOUR_MAC_USER#$HOME#g" "inference/macos/com.nishad.ai.$SERVICE.plist" \
+    > "$HOME/Library/LaunchAgents/com.nishad.ai.$SERVICE.plist"
+done
 ```
 
 Generate one gateway token, add it only to the installed gateway plist, and store
