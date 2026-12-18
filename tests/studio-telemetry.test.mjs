@@ -4,12 +4,26 @@ import { loadTelemetry, relativeAge, summarizeCatalog, summarizeMetrics, summari
 import { metricsFixture } from './inference-metrics-fixture.mjs';
 
 const head = 'a'.repeat(40);
+const olderHead = 'c'.repeat(40);
 const now = Date.parse('2026-12-18T00:00:00Z');
 
-test('summarizeRelease returns short SHA, ISO time and relative age', () => {
+test('summarizeRelease returns short SHA, ISO time and relative age for matching head', () => {
   const ts = now - 3 * 3600000;
-  assert.deepEqual(summarizeRelease({ head, subject: 'Ship it', releases: [{ ts }] }, now),
+  const newerTs = now - 3600000;
+  assert.deepEqual(summarizeRelease({ head, subject: 'Ship it', releases: [{ head, ts }] }, now),
     { sha: 'aaaaaaa', subject: 'Ship it', deployedAt: new Date(ts).toISOString(), age: '3h ago' });
+  assert.deepEqual(summarizeRelease({
+    head,
+    subject: 'Matched non-first entry',
+    releases: [{ head: olderHead, ts: newerTs }, { head, ts }]
+  }, now), { sha: 'aaaaaaa', subject: 'Matched non-first entry', deployedAt: new Date(ts).toISOString(), age: '3h ago' });
+  assert.deepEqual(summarizeRelease({
+    head,
+    subject: 'Mismatched head',
+    releases: [{ head: olderHead, ts: newerTs }]
+  }, now), { sha: 'aaaaaaa', subject: 'Mismatched head', deployedAt: null, age: null });
+  assert.deepEqual(summarizeRelease({ head, subject: 'Missing event head', releases: [{ ts }] }, now),
+    { sha: 'aaaaaaa', subject: 'Missing event head', deployedAt: null, age: null });
   assert.equal(summarizeRelease({ head, subject: 'x', releases: [] }, now).deployedAt, null);
   assert.equal(summarizeRelease({ head: 'not-a-sha', releases: [] }, now), null);
   assert.equal(relativeAge(now - 90000, now), '1m ago');
