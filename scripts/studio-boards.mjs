@@ -679,19 +679,32 @@ function buildNextGhPageRoute(initialRoute, nextPage) {
   return `${urlObj.pathname.replace(/^\/+/, '')}${urlObj.search}`;
 }
 
+function getItemTimestampMs(item) {
+  const ts = safeIsoTimestamp(item?.updated_at || item?.created_at);
+  return ts ? Date.parse(ts) : 0;
+}
+
 function deduplicateItems(items) {
-  const seen = new Set();
+  const indexByKey = new Map();
   const result = [];
+  let hasDuplicates = false;
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
     const key = item.id != null ? `id:${item.id}` : (item.number != null ? `num:${item.number}` : null);
     if (key) {
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (indexByKey.has(key)) {
+        hasDuplicates = true;
+        const prevIdx = indexByKey.get(key);
+        if (getItemTimestampMs(item) > getItemTimestampMs(result[prevIdx])) {
+          result[prevIdx] = item;
+        }
+        continue;
+      }
+      indexByKey.set(key, result.length);
     }
     result.push(item);
   }
-  return result;
+  return { items: result, hasDuplicates };
 }
 
 function getHeader(headers, name) {
@@ -789,8 +802,14 @@ async function fetchAllPagesFromGitHubApi(initialUrl, {
     partialReason = `page limit (${safeMaxPages})`;
   }
 
+  const { items, hasDuplicates } = deduplicateItems(collected);
+  if (allowPartial && hasDuplicates && !partial) {
+    partial = true;
+    partialReason = 'concurrent page shift';
+  }
+
   return {
-    items: deduplicateItems(collected),
+    items,
     partial,
     partialReason,
     pagesFetched
@@ -903,8 +922,14 @@ async function fetchAllPagesFromGhCli(initialRoute, {
     partialReason = `page limit (${safeMaxPages})`;
   }
 
+  const { items, hasDuplicates } = deduplicateItems(collected);
+  if (allowPartial && hasDuplicates && !partial) {
+    partial = true;
+    partialReason = 'concurrent page shift';
+  }
+
   return {
-    items: deduplicateItems(collected),
+    items,
     partial,
     partialReason,
     pagesFetched

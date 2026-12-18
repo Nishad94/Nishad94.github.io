@@ -559,6 +559,115 @@ test('REST rejects advertised-but-invalid rel="next" on issues (with fallback) a
   assert.ok(requestedCommentUrls.every(u => !u.includes('evil.example')));
 });
 
+test('REST and gh CLI mark comment enrichment partial when overlapping comment IDs shift across pages', async () => {
+  // Part A: REST comment pagination sees repeated comment ID across pages (concurrent edit shifted offset)
+  const restFetch = async url => {
+    const pageNum = new URL(url).searchParams.get('page') || '1';
+    if (url.includes('/issues/comments')) {
+      if (pageNum === '1') {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({
+            Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=updated&direction=desc&per_page=2&page=2>; rel="next"'
+          }),
+          json: async () => [
+            makeComment(901, 61, '**ETA:** Feb 1', '2026-12-18T02:20:00Z'),
+            makeComment(902, 62, '**ETA:** Feb 2 (v1)', '2026-12-18T02:10:00Z')
+          ]
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=updated&direction=desc&per_page=2&page=1>; rel="prev"'
+        }),
+        json: async () => [
+          makeComment(902, 62, '**ETA:** Feb 3 (v2)', '2026-12-18T02:25:00Z'),
+          makeComment(903, 63, '**ETA:** Feb 4', '2026-12-18T02:00:00Z')
+        ]
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        Link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=2&sort=updated&direction=desc&page=1>; rel="prev"'
+      }),
+      json: async () => [makeIssue(61), makeIssue(62), makeIssue(63)]
+    };
+  };
+
+  const restSnap = await fetchBoardsSnapshot({
+    env: { GH_TOKEN: 'synthetic-token' },
+    fetchImpl: restFetch,
+    execImpl: null,
+    perPage: 2,
+    maxPages: 5,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+
+  assert.equal(restSnap.source, 'github-api');
+  assert.equal(restSnap.summary.open_total, 3);
+  assert.equal(restSnap.comments_partial, true);
+  assert.match(restSnap.notice, /concurrent page shift after 2 pages/i);
+  assert.equal(restSnap.issues.find(i => i.number === 61)?.eta, 'Feb 1');
+  assert.equal(restSnap.issues.find(i => i.number === 62)?.eta, 'Feb 3 (v2)');
+  assert.equal(restSnap.issues.find(i => i.number === 63)?.eta, 'Feb 4');
+
+  // Part B: gh CLI comment pagination sees repeated comment ID across pages
+  const cliExec = async (_cmd, args) => {
+    const route = args.at(-1);
+    const pageNum = new URL(route, 'https://api.github.com/').searchParams.get('page') || '1';
+    if (route.includes('/issues/comments')) {
+      if (pageNum === '1') {
+        return {
+          stdout: ghHttpResponse(
+            [
+              makeComment(911, 71, '**ETA:** Mar 1', '2026-12-18T02:20:00Z'),
+              makeComment(912, 72, '**ETA:** Mar 2', '2026-12-18T02:10:00Z')
+            ],
+            { link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=updated&direction=desc&per_page=2&page=2>; rel="next"' }
+          )
+        };
+      }
+      return {
+        stdout: ghHttpResponse(
+          [
+            makeComment(912, 72, '**ETA:** Mar 2', '2026-12-18T02:10:00Z'),
+            makeComment(913, 73, '**ETA:** Mar 3', '2026-12-18T02:00:00Z')
+          ],
+          { link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues/comments?sort=updated&direction=desc&per_page=2&page=1>; rel="prev"' }
+        )
+      };
+    }
+    return {
+      stdout: ghHttpResponse(
+        [makeIssue(71), makeIssue(72), makeIssue(73)],
+        { link: '<https://api.github.com/repos/Nishad94/Nishad94.github.io/issues?state=open&per_page=2&sort=updated&direction=desc&page=1>; rel="prev"' }
+      )
+    };
+  };
+
+  const cliSnap = await fetchBoardsSnapshot({
+    env: {},
+    fetchImpl: null,
+    execImpl: cliExec,
+    perPage: 2,
+    maxPages: 5,
+    now: () => '2026-12-18T03:00:00Z'
+  });
+
+  assert.equal(cliSnap.source, 'gh-cli');
+  assert.equal(cliSnap.summary.open_total, 3);
+  assert.equal(cliSnap.comments_partial, true);
+  assert.match(cliSnap.notice, /concurrent page shift after 2 pages/i);
+  assert.equal(cliSnap.issues.find(i => i.number === 71)?.eta, 'Mar 1');
+  assert.equal(cliSnap.issues.find(i => i.number === 72)?.eta, 'Mar 2');
+  assert.equal(cliSnap.issues.find(i => i.number === 73)?.eta, 'Mar 3');
+});
+
 test('loadLocalBoardsSnapshot skips unavailable built snapshots so local Studio retries live fetch', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'studio-boards-unavailable-'));
   try {
