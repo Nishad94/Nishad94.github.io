@@ -1,1 +1,3 @@
 *.pdf binary
+# Baked Pune data is checksummed by manifest.json (bytes + sha256): never rewrite line endings.
+fogsplit/pune/data/** -text
