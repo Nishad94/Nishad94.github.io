@@ -1061,6 +1061,11 @@ test('epic filter keeps the epic and its sub-issues, composes with other filters
   assert.equal(filterIssues(issues, { epic: 'nope' }).length, 5);
   assert.deepEqual(countEpicIssues(issues, epics), { 20: 3, 98: 1 });
 
+  // Checklist-only sub-issues (no native parent link) still belong to the epic; closed ones do not.
+  const checklistEpics = [{ number: 98, state: 'open', sub_issues: [{ number: 104, state: 'open', status: 'ready' }, { number: 35, state: 'closed', status: 'done' }] }];
+  assert.deepEqual(filterIssues(issues, { epic: 98, epics: checklistEpics }).map(i => i.number), [98, 104]);
+  assert.deepEqual(countEpicIssues(issues, checklistEpics), { 98: 2 });
+
   assert.deepEqual(parseBoardViewParams('?epic=20', '', { epics }), { ...DEFAULT_VIEW, epic: 20 });
   assert.equal(parseBoardViewParams('', '#epic=98', { epics }).epic, 98);
   assert.equal(parseBoardViewParams('?epic=20', '#epic=98', { epics }).epic, 20);

@@ -118,22 +118,38 @@ export function openEpicNumbers(epics) {
   return numbers;
 }
 
-export function issueBelongsToEpic(issue, epic) {
+export function epicSubIssueNumbers(epics, epic) {
+  const number = normalizeEpicNumber(epic);
+  const members = new Set();
+  if (number === null) return members;
+  const match = (Array.isArray(epics) ? epics : []).find(item => normalizeEpicNumber(item?.number) === number);
+  for (const sub of Array.isArray(match?.sub_issues) ? match.sub_issues : []) {
+    const subNumber = normalizeEpicNumber(sub?.number);
+    if (subNumber !== null && sub.state !== 'closed' && sub.status !== 'done') members.add(subNumber);
+  }
+  return members;
+}
+
+export function issueBelongsToEpic(issue, epic, subIssueNumbers = null) {
   const number = normalizeEpicNumber(epic);
   if (number === null || !issue || typeof issue !== 'object') return false;
-  return issue.number === number || normalizeEpicNumber(issue.parent_issue) === number;
+  return issue.number === number ||
+    normalizeEpicNumber(issue.parent_issue) === number ||
+    Boolean(subIssueNumbers?.has(issue.number));
 }
 
 export function countEpicIssues(issues, epics) {
   const counts = {};
   for (const number of openEpicNumbers(epics)) {
-    counts[number] = (Array.isArray(issues) ? issues : []).filter(issue => issueBelongsToEpic(issue, number)).length;
+    const members = epicSubIssueNumbers(epics, number);
+    counts[number] = (Array.isArray(issues) ? issues : []).filter(issue => issueBelongsToEpic(issue, number, members)).length;
   }
   return counts;
 }
 
-export function filterIssues(issues, { status = 'all', priority = 'all', area = 'all', query = '', pr = 'all', epic = 'all', repo = DEFAULT_REPO } = {}) {
+export function filterIssues(issues, { status = 'all', priority = 'all', area = 'all', query = '', pr = 'all', epic = 'all', epics = [], repo = DEFAULT_REPO } = {}) {
   const normalizedEpic = epic === 'all' ? null : normalizeEpicNumber(epic);
+  const epicMembers = epicSubIssueNumbers(epics, normalizedEpic);
   const needle = normalizeBoardQuery(query).trim().toLowerCase();
   const normalizedArea = String(area || 'all').toLowerCase();
   const normalizedStatus = String(status || 'all').toLowerCase();
@@ -146,7 +162,7 @@ export function filterIssues(issues, { status = 'all', priority = 'all', area = 
     if (!issue || typeof issue !== 'object') return false;
     if (normalizedStatus !== 'all' && issue.status !== normalizedStatus) return false;
     if (normalizedPriority !== 'all' && normalizePriorityValue(issue.priority) !== normalizedPriority) return false;
-    if (normalizedEpic !== null && !issueBelongsToEpic(issue, normalizedEpic)) return false;
+    if (normalizedEpic !== null && !issueBelongsToEpic(issue, normalizedEpic, epicMembers)) return false;
     if (normalizedArea !== 'all') {
       const hasArea = Array.isArray(issue.area_labels) &&
         issue.area_labels.some(label => String(label).toLowerCase() === normalizedArea);
@@ -766,7 +782,7 @@ export function renderBoardsApp(snapshot, root = document) {
 
   function syncPriorityCounts() {
     if (priorityButtons.size === 0) return;
-    const priorityScope = filterIssues(issues, { ...state, priority: 'all', repo });
+    const priorityScope = filterIssues(issues, { ...state, priority: 'all', epics, repo });
     const priorityCounts = countPriorityIssues(priorityScope);
     for (const opt of PRIORITY_FILTER_OPTIONS) {
       const btn = priorityButtons.get(opt.id);
@@ -969,7 +985,7 @@ export function renderBoardsApp(snapshot, root = document) {
   function renderColumns() {
     syncUrl();
     syncPriorityCounts();
-    const filtered = sortIssues(filterIssues(issues, { ...state, repo }), state.sort);
+    const filtered = sortIssues(filterIssues(issues, { ...state, epics, repo }), state.sort);
     if (resultsSummary) {
       resultsSummary.textContent = isUnavailable
         ? 'Snapshot unavailable'
