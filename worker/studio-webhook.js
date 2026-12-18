@@ -50,9 +50,14 @@ export default {
       return new Response('Unauthorized', { status: 401 });
     }
 
+    const id = delivery.toLowerCase();
+    const insert = 'INSERT INTO github_receipts (delivery_id, event_type) VALUES (?, ?)';
     try {
       if (enabled(env)) {
-        const ctx = runtime(env);
+        // D1 batches are transactional. A duplicate fails the first statement,
+        // so no head, job or counter can change, even on concurrent delivery.
+        const batch = [env.RECEIPTS.prepare(insert).bind(id, event)];
+        const ctx = runtime(env, Date.now(), batch);
         let payload;
         if (size <= MAX_JSON) {
           try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
@@ -61,10 +66,15 @@ export default {
         ctx.count('received');
         ctx.count(await intake(ctx, event, payload) ? 'accepted' : 'rejected');
         await ctx.flush();
+        try {
+          await env.RECEIPTS.batch(batch);
+        } catch (error) {
+          const receipt = await env.RECEIPTS.prepare('SELECT 1 FROM github_receipts WHERE delivery_id=?').bind(id).first();
+          if (!receipt) throw error;
+        }
+      } else {
+        await env.RECEIPTS.prepare(`${insert} ON CONFLICT(delivery_id) DO NOTHING`).bind(id, event).run();
       }
-      await env.RECEIPTS.prepare(
-        'INSERT INTO github_receipts (delivery_id, event_type) VALUES (?, ?) ON CONFLICT(delivery_id) DO NOTHING'
-      ).bind(delivery.toLowerCase(), event).run();
     } catch {
       return new Response('Receipt storage unavailable', { status: 503 });
     }

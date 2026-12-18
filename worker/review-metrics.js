@@ -52,16 +52,13 @@ export async function health(ctx) {
     bucket(ctx.now) - 2 * TICK);
   const values = Object.fromEntries(rows.map(r => [r.key, r.n]));
   const dependencies = {};
-  let calls = 0, failed = 0;
+  let worst = (values['cf.errors'] || 0) / (values['cf.requests'] || 1);
   for (const dep of ['d1','github','ai']) {
     const attempts = values[`${dep}.attempts`] || 0, failures = values[`${dep}.failures`] || 0;
     dependencies[dep] = { attempts, failures, until: ctx.control[`${dep}_until`] || 0 };
-    calls += attempts;
-    failed += failures;
+    worst = Math.max(worst, failures / (attempts || 1));
   }
-  const errorRate = Math.min(1, Math.max(failed / (calls || 1),
-    (values['cf.errors'] || 0) / (values['cf.requests'] || 1)));
-  return { dependencies, errorRate, values };
+  return { dependencies, errorRate: Math.min(1, worst), values };
 }
 
 const digest = text => createHash('sha256').update(text).digest();

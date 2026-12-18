@@ -8,11 +8,13 @@ const LEASE = 120_000;
 
 function authority(pr) {
   const revision = c => [c.fullDatabaseId, c.updatedAt, c.isMinimized, c.state];
+  const feedback = c => !(c.author?.login === 'Nishad94' && c.body.startsWith(PREFIX) &&
+    c.body.includes('<!-- review-dispatch:v1 '));
   return JSON.stringify([pr.number, pr.state, pr.headRefName, pr.headRefOid, pr.baseRefName, pr.baseRef?.target?.oid, pr.title, pr.body,
-    pr.author?.login, pr.reviewDecision, pr.reviewRequests?.totalCount, pr.reviews.map(revision),
-    pr.comments.filter(c => !(c.author?.login === 'Nishad94' && c.body.startsWith(PREFIX) &&
-      c.body.includes('<!-- review-dispatch:v1 '))).map(revision),
-    pr.linked, pr.threads.map(t => [t.id, t.isResolved]), [...pr.findings].map(([id, f]) => [id, f.revision])]);
+    pr.author?.login, pr.labels.nodes, pr.reviewDecision, pr.reviewRequests?.totalCount, pr.reviews.map(revision),
+    pr.comments.filter(feedback).map(revision), pr.linked,
+    pr.threads.map(t => [t.id, t.isResolved, t.comments.filter(feedback).map(revision)]),
+    [...pr.findings].map(([id, f]) => [id, f.revision])]);
 }
 
 export async function runOne(env, id, now = Date.now()) {
@@ -53,6 +55,17 @@ export async function runOne(env, id, now = Date.now()) {
     if (!await ctx.one(`UPDATE dispatch_jobs SET stage=?,progress=?${fence}`, stage, JSON.stringify(progress), id, job.lease)) {
       throw new Error('Lost lease');
     }
+  };
+  ctx.saveBatch = async (members, stage, progress) => {
+    // Keep the lease until normal completion. Even if this invocation dies
+    // after the update, recovery observes the same membership as every peer.
+    const saved = await ctx.sql(`UPDATE dispatch_jobs SET stage=?,progress=?,due=?
+      WHERE pr=? AND stage='batch' AND id IN (SELECT value FROM json_each(?))
+      AND (state='queued' OR (id=? AND state='leased' AND lease=?))
+      AND EXISTS (SELECT 1 FROM dispatch_jobs WHERE id=? AND state='leased' AND lease=?)
+      RETURNING id`, stage, JSON.stringify(progress), now + TICK, job.pr, JSON.stringify(members),
+    id, job.lease, id, job.lease);
+    if (saved.length !== members.length) throw new Error('Batch membership changed');
   };
   try {
     job.progress = JSON.parse(job.progress);

@@ -56,7 +56,9 @@ cannot undo an external write: inspect the recorded marker and ref first.
 
 ## Operational limits
 
-- The signed path only verifies, filters and queues IDs. Payloads over 2 MiB
+- The signed path only verifies, filters and queues IDs. The receipt, queue
+  changes and counters commit in one D1 batch; duplicates cannot rewind the
+  observed head within the receipt retention window. Payloads over 2 MiB
   use the API backfill instead. Cron checks recent PRs, failed deliveries,
   expired leases and queued work. Incomplete or oversized API results cannot
   authorize changes. One job per invocation and one lease per PR; two-minute
@@ -79,7 +81,9 @@ cannot undo an external write: inspect the recorded marker and ref first.
   [shared review gate](../sev1/agent-harness/PR_REVIEW.md); stacked agent
   children target their parent branch, where the Pages workflow does not run.
   A non-draft, clean, matching agent child can squash into that branch only
-  after conversation and review feedback is accounted for. The Worker checks
+  after conversation and review feedback is accounted for. On a stacked
+  child, only acknowledgments can be triaged automatically. Other feedback
+  goes to the owner, never to another stacked repair. The Worker checks
   the entire batch before merging, and checks each result again before
   resolving. Small fix PRs must retain the accepted file blobs at landing.
   The resulting parent SHA must pass Pages and get a fresh Copilot review
@@ -95,8 +99,10 @@ cannot undo an external write: inspect the recorded marker and ref first.
   Fan-out starts at two and caps at six. Slow down at 70% estimated usage;
   at 90% pause backfill and non-urgent work, sending urgent generation to
   Copilot. Local D1 row and model estimates are not account billing; other apps
-  share the allowance. AI quota failures open a cooldown. A dependency or
-  invocation error rate over 20% drops writes for 30 healthy minutes.
+  share the allowance. AI quota failures open a cooldown. The highest of the
+  individual D1, GitHub, AI and invocation error rates drives alerts and
+  pauses writes above 20% for 30 healthy minutes. Each GitHub write checks
+  the shared pause again after eligibility checks.
 - Metrics use five-minute UTC buckets. Uptime measures observed cron heartbeats
   (24 hours and seven days), not a provider SLA. CPU and wall-time percentiles
   are in ms; memory is reported as limit failures, not utilization. The Actions

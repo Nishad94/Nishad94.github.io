@@ -20,7 +20,7 @@ export async function boundedJSON(response) {
   return JSON.parse(text + decoder.decode());
 }
 
-export function runtime(env, now = Date.now()) {
+export function runtime(env, now = Date.now(), intakeBatch) {
   const counts = { requests: 1 };
   const control = {};
   const pending = new Map();
@@ -33,6 +33,13 @@ export function runtime(env, now = Date.now()) {
 
   async function sql(query, ...args) {
     const db = env.RECEIPTS;
+    if (intakeBatch) {
+      // Webhook intake is write-only. Commit its queue and counters with the receipt.
+      count('d1.attempts');
+      count('writes');
+      intakeBatch.push(db.prepare(query).bind(...args));
+      return [];
+    }
     // D1 cannot record its own outage while unavailable. Locally trip first,
     // then publish the failure on the first successful half-open request.
     const until = outages.get(db);
@@ -95,6 +102,10 @@ export function runtime(env, now = Date.now()) {
     if (!read) {
       if (ctx.mode !== 'on') throw new Error('GitHub writes disabled');
       if (ctx.guard) await ctx.guard(path);
+      const latch = await one(`SELECT value FROM dispatch_control WHERE key='safe_until'`);
+      if (latch && JSON.parse(latch.value) > Math.max(now, Date.now())) {
+        throw Object.assign(new Error('Shared write pause'), { deferred: true });
+      }
     }
     const url = graph ? 'https://api.github.com/graphql' : `https://api.github.com/repos/${REPO}/${path}`;
     count('github.attempts');

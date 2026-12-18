@@ -43,7 +43,8 @@ export async function intake(ctx, event, payload) {
     return true;
   }
   if (!valid(pr?.number) || pr.draft !== false || pr.head?.repo?.full_name !== REPO ||
-      pr.base?.repo?.full_name !== REPO || ownerHeld(pr) || (pr.state === 'closed' && !pr.merged)) return false;
+      pr.base?.repo?.full_name !== REPO || ownerHeld(pr) ||
+      (pr.state === 'closed' && !pr.merged && !Number.isFinite(Date.parse(pr.merged_at)))) return false;
   if (event === 'pull_request' && ['opened','synchronize','ready_for_review','closed','reopened','unlabeled'].includes(action)) {
     await observe(ctx, pr.number, pr.head.sha);
     await enqueue(ctx, pr.number, 'scan', true);
@@ -67,7 +68,7 @@ const query = `query DispatchReview($number:Int!) {
       additions deletions mergeable mergeStateStatus reviewDecision reviewRequests(first:1){ totalCount }
       labels(first:100){ nodes { name } pageInfo { hasNextPage } }
       closingIssuesReferences(first:20) {
-        nodes { number title repository { nameWithOwner } labels(first:100){ nodes { name } pageInfo { hasNextPage } } }
+        nodes { number title body repository { nameWithOwner } labels(first:100){ nodes { name } pageInfo { hasNextPage } } }
         pageInfo { hasNextPage }
       }
       comments(first:100){ nodes { fullDatabaseId author { login } body isMinimized createdAt updatedAt } pageInfo { hasNextPage } }
@@ -95,16 +96,26 @@ function nodes(page) {
   return page.nodes;
 }
 
-export function needsTriage(review) {
-  if (!review.submittedAt || review.isMinimized || !review.body?.trim() ||
-      !['COMMENTED','APPROVED','CHANGES_REQUESTED'].includes(review.state)) return false;
-  if (!review.isCopilotCodeReview) return true;
+function reviewText(review) {
   const body = review.body.trim();
-  if (!/^(?:## Pull request overview|<!-- ccr-overview-)/i.test(body)) return true;
-  const overview = body.replace(/^<!-- ccr-overview-[^>]+-->/i, '').trim().replace(/^## Pull request overview/i, '').trim();
-  const summary = overview.replace(/^#+\s*(?:🟢\s*)?Approval recommended\s*$/gim, '').trim();
-  if (!summary && overview) return false;
-  return !/^(?:No (?:active review issues|comments|issues|findings)(?: (?:were |are )?(?:reported|found|remain))?|Copilot reviewed \d+(?: out of \d+)? (?:changed )?files? and generated (?:no|0) comments?)[.!]?$/i.test(summary);
+  if (!review.isCopilotCodeReview || !/^(?:## Pull request overview|<!-- ccr-overview-)/i.test(body)) return body;
+  // Remove the generated file inventory and duplicate links to inline findings,
+  // not independent prose before or after them.
+  const lines = body.split(/\r?\n/).map(line => line.trim());
+  const inventory = lines.some(line => /^\|?\s*File\s*\|\s*(?:Description|Changes?)\s*\|?$/i.test(line));
+  const residual = lines.filter(line => {
+    if (!line || /^(?:<!-- ccr-overview-[^>]+-->|## Pull request overview|### (?:🟢 )?Approval recommended|### (?:🟡 )?Changes recommended|\*\*No open issues\*\*(?: 🎉)?|<\/?details(?: open)?>|<sub>Review effort: [^<]+<\/sub>)$/i.test(line)) return false;
+    if (/^<summary>(?:<strong>)?(?:\d+ (?:open issues?|resolved since last review)|(?:Changed|Reviewed) files)(?:<\/strong>)?<\/summary>$/i.test(line)) return false;
+    if (/^- (?:<picture>.*<\/picture> )?\[[^\]]+\]\(https:\/\/github\.com\/Nishad94\/Nishad94\.github\.io\/pull\/\d+#discussion_r\d+\)(?: · New)?$/.test(line)) return false;
+    if (inventory && (/^\|[^|]*\|[^|]*\|$/.test(line) || /^#{2,4} (?:Changes|Files) reviewed$/i.test(line))) return false;
+    return !/^(?:No (?:active review issues|comments|issues|findings)(?: (?:were |are )?(?:reported|found|remain))?|No active review issues block [^.!?;]+|Copilot reviewed \d+(?: out of \d+)? (?:changed )?files?(?: in this pull request)? and generated (?:no|\d+) comments?)[.!]?$/i.test(line);
+  });
+  return residual.join('\n');
+}
+
+export function needsTriage(review) {
+  return !!(review.submittedAt && !review.isMinimized && review.body?.trim() &&
+    ['COMMENTED','APPROVED','CHANGES_REQUESTED'].includes(review.state) && reviewText(review));
 }
 
 export const findingKey = job => job.generation ? `${job.id}:r${job.generation}` : job.id;
@@ -142,7 +153,8 @@ export async function readPR(ctx, number) {
   }
   for (const c of comments) add('talk', c);
   for (const r of reviews) {
-    if (needsTriage(r)) add('review', r, null, r.isCopilotCodeReview);
+    if (needsTriage(r)) add('review', { ...r, body: reviewText(r),
+      overview: r.isCopilotCodeReview && /^(?:## Pull request overview|<!-- ccr-overview-)/i.test(r.body.trim()) }, null, r.isCopilotCodeReview);
   }
   const jobs = await ctx.sql('SELECT id,generation FROM dispatch_jobs WHERE pr=? AND generation>0', number);
   const clarifications = new Map();

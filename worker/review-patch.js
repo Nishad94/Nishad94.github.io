@@ -23,12 +23,12 @@ function allowed(path) {
   return parts.length <= 8 && parts.every(component) &&
     /^(?:studio|fogsplit|sev1|sev2|blog|posts|tests|scripts)\//.test(path) &&
     /\.(?:[cm]?js|css|html|md|py|ts|tsx|jsx)$/.test(path) &&
-    !/^scripts\/(?:.*\/)?(?:studio|dispatcher)(?:[./_-]|$)/i.test(path) &&
+    !/^scripts\/(?:.*\/)?(?:studio|dispatcher|privacy-guard)(?:[./_-]|$)/i.test(path) &&
     !/(?:^|\/)(?:worker|inference|dashboard|ci|ops|release|publish|build-site|studio-(?:server|owner|copilot|pr-review)|agent-harness|security|keys?|certs?|pay|session)(?:[./_-]|$)/i.test(path);
 }
 
 // A discussion or review summary isn't necessarily a request for a coding session.
-function nonRequest(body) {
+export function nonRequest(body) {
   const rest = body.trim().replace(/^(?:thanks(?: so much)?|thank you|lgtm|looks good(?: to me)?|ack|noted|approved|sounds good|got it|👍)(?:[!.,;:\s-]+|$)/i, '');
   const status = rest.replace(/^(?:status|update):\s*/i, '').replace(/[.!]+$/, '');
   return !rest || /^no (?:changes?|action) (?:needed|required)$/i.test(status) ||
@@ -194,17 +194,20 @@ function applyEdit(ctx, { path, line }, { before, after }, limit, mode) {
 }
 
 export async function planFix({ runAI, api, finding, sha, sourceSha = sha, changedLines, maxLines = 20 }) {
-  const { path, line, body, kind } = finding ?? {};
+  const { path, line, kind } = finding ?? {};
+  const overview = kind === 'review' && finding.root?.overview;
+  const body = overview ? finding.body.replace(/\bworkflows?\b/gi, 'automation') : finding?.body;
   const answer = finding?.answer ?? '';
+  const fallback = () => overview ? HOLD : unclassified(kind, body);
   if (typeof body === 'string' && body.length <= 2048 && nonRequest(body)) return { kind: 'skip' };
   if ((path != null && path !== '' && !allowed(path)) ||
       (line != null && !Number.isSafeInteger(line)) ||
       typeof body !== 'string' || body.length > 2048 || !body.trim() ||
-      typeof answer !== 'string' || answer.length > 1024 || [body, answer].some(s => controls.test(s) || unsafe(s))) return unclassified(kind, body);
+      typeof answer !== 'string' || answer.length > 1024 || [body, answer].some(s => controls.test(s) || unsafe(s))) return fallback();
   const review = { path, line, body, answer };
   const label = await generate(runAI, CLASSIFIER, classification,
     'Classify the review finding considering the optional owner answer. decision: none for acknowledgments, summaries, or no requested change; clear only for a safe, unambiguous local fix; otherwise ambiguous, risky, or unsupported. lines: estimate total deletions plus additions (0 if unknown).', review);
-  if (!label) return unclassified(kind, body);
+  if (!label) return fallback();
   if (label.decision === 'none') return { kind: 'skip' };
   if (label.decision === 'ambiguous' || label.decision === 'risky') return { kind: 'ask' };
   if (!allowed(path) || !oid(sha) || !oid(sourceSha) || !Number.isSafeInteger(line) || line < 1 ||

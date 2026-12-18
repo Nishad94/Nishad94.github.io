@@ -9,7 +9,7 @@ const query = `query StudioReview($number: Int!) {
       labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
       closingIssuesReferences(first: 20) {
         nodes {
-          number title repository { nameWithOwner }
+          number title body repository { nameWithOwner }
           labels(first: 100) { nodes { name } pageInfo { hasNextPage } }
         }
         pageInfo { hasNextPage }
@@ -81,11 +81,11 @@ function issueNumber(repository, number) {
 
 function issueMetadata(number, issue, labels) {
   if (issue?.number !== number || issue.pull_request || typeof issue.title !== 'string' ||
-      !issue.title.trim() || !Array.isArray(labels) ||
+      !issue.title.trim() || typeof issue.body !== 'string' || !Array.isArray(labels) ||
       labels.some(label => typeof label?.name !== 'string' || !label.name.trim())) {
     throw new Error('Incomplete or mismatched linked issue.');
   }
-  return { number, title: issue.title, labels: labels.map(({ name }) => ({ name })) };
+  return { number, title: issue.title, body: issue.body, labels: labels.map(({ name }) => ({ name })) };
 }
 
 function relatedIssueNumbers(body, closing) {
@@ -137,7 +137,9 @@ export async function linkedIssues(pr, api) {
         issue.repository_url?.toLowerCase() !== `https://api.github.com/repos/${repo}`.toLowerCase()) {
       throw new Error('Unexpected linked issue repository.');
     }
-    issues.set(number, issueMetadata(number, issue, issue?.labels));
+    // REST returns null for an empty description; an omitted body is incomplete.
+    const related = issue?.body === null ? { ...issue, body: '' } : issue;
+    issues.set(number, issueMetadata(number, related, related?.labels));
   }
   return [...issues.values()];
 }

@@ -7,7 +7,7 @@ const repo = 'Nishad94/Nishad94.github.io';
 const head = 'a'.repeat(40);
 const base = 'b'.repeat(40);
 const page = (...nodes) => ({ nodes, pageInfo: { hasNextPage: false } });
-const closing = (number, title, labels = page()) => ({ number, title, repository: { nameWithOwner: repo }, labels });
+const closing = (number, title, labels = page()) => ({ number, title, body: '', repository: { nameWithOwner: repo }, labels });
 
 function fixture() {
   const review = {
@@ -124,13 +124,13 @@ test('closing and non-closing issues are normalized, deduplicated and checked fo
   const paths = [];
   const issues = await linkedIssues(pr, async path => {
     paths.push(path);
-    return { number: Number(path.split('/')[1]), title: 'Related', labels: [{ name: 'testing', color: 'abc' }] };
+    return { number: Number(path.split('/')[1]), title: 'Related', body: null, labels: [{ name: 'testing', color: 'abc' }] };
   });
   assert.deepEqual(paths, ['issues/9', 'issues/10']);
   assert.deepEqual(issues, [
-    { number: 8, title: 'Original', labels: [] },
-    { number: 9, title: 'Related', labels: [{ name: 'testing' }] },
-    { number: 10, title: 'Related', labels: [{ name: 'testing' }] }
+    { number: 8, title: 'Original', body: '', labels: [] },
+    { number: 9, title: 'Related', body: '', labels: [{ name: 'testing' }] },
+    { number: 10, title: 'Related', body: '', labels: [{ name: 'testing' }] }
   ]);
   pr.closingIssuesReferences = page(closing(8, 'Chronicle AI harness'));
   pr.body = '';
@@ -143,7 +143,7 @@ test('CLI and Worker hold on a related issue title or label, even without closin
     `See [context](https://github.com/${repo}/issues/9)`]) {
     const { pr, run } = fixture();
     pr.body = body;
-    const issue = { number: 9, title: 'Ordinary issue', labels: [] };
+    const issue = { number: 9, title: 'Ordinary issue', body: '', labels: [] };
     const graph = { data: { repository: { pullRequest: pr } } };
     const cli = path => {
       if (path === 'graphql') return graph;
@@ -165,6 +165,38 @@ test('CLI and Worker hold on a related issue title or label, even without closin
   }
 });
 
+test('closing and related issue body edits invalidate inspection and body-only owner holds block merge', async () => {
+  for (const isClosing of [true, false]) {
+    const { pr, run } = fixture();
+    const issue = isClosing ? closing(8, 'Task') : { number: 8, title: 'Task', body: null, labels: [] };
+    if (isClosing) pr.closingIssuesReferences = page(issue);
+    else pr.body = 'Refs #8';
+    const check = snapshot => checkGate(7, head, snapshot, async (path, request) => {
+      if (path === 'graphql') {
+        assert.match(request.query, /closingIssuesReferences[^}]+\bbody\b/);
+        return { data: { repository: { pullRequest: pr } } };
+      }
+      if (path === 'actions/runs/23') return run;
+      assert.equal(path, 'issues/8');
+      return issue;
+    });
+    const initial = await check();
+    assert.equal((await check(initial.snapshot)).ready, true);
+    issue.body = 'Revised acceptance criteria.';
+    const edited = await check(initial.snapshot);
+    assert.deepEqual(edited.blockers, ['inspect feedback for this snapshot']);
+    assert.equal((await check(edited.snapshot)).ready, true);
+    issue.body = 'Do not merge until confirmed.';
+    const held = await check(edited.snapshot);
+    assert.notEqual(held.snapshot, edited.snapshot);
+    assert.deepEqual((await check(held.snapshot)).blockers, ['owner-only review']);
+    delete issue.body;
+    await assert.rejects(check(held.snapshot), /Incomplete/);
+    issue.body = isClosing ? null : false;
+    await assert.rejects(check(held.snapshot), /Incomplete/);
+  }
+});
+
 test('explicit references include qualified names and lists, but not generated prose or example numbers', async () => {
   const { pr } = fixture();
   pr.body = [
@@ -179,7 +211,7 @@ test('explicit references include qualified names and lists, but not generated p
   const result = await linkedIssues(pr, async path => {
     const number = Number(path.split('/')[1]);
     calls.push(number);
-    return { number, title: 'Related', labels: [] };
+    return { number, title: 'Related', body: '', labels: [] };
   });
   assert.deepEqual(calls.sort((a, b) => a - b), [8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
   assert.equal(result.length, calls.length);
@@ -204,7 +236,7 @@ test('unknown, truncated or mismatched issue provenance cannot clear inspection'
     await assert.rejects(linkedIssues({ ...pr, closingIssuesReferences: refs }, assert.fail), /Incomplete|Unknown/);
   }
   pr.body = 'Relates to #8';
-  const issue = { number: 8, title: 'Task', labels: [] };
+  const issue = { number: 8, title: 'Task', body: '', labels: [] };
   for (const bad of [null, { ...issue, number: 9 }, { ...issue, title: null }, { ...issue, labels: [{}] },
     { ...issue, pull_request: {} }, { ...issue, repository_url: null },
     { ...issue, repository_url: 'https://api.github.com/repos/another/repo' }]) {
