@@ -9,6 +9,13 @@
 export const AUTO_AGENT_ID = '__auto__';
 export const DEFAULT_KEYLESS_MAX_REQUESTS = 4;
 export const DEFAULT_SERIAL_MAX_REQUESTS = 5;
+export const DEFAULT_GATEWAY_MAX_REQUESTS = 5;
+export const DEFAULT_GATEWAY_MAX_REQUEST_BYTES = 32768;
+export const DEFAULT_GATEWAY_MAX_MESSAGE_CHARS = 20000;
+export const COPILOT_MAX_USER_CHARS = 4000;
+
+const UTF8_ENCODER = new TextEncoder();
+const VALID_TRANSPORTS = new Set(['keyless', 'byok', 'copilot']);
 
 const RATE_LIMIT_ERROR_CODES = new Set([
   'queue_full',
@@ -190,7 +197,7 @@ export function scheduleWaves(steps = []) {
   for (const step of steps) {
     const deps = Array.isArray(step.depends_on) ? step.depends_on : [];
     for (const dep of deps) {
-      if (!byId.has(dep) || dep === step.id) {
+      if (typeof dep !== 'string' || !dep || !byId.has(dep) || dep === step.id) {
         throw new OrchestratorPlanError(`Invalid dependency "${dep}" on step "${step.id}".`);
       }
       inDegree.set(step.id, inDegree.get(step.id) + 1);
@@ -301,7 +308,9 @@ export function validateRoutingPlan(raw, agents = [], skills = [], {
       id: stepId,
       agent: agentId,
       task: cleanText(item.task || prompt || `Apply ${agentId} specialty to the request.`, 280),
-      depends_on: Array.isArray(item.depends_on) ? item.depends_on.map(d => String(d ?? '').trim()).filter(Boolean) : []
+      depends_on: Array.isArray(item.depends_on)
+        ? item.depends_on.map(d => (typeof d === 'string' ? d.trim() : d))
+        : []
     });
   }
 
@@ -309,7 +318,7 @@ export function validateRoutingPlan(raw, agents = [], skills = [], {
     throw new OrchestratorPlanError('Routing plan had no valid specialist steps.');
   }
 
-  // Deduplicate edges without stripping unknown/self IDs so scheduleWaves rejects malformed DAGs.
+  // Deduplicate edges without stripping empty/null/unknown/self IDs so scheduleWaves rejects malformed DAGs.
   for (const step of specialistSteps) {
     step.depends_on = [...new Set(step.depends_on)];
   }
@@ -490,12 +499,37 @@ export function fallbackRoutePrompt(prompt, agents = [], skills = [], {
   };
 }
 
+export function utf8ByteLength(text) {
+  return UTF8_ENCODER.encode(String(text || '')).length;
+}
+
+export function measureGatewayPayloadBytes(messages) {
+  return utf8ByteLength(JSON.stringify({ mode: 'chat', messages }));
+}
+
+function sliceSafeChars(text, maxLen) {
+  const str = String(text || '');
+  const limit = Math.max(0, Math.floor(maxLen));
+  if (str.length <= limit) return str;
+  let end = limit;
+  if (end > 0) {
+    const code = str.charCodeAt(end - 1);
+    if (code >= 0xD800 && code <= 0xDBFF) end -= 1;
+  }
+  return str.slice(0, Math.max(0, end));
+}
+
 export function compactStepOutput(text, maxChars = 1100) {
   const clean = String(text || '').trim();
-  if (clean.length <= maxChars) return clean;
-  const slice = clean.slice(0, maxChars);
+  const limit = Math.max(0, Math.floor(maxChars));
+  if (clean.length <= limit) return clean;
+  const suffix = '\n…[compacted]';
+  if (limit <= suffix.length) return sliceSafeChars(clean, limit).trim();
+  const innerLimit = limit - suffix.length;
+  const slice = sliceSafeChars(clean, innerLimit);
   const lastBreak = Math.max(slice.lastIndexOf('\n'), slice.lastIndexOf('. '));
-  return (lastBreak > maxChars * 0.55 ? slice.slice(0, lastBreak + 1) : slice).trim() + '\n…[compacted]';
+  const body = (lastBreak > innerLimit * 0.55 ? slice.slice(0, lastBreak + 1) : slice).trim();
+  return `${body}${suffix}`;
 }
 
 export function boundConversationHistory(history = [], {
@@ -508,7 +542,7 @@ export function boundConversationHistory(history = [], {
     .slice(-maxMessages)
     .map(m => ({ role: m.role, content: compactStepOutput(m.content, maxPerMessage) }));
 
-  if (!valid.length) return [];
+  if (!valid.length || maxTotalChars <= 0) return [];
 
   // Keep the most recent turns within the total character budget so full gateway payloads stay under 32 KB.
   const keptReversed = [];
@@ -527,6 +561,58 @@ export function boundConversationHistory(history = [], {
   return keptReversed.reverse();
 }
 
+function normalizeBudgetLimit(value, fallback) {
+  if (value === undefined) return fallback;
+  if (value === null || value === Infinity) return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+function normalizeTransportOption(transport, maxConcurrency = 1) {
+  if (typeof transport === 'string') {
+    const cleaned = transport.trim().toLowerCase();
+    if (VALID_TRANSPORTS.has(cleaned)) return { transport: cleaned, explicit: true };
+  }
+  return { transport: maxConcurrency > 1 ? 'byok' : 'keyless', explicit: false };
+}
+
+function isKeylessGatewayProvider(provider) {
+  return /\b(?:qwen|self-hosted|local studio llm proxy)\b/i.test(String(provider || ''));
+}
+
+function isByokOrCopilotProvider(provider) {
+  return /\b(?:openai|byok|copilot)\b/i.test(String(provider || ''));
+}
+
+function isCopilotRouterSkipError(err) {
+  if (!err) return false;
+  if (err.skipped === true || err.localSkip === true) return true;
+  return /using fast local bm25 router for copilot|copilot text bridge/i.test(String(err.message || ''));
+}
+
+function trimMessageContentToPayloadBytes(messages, index, maxRequestBytes) {
+  if (measureGatewayPayloadBytes(messages) <= maxRequestBytes) return;
+  const original = messages[index].content;
+  const suffix = '\n…[compacted]';
+  let lo = 0;
+  let hi = original.length;
+  let best = '';
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const candidate = mid === original.length
+      ? original
+      : (mid > suffix.length ? `${sliceSafeChars(original, mid - suffix.length).trimEnd()}${suffix}` : sliceSafeChars(original, mid));
+    messages[index].content = candidate;
+    if (measureGatewayPayloadBytes(messages) <= maxRequestBytes) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  messages[index].content = best;
+}
+
 export function buildOrchestratedStepMessages({
   step,
   agent,
@@ -534,56 +620,227 @@ export function buildOrchestratedStepMessages({
   upstreamOutputs = [],
   userPrompt = '',
   studioContextText = '',
-  history = []
+  history = [],
+  transport = 'keyless',
+  maxRequestBytes,
+  maxMessageChars,
+  maxUserChars
 }) {
-  const sysParts = [
-    `You are "${agent.name}" (role_id: ${agent.id}, category: ${agent.category}).`,
-    agent.lens ? `Lens: ${agent.lens}` : '',
-    agent.systemPrompt || agent.mission || 'Respond concretely in your specialist voice.'
-  ].filter(Boolean);
-
-  if (matchedSkills.length) {
-    const skillBlocks = matchedSkills.map(sk =>
-      `[Loaded Repo Skill: ${sk.name} (${sk.path})]\n${String(sk.body || sk.description || '').trim()}`
-    );
-    sysParts.push(skillBlocks.join('\n\n'));
-  }
-
-  if (studioContextText) sysParts.push(studioContextText);
-
-  if (step.role === 'critic') {
-    sysParts.push('ORCHESTRATION ROLE: 1-Pass Critic Gate. Review upstream specialist drafts critically. Output concise bullets: (1) Verdict (PASS or PASS WITH REPAIRS), (2) Sharpest Objection / Blind Spot, (3) Concrete Repair to fold into the final plan.');
-  } else if (step.role === 'synthesizer') {
-    sysParts.push('ORCHESTRATION ROLE: Final Synthesizer. Merge the upstream specialist contributions and critic repairs into ONE cohesive, scannable, concrete execution plan for the Creative Director. Avoid repetition; preserve the best platform/technical specifics and any loaded skill checklists.');
-  } else {
-    sysParts.push('ORCHESTRATION ROLE: Specialist Contributor. Stay strictly in your lane, be concrete and concise (4-8 sharp bullets or a tight shot-list/spec), and never fabricate live data or claim actions you did not execute.');
-  }
-
-  const boundedHistory = boundConversationHistory(history);
-  const userParts = [];
-  if (boundedHistory.length) {
-    userParts.push(
-      'Recent Conversation History:\n' + boundedHistory.map(m =>
-        `${m.role === 'user' ? 'Creative Director' : 'Orchestrator'}:\n${m.content}`
-      ).join('\n\n')
-    );
-  }
-  userParts.push(
-    `Original Creative Director Prompt:\n${String(userPrompt || '').trim()}`,
-    `Your Assigned Sub-Task:\n${step.task}`
+  const effectiveTransport = normalizeTransportOption(transport, 1).transport;
+  const effectiveMaxUserChars = normalizeBudgetLimit(
+    maxUserChars,
+    effectiveTransport === 'copilot' ? COPILOT_MAX_USER_CHARS : null
   );
-  if (upstreamOutputs.length) {
-    userParts.push(
-      'Upstream Outputs (compacted):\n' + upstreamOutputs.map(up =>
-        `### ${up.agentName} (${up.agentId} · ${up.role})\n${compactStepOutput(up.text, 1100)}`
+  const effectiveMaxMessageChars = normalizeBudgetLimit(
+    maxMessageChars,
+    effectiveTransport === 'copilot' ? null : DEFAULT_GATEWAY_MAX_MESSAGE_CHARS
+  );
+  const effectiveMaxRequestBytes = normalizeBudgetLimit(
+    maxRequestBytes,
+    effectiveTransport === 'copilot' ? null : DEFAULT_GATEWAY_MAX_REQUEST_BYTES
+  );
+
+  const identityLine = `You are "${agent.name}" (role_id: ${agent.id}, category: ${agent.category}).`;
+  const lensLine = agent.lens ? `Lens: ${agent.lens}` : '';
+  const personaBody = String(agent.systemPrompt || agent.mission || 'Respond concretely in your specialist voice.').trim();
+
+  const skillBlock = matchedSkills.length
+    ? matchedSkills.map(sk =>
+        `[Loaded Repo Skill: ${sk.name} (${sk.path})]\n${String(sk.body || sk.description || '').trim()}`
       ).join('\n\n')
-    );
+    : '';
+
+  let roleInstruction;
+  if (step.role === 'critic') {
+    roleInstruction = 'ORCHESTRATION ROLE: 1-Pass Critic Gate. Review upstream specialist drafts critically. Output concise bullets: (1) Verdict (PASS or PASS WITH REPAIRS), (2) Sharpest Objection / Blind Spot, (3) Concrete Repair to fold into the final plan.';
+  } else if (step.role === 'synthesizer') {
+    roleInstruction = 'ORCHESTRATION ROLE: Final Synthesizer. Merge the upstream specialist contributions and critic repairs into ONE cohesive, scannable, concrete execution plan for the Creative Director. Avoid repetition; preserve the best platform/technical specifics and any loaded skill checklists.';
+  } else {
+    roleInstruction = 'ORCHESTRATION ROLE: Specialist Contributor. Stay strictly in your lane, be concrete and concise (4-8 sharp bullets or a tight shot-list/spec), and never fabricate live data or claim actions you did not execute.';
   }
 
-  return [
-    { role: 'system', content: sysParts.join('\n\n') },
-    { role: 'user', content: userParts.join('\n\n') }
+  let includeContext = Boolean(studioContextText);
+  let personaCap = null;
+  const buildSystemContent = () => [
+    identityLine,
+    lensLine,
+    personaCap === null ? personaBody : compactStepOutput(personaBody, personaCap),
+    skillBlock,
+    includeContext ? studioContextText : '',
+    roleInstruction
+  ].filter(Boolean).join('\n\n');
+
+  let promptText = String(userPrompt || '').trim();
+  let taskText = String(step.task || '').trim();
+  let upstreamPerItem = 1100;
+  let historyEntries = boundConversationHistory(history);
+
+  const formatHistoryBlock = entries => (
+    entries.length
+      ? 'Recent Conversation History:\n' + entries.map(m =>
+          `${m.role === 'user' ? 'Creative Director' : 'Orchestrator'}:\n${m.content}`
+        ).join('\n\n')
+      : ''
+  );
+
+  const formatUpstreamBlock = perItem => (
+    upstreamOutputs.length
+      ? 'Upstream Outputs (compacted):\n' + upstreamOutputs.map(up =>
+          `### ${up.agentName} (${up.agentId} · ${up.role})\n${compactStepOutput(up.text, perItem)}`
+        ).join('\n\n')
+      : ''
+  );
+
+  const buildUserContent = (entries = historyEntries, perItem = upstreamPerItem, pText = promptText, tText = taskText) => {
+    const parts = [];
+    const hBlock = formatHistoryBlock(entries);
+    if (hBlock) parts.push(hBlock);
+    parts.push(
+      `Original Creative Director Prompt:\n${pText}`,
+      `Your Assigned Sub-Task:\n${tText}`
+    );
+    const uBlock = formatUpstreamBlock(perItem);
+    if (uBlock) parts.push(uBlock);
+    return parts.join('\n\n');
+  };
+
+  // Enforce per-user-message character budget (e.g. 4,000 chars for Copilot bridge or 20,000 chars for gateway).
+  // Always reserve room for the current task, prompt, and upstream outputs before adding optional history.
+  const userCharLimit = (effectiveMaxUserChars !== null && effectiveMaxMessageChars !== null)
+    ? Math.min(effectiveMaxUserChars, effectiveMaxMessageChars)
+    : (effectiveMaxUserChars ?? effectiveMaxMessageChars);
+
+  if (userCharLimit !== null) {
+    const requiredWithoutHistory = buildUserContent([], upstreamPerItem, promptText, taskText);
+    if (requiredWithoutHistory.length > userCharLimit) {
+      historyEntries = [];
+      if (upstreamOutputs.length > 0) {
+        const taskCap = Math.min(taskText.length, Math.max(120, Math.floor(userCharLimit * 0.2)));
+        taskText = compactStepOutput(taskText, taskCap);
+        const skeletonLen = buildUserContent([], 0, '', taskText).length;
+        const available = Math.max(0, userCharLimit - skeletonLen);
+        const minPromptShare = Math.min(promptText.length, Math.max(160, Math.floor(available * 0.25)));
+        const maxPromptShare = Math.min(promptText.length, Math.max(minPromptShare, Math.floor(available * 0.45)));
+        const fullUpstreamChars = upstreamOutputs.reduce((acc, up) => acc + Math.min(String(up.text || '').trim().length, upstreamPerItem), 0);
+        const promptBudget = fullUpstreamChars + maxPromptShare <= available
+          ? maxPromptShare
+          : Math.min(promptText.length, Math.max(minPromptShare, available - fullUpstreamChars));
+        promptText = compactStepOutput(promptText, Math.max(80, promptBudget));
+        const remainingForUpstream = Math.max(0, userCharLimit - buildUserContent([], 0, promptText, taskText).length);
+        upstreamPerItem = Math.max(40, Math.floor(remainingForUpstream / upstreamOutputs.length));
+        while (buildUserContent([], upstreamPerItem, promptText, taskText).length > userCharLimit && upstreamPerItem > 24) {
+          upstreamPerItem = Math.max(24, upstreamPerItem - 24);
+        }
+      }
+      if (buildUserContent([], upstreamPerItem, promptText, taskText).length > userCharLimit) {
+        const overflow = buildUserContent([], upstreamPerItem, promptText, taskText).length - userCharLimit;
+        promptText = compactStepOutput(promptText, Math.max(40, promptText.length - overflow));
+      }
+      if (buildUserContent([], upstreamPerItem, promptText, taskText).length > userCharLimit) {
+        const overflow = buildUserContent([], upstreamPerItem, promptText, taskText).length - userCharLimit;
+        taskText = compactStepOutput(taskText, Math.max(40, taskText.length - overflow));
+      }
+    } else if (historyEntries.length > 0) {
+      const remainingForHistory = userCharLimit - requiredWithoutHistory.length - 'Recent Conversation History:\n'.length - 2;
+      if (remainingForHistory < 80) {
+        historyEntries = [];
+      } else {
+        historyEntries = boundConversationHistory(history, {
+          maxTotalChars: remainingForHistory,
+          maxPerMessage: Math.min(1200, remainingForHistory)
+        });
+        while (historyEntries.length > 0 && buildUserContent(historyEntries).length > userCharLimit) {
+          if (historyEntries.length > 1) {
+            historyEntries.shift();
+          } else {
+            const overflow = buildUserContent(historyEntries).length - userCharLimit;
+            const nextCap = historyEntries[0].content.length - overflow;
+            if (nextCap < 40) historyEntries = [];
+            else historyEntries[0] = { role: historyEntries[0].role, content: compactStepOutput(historyEntries[0].content, nextCap) };
+          }
+        }
+      }
+    }
+  }
+
+  let sysContent = buildSystemContent();
+  let userContent = buildUserContent();
+
+  if (userCharLimit !== null && userContent.length > userCharLimit) {
+    userContent = compactStepOutput(userContent, userCharLimit);
+  }
+
+  // Enforce per-message char cap on system message while preserving full repo skill instructions.
+  if (effectiveMaxMessageChars !== null && sysContent.length > effectiveMaxMessageChars) {
+    if (includeContext) {
+      includeContext = false;
+      sysContent = buildSystemContent();
+    }
+    if (sysContent.length > effectiveMaxMessageChars) {
+      const overflow = sysContent.length - effectiveMaxMessageChars;
+      personaCap = Math.max(120, personaBody.length - overflow);
+      sysContent = buildSystemContent();
+    }
+    if (sysContent.length > effectiveMaxMessageChars) {
+      sysContent = compactStepOutput(sysContent, effectiveMaxMessageChars);
+    }
+  }
+
+  const messages = [
+    { role: 'system', content: sysContent },
+    { role: 'user', content: userContent }
   ];
+
+  // Enforce exact serialized UTF-8 byte ceiling (32,768 bytes on the self-hosted gateway).
+  // Trim optional studio context and conversation history first while preserving full skill instructions.
+  if (effectiveMaxRequestBytes !== null && measureGatewayPayloadBytes(messages) > effectiveMaxRequestBytes) {
+    if (includeContext) {
+      includeContext = false;
+      messages[0].content = buildSystemContent();
+    }
+
+    while (historyEntries.length > 0 && measureGatewayPayloadBytes(messages) > effectiveMaxRequestBytes) {
+      if (historyEntries.length > 1) {
+        historyEntries.shift();
+      } else if (historyEntries[0].content.length > 320) {
+        historyEntries[0] = {
+          role: historyEntries[0].role,
+          content: compactStepOutput(historyEntries[0].content, Math.floor(historyEntries[0].content.length / 2))
+        };
+      } else {
+        historyEntries = [];
+      }
+      messages[1].content = buildUserContent();
+    }
+
+    while (upstreamOutputs.length > 0 && upstreamPerItem > 140 && measureGatewayPayloadBytes(messages) > effectiveMaxRequestBytes) {
+      upstreamPerItem = Math.max(140, Math.floor(upstreamPerItem * 0.65));
+      messages[1].content = buildUserContent();
+    }
+
+    while (promptText.length > 240 && measureGatewayPayloadBytes(messages) > effectiveMaxRequestBytes) {
+      promptText = compactStepOutput(promptText, Math.max(240, Math.floor(promptText.length * 0.65)));
+      messages[1].content = buildUserContent();
+    }
+
+    if (measureGatewayPayloadBytes(messages) > effectiveMaxRequestBytes) {
+      // Check whether the system message leaves room for the user message without touching skills.
+      const minUserProbe = [{ role: 'system', content: messages[0].content }, { role: 'user', content: '' }];
+      if (measureGatewayPayloadBytes(minUserProbe) + 256 > effectiveMaxRequestBytes) {
+        personaCap = 120;
+        messages[0].content = buildSystemContent();
+      }
+      if (measureGatewayPayloadBytes([{ role: 'system', content: messages[0].content }, { role: 'user', content: '' }]) + 256 > effectiveMaxRequestBytes) {
+        const savedUser = messages[1].content;
+        messages[1].content = '';
+        trimMessageContentToPayloadBytes(messages, 0, Math.max(256, effectiveMaxRequestBytes - 256));
+        messages[1].content = savedUser;
+      }
+      trimMessageContentToPayloadBytes(messages, 1, effectiveMaxRequestBytes);
+    }
+  }
+
+  return messages;
 }
 
 function extractRateLimitInfo(err) {
@@ -634,7 +891,7 @@ function extractRateLimitInfo(err) {
   };
 }
 
-function resolveRequestBudget({ maxRequests, keylessBudget, maxConcurrency }) {
+function resolveRequestBudget({ transport, maxRequests, keylessBudget, maxConcurrency }) {
   if (maxRequests !== undefined && maxRequests !== null) {
     if (maxRequests === Infinity) return null;
     const n = Number(maxRequests);
@@ -650,8 +907,9 @@ function resolveRequestBudget({ maxRequests, keylessBudget, maxConcurrency }) {
     if (n === Infinity) return null;
     if (Number.isFinite(n) && n >= 0) return Math.floor(n);
   }
-  // Serial mode (maxConcurrency <= 1) targets the shared keyless gateway (40 req/IP/UTC day).
-  return maxConcurrency <= 1 ? DEFAULT_SERIAL_MAX_REQUESTS : null;
+  const { transport: effectiveTransport } = normalizeTransportOption(transport, maxConcurrency);
+  if (effectiveTransport === 'copilot' || effectiveTransport === 'byok') return null;
+  return DEFAULT_GATEWAY_MAX_REQUESTS;
 }
 
 function fitPlanToRequestBudget(plan, remainingBudget, agentMap, { prompt = '', totalBudget = remainingBudget } = {}) {
@@ -789,8 +1047,12 @@ export async function runOrchestration({
   criticGate = true,
   maxSpecialists = 3,
   maxConcurrency = 1,
+  transport,
   maxRequests,
   keylessBudget,
+  maxRequestBytes,
+  maxMessageChars,
+  maxUserChars,
   forcedAgentIds = null,
   forcedSkillIds = null,
   studioContextText = '',
@@ -804,9 +1066,39 @@ export async function runOrchestration({
 
   const agentMap = new Map(agents.map(a => [a.id, a]));
   const skillMap = new Map(skills.map(s => [s.id, s]));
-  const requestBudget = resolveRequestBudget({ maxRequests, keylessBudget, maxConcurrency });
+  const normalizedTransport = normalizeTransportOption(transport, maxConcurrency);
+  let effectiveTransport = normalizedTransport.transport;
+  const explicitTransport = normalizedTransport.explicit;
+  const hasExplicitBudget = (maxRequests !== undefined && maxRequests !== null)
+    || (keylessBudget !== undefined && keylessBudget !== null);
+  const explicitUncapped = maxRequests === Infinity
+    || keylessBudget === false
+    || (keylessBudget && typeof keylessBudget === 'object' && keylessBudget.maxRequests === Infinity);
+
+  let requestBudget = resolveRequestBudget({
+    transport: effectiveTransport,
+    maxRequests,
+    keylessBudget,
+    maxConcurrency
+  });
+  let effectiveConcurrency = maxConcurrency;
   let requestsUsed = 0;
+  let keylessRequestsUsed = 0;
+  let routerRanWithoutByokProvider = false;
+  let keylessFallbackActivated = false;
   let rateLimitState = null;
+
+  const activateKeylessFallbackBudget = () => {
+    if (explicitUncapped) return;
+    effectiveTransport = 'keyless';
+    effectiveConcurrency = 1;
+    keylessFallbackActivated = true;
+    if (requestBudget === null) requestBudget = DEFAULT_GATEWAY_MAX_REQUESTS;
+    if (routerRanWithoutByokProvider) {
+      keylessRequestsUsed++;
+      routerRanWithoutByokProvider = false;
+    }
+  };
 
   // Stage 1: Route prompt -> validated DAG plan
   let plan;
@@ -817,15 +1109,28 @@ export async function runOrchestration({
       forcedAgentIds,
       forcedSkillIds
     });
+  } else if (effectiveTransport === 'copilot') {
+    plan = fallbackRoutePrompt(cleanPrompt, agents, skills, {
+      maxSpecialists,
+      criticGate
+    });
   } else if (typeof invokeLlm === 'function' && (requestBudget === null || requestBudget > 4)) {
     try {
       const routerMessages = buildRouterMessages(cleanPrompt, agents, skills, { history, criticGate });
-      requestsUsed++;
       const routed = await invokeLlm({
         kind: 'route',
         messages: routerMessages,
         signal
       });
+      requestsUsed++;
+      if (effectiveTransport === 'keyless') {
+        keylessRequestsUsed++;
+      } else if (isKeylessGatewayProvider(routed?.provider)) {
+        keylessRequestsUsed++;
+        activateKeylessFallbackBudget();
+      } else if (!isByokOrCopilotProvider(routed?.provider)) {
+        routerRanWithoutByokProvider = true;
+      }
       plan = validateRoutingPlan(routed?.text ?? routed, agents, skills, {
         maxSpecialists,
         criticGate,
@@ -834,13 +1139,26 @@ export async function runOrchestration({
       });
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
-      const rl = extractRateLimitInfo(err);
-      if (rl) rateLimitState = rl;
-      plan = fallbackRoutePrompt(cleanPrompt, agents, skills, {
-        maxSpecialists,
-        criticGate
-      });
-      plan.routerFallbackReason = cleanText(rl ? `HTTP 429 (${rl.code}): ${rl.guidance}` : (err?.message || 'Router unavailable'), 140);
+      if (!explicitTransport && isCopilotRouterSkipError(err)) {
+        // Legacy callers (e.g. Copilot text bridge) skip LLM routing locally without hitting a gateway.
+        effectiveTransport = 'copilot';
+        if (!hasExplicitBudget) requestBudget = null;
+        plan = fallbackRoutePrompt(cleanPrompt, agents, skills, {
+          maxSpecialists,
+          criticGate
+        });
+        plan.routerFallbackReason = cleanText(err?.message || 'Using local BM25 router', 140);
+      } else {
+        requestsUsed++;
+        if (effectiveTransport === 'keyless') keylessRequestsUsed++;
+        const rl = extractRateLimitInfo(err);
+        if (rl) rateLimitState = rl;
+        plan = fallbackRoutePrompt(cleanPrompt, agents, skills, {
+          maxSpecialists,
+          criticGate
+        });
+        plan.routerFallbackReason = cleanText(rl ? `HTTP 429 (${rl.code}): ${rl.guidance}` : (err?.message || 'Router unavailable'), 140);
+      }
     }
   } else {
     plan = fallbackRoutePrompt(cleanPrompt, agents, skills, {
@@ -855,14 +1173,18 @@ export async function runOrchestration({
     }
   }
 
+  plan.transport = effectiveTransport;
   if (requestBudget !== null) {
     plan.requestBudget = requestBudget;
     if (!rateLimitState) {
-      const remaining = Math.max(0, requestBudget - requestsUsed);
+      const usedForBudget = keylessFallbackActivated ? keylessRequestsUsed : requestsUsed;
+      const remaining = Math.max(0, requestBudget - usedForBudget);
       plan = fitPlanToRequestBudget(plan, remaining, agentMap, {
         prompt: cleanPrompt,
         totalBudget: requestBudget
       });
+      plan.transport = effectiveTransport;
+      plan.requestBudget = requestBudget;
     }
   }
 
@@ -878,7 +1200,7 @@ export async function runOrchestration({
     const wave = plan.waves[waveIndex];
     onEvent?.({ type: 'wave_start', waveIndex, totalWaves: plan.waves.length, stepIds: wave.map(s => s.id) });
 
-    await runPool(wave, maxConcurrency, async step => {
+    await runPool(wave, effectiveConcurrency, async step => {
       if (signal?.aborted) {
         const abortErr = new Error('Orchestration aborted');
         abortErr.name = 'AbortError';
@@ -887,7 +1209,7 @@ export async function runOrchestration({
       const agent = agentMap.get(step.agent);
       const upstreamOutputs = (step.depends_on || [])
         .map(depId => stepResults.get(depId))
-        .filter(Boolean);
+        .filter(rec => rec && !rec.budgetDeferred);
 
       onEvent?.({ type: 'step_start', step, agent, waveIndex });
 
@@ -901,6 +1223,16 @@ export async function runOrchestration({
       let errorCode = null;
       let retryAfter = null;
 
+      const usedForBudget = keylessFallbackActivated ? keylessRequestsUsed : requestsUsed;
+      const remainingBudget = requestBudget === null ? Infinity : Math.max(0, requestBudget - usedForBudget);
+      const remainingStepsFromHere = plan.waves
+        .slice(waveIndex)
+        .reduce((sum, w) => sum + w.length, 0);
+      const shouldSkipCriticForBudget = step.role === 'critic'
+        && Boolean(plan.synthesizerAgent)
+        && requestBudget !== null
+        && remainingStepsFromHere > remainingBudget;
+
       if (rateLimitState) {
         offline = true;
         rateLimited = true;
@@ -911,13 +1243,17 @@ export async function runOrchestration({
         retryAfter = rateLimitState.retryAfter;
         provider = `Deferred (HTTP 429 · ${rateLimitState.code})`;
         text = `Deferred after upstream HTTP 429 (\`${rateLimitState.code}\`). ${rateLimitState.guidance}`;
-      } else if (typeof invokeLlm === 'function' && requestBudget !== null && requestsUsed >= requestBudget) {
+      } else if (typeof invokeLlm === 'function' && (remainingBudget <= 0 || shouldSkipCriticForBudget)) {
         offline = true;
         deferred = true;
         budgetDeferred = true;
         offlineCount++;
-        provider = `Deferred (${requestBudget}-Request Budget Reached)`;
-        text = `Deferred to stay within the ${requestBudget}-request keyless budget.`;
+        provider = shouldSkipCriticForBudget
+          ? `Skipped (${requestBudget}-Request Keyless Budget)`
+          : `Deferred (${requestBudget}-Request Budget Reached)`;
+        text = shouldSkipCriticForBudget
+          ? `Skipped Critic Gate to reserve the final request in the ${requestBudget}-request keyless budget for synthesis.`
+          : `Deferred to stay within the ${requestBudget}-request keyless budget.`;
       } else if (typeof invokeLlm === 'function') {
         const messages = buildOrchestratedStepMessages({
           step,
@@ -926,10 +1262,16 @@ export async function runOrchestration({
           upstreamOutputs,
           userPrompt: cleanPrompt,
           studioContextText,
-          history
+          history,
+          transport: effectiveTransport,
+          maxRequestBytes,
+          maxMessageChars,
+          maxUserChars
         });
         try {
+          const countedKeylessBeforeCall = effectiveTransport === 'keyless';
           requestsUsed++;
+          if (countedKeylessBeforeCall) keylessRequestsUsed++;
           const resp = await invokeLlm({
             kind: 'step',
             step,
@@ -942,6 +1284,15 @@ export async function runOrchestration({
           provider = resp?.provider || 'Studio LLM';
           if (!text) throw new Error('Empty specialist reply');
           lastProvider = provider;
+          if (!countedKeylessBeforeCall && isKeylessGatewayProvider(provider)) {
+            keylessRequestsUsed++;
+            if (effectiveTransport !== 'keyless') {
+              activateKeylessFallbackBudget();
+              plan.transport = effectiveTransport;
+              plan.requestBudget = requestBudget;
+              plan.budgetAdjusted = true;
+            }
+          }
         } catch (err) {
           if (err?.name === 'AbortError') throw err;
           const rl = extractRateLimitInfo(err);
@@ -1030,6 +1381,7 @@ export async function runOrchestration({
     outputs: orderedOutputs,
     finalText,
     provider: summaryProvider,
+    transport: effectiveTransport,
     requestsUsed,
     requestBudget,
     rateLimited: Boolean(rateLimitState),

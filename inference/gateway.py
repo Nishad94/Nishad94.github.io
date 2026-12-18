@@ -270,7 +270,7 @@ class H(BaseHTTPRequestHandler):
   return not TOKEN or hmac.compare_digest(self.headers.get('Authorization','').encode(), ('Bearer '+TOKEN).encode())
  def sendj(self,n,obj,origin=None,extra=None):
   b=json.dumps(obj,separators=(',',':')).encode(); self.send_response(n); self.send_header('Content-Type','application/json'); self.send_header('Content-Length',str(len(b))); self.send_header('Cache-Control','no-store'); self.send_header('X-Content-Type-Options','nosniff')
-  if origin:self.send_header('Access-Control-Allow-Origin',origin);self.send_header('Vary','Origin')
+  if origin:self.send_header('Access-Control-Allow-Origin',origin);self.send_header('Access-Control-Expose-Headers','Retry-After');self.send_header('Vary','Origin')
   if extra:
    for k,v in extra.items():self.send_header(k,v)
   self.end_headers();self.wfile.write(b)

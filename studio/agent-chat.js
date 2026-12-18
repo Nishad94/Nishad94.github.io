@@ -155,10 +155,24 @@ export function isRateLimitError(err) {
   return /\bHTTP\s*429\b|\bqueue_full\b|\bvisitor_limit\b|\brate_limit(?:ed|_exceeded)?\b/i.test(String(err.message || ''));
 }
 
+function extractJsonRetryAfter(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const candidate = parsed.retry_after
+    ?? parsed.retryAfter
+    ?? parsed.retry_after_seconds
+    ?? parsed.retryAfterSeconds
+    ?? parsed.error?.retry_after
+    ?? parsed.error?.retryAfter
+    ?? parsed.error?.retry_after_seconds
+    ?? parsed.error?.retryAfterSeconds
+    ?? null;
+  return parseRetryAfterSeconds(candidate);
+}
+
 async function createHttpError(label, resp) {
   const status = resp.status;
   const retryAfterHeader = resp.headers?.get?.('retry-after') || resp.headers?.get?.('Retry-After') || null;
-  const retryAfter = parseRetryAfterSeconds(retryAfterHeader);
+  let retryAfter = parseRetryAfterSeconds(retryAfterHeader);
   let code = null;
   let detail = '';
 
@@ -177,6 +191,9 @@ async function createHttpError(label, resp) {
           code = parsed.code;
         }
         if (!detail && typeof parsed?.message === 'string') detail = parsed.message;
+        if (retryAfter === null) {
+          retryAfter = extractJsonRetryAfter(parsed);
+        }
       } catch {
         detail = trimmed.slice(0, 120);
       }
@@ -200,19 +217,38 @@ async function createHttpError(label, resp) {
   return err;
 }
 
-async function readSseOrJson(resp, onDelta) {
+function buildRateLimitError(err, errors = []) {
+  const code = err.code || 'rate_limited';
+  const retryAfter = err.retryAfter ?? null;
+  const provider = err.provider || 'AI gateway';
+  const guidance = formatRetryGuidance(retryAfter);
+  const byokHint = (code === 'visitor_limit' && provider !== 'OpenAI')
+    ? ' Or set an optional BYOK OpenAI key in the Agent Hub header.'
+    : '';
+  const wrapped = new Error(
+    `Rate limited by ${provider} (HTTP 429 · ${code}). ${guidance}${byokHint}`
+  );
+  wrapped.status = 429;
+  wrapped.code = code;
+  if (retryAfter !== null) wrapped.retryAfter = retryAfter;
+  if (err.retryAfterHeader) wrapped.retryAfterHeader = err.retryAfterHeader;
+  wrapped.provider = provider;
+  wrapped.errors = errors;
+  if (err.nonRetryable) wrapped.nonRetryable = true;
+  if (typeof err.partialText === 'string' && err.partialText.length > 0) {
+    wrapped.partialText = err.partialText;
+  }
+  return wrapped;
+}
+
+async function readSseOrJson(resp, onDelta, providerLabel = 'AI gateway') {
   const ctype = resp.headers.get('content-type') || '';
   if (ctype.includes('text/event-stream') && resp.body) {
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     let full = '';
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() || '';
+    const consumeLines = lines => {
       for (const line of lines) {
         const trimmed = line.trim();
         if (!trimmed.startsWith('data:')) continue;
@@ -234,7 +270,12 @@ async function readSseOrJson(resp, onDelta) {
             : (parsed.error.message || `Stream error (${code})`);
           const err = new Error(msg);
           err.code = code;
+          err.provider = providerLabel;
+          err.nonRetryable = true;
+          err.partialText = full;
           if (RATE_LIMIT_CODES.has(String(code).toLowerCase())) err.status = 429;
+          const jsonRetryAfter = extractJsonRetryAfter(parsed);
+          if (jsonRetryAfter !== null) err.retryAfter = jsonRetryAfter;
           throw err;
         }
         const chunk = typeof parsed.delta === 'string'
@@ -249,7 +290,29 @@ async function readSseOrJson(resp, onDelta) {
           onDelta?.(full);
         }
       }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+        consumeLines(lines);
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) consumeLines(buffer.split(/\r?\n/));
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      if (full.length > 0 && !err.nonRetryable) {
+        err.nonRetryable = true;
+        err.partialText = full;
+        if (!err.provider) err.provider = providerLabel;
+      }
+      throw err;
     }
+
     const clean = full.trim();
     if (!clean) throw new Error('Empty SSE reply');
     return clean;
@@ -274,7 +337,7 @@ async function callSelfHostedGateway(messages, { signal, onDelta }) {
     signal
   });
   if (!resp.ok) throw await createHttpError('Self-hosted gateway', resp);
-  return readSseOrJson(resp, onDelta);
+  return readSseOrJson(resp, onDelta, 'Self-hosted gateway');
 }
 
 async function callLocalStudioProxy(liveOrigin, messages, { signal, onDelta }) {
@@ -286,7 +349,7 @@ async function callLocalStudioProxy(liveOrigin, messages, { signal, onDelta }) {
     signal
   });
   if (!resp.ok) throw await createHttpError('Local studio proxy', resp);
-  return readSseOrJson(resp, onDelta);
+  return readSseOrJson(resp, onDelta, 'Local studio proxy');
 }
 
 async function callOpenAiByok(apiKey, messages, { signal, onDelta }) {
@@ -305,7 +368,7 @@ async function callOpenAiByok(apiKey, messages, { signal, onDelta }) {
     signal
   });
   if (!resp.ok) throw await createHttpError('OpenAI', resp);
-  return readSseOrJson(resp, onDelta);
+  return readSseOrJson(resp, onDelta, 'OpenAI');
 }
 
 export function buildOfflinePersonaDraft(agent, prompt, { syndicateSummary = '' } = {}) {
@@ -343,7 +406,6 @@ export async function sendRawStudioMessages({
   onDelta
 }) {
   const errors = [];
-  let rateLimitErr = null;
 
   // 1. If user explicitly supplied a BYOK OpenAI key, honor it first
   const byokKey = getSavedByokKey();
@@ -353,52 +415,34 @@ export async function sendRawStudioMessages({
       return { text, provider: `OpenAI ${BYOK_MODEL} (BYOK)` };
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
-      if (isRateLimitError(err)) rateLimitErr = err;
       errors.push(err.message);
+      if (isRateLimitError(err)) throw buildRateLimitError(err, errors);
+      if (err?.nonRetryable) throw err;
     }
   }
 
   // 2. Keyless Default: Nishad's Self-Hosted Qwen3.5-9B Gateway
-  let gatewayRateLimited = false;
   try {
     const text = await callSelfHostedGateway(messages, { signal, onDelta });
     return { text, provider: 'Qwen3.5-9B (Self-Hosted)' };
   } catch (err) {
     if (err?.name === 'AbortError') throw err;
-    if (isRateLimitError(err)) {
-      gatewayRateLimited = true;
-      rateLimitErr = err;
-    }
     errors.push(err.message);
+    if (isRateLimitError(err)) throw buildRateLimitError(err, errors);
+    if (err?.nonRetryable) throw err;
   }
 
-  // 3. Local studio-server loopback proxy (skip if self-hosted gateway already returned 429)
-  if (liveMode && !gatewayRateLimited) {
+  // 3. Local studio-server loopback proxy
+  if (liveMode) {
     try {
       const text = await callLocalStudioProxy(liveOrigin, messages, { signal, onDelta });
       return { text, provider: 'Local Studio LLM Proxy' };
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
-      if (isRateLimitError(err)) rateLimitErr = err;
       errors.push(err.message);
+      if (isRateLimitError(err)) throw buildRateLimitError(err, errors);
+      if (err?.nonRetryable) throw err;
     }
-  }
-
-  if (rateLimitErr) {
-    const code = rateLimitErr.code || 'rate_limited';
-    const retryAfter = rateLimitErr.retryAfter ?? null;
-    const provider = rateLimitErr.provider || 'AI gateway';
-    const guidance = formatRetryGuidance(retryAfter);
-    const wrapped = new Error(
-      `Rate limited by ${provider} (HTTP 429 · ${code}). ${guidance}${code === 'visitor_limit' ? ' Or set an optional BYOK OpenAI key in the Agent Hub header.' : ''}`
-    );
-    wrapped.status = 429;
-    wrapped.code = code;
-    if (retryAfter !== null) wrapped.retryAfter = retryAfter;
-    if (rateLimitErr.retryAfterHeader) wrapped.retryAfterHeader = rateLimitErr.retryAfterHeader;
-    wrapped.provider = provider;
-    wrapped.errors = errors;
-    throw wrapped;
   }
 
   const fallbackErr = new Error(`No live AI backend responded (${errors.join(' | ')}). Start your local Qwen inference service or set an optional BYOK OpenAI key in the Agent Hub header.`);

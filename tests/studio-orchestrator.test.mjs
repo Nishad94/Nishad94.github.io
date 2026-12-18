@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { collectAgentCatalog, collectSkillCatalog, parseSkillMarkdown } from '../scripts/studio-server.mjs';
-import { sendRawStudioMessages, isRateLimitError } from '../studio/agent-chat.js';
+import { collectAgentCatalog, collectSkillCatalog, parseSkillMarkdown, proxyAgentChat } from '../scripts/studio-server.mjs';
+import { sendRawStudioMessages, isRateLimitError, setSavedByokKey } from '../studio/agent-chat.js';
+import { handle as handleAiProxy } from '../worker/ai-proxy.js';
 import {
   AUTO_AGENT_ID,
+  COPILOT_MAX_USER_CHARS,
+  DEFAULT_GATEWAY_MAX_MESSAGE_CHARS,
+  DEFAULT_GATEWAY_MAX_REQUEST_BYTES,
+  DEFAULT_GATEWAY_MAX_REQUESTS,
   DEFAULT_KEYLESS_MAX_REQUESTS,
   DEFAULT_SERIAL_MAX_REQUESTS,
   OrchestratorPlanError,
@@ -11,6 +16,8 @@ import {
   buildRouterMessages,
   boundConversationHistory,
   buildOrchestratedStepMessages,
+  measureGatewayPayloadBytes,
+  utf8ByteLength,
   scheduleWaves,
   validateRoutingPlan,
   fallbackRoutePrompt,
@@ -744,4 +751,515 @@ test('Fix 8: Prompt-to-Graph matches plural/suffix forms with word boundaries an
     skillCat.skills
   );
   assert.ok(!wordBoundaryGraph.nodeIds.includes('cr-fantasy'), '"function" must not falsely trigger cr-fantasy via "fun"');
+});
+
+test('PR #75 review 1: gateway CORS exposes Retry-After and client parses JSON retry_after fallback', async () => {
+  const req = new Request('https://w/', {
+    method: 'POST',
+    headers: { Origin: 'https://nishad.ai', 'CF-Connecting-IP': '1.1.1.1', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'chat', messages: [{ role: 'user', content: 'hi' }] })
+  });
+  const env = { MAC_UPSTREAM: 'https://mac.example', ALLOWED_ORIGIN: 'https://nishad.ai' };
+  const gwResp = await handleAiProxy(req, env, async () =>
+    Response.json({ error: 'queue_full' }, { status: 429, headers: { 'Retry-After': '15' } })
+  );
+  assert.equal(gwResp.status, 429);
+  assert.equal(gwResp.headers.get('Retry-After'), '15');
+  assert.match(gwResp.headers.get('Access-Control-Expose-Headers') || '', /\bRetry-After\b/i);
+
+  const denied = await handleAiProxy(new Request('https://w/', {
+    method: 'POST',
+    headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'chat', messages: [{ role: 'user', content: 'hi' }] })
+  }), env);
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers.get('Access-Control-Expose-Headers'), null);
+
+  // Client falls back to JSON retry_after when browser cannot read Retry-After header
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: 'queue_full', retry_after: 22 }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json' }
+    });
+    await assert.rejects(
+      () => sendRawStudioMessages({ messages: [{ role: 'user', content: 'hello' }] }),
+      err => {
+        assert.equal(err.status, 429);
+        assert.equal(err.code, 'queue_full');
+        assert.equal(err.retryAfter, 22);
+        assert.match(err.message, /22s/);
+        return true;
+      }
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('PR #75 review 2: admitted SSE failures after partial deltas do not fall back or overwrite text, and SSE rate-limit frames halt cleanly', async () => {
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+  const originalFetch = globalThis.fetch;
+  const makeSseResponse = body => new Response(body, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream; charset=utf-8' }
+  });
+
+  try {
+    // 2a. Partial delta followed by upstream_incomplete error frame -> non-retryable, carries partialText, no proxy fallback
+    let fetchCalls = 0;
+    const streamedDeltas = [];
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      return makeSseResponse(
+        'data: {"delta":"Beat 1: Skyline flyover"}\n\n' +
+        'data: {"error":"upstream_incomplete"}\n\n'
+      );
+    };
+    await assert.rejects(
+      () => sendRawStudioMessages({
+        messages: [{ role: 'user', content: 'pitch trailer' }],
+        liveMode: true,
+        liveOrigin: 'http://127.0.0.1:8787',
+        onDelta: txt => streamedDeltas.push(txt)
+      }),
+      err => {
+        assert.equal(err.nonRetryable, true);
+        assert.equal(err.code, 'upstream_incomplete');
+        assert.equal(err.partialText, 'Beat 1: Skyline flyover');
+        return true;
+      }
+    );
+    assert.equal(fetchCalls, 1, 'must NOT fall back to /api/agent-chat after an admitted partial SSE failure');
+    assert.deepEqual(streamedDeltas, ['Beat 1: Skyline flyover']);
+
+    // 2b. Partial delta followed by upstream_timeout error frame -> also non-retryable with partialText
+    fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      return makeSseResponse(
+        'data: {"delta":"Draft opening"}\n\n' +
+        'data: {"error":"upstream_timeout"}\n\n'
+      );
+    };
+    await assert.rejects(
+      () => sendRawStudioMessages({
+        messages: [{ role: 'user', content: 'pitch trailer' }],
+        liveMode: true,
+        liveOrigin: 'http://127.0.0.1:8787'
+      }),
+      err => err.nonRetryable === true && err.code === 'upstream_timeout' && err.partialText === 'Draft opening'
+    );
+    assert.equal(fetchCalls, 1);
+
+    // 2c. SSE rate-limit error frame -> status 429, nonRetryable, no proxy fallback, halts orchestration
+    fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      return makeSseResponse('data: {"error":"queue_full","retry_after":15}\n\n');
+    };
+    await assert.rejects(
+      () => sendRawStudioMessages({
+        messages: [{ role: 'user', content: 'pitch trailer' }],
+        liveMode: true,
+        liveOrigin: 'http://127.0.0.1:8787'
+      }),
+      err => {
+        assert.equal(err.status, 429);
+        assert.equal(err.code, 'queue_full');
+        assert.equal(err.retryAfter, 15);
+        assert.equal(err.nonRetryable, true);
+        return true;
+      }
+    );
+    assert.equal(fetchCalls, 1);
+
+    let stepCalls = 0;
+    const orchRes = await runOrchestration({
+      prompt: 'Launch FOGSPLIT on TikTok and Reddit',
+      agents: agentCat.agents,
+      skills: skillCat.skills,
+      criticGate: true,
+      forcedAgentIds: ['social-tiktok', 'social-reddit'],
+      invokeLlm: async ({ messages }) => {
+        stepCalls++;
+        return sendRawStudioMessages({ messages, liveMode: true, liveOrigin: 'http://127.0.0.1:8787' });
+      }
+    });
+    assert.equal(stepCalls, 1, 'SSE rate-limit error frame must halt remaining orchestration steps');
+    assert.equal(orchRes.rateLimited, true);
+    assert.equal(orchRes.rateLimit.code, 'queue_full');
+    assert.equal(orchRes.rateLimit.retryAfter, 15);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('PR #75 review 3: /api/agent-chat proxy preserves upstream HTTP 429 status, code, and Retry-After', async () => {
+  const attemptedUrls = [];
+  const proxied = await proxyAgentChat([{ role: 'user', content: 'hello' }], {
+    fetchImpl: async url => {
+      attemptedUrls.push(url);
+      if (url.includes(':8082')) throw new Error('ECONNREFUSED');
+      if (url.includes(':8095')) {
+        return new Response(JSON.stringify({ error: 'queue_full' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '15' }
+        });
+      }
+      return new Response('should not be reached', { status: 200 });
+    }
+  });
+  assert.equal(proxied.status, 429);
+  assert.equal(proxied.retryAfter, '15');
+  assert.deepEqual(JSON.parse(proxied.textBody), { error: 'queue_full' });
+  assert.equal(attemptedUrls.length, 2, 'must stop trying remaining targets after upstream HTTP 429');
+
+  // Verify sendRawStudioMessages consumes the proxy-forwarded 429 when direct gateway is unreachable
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async url => {
+      if (String(url).includes('/api/agent-chat')) {
+        return new Response(proxied.textBody, {
+          status: proxied.status,
+          headers: { 'Content-Type': proxied.contentType, 'Retry-After': proxied.retryAfter }
+        });
+      }
+      throw new Error('direct gateway network failure');
+    };
+    await assert.rejects(
+      () => sendRawStudioMessages({
+        messages: [{ role: 'user', content: 'hello' }],
+        liveMode: true,
+        liveOrigin: 'http://127.0.0.1:8787'
+      }),
+      err => {
+        assert.equal(err.status, 429);
+        assert.equal(err.code, 'queue_full');
+        assert.equal(err.retryAfter, 15);
+        return true;
+      }
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('PR #75 review 4: BYOK HTTP 429 propagates immediately without falling back to self-hosted gateway', async () => {
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+  const originalFetch = globalThis.fetch;
+  const originalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store = new Map();
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: k => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: k => store.delete(k)
+    }
+  });
+
+  try {
+    setSavedByokKey('sk-test-rate-limited-key');
+    const calledUrls = [];
+    globalThis.fetch = async url => {
+      calledUrls.push(String(url));
+      if (String(url).includes('api.openai.com')) {
+        return new Response(JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'Too many requests' } }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '20' }
+        });
+      }
+      return Response.json({ content: 'Self-hosted fallback that should NOT have been called' });
+    };
+
+    await assert.rejects(
+      () => sendRawStudioMessages({ messages: [{ role: 'user', content: 'hello' }] }),
+      err => {
+        assert.equal(err.status, 429);
+        assert.equal(err.code, 'rate_limit_exceeded');
+        assert.equal(err.retryAfter, 20);
+        assert.equal(err.provider, 'OpenAI');
+        return true;
+      }
+    );
+    assert.equal(calledUrls.length, 1, 'BYOK 429 must NOT fall through to self-hosted gateway');
+    assert.match(calledUrls[0], /api\.openai\.com/);
+
+    // Verify runOrchestration halts immediately on BYOK 429 without hammering the key
+    calledUrls.length = 0;
+    const result = await runOrchestration({
+      prompt: 'Launch FOGSPLIT on TikTok and Reddit',
+      agents: agentCat.agents,
+      skills: skillCat.skills,
+      criticGate: true,
+      transport: 'byok',
+      forcedAgentIds: ['social-tiktok', 'social-reddit'],
+      invokeLlm: async ({ messages }) => sendRawStudioMessages({ messages })
+    });
+    assert.equal(calledUrls.length, 1, 'remaining orchestration steps must not retry the rate-limited BYOK key');
+    assert.equal(result.rateLimited, true);
+    assert.equal(result.rateLimit.code, 'rate_limit_exceeded');
+    assert.equal(result.rateLimit.retryAfter, 20);
+    assert.deepEqual(result.deferredStepIds, ['s2', 'critic', 'synth']);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalStorageDescriptor) {
+      Object.defineProperty(globalThis, 'localStorage', originalStorageDescriptor);
+    } else {
+      delete globalThis.localStorage;
+    }
+  }
+});
+
+test('PR #75 review 5: validateRoutingPlan rejects empty, whitespace, null, and non-string depends_on entries', async () => {
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+
+  for (const badDeps of [[''], ['   '], [null], [undefined], [42], ['s1', ''], ['s1', null]]) {
+    assert.throws(() => validateRoutingPlan({
+      mode: 'sequential',
+      skills: [],
+      steps: [
+        { id: 's1', agent: 'social-tiktok', task: 'Hook', depends_on: [] },
+        { id: 's2', agent: 'social-reddit', task: 'Breakdown', depends_on: badDeps }
+      ]
+    }, agentCat.agents, skillCat.skills), OrchestratorPlanError, `expected rejection for depends_on=${JSON.stringify(badDeps)}`);
+  }
+
+  // Malformed router output triggers safe local-bm25 fallback in runOrchestration
+  const res = await runOrchestration({
+    prompt: 'Launch FOGSPLIT on TikTok and Reddit',
+    agents: agentCat.agents,
+    skills: skillCat.skills,
+    criticGate: false,
+    invokeLlm: async ({ kind, step }) => {
+      if (kind === 'route') {
+        return {
+          text: JSON.stringify({
+            mode: 'sequential',
+            skills: [],
+            steps: [
+              { id: 's1', agent: 'social-tiktok', task: 'Hook', depends_on: [] },
+              { id: 's2', agent: 'social-reddit', task: 'Breakdown', depends_on: [null] }
+            ]
+          })
+        };
+      }
+      return { text: `ok ${step.id}`, provider: 'Mock' };
+    }
+  });
+  assert.equal(res.plan.routerSource, 'local-bm25');
+  assert.match(res.plan.routerFallbackReason, /Invalid dependency/i);
+});
+
+test('PR #75 review 6: buildOrchestratedStepMessages budgets complete serialized UTF-8 request under 32,768 bytes while preserving full skills', async () => {
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+  const issueSkill = skillCat.skills.find(s => s.id === 'issue-tracking');
+  const producer = agentCat.agents.find(a => a.id === 'producer') || agentCat.agents[0];
+
+  // Multi-byte UTF-8 emojis (4 bytes/glyph) + Devanagari (3 bytes/char) + 4 upstream outputs + optional context
+  const heavyMultiByteHistory = Array.from({ length: 8 }, (_, idx) => ({
+    role: idx % 2 === 0 ? 'user' : 'assistant',
+    content: `Turn ${idx + 1}: ` + 'पुणे मेट्रो 🚀🔥— '.repeat(120)
+  }));
+  const heavyUpstream = Array.from({ length: 4 }, (_, idx) => ({
+    agentId: `spec-${idx + 1}`,
+    agentName: `Specialist ${idx + 1}`,
+    role: idx === 3 ? 'critic' : 'specialist',
+    text: `UPSTREAM_${idx + 1}: ` + 'पुणे शहर 🌊⚡ '.repeat(130)
+  }));
+  const largeContext = '[Studio Context]\n' + 'Workspace detail line with unicode — ★ '.repeat(140);
+
+  // Confirm raw unbudgeted components would far exceed 32,768 UTF-8 bytes
+  const rawBytes = utf8ByteLength(
+    issueSkill.body
+    + largeContext
+    + heavyMultiByteHistory.map(m => m.content).join('')
+    + heavyUpstream.map(u => u.text).join('')
+  );
+  assert.ok(rawBytes > DEFAULT_GATEWAY_MAX_REQUEST_BYTES, `expected raw test data > 32768 bytes, got ${rawBytes}`);
+
+  const messages = buildOrchestratedStepMessages({
+    step: { id: 'synth', role: 'synthesizer', agent: producer.id, task: 'Merge all Pune launch deliverables cleanly' },
+    agent: producer,
+    matchedSkills: [issueSkill],
+    upstreamOutputs: heavyUpstream,
+    userPrompt: 'Finalize the Pune epic launch plan and shorten hook 2',
+    studioContextText: largeContext,
+    history: heavyMultiByteHistory,
+    transport: 'keyless'
+  });
+
+  const payloadBytes = measureGatewayPayloadBytes(messages);
+  assert.ok(payloadBytes <= DEFAULT_GATEWAY_MAX_REQUEST_BYTES, `serialized payload ${payloadBytes} exceeds 32768 bytes`);
+  assert.ok(messages[0].content.length <= DEFAULT_GATEWAY_MAX_MESSAGE_CHARS);
+  assert.ok(messages[1].content.length <= DEFAULT_GATEWAY_MAX_MESSAGE_CHARS);
+  assert.ok(messages[0].content.includes('Privacy & authorization boundaries'), 'full skill privacy rules must survive byte budgeting');
+  assert.ok(messages[0].content.includes('Status Update Comment Template'), 'full skill checklist tail must survive byte budgeting');
+  assert.ok(messages[1].content.includes('Finalize the Pune epic launch plan'), 'current user prompt must remain intact');
+});
+
+test('PR #75 review 7: transport-aware Copilot budget keeps user prompt <= 4,000 chars while reserving room for task and upstream outputs', async () => {
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+  const tiktok = agentCat.agents.find(a => a.id === 'social-tiktok') || agentCat.agents[0];
+  const synth = agentCat.agents.find(a => a.id === 'synthesizer') || agentCat.agents[0];
+
+  // 7a. Four retained 1,100-char replies + short follow-up -> stays <= 4,000 chars and keeps newest deliverable + prompt
+  const fourLongReplies = [
+    { role: 'assistant', content: 'REPLY_1_OLDEST ' + 'a'.repeat(1085) },
+    { role: 'assistant', content: 'REPLY_2 ' + 'b'.repeat(1090) },
+    { role: 'assistant', content: 'REPLY_3 ' + 'c'.repeat(1090) },
+    { role: 'assistant', content: 'REPLY_4_NEWEST_HOOK_TARGET ' + 'd'.repeat(1070) }
+  ];
+  const specialistMsgs = buildOrchestratedStepMessages({
+    step: { id: 's1', role: 'specialist', agent: tiktok.id, task: 'Shorten the second hook to under 10 words' },
+    agent: tiktok,
+    userPrompt: 'Shorten the second hook you wrote',
+    history: fourLongReplies,
+    transport: 'copilot'
+  });
+  assert.equal(COPILOT_MAX_USER_CHARS, 4000);
+  assert.ok(specialistMsgs[1].content.length <= 4000, `Copilot user prompt exceeded 4000 chars: ${specialistMsgs[1].content.length}`);
+  assert.ok(specialistMsgs[1].content.includes('Shorten the second hook you wrote'));
+  assert.ok(specialistMsgs[1].content.includes('REPLY_4_NEWEST_HOOK_TARGET'), 'must retain newest history turn');
+
+  // 7b. Synthesizer step with 3 long specialist outputs + critic + 4 long history replies + long prompt -> reserves room for task & upstream outputs
+  const fourUpstreams = [
+    { agentId: 'social-tiktok', agentName: 'TikTok', role: 'specialist', text: 'TIKTOK_UPSTREAM_MARKER ' + 't'.repeat(1080) },
+    { agentId: 'social-reddit', agentName: 'Reddit', role: 'specialist', text: 'REDDIT_UPSTREAM_MARKER ' + 'r'.repeat(1080) },
+    { agentId: 'social-twitter', agentName: 'Twitter', role: 'specialist', text: 'TWITTER_UPSTREAM_MARKER ' + 'x'.repeat(1080) },
+    { agentId: 'growth-strategist', agentName: 'Growth', role: 'critic', text: 'CRITIC_UPSTREAM_MARKER ' + 'g'.repeat(1080) }
+  ];
+  const synthMsgs = buildOrchestratedStepMessages({
+    step: { id: 'synth', role: 'synthesizer', agent: synth.id, task: 'Synthesize all 3 specialists and critic repair into one launch plan' },
+    agent: synth,
+    upstreamOutputs: fourUpstreams,
+    userPrompt: 'Launch FOGSPLIT across TikTok, Reddit, and Twitter. ' + 'Extra brief context. '.repeat(90),
+    history: fourLongReplies,
+    transport: 'copilot'
+  });
+  assert.ok(synthMsgs[1].content.length <= 4000, `Copilot synth user prompt exceeded 4000 chars: ${synthMsgs[1].content.length}`);
+  assert.ok(synthMsgs[1].content.includes('Synthesize all 3 specialists'), 'assigned sub-task must be preserved');
+  for (const marker of ['TIKTOK_UPSTREAM_MARKER', 'REDDIT_UPSTREAM_MARKER', 'TWITTER_UPSTREAM_MARKER', 'CRITIC_UPSTREAM_MARKER']) {
+    assert.ok(synthMsgs[1].content.includes(marker), `Copilot synth prompt must preserve ${marker}`);
+  }
+});
+
+test('PR #75 review 8: request budgets follow actual transport (exempt Copilot, retain keyless cap on BYOK fallback)', async () => {
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+
+  // 8a. Explicit transport: 'copilot' with maxConcurrency: 1 keeps Critic Gate on 3-specialist turns and caps user msgs <= 4000 chars
+  const copilotSteps = [];
+  let copilotRouterCalled = false;
+  const copilotResult = await runOrchestration({
+    prompt: 'Design viral gameplay videos for TikTok, Instagram Reels, and LinkedIn',
+    agents: agentCat.agents,
+    skills: skillCat.skills,
+    history: Array.from({ length: 4 }, (_, i) => ({ role: 'assistant', content: `Prior_${i} ` + 'h'.repeat(1090) })),
+    criticGate: true,
+    maxConcurrency: 1,
+    transport: 'copilot',
+    invokeLlm: async ({ kind, step, messages }) => {
+      if (kind === 'route') {
+        copilotRouterCalled = true;
+        throw new Error('Copilot should skip LLM router');
+      }
+      assert.ok(messages[1].content.length <= 4000, `Copilot step ${step.id} exceeded 4000 chars: ${messages[1].content.length}`);
+      copilotSteps.push(step.id);
+      return { text: `Copilot reply for ${step.id}`, provider: 'GitHub Copilot' };
+    }
+  });
+  assert.equal(copilotRouterCalled, false);
+  assert.equal(copilotResult.transport, 'copilot');
+  assert.equal(copilotResult.requestBudget, null);
+  assert.ok(copilotResult.plan.criticAgent, 'Copilot must NOT drop Critic Gate on 3-specialist turns');
+  assert.equal(copilotSteps.length, 5, 'expected 3 specialists + critic + synth = 5 Copilot steps');
+  assert.ok(copilotSteps.includes('critic'));
+
+  // 8b. Legacy Copilot caller (omitted transport, maxConcurrency: 1, local router stub throw) auto-detects Copilot & keeps Critic Gate
+  const legacySteps = [];
+  const legacyCopilot = await runOrchestration({
+    prompt: 'Design viral gameplay videos for TikTok, Instagram Reels, and LinkedIn',
+    agents: agentCat.agents,
+    skills: skillCat.skills,
+    history: Array.from({ length: 4 }, (_, i) => ({ role: 'assistant', content: `LegacyPrior_${i} ` + 'z'.repeat(1090) })),
+    criticGate: true,
+    maxConcurrency: 1,
+    invokeLlm: async ({ kind, step, messages }) => {
+      if (kind === 'route') throw new Error('Using fast local BM25 router for Copilot text bridge');
+      assert.ok(messages[1].content.length <= 4000, `Legacy Copilot step ${step.id} exceeded 4000 chars`);
+      legacySteps.push(step.id);
+      return { text: `Legacy Copilot ${step.id}`, provider: 'GitHub Copilot' };
+    }
+  });
+  assert.equal(legacyCopilot.transport, 'copilot');
+  assert.equal(legacyCopilot.requestBudget, null);
+  assert.ok(legacyCopilot.plan.criticAgent, 'legacy Copilot bridge stub must not count against keyless cap or drop Critic Gate');
+  assert.equal(legacySteps.length, 5);
+
+  // 8c. BYOK falling back to keyless Qwen at router stage retains the 5-request keyless cap (never 6 calls)
+  let byokFallbackRouterCalls = 0;
+  const byokRouterFallback = await runOrchestration({
+    prompt: 'Launch FOGSPLIT across TikTok, Instagram, and Reddit',
+    agents: agentCat.agents,
+    skills: skillCat.skills,
+    criticGate: true,
+    maxConcurrency: 3,
+    transport: 'byok',
+    invokeLlm: async ({ kind, step }) => {
+      byokFallbackRouterCalls++;
+      if (kind === 'route') {
+        return {
+          text: JSON.stringify({
+            mode: 'parallel',
+            skills: [],
+            steps: [
+              { id: 's1', agent: 'social-tiktok', task: 'TikTok hook', depends_on: [] },
+              { id: 's2', agent: 'social-instagram', task: 'Reels cut', depends_on: [] },
+              { id: 's3', agent: 'social-reddit', task: 'Reddit post', depends_on: [] }
+            ]
+          }),
+          provider: 'Qwen3.5-9B (Self-Hosted)'
+        };
+      }
+      return { text: `Fallback Qwen reply ${step.id}`, provider: 'Qwen3.5-9B (Self-Hosted)' };
+    }
+  });
+  assert.equal(DEFAULT_GATEWAY_MAX_REQUESTS, 5);
+  assert.equal(byokRouterFallback.transport, 'keyless');
+  assert.equal(byokRouterFallback.requestBudget, 5);
+  assert.ok(byokFallbackRouterCalls <= 5, `BYOK fallback to keyless must stay <= 5 calls, got ${byokFallbackRouterCalls}`);
+  assert.match(byokRouterFallback.finalText, /Fallback Qwen reply synth/);
+
+  // 8d. BYOK falling back to keyless Qwen mid-run (during Wave 1) also caps total keyless gateway calls <= 5 and still synthesizes
+  let midFallbackCalls = 0;
+  const byokMidFallback = await runOrchestration({
+    prompt: 'Launch FOGSPLIT across TikTok, Instagram, and Reddit',
+    agents: agentCat.agents,
+    skills: skillCat.skills,
+    criticGate: true,
+    maxConcurrency: 3,
+    transport: 'byok',
+    invokeLlm: async ({ kind, step }) => {
+      midFallbackCalls++;
+      if (kind === 'route') {
+        // Router without BYOK provider tag (e.g. untagged fallback)
+        return {
+          text: JSON.stringify({
+            mode: 'parallel',
+            skills: [],
+            steps: [
+              { id: 's1', agent: 'social-tiktok', task: 'TikTok hook', depends_on: [] },
+              { id: 's2', agent: 'social-instagram', task: 'Reels cut', depends_on: [] },
+              { id: 's3', agent: 'social-reddit', task: 'Reddit post', depends_on: [] }
+            ]
+          })
+        };
+      }
+      return { text: `MidFallback ${step.id}`, provider: 'Qwen3.5-9B (Self-Hosted)' };
+    }
+  });
+  assert.equal(byokMidFallback.transport, 'keyless');
+  assert.ok(midFallbackCalls <= 5, `mid-run BYOK->keyless fallback must stay <= 5 calls, got ${midFallbackCalls}`);
+  assert.match(byokMidFallback.finalText, /MidFallback synth/);
 });
