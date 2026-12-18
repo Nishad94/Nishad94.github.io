@@ -96,6 +96,17 @@ export function detailQualityFromDeviceTier(tier) {
   return DEVICE_TIER_TO_DETAIL_QUALITY[normalized] || null;
 }
 
+const CROWN_DETAIL_RANK = Object.freeze({ low: 0, medium: 1, high: 2 });
+
+export function clampCrownDetail(requested, maxDetail = 'medium') {
+  const capKey = detailQualityFromDeviceTier(maxDetail);
+  const cap = (capKey && DETAIL_TIERS[capKey]?.crownDetail) || 'medium';
+  const reqKey = detailQualityFromDeviceTier(requested);
+  const req = reqKey && DETAIL_TIERS[reqKey]?.crownDetail;
+  if (!req) return cap;
+  return CROWN_DETAIL_RANK[req] < CROWN_DETAIL_RANK[cap] ? req : cap;
+}
+
 // Steps MSAA sample count down (desired -> 4 -> 2 -> 0) before reducing native DPR so 4K/high-DPI displays keep full pixel sharpness.
 export function resolveViewportMsaaSamples({
   desiredSamples = 0,
@@ -1408,7 +1419,7 @@ export function createSurfaceDetailController({
     quality: overrideQuality = null,
     withTrunks = budget.withTrunks
   }) {
-    const detail = (overrideQuality && DETAIL_TIERS[overrideQuality]?.crownDetail) || budget.crownDetail;
+    const detail = clampCrownDetail(overrideQuality, budget.crownDetail);
     const group = new THREE.Group();
     group.name = 'foliage-instanced-group';
     const crownGeo = createFoliageCrownGeometry({ THREE, detail });
@@ -1576,8 +1587,8 @@ export function createSurfaceDetailController({
     enhanceFoliageMaterial,
     enhanceFoliageObject,
     createFoliageMaterial,
-    createFoliageCrownGeometry: opts => createFoliageCrownGeometry({ THREE, detail: opts?.detail || budget.crownDetail }),
-    createFoliageTrunkGeometry: opts => createFoliageTrunkGeometry({ THREE, detail: opts?.detail || budget.crownDetail }),
+    createFoliageCrownGeometry: opts => createFoliageCrownGeometry({ THREE, detail: clampCrownDetail(opts?.detail, budget.crownDetail) }),
+    createFoliageTrunkGeometry: opts => createFoliageTrunkGeometry({ THREE, detail: clampCrownDetail(opts?.detail, budget.crownDetail) }),
     createFoliageInstancedGroup,
     syncViewport,
     update,

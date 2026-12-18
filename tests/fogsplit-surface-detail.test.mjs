@@ -10,6 +10,7 @@ import {
   clampAnisotropy,
   computeEffectivePixelRatio,
   detailQualityFromDeviceTier,
+  clampCrownDetail,
   resolveViewportMsaaSamples,
   resolveDeviceDetailBudget,
   computeZoomLodWeights,
@@ -458,6 +459,48 @@ test('multi-lobe foliage crown geometry has valid finite buffers, unit normals, 
     }
     for (const idx of crown.indices) assert.ok(idx < verts);
   }
+
+  // Crown detail cap: requested override can lower detail below budget, but never exceed budget.crownDetail
+  assert.equal(clampCrownDetail('medium', 'low'), 'low');
+  assert.equal(clampCrownDetail('high', 'low'), 'low');
+  assert.equal(clampCrownDetail('high', 'medium'), 'medium');
+  assert.equal(clampCrownDetail('low', 'high'), 'low');
+  assert.equal(clampCrownDetail('medium', 'high'), 'medium');
+  assert.equal(clampCrownDetail('low', 'medium'), 'low');
+  assert.equal(clampCrownDetail(null, 'low'), 'low');
+
+  // Verify controller createFoliageInstancedGroup enforces the cap on actual crown & trunk geometries (e.g. landscape iPad)
+  const { THREE } = createMockThree();
+  const renderer = { capabilities: { isWebGL2: true, maxSamples: 4, getMaxAnisotropy: () => 8 } };
+  const sampleTree = Float32Array.from([0, 0, 0, 0.03, 0.06, 0.3]);
+
+  const lowCtrl = createSurfaceDetailController({ THREE, renderer, quality: 'low', workerFactory: null });
+  const cappedFromMed = lowCtrl.createFoliageInstancedGroup({ data: sampleTree, count: 1, quality: 'medium' });
+  const cappedFromHigh = lowCtrl.createFoliageInstancedGroup({ data: sampleTree, count: 1, quality: 'high' });
+  assert.equal(cappedFromMed.crownMesh.geometry.index.count / 3, low.triangleCount, 'low budget caps medium crown override to low');
+  assert.equal(cappedFromHigh.crownMesh.geometry.index.count / 3, low.triangleCount, 'low budget caps high crown override to low');
+  assert.equal(cappedFromMed.trunkMesh.geometry.args[3], 4, 'low budget keeps 4-sided low trunk geometry');
+  cappedFromMed.dispose();
+  cappedFromHigh.dispose();
+  lowCtrl.dispose();
+
+  const medCtrl = createSurfaceDetailController({ THREE, renderer, quality: 'medium', workerFactory: null });
+  const medCapHigh = medCtrl.createFoliageInstancedGroup({ data: sampleTree, count: 1, quality: 'high' });
+  const medAllowLow = medCtrl.createFoliageInstancedGroup({ data: sampleTree, count: 1, quality: 'low' });
+  assert.equal(medCapHigh.crownMesh.geometry.index.count / 3, med.triangleCount, 'medium budget caps high override to medium');
+  assert.equal(medAllowLow.crownMesh.geometry.index.count / 3, low.triangleCount, 'medium budget still honors explicit low request');
+  medCapHigh.dispose();
+  medAllowLow.dispose();
+  medCtrl.dispose();
+
+  const highCtrl = createSurfaceDetailController({ THREE, renderer, quality: 'high', workerFactory: null });
+  const highAllowLow = highCtrl.createFoliageInstancedGroup({ data: sampleTree, count: 1, quality: 'low' });
+  const highAllowMed = highCtrl.createFoliageInstancedGroup({ data: sampleTree, count: 1, quality: 'medium' });
+  assert.equal(highAllowLow.crownMesh.geometry.index.count / 3, low.triangleCount, 'high budget honors explicit low request');
+  assert.equal(highAllowMed.crownMesh.geometry.index.count / 3, med.triangleCount, 'high budget honors explicit medium request');
+  highAllowLow.dispose();
+  highAllowMed.dispose();
+  highCtrl.dispose();
 });
 
 test('controller: configures crisp textures, syncs resize DPR/MSAA, shares shaders, and disposes with zero leaks across map switches', () => {
