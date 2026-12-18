@@ -241,5 +241,7 @@ repo skill at `.github/skills/issue-tracking/SKILL.md`:
   ETAs only; no empty heartbeat spam).
 - Never put private data, credentials, or internal logs in public issues
   (confidential items belong in a private repo, not a private project over
-  public issues), and never push to `master`, merge PRs, or deploy without
-  explicit owner authorization.
+  public issues). Never push directly to `master` or provision paid/private
+  infrastructure without explicit owner authorization; verified, passing PRs
+  may be merged to `master` without waiting for manual owner review at this
+  stage.

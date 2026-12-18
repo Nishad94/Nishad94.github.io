@@ -40,9 +40,10 @@ Issues, managing epics/sub-issues, posting progress updates, or answering
    tokens, machine addresses, prompts, or internal logs into public GitHub
    Issues or comments. Confidential items belong in a **private repository** (a
    private GitHub Project over public-repository issues does not make them
-   private). Never push directly to `master`, merge PRs, create private
-   infrastructure, or deploy to `https://nishad.ai` without explicit owner
-   authorization.
+   private). Never push directly to `master` (always go through a branch + PR),
+   create private infrastructure, or incur paid resources without explicit owner
+   authorization. Merging verified, passing PRs into `master` is permitted
+   without waiting for manual owner review at this stage.
 
 ## Execution Checklist
 
@@ -66,8 +67,8 @@ Issues, managing epics/sub-issues, posting progress updates, or answering
 
 ### 5. On Ready for Review / Completion
 - [ ] Verify syntax, build, and tests (`npm run test:syntax`, `npm run build`, `npm test`, or the relevant targeted suite).
-- [ ] Open a ready-for-review PR against `master` referencing `Fixes #<n>` (or `Relates to #<n>` for partial progress). Never push to `master`, merge, or deploy without explicit owner authorization.
-- [ ] Transition the status label to `status:needs-review` (removing any competing `status:*` label) and post a **Ready for review** comment with PR URL, branch, files changed, and exact verification command results.
+- [ ] Open a PR against `master` referencing `Fixes #<n>` (or `Relates to #<n>` for partial progress); never push directly to `master`. Verified, passing PRs may be merged to `master` without waiting for manual owner review at this stage (or labeled `status:needs-review` when an explicit owner decision is needed).
+- [ ] Post a **Ready for review** / **Completed** comment with PR URL, branch, files changed, and exact verification command results (updating `status:*` labels cleanly when holding in `status:needs-review`).
 
 ## Label Taxonomy (`Nishad94/Nishad94.github.io`)
 
@@ -115,7 +116,7 @@ gh issue edit <n> --remove-label "status:ready,status:in-progress,status:blocked
 # 6) Post an evidence-grounded status comment
 gh issue comment <n> --body "..."
 
-# 7) Open a ready-for-review PR against master (never push to master or merge without approval)
+# 7) Open a PR against master (merge once verified green, or hold in status:needs-review if owner sign-off is needed)
 gh pr create --base master --title "<concise title>" --body "Fixes #<n>"
 ```
 
