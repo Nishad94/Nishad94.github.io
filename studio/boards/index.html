@@ -95,7 +95,7 @@
         <div class="controls-row">
           <label class="search-wrap" for="board-search">
             <span class="sr-only">Search issues by number, title, label, or status note</span>
-            <input type="search" id="board-search" class="search-input" placeholder="Search #number, title, label, ETA, update…" autocomplete="off">
+            <input type="search" id="board-search" class="search-input" placeholder="Search #number, title, label, ETA, update…" autocomplete="off" maxlength="200">
           </label>
           <div class="status-filter-group" id="status-filters" role="group" aria-label="Filter by workflow column"></div>
           <button type="button" id="clear-filters-btn" class="btn-ghost" hidden>Clear filters</button>
@@ -104,6 +104,15 @@
         <div class="area-filter-row" aria-label="Filter by area label">
           <span class="filter-caption">Area / Label</span>
           <div class="pill-group" id="area-filters" role="group" aria-label="Filter by area or label"></div>
+        </div>
+
+        <div class="view-tools-row">
+          <label class="sort-wrap" for="board-sort">
+            <span class="filter-caption">Sort</span>
+            <select id="board-sort" class="sort-select"></select>
+          </label>
+          <button type="button" id="copy-view-link-btn" class="btn-ghost">🔗 Copy view link</button>
+          <span id="copy-link-status" class="copy-link-status" role="status" aria-live="polite"></span>
         </div>
       </div>
 

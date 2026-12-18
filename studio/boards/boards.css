@@ -531,6 +531,40 @@ html, body {
   color: var(--text-dim);
 }
 
+.view-tools-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.sort-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sort-select {
+  max-width: 100%;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 6px 10px;
+  font-size: 0.8rem;
+  font-family: var(--font-sans);
+}
+.sort-select:focus-visible, #copy-view-link-btn:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 2px;
+}
+.copy-link-status {
+  font-size: 0.76rem;
+  color: var(--mint);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.copy-link-status.is-error { color: var(--yellow, #ffd166); }
+
 .filter-pill {
   background: var(--bg);
   color: var(--text-soft);

@@ -353,3 +353,148 @@ test('studio entrypoint links to /studio/boards/ and sitemap includes it', async
   const sitemap = await (await request.get('/sitemap.xml')).text();
   expect(sitemap).toContain('/studio/boards/');
 });
+
+test('restores deep-linked filters and sort, syncs URL with replaceState, and copies the view link', async ({ page }) => {
+  const errors = [];
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  page.on('pageerror', err => errors.push(String(err)));
+  await page.addInitScript(() => {
+    window.__copied = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: text => { window.__copied.push(text); return Promise.resolve(); } }
+    });
+  });
+  await page.route('**/studio/data/boards.json', route => route.fulfill({ json: SYNTHETIC_SNAPSHOT }));
+
+  await page.goto('/studio/boards/?status=bogus&area=PUNE&sort=upvotes&q=pune');
+  await expect(page.locator('#board-sort')).toHaveValue('upvotes');
+  await expect(page.locator('[data-area-filter="pune"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-status-filter="all"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#board-search')).toHaveValue('pune');
+  await expect(page.locator('#clear-filters-btn')).toBeVisible();
+  // Invalid status dropped and area canonicalized in the synced URL.
+  await expect.poll(() => new URL(page.url()).search).toBe('?area=pune&q=pune&sort=upvotes');
+
+  const historyLength = await page.evaluate(() => window.history.length);
+  await page.locator('[data-status-filter="in-progress"]').click();
+  await page.locator('#board-search').fill('');
+  const sort = page.locator('#board-sort');
+  await sort.focus();
+  await sort.selectOption('updated');
+  expect(await sort.evaluate(el => document.activeElement === el)).toBe(true);
+  await expect.poll(() => new URL(page.url()).search).toBe('?status=in-progress&area=pune&sort=updated');
+  expect(await page.evaluate(() => window.history.length)).toBe(historyLength);
+
+  await page.locator('#copy-view-link-btn').click();
+  await expect(page.locator('#copy-link-status')).toHaveText('View link copied ✓');
+  const copied = await page.evaluate(() => window.__copied);
+  expect(copied).toHaveLength(1);
+  expect(new URL(copied[0]).pathname).toBe('/studio/boards/');
+  expect(new URL(copied[0]).search).toBe('?status=in-progress&area=pune&sort=updated');
+
+  // Reloading the shared link restores the exact view.
+  await page.goto(copied[0]);
+  await expect(page.locator('#board-sort')).toHaveValue('updated');
+  await expect(page.locator('[data-status-filter="in-progress"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.board-column')).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
+test('sort control reorders cards within columns and hash deep-links are honoured', async ({ page }) => {
+  const snapshot = structuredClone(SYNTHETIC_SNAPSHOT);
+  snapshot.issues.push(
+    { ...snapshot.issues[1], number: 26, title: 'Older but loved', priority: 'p3', upvotes: 40, updated_at: '2026-12-10T00:00:00.000Z' },
+    { ...snapshot.issues[1], number: 27, title: 'Fresh P2', priority: 'p2', upvotes: 1, updated_at: '2026-12-18T01:00:00.000Z' }
+  );
+  await page.route('**/studio/data/boards.json', route => route.fulfill({ json: snapshot }));
+  await page.goto('/studio/boards/#status=ready');
+  const readyCards = page.locator('.board-column[data-status="ready"] .issue-card');
+  await expect(page.locator('.board-column')).toHaveCount(1);
+  const order = () => readyCards.evaluateAll(cards => cards.map(c => c.dataset.issueNumber));
+  await expect.poll(order).toEqual(['25', '27', '26']);
+  await page.locator('#board-sort').selectOption('upvotes');
+  await expect.poll(order).toEqual(['26', '25', '27']);
+  await page.locator('#board-sort').selectOption('updated');
+  await expect.poll(order).toEqual(['27', '25', '26']);
+  await expect.poll(() => new URL(page.url()).search).toBe('?status=ready&sort=updated');
+  expect(new URL(page.url()).hash).toBe('');
+});
+
+test('Copy view link shows accessible manual fallback when clipboard is unavailable', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+  });
+  await page.route('**/studio/data/boards.json', route => route.fulfill({ json: SYNTHETIC_SNAPSHOT }));
+  await page.goto('/studio/boards/?status=blocked');
+  await page.locator('#copy-view-link-btn').click();
+  const status = page.locator('#copy-link-status');
+  await expect(status).toHaveAttribute('role', 'status');
+  await expect(status).toContainText('Clipboard unavailable');
+  await expect(status).toContainText('/studio/boards/?status=blocked');
+  await expect(status).toHaveClass(/is-error/);
+
+  await page.setViewportSize({ width: 320, height: 800 });
+  const widths = await page.evaluate(() => ({ inner: window.innerWidth, scroll: document.documentElement.scrollWidth }));
+  expect(widths.scroll).toBeLessThanOrEqual(widths.inner);
+});
+
+test('unavailable snapshot never rewrites a shared deep-link', async ({ page }) => {
+  await page.route('**/studio/data/boards.json', route => route.fulfill({ status: 503, body: 'down' }));
+  await page.goto('/studio/boards/?area=pune&sort=upvotes');
+  await expect(page.locator('#snapshot-freshness-text')).toHaveText('Snapshot unavailable');
+  await page.locator('#board-sort').selectOption('updated');
+  expect(new URL(page.url()).search).toBe('?area=pune&sort=upvotes');
+});
+
+test('clamps overlong (>200 char) search input so live filtering, copied link, and reload stay consistent', async ({ page }) => {
+  const errors = [];
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  page.on('pageerror', err => errors.push(String(err)));
+  await page.addInitScript(() => {
+    window.__copied = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: text => { window.__copied.push(text); return Promise.resolve(); } }
+    });
+  });
+
+  const prefix200 = `pune-long-search-${'x'.repeat(200 - 'pune-long-search-'.length)}`;
+  const overlongQuery = `${prefix200}-extra-suffix-not-in-issue`;
+  const snapshot = structuredClone(SYNTHETIC_SNAPSHOT);
+  snapshot.issues[1].latest_update.summary = `Matches prefix: ${prefix200}`;
+
+  await page.route('**/studio/data/boards.json', route => route.fulfill({ json: snapshot }));
+  await page.goto('/studio/boards/');
+
+  const search = page.locator('#board-search');
+  await expect(search).toHaveAttribute('maxlength', '200');
+
+  // Interactive fill respects the 200-char ceiling.
+  await search.fill(overlongQuery);
+  await expect(search).toHaveValue(prefix200);
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="25"]')).toHaveCount(1);
+  await expect.poll(() => new URL(page.url()).searchParams.get('q')).toBe(prefix200);
+
+  // Programmatic input bypassing HTML maxlength is also clamped in JS so live results never diverge.
+  await search.evaluate((el, text) => {
+    el.value = text;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  }, overlongQuery);
+  await expect(search).toHaveValue(prefix200);
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="25"]')).toHaveCount(1);
+
+  await page.locator('#copy-view-link-btn').click();
+  await expect(page.locator('#copy-link-status')).toHaveText('View link copied ✓');
+  const [copiedUrl] = await page.evaluate(() => window.__copied);
+  expect(new URL(copiedUrl).searchParams.get('q')).toBe(prefix200);
+
+  // Reloading the copied link renders the exact same clamped search and matching issue.
+  await page.goto(copiedUrl);
+  await expect(search).toHaveValue(prefix200);
+  await expect(page.locator('#results-summary')).toContainText('Showing 1 of 5');
+  await expect(page.locator('.issue-card[data-issue-number="25"]')).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
