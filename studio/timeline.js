@@ -44,6 +44,31 @@ export async function checkProduction() {
 // Production telemetry strip. Each source is summarized independently; null means the
 // source was unavailable or malformed and must be shown as such, never as zero.
 const finite = value => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+const isPlainObject = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+const isSafeKey = value => typeof value === 'string' && value.trim().length > 0
+  && value !== '__proto__' && !Object.hasOwn(Object.prototype, value);
+const isOptionalString = value => value === undefined || value === null || typeof value === 'string';
+const isOptionalFinite = value => value === undefined || value === null || (typeof value === 'number' && Number.isFinite(value));
+const isOptionalStarterPrompts = value => value === undefined
+  || (Array.isArray(value) && value.every(prompt => typeof prompt === 'string'));
+
+export function isValidAgentEntry(entry) {
+  return Boolean(
+    isPlainObject(entry)
+    && isSafeKey(entry.id)
+    && typeof entry.name === 'string' && entry.name.trim().length > 0
+    && (entry.builtIn === undefined || typeof entry.builtIn === 'boolean')
+    && isOptionalString(entry.category)
+    && isOptionalString(entry.tagline)
+    && isOptionalString(entry.lens)
+    && isOptionalString(entry.mission)
+    && isOptionalString(entry.stages)
+    && isOptionalString(entry.systemPrompt)
+    && isOptionalStarterPrompts(entry.starterPrompts)
+    && isOptionalFinite(entry.factoryLayer)
+    && isOptionalFinite(entry.factoryCost)
+  );
+}
 
 function matchedReleaseTs(data) {
   if (!Array.isArray(data?.releases)) return null;
@@ -78,7 +103,10 @@ export function summarizeCatalog(data) {
   if (!data || !Array.isArray(data.agents)) return null;
   const counts = new Map();
   for (const agent of data.agents) {
-    if (!agent || typeof agent !== 'object' || Array.isArray(agent)) return null;
+    if (!isPlainObject(agent)) return null;
+    if (agent.id !== undefined && !isSafeKey(agent.id)) return null;
+    if (agent.name !== undefined && (typeof agent.name !== 'string' || agent.name.trim().length === 0)) return null;
+    if (!isOptionalString(agent.category) || !isOptionalStarterPrompts(agent.starterPrompts)) return null;
     const category = typeof agent.category === 'string' && agent.category ? agent.category : 'other';
     counts.set(category, (counts.get(category) || 0) + 1);
   }

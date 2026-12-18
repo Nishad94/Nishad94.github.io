@@ -169,3 +169,50 @@ test('Studio public startup degrades cleanly when agent catalog contains malform
   await expect(page.locator('#live-status-text')).toHaveText('Public catalog');
   await expect(page.locator('#agent-catalog-unavailable')).toHaveCount(0);
 });
+
+test('Studio public startup degrades cleanly when agent catalog has non-array starterPrompts', async ({ page }) => {
+  let metricsCalls = 0;
+  let catalogHealthy = false;
+  await setup(page, {
+    catalog: route => catalogHealthy
+      ? route.fulfill({ json: { schema: 'sev1.studio-agents.v1', count: agents.length, agents } })
+      : route.fulfill({
+          json: {
+            schema: 'sev1.studio-agents.v1',
+            count: 1,
+            agents: [{ id: 'review-0', name: 'Critic 0', category: 'review', builtIn: true, starterPrompts: 'Hi' }]
+          }
+        }),
+    metrics: route => { metricsCalls++; return route.fulfill({ json: metricsFixture() }); }
+  });
+  await page.goto('/studio/');
+  await expect(page.locator('#studio-workspace')).toBeVisible({ timeout: 20000 });
+  await expect(page.locator('#owner-entry')).toBeHidden();
+  await expect(page.locator('#telemetry-strip')).toBeVisible();
+  await expect(page.locator('#tele-release')).toHaveText('bbbbbbb');
+  await expect(page.locator('#tele-release-sub')).toContainText('2h ago');
+  await expect(page.locator('#tele-agents')).toHaveText('Unavailable');
+  await expect(page.locator('#tele-agents-sub')).toHaveText('Agent catalog unreachable');
+  await expect(page.locator('#tele-availability')).toHaveText('100%');
+  await expect(page.locator('#tele-services')).toHaveText('Gateway up · Model up');
+  await expect(page.locator('#tele-latency')).toHaveText('100 ms p50');
+  await expect(page.locator('#tele-queue')).toHaveText('Queue 0 active · 0 waiting');
+  await expect(page.locator('#live-status-text')).toHaveText('Catalog unavailable');
+  await expect(page.locator('#agent-catalog-unavailable')).toBeVisible();
+  await expect(page.locator('#agent-catalog-unavailable')).toContainText('Agent catalog unavailable.');
+  await expect(page.locator('#agent-chat-unavailable')).toBeVisible();
+  await expect(page.locator('#agent-chat-selector')).toHaveText('Catalog unavailable');
+
+  const before = metricsCalls;
+  await expect(page.locator('#telemetry-refresh')).toBeVisible();
+  await page.locator('#telemetry-refresh').click();
+  await expect.poll(() => metricsCalls).toBeGreaterThan(before);
+
+  catalogHealthy = true;
+  await expect(page.locator('#refresh-btn')).toBeVisible();
+  await page.locator('#refresh-btn').click();
+  await expect.poll(() => metricsCalls).toBeGreaterThan(before + 1);
+  await expect(page.locator('#tele-agents')).toHaveText('4');
+  await expect(page.locator('#live-status-text')).toHaveText('Public catalog');
+  await expect(page.locator('#agent-catalog-unavailable')).toHaveCount(0);
+});

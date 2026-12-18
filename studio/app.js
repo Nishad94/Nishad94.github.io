@@ -7,7 +7,7 @@ import {
   setSavedByokKey
 } from './agent-chat.js';
 import { mountHistory } from './history.js';
-import { checkProduction, loadTelemetry } from './timeline.js';
+import { checkProduction, isValidAgentEntry, loadTelemetry } from './timeline.js';
 import { INFERENCE_METRICS_ENDPOINT } from '../deployment.js';
 
 let timeline;
@@ -63,14 +63,6 @@ const AGENT_TEMPLATES = {
   }
 };
 
-function isValidAgentEntry(entry) {
-  return Boolean(
-    entry && typeof entry === 'object' && !Array.isArray(entry)
-    && typeof entry.id === 'string' && entry.id.trim().length > 0
-    && typeof entry.name === 'string' && entry.name.trim().length > 0
-  );
-}
-
 function loadLocalCustomAgents() {
   try {
     const raw = localStorage.getItem(CUSTOM_AGENTS_STORAGE);
@@ -93,7 +85,7 @@ function loadAgentThreads() {
   try {
     const raw = localStorage.getItem(AGENT_THREADS_STORAGE);
     const parsed = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -1359,7 +1351,7 @@ function renderNodeFactoryView() {
 
 function syncCustomAgentsIntoFactory(agents) {
   for (const agent of agents) {
-    if (agent.builtIn || !agent.factoryLayer) continue;
+    if (agent.builtIn || !Number.isInteger(agent.factoryLayer)) continue;
     const layerObj = FACTORY_LAYERS[agent.factoryLayer - 1];
     if (!layerObj) continue;
     const nodeId = `custom-${agent.id}`;
@@ -1391,8 +1383,8 @@ function syncMergedAgentCatalog() {
   }
   const order = { custom: 0, studios: 1, universe: 2, craft: 3, review: 4, coordination: 5 };
   hub.catalog = [...byId.values()].sort((a, b) => {
-    const ca = a.builtIn ? (order[a.category] ?? 9) : -1;
-    const cb = b.builtIn ? (order[b.category] ?? 9) : -1;
+    const ca = a.builtIn ? (Object.hasOwn(order, a.category) ? order[a.category] : 9) : -1;
+    const cb = b.builtIn ? (Object.hasOwn(order, b.category) ? order[b.category] : 9) : -1;
     if (ca !== cb) return ca - cb;
     return String(a.name || '').localeCompare(String(b.name || ''));
   });
@@ -1528,14 +1520,14 @@ function renderAgentHubView() {
   const counts = { all: agents.length, custom: 0, studios: 0, universe: 0, craft: 0, review: 0, coordination: 0 };
   for (const a of agents) {
     if (!a.builtIn) counts.custom++;
-    if (counts[a.category] !== undefined && a.builtIn) counts[a.category]++;
+    if (a.builtIn && Object.hasOwn(counts, a.category)) counts[a.category]++;
   }
 
   const filtered = agents.filter(a => {
     if (hub.categoryFilter === 'custom' && a.builtIn) return false;
     if (hub.categoryFilter !== 'all' && hub.categoryFilter !== 'custom' && a.category !== hub.categoryFilter) return false;
     if (q) {
-      const hay = `${a.id} ${a.name} ${a.tagline || ''} ${a.lens || ''} ${a.category}`.toLowerCase();
+      const hay = `${a.id} ${a.name} ${a.tagline || ''} ${a.lens || ''} ${a.category || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1543,7 +1535,10 @@ function renderAgentHubView() {
 
   const selected = getSelectedAgent();
   const threads = hub.useCopilot ? hub.copilotThreads : hub.threads;
-  const thread = selected ? (threads[selected.id] || []) : [];
+  const getThread = id => (threads && Object.hasOwn(threads, id) && Array.isArray(threads[id])
+    ? threads[id].filter(msg => msg && typeof msg === 'object')
+    : []);
+  const thread = selected ? getThread(selected.id) : [];
   const hasByok = Boolean(getSavedByokKey());
   const routeBadge = hasByok
     ? '🔑 OpenAI BYOK Active'
@@ -1554,7 +1549,7 @@ function renderAgentHubView() {
   // Build grouped <optgroup> options for the explicit Agent Selector dropdown
   const grouped = { custom: [], studios: [], universe: [], craft: [], review: [], coordination: [] };
   for (const a of agents) {
-    const key = !a.builtIn ? 'custom' : (grouped[a.category] ? a.category : 'custom');
+    const key = !a.builtIn ? 'custom' : (Object.hasOwn(grouped, a.category) ? a.category : 'custom');
     grouped[key].push(a);
   }
   const selectGroupsHtml = Object.entries(grouped)
@@ -1618,12 +1613,13 @@ function renderAgentHubView() {
           ${catalogErrorNotice}
           ${filtered.length ? filtered.map(a => {
             const isSel = selected && a.id === selected.id;
-            const catMeta = AGENT_CATEGORY_META[a.builtIn ? a.category : 'custom'] || { tagCls: 'tag' };
-            const msgCount = (threads[a.id] || []).length;
+            const catKey = a.builtIn && typeof a.category === 'string' && a.category ? a.category : 'custom';
+            const catMeta = Object.hasOwn(AGENT_CATEGORY_META, catKey) ? AGENT_CATEGORY_META[catKey] : { tagCls: 'tag' };
+            const msgCount = getThread(a.id).length;
             return `
               <button type="button" class="catalog-card ${isSel ? 'selected' : ''}" data-select-agent="${esc(a.id)}">
                 <div class="catalog-card-top">
-                  <span class="tag ${esc(catMeta.tagCls)}">${esc(a.builtIn ? a.category : 'custom')}</span>
+                  <span class="tag ${esc(catMeta.tagCls)}">${esc(catKey)}</span>
                   <span style="font-family:var(--font-mono);font-size:0.67rem;color:var(--text-dim);">
                     ${msgCount ? `💬 ${msgCount} · ` : ''}${esc(a.id)}
                   </span>
@@ -1682,7 +1678,7 @@ function renderAgentHubView() {
           </div>
 
           <div class="chat-starters">
-            ${(selected.starterPrompts || []).slice(0, 3).map(sp => `
+            ${(Array.isArray(selected.starterPrompts) ? selected.starterPrompts : []).slice(0, 3).map(sp => `
               <button type="button" class="starter-chip" data-starter-prompt="${esc(sp)}">✦ ${esc(sp)}</button>
             `).join('')}
           </div>

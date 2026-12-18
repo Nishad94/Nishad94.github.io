@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadTelemetry, relativeAge, summarizeCatalog, summarizeMetrics, summarizeRelease } from '../studio/timeline.js';
+import { isValidAgentEntry, loadTelemetry, relativeAge, summarizeCatalog, summarizeMetrics, summarizeRelease } from '../studio/timeline.js';
 import { metricsFixture } from './inference-metrics-fixture.mjs';
 
 const head = 'a'.repeat(40);
@@ -38,6 +38,28 @@ test('summarizeCatalog counts agents by category, largest first', () => {
   assert.equal(summarizeCatalog({ agents: [null] }), null);
   assert.equal(summarizeCatalog({ agents: ['bad'] }), null);
   assert.equal(summarizeCatalog({ agents: [[]] }), null);
+  assert.equal(summarizeCatalog({ agents: [{ id: 'review-0', name: 'Critic 0', category: 'review', starterPrompts: 'Hi' }] }), null);
+  assert.equal(summarizeCatalog({ agents: [{ id: 'review-0', name: 'Critic 0', starterPrompts: ['Hi', 42] }] }), null);
+});
+
+test('isValidAgentEntry validates required fields and rejects malformed optional fields', () => {
+  assert.equal(isValidAgentEntry({
+    id: 'review-0', name: 'Critic 0', category: 'review', builtIn: true,
+    starterPrompts: ['Hi'], factoryLayer: null, factoryCost: null
+  }), true);
+  assert.equal(isValidAgentEntry({ id: 'review-0', name: 'Critic 0' }), true);
+  assert.equal(isValidAgentEntry(null), false);
+  assert.equal(isValidAgentEntry([]), false);
+  assert.equal(isValidAgentEntry({ id: '', name: 'Critic 0' }), false);
+  assert.equal(isValidAgentEntry({ id: 'toString', name: 'Critic 0' }), false);
+  assert.equal(isValidAgentEntry({ id: '__proto__', name: 'Critic 0' }), false);
+  assert.equal(isValidAgentEntry({ id: 'review-0', name: '   ' }), false);
+  assert.equal(isValidAgentEntry({ id: 'review-0', name: 'Critic 0', starterPrompts: 'Hi' }), false);
+  assert.equal(isValidAgentEntry({ id: 'review-0', name: 'Critic 0', starterPrompts: null }), false);
+  assert.equal(isValidAgentEntry({ id: 'review-0', name: 'Critic 0', starterPrompts: ['Hi', 42] }), false);
+  assert.equal(isValidAgentEntry({ id: 'review-0', name: 'Critic 0', category: 123 }), false);
+  assert.equal(isValidAgentEntry({ id: 'review-0', name: 'Critic 0', builtIn: 'true' }), false);
+  assert.equal(isValidAgentEntry({ id: 'review-0', name: 'Critic 0', factoryLayer: '1' }), false);
 });
 
 test('summarizeMetrics keeps missing values null instead of zero', () => {
