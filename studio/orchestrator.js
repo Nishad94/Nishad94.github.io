@@ -660,11 +660,10 @@ export function buildOrchestratedStepMessages({
   }
 
   let includeContext = Boolean(studioContextText);
-  let personaCap = null;
   const buildSystemContent = () => [
     identityLine,
     lensLine,
-    personaCap === null ? personaBody : compactStepOutput(personaBody, personaCap),
+    personaBody,
     skillBlock,
     includeContext ? studioContextText : '',
     roleInstruction
@@ -770,19 +769,23 @@ export function buildOrchestratedStepMessages({
     userContent = compactStepOutput(userContent, userCharLimit);
   }
 
-  // Enforce per-message char cap on system message while preserving full repo skill instructions.
+  const skillNames = matchedSkills.map(sk => sk.id || sk.name).filter(Boolean).join(', ');
+  const buildSystemOverflowError = reason => new OrchestratorPlanError(
+    skillNames
+      ? `Selected skill instruction payload (${skillNames}) exceeds ${reason}; refusing to truncate skill or orchestration role instructions.`
+      : `Required system prompt for "${agent.id}" exceeds ${reason}; refusing to truncate orchestration role instructions.`
+  );
+
+  // Enforce per-message char cap on system message; trim only optional context and never truncate skills or role text.
   if (effectiveMaxMessageChars !== null && sysContent.length > effectiveMaxMessageChars) {
     if (includeContext) {
       includeContext = false;
       sysContent = buildSystemContent();
     }
     if (sysContent.length > effectiveMaxMessageChars) {
-      const overflow = sysContent.length - effectiveMaxMessageChars;
-      personaCap = Math.max(120, personaBody.length - overflow);
-      sysContent = buildSystemContent();
-    }
-    if (sysContent.length > effectiveMaxMessageChars) {
-      sysContent = compactStepOutput(sysContent, effectiveMaxMessageChars);
+      throw buildSystemOverflowError(
+        `per-message limit (${sysContent.length} > ${effectiveMaxMessageChars} chars)`
+      );
     }
   }
 
@@ -792,7 +795,7 @@ export function buildOrchestratedStepMessages({
   ];
 
   // Enforce exact serialized UTF-8 byte ceiling (32,768 bytes on the self-hosted gateway).
-  // Trim optional studio context and conversation history first while preserving full skill instructions.
+  // Trim optional studio context, conversation history, and upstream compaction first; never truncate skills or role text.
   if (effectiveMaxRequestBytes !== null && measureGatewayPayloadBytes(messages) > effectiveMaxRequestBytes) {
     if (includeContext) {
       includeContext = false;
@@ -824,19 +827,23 @@ export function buildOrchestratedStepMessages({
     }
 
     if (measureGatewayPayloadBytes(messages) > effectiveMaxRequestBytes) {
-      // Check whether the system message leaves room for the user message without touching skills.
-      const minUserProbe = [{ role: 'system', content: messages[0].content }, { role: 'user', content: '' }];
-      if (measureGatewayPayloadBytes(minUserProbe) + 256 > effectiveMaxRequestBytes) {
-        personaCap = 120;
-        messages[0].content = buildSystemContent();
-      }
-      if (measureGatewayPayloadBytes([{ role: 'system', content: messages[0].content }, { role: 'user', content: '' }]) + 256 > effectiveMaxRequestBytes) {
-        const savedUser = messages[1].content;
-        messages[1].content = '';
-        trimMessageContentToPayloadBytes(messages, 0, Math.max(256, effectiveMaxRequestBytes - 256));
-        messages[1].content = savedUser;
+      // Verify the required system message (persona + complete skills + orchestration role) leaves room for the user message.
+      const systemOnlyBytes = measureGatewayPayloadBytes([
+        { role: 'system', content: messages[0].content },
+        { role: 'user', content: '' }
+      ]);
+      const minUserReserveBytes = Math.min(256, Math.max(64, Math.floor(effectiveMaxRequestBytes * 0.05)));
+      if (systemOnlyBytes + minUserReserveBytes > effectiveMaxRequestBytes) {
+        throw buildSystemOverflowError(
+          `request byte limit (${systemOnlyBytes} system bytes vs ${effectiveMaxRequestBytes}-byte max)`
+        );
       }
       trimMessageContentToPayloadBytes(messages, 1, effectiveMaxRequestBytes);
+      if (measureGatewayPayloadBytes(messages) > effectiveMaxRequestBytes) {
+        throw buildSystemOverflowError(
+          `request byte limit (${measureGatewayPayloadBytes(messages)} > ${effectiveMaxRequestBytes} bytes)`
+        );
+      }
     }
   }
 
@@ -1208,6 +1215,25 @@ export async function runOrchestration({
   }
 
   const matchedSkills = plan.skills.map(id => skillMap.get(id)).filter(Boolean);
+  if (typeof invokeLlm === 'function' && !rateLimitState) {
+    // Reject oversized skills or required system prompts before invoking any model step.
+    for (const step of plan.steps) {
+      const agent = agentMap.get(step.agent);
+      buildOrchestratedStepMessages({
+        step,
+        agent,
+        matchedSkills,
+        upstreamOutputs: [],
+        userPrompt: cleanPrompt,
+        studioContextText: '',
+        history: [],
+        transport: effectiveTransport,
+        maxRequestBytes,
+        maxMessageChars,
+        maxUserChars
+      });
+    }
+  }
   onEvent?.({ type: 'plan', plan, matchedSkills });
 
   // Stage 2: Execute topological waves with bounded context compaction & hardware-aware concurrency
@@ -1315,7 +1341,7 @@ export async function runOrchestration({
             }
           }
         } catch (err) {
-          if (err?.name === 'AbortError') throw err;
+          if (err?.name === 'AbortError' || err instanceof OrchestratorPlanError) throw err;
           if (!countedKeylessBeforeCall && isKeylessGatewayProvider(err?.provider)) {
             keylessRequestsUsed++;
             if (effectiveTransport !== 'keyless') {

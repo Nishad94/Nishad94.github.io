@@ -1587,3 +1587,102 @@ test('PR #75 review round 3 (r4973361375): BYOK failing over to gateway SSE erro
     }
   }
 });
+
+test('PR #75 review round 4 (r4973427117): oversized skills throw OrchestratorPlanError instead of silently truncating skill or ORCHESTRATION ROLE instructions', async () => {
+  const [agentCat, skillCat] = await Promise.all([collectAgentCatalog(), collectSkillCatalog()]);
+  const producer = agentCat.agents.find(a => a.id === 'producer') || agentCat.agents[0];
+  const issueSkill = skillCat.skills.find(s => s.id === 'issue-tracking');
+
+  // 1. A 22K-char ASCII skill fits 32KB byte budget but exceeds the 20,000-char per-message limit -> must throw OrchestratorPlanError
+  const oversizedAsciiSkill = {
+    id: 'giant-ascii-skill',
+    name: 'giant-ascii-skill',
+    path: '.github/skills/giant-ascii-skill/SKILL.md',
+    description: 'Oversized ASCII skill',
+    body: 'Rule line.\n'.repeat(2200) + 'PRIVACY_TAIL_SENTINEL: Never expose credentials.'
+  };
+  assert.ok(oversizedAsciiSkill.body.length > DEFAULT_GATEWAY_MAX_MESSAGE_CHARS);
+  assert.ok(utf8ByteLength(oversizedAsciiSkill.body) < DEFAULT_GATEWAY_MAX_REQUEST_BYTES);
+
+  assert.throws(
+    () => buildOrchestratedStepMessages({
+      step: { id: 'synth', role: 'synthesizer', agent: producer.id, task: 'Synthesize final plan' },
+      agent: producer,
+      matchedSkills: [oversizedAsciiSkill],
+      userPrompt: 'Ship release',
+      transport: 'keyless'
+    }),
+    err => {
+      assert.ok(err instanceof OrchestratorPlanError);
+      assert.match(err.message, /giant-ascii-skill/);
+      assert.match(err.message, /per-message limit/i);
+      return true;
+    }
+  );
+
+  // 2. A multi-byte UTF-8 skill (<20,000 chars, >32,768 UTF-8 bytes) -> must throw OrchestratorPlanError instead of byte-slicing skills
+  const oversizedUtf8Skill = {
+    id: 'giant-utf8-skill',
+    name: 'giant-utf8-skill',
+    path: '.github/skills/giant-utf8-skill/SKILL.md',
+    description: 'Oversized UTF-8 skill',
+    body: 'पुणे नियम 🚀 '.repeat(1200) + 'UTF8_PRIVACY_TAIL'
+  };
+  assert.ok(oversizedUtf8Skill.body.length < DEFAULT_GATEWAY_MAX_MESSAGE_CHARS);
+  assert.ok(utf8ByteLength(oversizedUtf8Skill.body) > DEFAULT_GATEWAY_MAX_REQUEST_BYTES);
+
+  assert.throws(
+    () => buildOrchestratedStepMessages({
+      step: { id: 's1', role: 'specialist', agent: producer.id, task: 'Apply skill' },
+      agent: producer,
+      matchedSkills: [oversizedUtf8Skill],
+      userPrompt: 'Plan Pune rollout',
+      transport: 'keyless'
+    }),
+    err => {
+      assert.ok(err instanceof OrchestratorPlanError);
+      assert.match(err.message, /giant-utf8-skill/);
+      assert.match(err.message, /request byte limit/i);
+      return true;
+    }
+  );
+
+  // 3. runOrchestration rejects oversized skills BEFORE calling invokeLlm and propagates OrchestratorPlanError (never offline draft)
+  let invokeCount = 0;
+  await assert.rejects(
+    () => runOrchestration({
+      prompt: 'Launch FOGSPLIT on TikTok and Reddit',
+      agents: agentCat.agents,
+      skills: [...skillCat.skills, oversizedAsciiSkill],
+      criticGate: true,
+      maxConcurrency: 3,
+      transport: 'byok',
+      forcedAgentIds: ['social-tiktok', 'social-reddit'],
+      forcedSkillIds: ['giant-ascii-skill'],
+      invokeLlm: async () => {
+        invokeCount++;
+        return { text: 'should never be invoked', provider: 'Mock' };
+      }
+    }),
+    err => {
+      assert.ok(err instanceof OrchestratorPlanError);
+      assert.match(err.message, /giant-ascii-skill/);
+      return true;
+    }
+  );
+  assert.equal(invokeCount, 0, 'invokeLlm must NEVER be called when selected skill exceeds transport limits');
+
+  // 4. Valid 8.3 KB issue-tracking skill stays 100% intact together with ORCHESTRATION ROLE even under heavy optional context/history
+  const validMsgs = buildOrchestratedStepMessages({
+    step: { id: 'synth', role: 'synthesizer', agent: producer.id, task: 'Synthesize unified plan' },
+    agent: producer,
+    matchedSkills: [issueSkill],
+    studioContextText: '[Optional Context]\n' + 'Workspace noise. '.repeat(400),
+    history: Array.from({ length: 8 }, (_, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', content: `Turn ${i}: ` + 'पुणे 🚀 '.repeat(120) })),
+    userPrompt: 'Open an epic issue for Pune launch',
+    transport: 'keyless'
+  });
+  assert.ok(validMsgs[0].content.includes(issueSkill.body), 'complete issue-tracking skill body must remain 100% intact');
+  assert.ok(validMsgs[0].content.includes('ORCHESTRATION ROLE: Final Synthesizer.'), 'ORCHESTRATION ROLE must remain 100% intact');
+  assert.ok(measureGatewayPayloadBytes(validMsgs) <= DEFAULT_GATEWAY_MAX_REQUEST_BYTES);
+});
