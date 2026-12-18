@@ -305,13 +305,14 @@ export async function buildSite() {
     knowledge.documents.push({ id: `page-${index}`, title, description, url: filename === 'index.html' ? '/' : '/' + filename, sections });
   }
   pages.set('site-knowledge.json', JSON.stringify(knowledge) + '\n');
+  pages.set('ads.txt', (await readFile(join(root, 'ads.txt'), 'utf8')).replace(/\r\n/g, '\n'));
   const output = join(root, '_site');
   // Validate every post before replacing output; a bad draft also fails the build.
   await rm(output, { recursive: true, force: true });
   await mkdir(output, { recursive: true });
   for (const path of ['index.html', 'ontology.js', 'spotify.js', 'spotify-ui.js', 'report-client.js',
     'spotify-callback.html', 'spotify-privacy.html', 'preview.html', 'pipeline-smoke.html', 'assets', 'night-shift', 'CNAME', '.nojekyll',
-    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'ads.txt', 'metrics', 'shell', 'fogsplit']) {
+    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'metrics', 'shell', 'fogsplit']) {
     await cp(join(root, path), join(output, path), { recursive: true });
   }
   // Only the playground ships to Pages. Never copy a local Studio data directory.
