@@ -4,7 +4,7 @@
 // ARTISTIC approximation at "hero scale" (larger than the real footprint so it reads at city zoom). The game labels them
 // as such. Nothing here is a measured reconstruction.
 import * as THREE from 'three';
-import { getReservoirSpec, planReservoir } from './connectors.js';
+import { createDamWallUVGenerator, getReservoirSpec, planReservoir } from './connectors.js';
 
 const HERO = 2.2;
 
@@ -720,7 +720,19 @@ function lake(m, ctx) {
   profile.lineTo(crestT * 0.78, dam.localTopY);
   profile.lineTo(-crestT * 0.32, dam.localTopY);
   profile.closePath();
-  const wallGeo = new THREE.ExtrudeGeometry(profile, { depth: masonryLen, bevelEnabled: false });
+  const wallGeo = new THREE.ExtrudeGeometry(profile, {
+    depth: masonryLen,
+    bevelEnabled: false,
+    UVGenerator: createDamWallUVGenerator({
+      length: masonryLen,
+      height: dam.height,
+      baseY: baseBottomY,
+      minX: -crestT * 0.32,
+      thickness: footT + crestT * 0.32,
+      repeatY: m.damConcrete.map?.repeat?.y || 1,
+      Vector2: THREE.Vector2
+    })
+  });
   wallGeo.rotateY(-Math.PI / 2);
   wallGeo.translate(masonryLen * 0.5, 0, 0);
   const wallMesh = new THREE.Mesh(wallGeo, m.damConcrete);

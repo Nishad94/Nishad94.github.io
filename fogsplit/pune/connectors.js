@@ -915,3 +915,47 @@ export function syncWaterAtmosphereUniforms(materials, env) {
     }
   }
 }
+
+// Wall-specific ExtrudeGeometry UVGenerator for composite gravity dams:
+// maps extrusion length Z -> U (horizontal masonry courses) and height Y -> V (vertical seepage & waterline dampness)
+// without rotating the shared masonry texture used on BoxGeometry piers, aprons, and buttresses.
+// `repeatY` compensates for the shared texture's vertical repeat so `V * repeatY` spans 0..1 once from base to crest
+// instead of wrapping the non-tiling waterline dampness gradient part-way up the wall.
+export function createDamWallUVGenerator({ length = 1, height = 1, baseY = 0, minX = 0, thickness = 1, repeatY = 1, Vector2 } = {}) {
+  const safeRepeatY = Math.max(1e-4, Number(repeatY) || 1);
+  const invLen = 1 / Math.max(1e-4, length);
+  const invH = 1 / (Math.max(1e-4, height) * safeRepeatY);
+  const invT = 1 / Math.max(1e-4, thickness);
+  const invFlatV = invT / safeRepeatY;
+  const mkVec2 = Vector2 ? (u, v) => new Vector2(u, v) : (u, v) => ({ x: u, y: v });
+
+  const capUv = (vertices, idx) => mkVec2(
+    (vertices[idx * 3] - minX) * invT,
+    (vertices[idx * 3 + 1] - baseY) * invH
+  );
+  const wallUv = (vertices, idx, flatY) => mkVec2(
+    vertices[idx * 3 + 2] * invLen,
+    flatY
+      ? (vertices[idx * 3] - minX) * invFlatV
+      : (vertices[idx * 3 + 1] - baseY) * invH
+  );
+
+  return {
+    generateTopUV(_geometry, vertices, indexA, indexB, indexC) {
+      return [capUv(vertices, indexA), capUv(vertices, indexB), capUv(vertices, indexC)];
+    },
+    generateSideWallUV(_geometry, vertices, indexA, indexB, indexC, indexD) {
+      const ay = vertices[indexA * 3 + 1];
+      const by = vertices[indexB * 3 + 1];
+      const cy = vertices[indexC * 3 + 1];
+      const dy = vertices[indexD * 3 + 1];
+      const flatY = Math.max(Math.abs(ay - by), Math.abs(cy - dy), Math.abs(ay - dy)) < 1e-6;
+      return [
+        wallUv(vertices, indexA, flatY),
+        wallUv(vertices, indexB, flatY),
+        wallUv(vertices, indexC, flatY),
+        wallUv(vertices, indexD, flatY)
+      ];
+    }
+  };
+}

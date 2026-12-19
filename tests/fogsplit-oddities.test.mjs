@@ -7,6 +7,7 @@ import {
   CHASE_MODES,
   getOdditiesForMap,
   getOddityById,
+  isRosterBackedOddity,
   createJournalState,
   recordDiscovery,
   recordInteriorVisit,
@@ -14,7 +15,9 @@ import {
   getMapJournalSummary,
   pickNextNudge
 } from '../fogsplit/oddities-data.js';
-import { inCore, lonLatToWorld } from '../fogsplit/pune/geo.js';
+import { inCore, lonLatToGrid, lonLatToWorld } from '../fogsplit/pune/geo.js';
+import { LANDMARKS } from '../fogsplit/pune/landmarks.js';
+import { ROSTER_BY_ID } from '../fogsplit/pune/people-data.js';
 import { isWaterPoint } from '../fogsplit/sim.js';
 
 const ALL_MAPS = ['sf', 'pune', 'nyc', 'stadium'];
@@ -154,4 +157,54 @@ test('oddities UI closes the Field Note before handing off to Talk so mobile Tal
   const clearIdx = handler.indexOf('clearSelection()');
   const talkIdx = handler.indexOf('onTalkPerson?.(');
   assert.ok(clearIdx > 0 && talkIdx > clearIdx, 'clearSelection() must run before onTalkPerson()');
+});
+
+test('pune-cat-toffee aligns with Toffee ROSTER anchor (balewadi-high-street) and drops Commerzone copy', () => {
+  const toffeeOddity = getOddityById('pune-cat-toffee');
+  const toffeePerson = ROSTER_BY_ID.toffee;
+  assert.ok(toffeeOddity && toffeePerson);
+  assert.equal(toffeePerson.anchor, 'balewadi-high-street');
+
+  const anchor = LANDMARKS.find(l => l.id === toffeePerson.anchor);
+  assert.ok(anchor, `landmark ${toffeePerson.anchor} must exist`);
+
+  assert.ok(Math.abs(toffeeOddity.lon - anchor.lon) < 0.002, `toffee lon ${toffeeOddity.lon} too far from ${anchor.lon}`);
+  assert.ok(Math.abs(toffeeOddity.lat - anchor.lat) < 0.002, `toffee lat ${toffeeOddity.lat} too far from ${anchor.lat}`);
+
+  const anchorWorld = lonLatToWorld(anchor.lon, anchor.lat);
+  const oddityWorld = lonLatToWorld(toffeeOddity.lon, toffeeOddity.lat);
+  assert.ok(Math.hypot(oddityWorld.x - anchorWorld.x, oddityWorld.z - anchorWorld.z) < 0.05);
+
+  const expectedGrid = lonLatToGrid(toffeeOddity.lon, toffeeOddity.lat);
+  assert.equal(toffeeOddity.gridPos.gx, Math.round(expectedGrid.x));
+  assert.equal(toffeeOddity.gridPos.gy, Math.round(expectedGrid.y));
+
+  const anchorGrid = lonLatToGrid(anchor.lon, anchor.lat);
+  assert.ok(Math.hypot(toffeeOddity.gridPos.gx - anchorGrid.x, toffeeOddity.gridPos.gy - anchorGrid.y) <= 2);
+
+  const combinedCopy = `${toffeeOddity.title} ${toffeeOddity.headline} ${toffeeOddity.story} ${toffeeOddity.hint}`;
+  assert.doesNotMatch(combinedCopy, /commerzone/i, 'pune-cat-toffee must not reference Commerzone');
+  assert.match(toffeeOddity.headline, /Balewadi High Street/);
+  assert.match(toffeeOddity.story, /Balewadi High Street/);
+  assert.match(toffeeOddity.hint, /Balewadi High Street/);
+});
+
+test('pune-cat-toffee is roster-backed so oddities.js suppresses duplicate cat meshes and tracks the single live roster Toffee', () => {
+  assert.equal(isRosterBackedOddity(getOddityById('pune-cat-toffee')), true);
+  assert.equal(isRosterBackedOddity(getOddityById('sf-cat-bodega')), false);
+  assert.equal(isRosterBackedOddity(getOddityById('nyc-cat-bodega')), false);
+  assert.equal(isRosterBackedOddity(getOddityById('stadium-cat-gate')), false);
+  assert.equal(isRosterBackedOddity(getOddityById('pune-chase-foot')), false);
+
+  const odditiesSrc = readFileSync(new URL('../fogsplit/oddities.js', import.meta.url), 'utf8');
+  assert.match(odditiesSrc, /function buildCatRub\(B,\s*oddity,\s*\{\s*rosterBacked\s*=\s*false\s*\}\s*=\s*\{\}\)/);
+  const buildCatFn = odditiesSrc.slice(odditiesSrc.indexOf('function buildCatRub('), odditiesSrc.indexOf('function buildQuirk('));
+  assert.match(buildCatFn, /if\s*\(!rosterBacked\)\s*\{/, 'duplicate procedural cat model must be skipped when rosterBacked is true');
+  assert.match(buildCatFn, /purrMotes\.push\(mote\)/, 'golden purr motes remain active around the roster Toffee');
+  assert.match(odditiesSrc, /isRosterBackedOddity\(oddity\)\s*\?\s*getRosterActor\?\.\(oddity\.talkPersonId\)\s*:\s*null/);
+  assert.match(odditiesSrc, /if\s*\(actor\.rosterBacked\)\s*\{[\s\S]{0,180}syncRosterActor\(actor\)/);
+  assert.match(odditiesSrc, /function triggerOddity\(id\)[\s\S]{0,200}syncRosterActor\(actor\)/);
+
+  const worldSrc = readFileSync(new URL('../fogsplit/world.js', import.meta.url), 'utf8');
+  assert.match(worldSrc, /createOdditiesManager\(\{[\s\S]{0,320}getRosterActor:\s*id\s*=>[\s\S]{0,140}puneScene\?\.people\?\.named\?\.find/);
 });

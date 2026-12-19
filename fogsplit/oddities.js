@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { lonLatToWorld } from './pune/geo.js';
 import {
   ODDITIES_BY_MAP,
+  isRosterBackedOddity,
   createJournalState,
   recordDiscovery,
   recordReaction,
@@ -442,42 +443,48 @@ function buildCarChase(B) {
   return { group, thief, officer, mRed: officer.mRed, mBlue: officer.mBlue };
 }
 
-function buildCatRub(B, oddity) {
+function buildCatRub(B, oddity, { rosterBacked = false } = {}) {
   const group = new THREE.Group();
-  const cat = new THREE.Group();
-  group.add(cat);
+  let cat = null;
+  let tailPivot = null;
+  let paws = [];
 
-  const isCalico = oddity.id === 'pune-cat-toffee' || oddity.id === 'sf-cat-bodega';
-  const mFur = B.mat({ color: isCalico ? '#e59a54' : '#d6a46c', roughness: 0.85 });
-  const mCream = B.mat({ color: '#fbf4e4', roughness: 0.88 });
-  const mPatch = B.mat({ color: isCalico ? '#29201c' : '#8a5a32', roughness: 0.88 });
-  const mNose = B.mat({ color: '#f472b6', roughness: 0.6 });
+  if (!rosterBacked) {
+    cat = new THREE.Group();
+    group.add(cat);
 
-  const body = B.mesh(B.geo(new THREE.CapsuleGeometry(0.038, 0.078, 5, 10)), mFur, [0, 0.062, 0], [Math.PI / 2, 0, 0]);
-  const chest = B.mesh(B.geo(new THREE.SphereGeometry(0.033, 8, 8)), mCream, [0, 0.056, 0.036]);
-  const patch = B.mesh(B.geo(new THREE.SphereGeometry(0.036, 8, 8)), mPatch, [0.012, 0.075, -0.012]);
-  const head = B.mesh(B.geo(new THREE.SphereGeometry(0.036, 10, 8)), mFur, [0, 0.098, 0.072]);
-  const nose = B.mesh(B.geo(new THREE.SphereGeometry(0.008, 6, 6)), mNose, [0, 0.094, 0.106]);
+    const isCalico = oddity.id === 'pune-cat-toffee' || oddity.id === 'sf-cat-bodega';
+    const mFur = B.mat({ color: isCalico ? '#e59a54' : '#d6a46c', roughness: 0.85 });
+    const mCream = B.mat({ color: '#fbf4e4', roughness: 0.88 });
+    const mPatch = B.mat({ color: isCalico ? '#29201c' : '#8a5a32', roughness: 0.88 });
+    const mNose = B.mat({ color: '#f472b6', roughness: 0.6 });
 
-  const earGeo = B.geo(new THREE.ConeGeometry(0.014, 0.028, 4));
-  const earL = B.mesh(earGeo, mPatch, [-0.021, 0.132, 0.072], [0, 0, 0.18]);
-  const earR = B.mesh(earGeo, mFur, [0.021, 0.132, 0.072], [0, 0, -0.18]);
+    const body = B.mesh(B.geo(new THREE.CapsuleGeometry(0.038, 0.078, 5, 10)), mFur, [0, 0.062, 0], [Math.PI / 2, 0, 0]);
+    const chest = B.mesh(B.geo(new THREE.SphereGeometry(0.033, 8, 8)), mCream, [0, 0.056, 0.036]);
+    const patch = B.mesh(B.geo(new THREE.SphereGeometry(0.036, 8, 8)), mPatch, [0.012, 0.075, -0.012]);
+    const head = B.mesh(B.geo(new THREE.SphereGeometry(0.036, 10, 8)), mFur, [0, 0.098, 0.072]);
+    const nose = B.mesh(B.geo(new THREE.SphereGeometry(0.008, 6, 6)), mNose, [0, 0.094, 0.106]);
 
-  const pawGeo = B.geo(new THREE.CylinderGeometry(0.01, 0.01, 0.044, 6));
-  const paws = [
-    B.mesh(pawGeo, mCream, [-0.022, 0.022, 0.042]),
-    B.mesh(pawGeo, mCream, [0.022, 0.022, 0.042]),
-    B.mesh(pawGeo, mCream, [-0.022, 0.022, -0.042]),
-    B.mesh(pawGeo, mCream, [0.022, 0.022, -0.042])
-  ];
+    const earGeo = B.geo(new THREE.ConeGeometry(0.014, 0.028, 4));
+    const earL = B.mesh(earGeo, mPatch, [-0.021, 0.132, 0.072], [0, 0, 0.18]);
+    const earR = B.mesh(earGeo, mFur, [0.021, 0.132, 0.072], [0, 0, -0.18]);
 
-  const tailPivot = new THREE.Group();
-  tailPivot.position.set(0, 0.078, -0.068);
-  const tailShaft = B.mesh(B.geo(new THREE.CylinderGeometry(0.008, 0.011, 0.092, 6)), mPatch, [0, 0.042, -0.012], [-0.35, 0, 0]);
-  const tailTip = B.mesh(B.geo(new THREE.SphereGeometry(0.011, 6, 6)), mCream, [0, 0.088, -0.028]);
-  tailPivot.add(tailShaft, tailTip);
+    const pawGeo = B.geo(new THREE.CylinderGeometry(0.01, 0.01, 0.044, 6));
+    paws = [
+      B.mesh(pawGeo, mCream, [-0.022, 0.022, 0.042]),
+      B.mesh(pawGeo, mCream, [0.022, 0.022, 0.042]),
+      B.mesh(pawGeo, mCream, [-0.022, 0.022, -0.042]),
+      B.mesh(pawGeo, mCream, [0.022, 0.022, -0.042])
+    ];
 
-  cat.add(body, chest, patch, head, nose, earL, earR, tailPivot, ...paws);
+    tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 0.078, -0.068);
+    const tailShaft = B.mesh(B.geo(new THREE.CylinderGeometry(0.008, 0.011, 0.092, 6)), mPatch, [0, 0.042, -0.012], [-0.35, 0, 0]);
+    const tailTip = B.mesh(B.geo(new THREE.SphereGeometry(0.011, 6, 6)), mCream, [0, 0.088, -0.028]);
+    tailPivot.add(tailShaft, tailTip);
+
+    cat.add(body, chest, patch, head, nose, earL, earR, tailPivot, ...paws);
+  }
 
   // Floating warm-gold *purr* motes
   const mPurr = B.mat({ color: '#f7c948', emissive: '#f59e0b', emissiveIntensity: 1.5, roughness: 0.2 });
@@ -489,7 +496,7 @@ function buildCatRub(B, oddity) {
     purrMotes.push(mote);
   }
 
-  return { group, cat, tailPivot, paws, purrMotes };
+  return { group, cat, tailPivot, paws, purrMotes, rosterBacked };
 }
 
 function buildQuirk(B, oddity) {
@@ -684,6 +691,7 @@ export function createOdditiesManager({
   camera,
   dom,
   getHeightAt,
+  getRosterActor,
   onFocusPoint,
   onDiscover,
   onTalkPerson,
@@ -785,6 +793,18 @@ export function createOdditiesManager({
     actors = [];
   }
 
+  function syncRosterActor(actor) {
+    if (!actor?.rosterBacked || !actor.rosterPersonId) return false;
+    const live = getRosterActor?.(actor.rosterPersonId);
+    if (!live || !Number.isFinite(live.x) || !Number.isFinite(live.z)) return false;
+    actor.x = live.x;
+    actor.z = live.z;
+    actor.y = Number.isFinite(live.y) ? live.y : safeHeightAt(currentMapId, live.x, live.z);
+    if (Number.isFinite(live.yaw)) actor.catHeading = live.yaw;
+    actor.container.position.set(actor.x, actor.y, actor.z);
+    return true;
+  }
+
   function setMap(mapId) {
     if (disposed) return;
     clearActiveMap();
@@ -796,11 +816,17 @@ export function createOdditiesManager({
     const initialScale = computeScale(mapId, NaN);
 
     list.forEach((oddity, index) => {
+      const rosterLive = isRosterBackedOddity(oddity) ? getRosterActor?.(oddity.talkPersonId) : null;
+      const rosterBacked = Boolean(rosterLive && Number.isFinite(rosterLive.x) && Number.isFinite(rosterLive.z));
       const base = oddityBaseWorld(oddity);
-      const y = safeHeightAt(mapId, base.x, base.z);
+      const startX = rosterBacked ? rosterLive.x : base.x;
+      const startZ = rosterBacked ? rosterLive.z : base.z;
+      const y = rosterBacked && Number.isFinite(rosterLive.y)
+        ? rosterLive.y
+        : safeHeightAt(mapId, startX, startZ);
       const container = new THREE.Group();
       container.name = `oddity-${oddity.id}`;
-      container.position.set(base.x, y, base.z);
+      container.position.set(startX, y, startZ);
 
       const { ring, mat: ringMat } = createSubtleGroundRing(B, oddity.kind);
       ring.scale.setScalar(initialScale);
@@ -812,7 +838,7 @@ export function createOdditiesManager({
         else if (oddity.chaseMode === 'car') built = buildCarChase(B);
         else built = buildFootChase(B, mapId);
       } else if (oddity.kind === 'cat-rub') {
-        built = buildCatRub(B, oddity);
+        built = buildCatRub(B, oddity, { rosterBacked });
       } else {
         built = buildQuirk(B, oddity);
       }
@@ -829,12 +855,14 @@ export function createOdditiesManager({
         built,
         baseX: base.x,
         baseZ: base.z,
-        x: base.x,
+        x: startX,
         y,
-        z: base.z,
+        z: startZ,
+        rosterBacked,
+        rosterPersonId: rosterBacked ? oddity.talkPersonId : null,
         phaseOffset: index * 1.37,
         catAngle: index * 0.9,
-        catHeading: 0,
+        catHeading: rosterBacked && Number.isFinite(rosterLive.yaw) ? rosterLive.yaw : 0,
         scale: initialScale
       });
     });
@@ -933,6 +961,26 @@ export function createOdditiesManager({
       }
 
       if (oddity.kind === 'cat-rub') {
+        if (actor.rosterBacked) {
+          syncRosterActor(actor);
+          ring.position.set(0, 0.014, 0);
+          const ringScale = Math.min(0.24, Math.max(0.09, s * 0.48));
+          ring.scale.setScalar(ringScale * (isSelected ? 1.32 : pulse));
+          const moteScale = Math.min(0.26, Math.max(0.08, s * 0.42));
+          built.group.scale.setScalar(moteScale);
+          built.purrMotes.forEach((mote, i) => {
+            const cyc = ((localT * 0.75 + i * 0.33) % 1);
+            mote.position.set(
+              Math.sin(localT * 2.5 + i * 2.1) * 0.045,
+              0.14 + cyc * 0.13,
+              Math.cos(localT * 2.1 + i * 1.7) * 0.045
+            );
+            mote.scale.setScalar(0.6 + Math.sin(cyc * Math.PI) * 0.65);
+            mote.rotation.y = localT * 2;
+          });
+          continue;
+        }
+
         built.group.scale.setScalar(s);
 
         // Choose live ankle-rub center: follow focusTarget smoothly when player roams nearby on land
@@ -1159,6 +1207,7 @@ export function createOdditiesManager({
     const actor = actors.find(a => a.oddity.id === id);
     if (!actor) return null;
 
+    syncRosterActor(actor);
     selectedId = id;
     const { oddity } = actor;
     const dist = currentMapId === 'pune' ? 1.85 : 3.2;
@@ -1198,6 +1247,8 @@ export function createOdditiesManager({
       x: a.x,
       y: a.y,
       z: a.z,
+      rosterBacked: Boolean(a.rosterBacked),
+      hasCatMesh: Boolean(a.built?.cat),
       discovered: discSet.has(a.oddity.id)
     }));
   }

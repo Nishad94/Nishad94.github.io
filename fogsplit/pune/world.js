@@ -10,6 +10,7 @@ import { INSTANCE_STRIDE } from './buildings.js';
 import { SEGMENT_STRIDE } from './structures.js';
 import { TREE_STRIDE } from './vegetation.js';
 import { createPeople } from './people.js';
+import { disposeGroupResources } from './dispose.js';
 import { createSurfaceDetailController } from '../surface-detail.js';
 import { computeZoomScale } from '../scale-lod.js';
 
@@ -1037,26 +1038,4 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
       for (const d of disposables) d.dispose?.();
     }
   };
-}
-
-function disposeGroupResources(group, externalNormalMap) {
-  const seen = new Set();
-  const free = r => {
-    if (!r || seen.has(r) || r === externalNormalMap) return;
-    seen.add(r);
-    r.dispose?.();
-  };
-  group.traverse(o => {
-    free(o.geometry);
-    const m = o.material;
-    if (!m) return;
-    for (const mm of Array.isArray(m) ? m : [m]) {
-      free(mm.map);
-      free(mm.emissiveMap);
-      free(mm.alphaMap);
-      free(mm.normalMap);
-      free(mm.bumpMap);
-      free(mm);
-    }
-  });
 }

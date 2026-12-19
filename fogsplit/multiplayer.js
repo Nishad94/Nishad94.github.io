@@ -97,7 +97,19 @@ export function createMultiplayerClient({
   let lastSavedAt = 0;
   let membership = 0;
   let eventNumber = 0;
+  let saveNumber = 0;
   const seenEventKeys = new Set();
+  const sentSaveKeys = new Set();
+
+  function isSelfEchoedSave(save) {
+    return Boolean(
+      save &&
+      typeof save === 'object' &&
+      save.savedBy === identity.id &&
+      typeof save.saveSeq === 'number' &&
+      sentSaveKeys.has(`${save.savedBy}:${save.saveSeq}`)
+    );
+  }
 
   function sanitizePeerDevice(device, name) {
     if (device === 'phone' || device === 'tablet' || device === 'laptop') return device;
@@ -348,7 +360,9 @@ export function createMultiplayerClient({
       if (data.worldSave && (!lastSavedAt || (data.worldSave.updatedAt || 0) > lastSavedAt)) {
         lastSavedAt = data.worldSave.updatedAt || now();
         persistLocalWorldSave(roomId, data.worldSave);
-        onWorldLoaded?.(data.worldSave, storageBackend);
+        if (!isSelfEchoedSave(data.worldSave)) {
+          onWorldLoaded?.(data.worldSave, storageBackend);
+        }
       }
       handleIncomingEvents(data.events || []);
       emitStatus();
@@ -374,6 +388,7 @@ export function createMultiplayerClient({
     lastSeq = 0;
     lastSavedAt = 0;
     seenEventKeys.clear();
+    sentSaveKeys.clear();
     rebuildPlayers();
     attachBroadcastChannel(roomId);
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -408,6 +423,7 @@ export function createMultiplayerClient({
   function leave() {
     membership++;
     connected = false;
+    sentSaveKeys.clear();
     detachPageHide();
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     if (channel) {
@@ -426,9 +442,16 @@ export function createMultiplayerClient({
   async function send(kind, payload = {}, worldSave = null) {
     const epoch = membership;
     if (kind !== 'HEARTBEAT') payload = { ...payload, eventId: ++eventNumber };
-    if (worldSave) {
+    let outboundSave = worldSave;
+    if (worldSave && typeof worldSave === 'object') {
+      const saveSeq = ++saveNumber;
+      outboundSave = { ...worldSave, savedBy: identity.id, saveSeq };
+      sentSaveKeys.add(`${identity.id}:${saveSeq}`);
+      if (sentSaveKeys.size > 64) {
+        sentSaveKeys.delete(sentSaveKeys.values().next().value);
+      }
       lastSavedAt = now();
-      persistLocalWorldSave(roomId, worldSave);
+      persistLocalWorldSave(roomId, outboundSave);
     }
     const localEvent = {
       ts: now(),
@@ -456,7 +479,7 @@ export function createMultiplayerClient({
           kind,
           since: lastSeq,
           payload,
-          worldSave
+          worldSave: outboundSave
         })
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -467,10 +490,16 @@ export function createMultiplayerClient({
       cosmosEnabled = Boolean(data.cosmosEnabled);
       applyCloudRoster(data.players);
       rebuildPlayers();
-      if (data.worldSave && lastSeq === 0 && !worldSave) {
-        lastSavedAt = data.worldSave.updatedAt || now();
-        persistLocalWorldSave(roomId, data.worldSave);
-        onWorldLoaded?.(data.worldSave, storageBackend);
+      if (data.worldSave) {
+        const serverTs = Number(data.worldSave.updatedAt) || 0;
+        if (outboundSave) {
+          if (serverTs > lastSavedAt) lastSavedAt = serverTs;
+          persistLocalWorldSave(roomId, data.worldSave);
+        } else if (lastSeq === 0 && !isSelfEchoedSave(data.worldSave)) {
+          lastSavedAt = serverTs || now();
+          persistLocalWorldSave(roomId, data.worldSave);
+          onWorldLoaded?.(data.worldSave, storageBackend);
+        }
       }
       handleIncomingEvents(data.events || []);
       emitStatus();

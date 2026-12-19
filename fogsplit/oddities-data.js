@@ -193,12 +193,12 @@ export const ODDITIES_BY_MAP = Object.freeze({
       kind: 'cat-rub',
       icon: '🐈',
       title: 'Toffee Brushing Your Ankles',
-      headline: 'Commerzone’s least-qualified SRE demands chin scratches',
-      story: 'Toffee spots you strolling past Commerzone, trots right over with her calico tail held high, and begins weaving silky figure-8 circles around your ankles. A faint pager buzzes somewhere underneath her favorite sunny curb.',
-      hint: 'Warm golden *purr* motes trail a calico cat near Commerzone — she follows curious walkers.',
-      lon: 73.8822,
-      lat: 18.5608,
-      gridPos: { gx: 781, gy: 421 },
+      headline: 'Balewadi High Street’s least-qualified SRE demands chin scratches',
+      story: 'Toffee spots you strolling down Balewadi High Street, trots right over with her calico tail held high, and begins weaving silky figure-8 circles around your ankles. A faint pager buzzes somewhere underneath her favorite sunny cafe curb.',
+      hint: 'Warm golden *purr* motes trail a calico cat along Balewadi High Street — she follows curious walkers.',
+      lon: 73.77431,
+      lat: 18.57072,
+      gridPos: { gx: 167, gy: 362 },
       talkPersonId: 'toffee',
       reactions: [
         { id: 'chin-scratch', label: '💛 Give chin scratches', reply: '*Mrrp!* Toffee arches her back against your ankles and purrs loud enough to trigger an audio alert.' },
@@ -407,6 +407,13 @@ export function getOddityById(oddityId) {
     if (match) return match;
   }
   return null;
+}
+
+// True when an oddity's physical 3D actor is already rendered by the map's live roster/people system
+// (e.g. Pune's Toffee cat in people.js), so oddities.js binds to that single roster actor instead of
+// spawning a second independent cat mesh.
+export function isRosterBackedOddity(oddity) {
+  return Boolean(oddity && oddity.kind === 'cat-rub' && oddity.talkPersonId);
 }
 
 // --- Optional City Field Journal (pure, deterministic, serializable) ---
