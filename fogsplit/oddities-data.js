@@ -409,6 +409,13 @@ export function getOddityById(oddityId) {
   return null;
 }
 
+// True when an oddity's physical 3D actor is already rendered by the map's live roster/people system
+// (e.g. Pune's Toffee cat in people.js), so oddities.js binds to that single roster actor instead of
+// spawning a second independent cat mesh.
+export function isRosterBackedOddity(oddity) {
+  return Boolean(oddity && oddity.kind === 'cat-rub' && oddity.talkPersonId);
+}
+
 // --- Optional City Field Journal (pure, deterministic, serializable) ---
 
 export function createJournalState() {

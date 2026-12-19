@@ -759,9 +759,12 @@ function hydrateWorldSave(save, sourceLabel) {
     seed: save.seed || activeSeed,
     getCurrentMapId: () => selectedMapId,
     isValidMap: id => Boolean(MAPS[id]),
+    // Build the destination map geometry before applying saved mutations so the next render frame's
+    // buildMapGeometry() -> resetEvolution() does not wipe newly applied mutations while appliedSavedPrompts blocks replay.
+    ensureMapBuilt: mapId => !world.ensureMapBuilt || world.ensureMapBuilt(mapId),
     onSwitchReady: (mapId, seed) => {
       selectedMapId = mapId;
-      initShift(selectedMapId, seed, false);
+      initShift(selectedMapId, seed);
     },
     onApply: () => {
       if (Array.isArray(save.prompts)) {

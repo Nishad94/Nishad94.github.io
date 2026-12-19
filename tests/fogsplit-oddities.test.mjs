@@ -7,6 +7,7 @@ import {
   CHASE_MODES,
   getOdditiesForMap,
   getOddityById,
+  isRosterBackedOddity,
   createJournalState,
   recordDiscovery,
   recordInteriorVisit,
@@ -186,4 +187,24 @@ test('pune-cat-toffee aligns with Toffee ROSTER anchor (balewadi-high-street) an
   assert.match(toffeeOddity.headline, /Balewadi High Street/);
   assert.match(toffeeOddity.story, /Balewadi High Street/);
   assert.match(toffeeOddity.hint, /Balewadi High Street/);
+});
+
+test('pune-cat-toffee is roster-backed so oddities.js suppresses duplicate cat meshes and tracks the single live roster Toffee', () => {
+  assert.equal(isRosterBackedOddity(getOddityById('pune-cat-toffee')), true);
+  assert.equal(isRosterBackedOddity(getOddityById('sf-cat-bodega')), false);
+  assert.equal(isRosterBackedOddity(getOddityById('nyc-cat-bodega')), false);
+  assert.equal(isRosterBackedOddity(getOddityById('stadium-cat-gate')), false);
+  assert.equal(isRosterBackedOddity(getOddityById('pune-chase-foot')), false);
+
+  const odditiesSrc = readFileSync(new URL('../fogsplit/oddities.js', import.meta.url), 'utf8');
+  assert.match(odditiesSrc, /function buildCatRub\(B,\s*oddity,\s*\{\s*rosterBacked\s*=\s*false\s*\}\s*=\s*\{\}\)/);
+  const buildCatFn = odditiesSrc.slice(odditiesSrc.indexOf('function buildCatRub('), odditiesSrc.indexOf('function buildQuirk('));
+  assert.match(buildCatFn, /if\s*\(!rosterBacked\)\s*\{/, 'duplicate procedural cat model must be skipped when rosterBacked is true');
+  assert.match(buildCatFn, /purrMotes\.push\(mote\)/, 'golden purr motes remain active around the roster Toffee');
+  assert.match(odditiesSrc, /isRosterBackedOddity\(oddity\)\s*\?\s*getRosterActor\?\.\(oddity\.talkPersonId\)\s*:\s*null/);
+  assert.match(odditiesSrc, /if\s*\(actor\.rosterBacked\)\s*\{[\s\S]{0,180}syncRosterActor\(actor\)/);
+  assert.match(odditiesSrc, /function triggerOddity\(id\)[\s\S]{0,200}syncRosterActor\(actor\)/);
+
+  const worldSrc = readFileSync(new URL('../fogsplit/world.js', import.meta.url), 'utf8');
+  assert.match(worldSrc, /createOdditiesManager\(\{[\s\S]{0,320}getRosterActor:\s*id\s*=>[\s\S]{0,140}puneScene\?\.people\?\.named\?\.find/);
 });

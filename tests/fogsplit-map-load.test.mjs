@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createMapLoadController } from '../fogsplit/map-load-controller.js';
+import { createMultiplayerClient } from '../fogsplit/multiplayer.js';
 import { IDLE_SNAPSHOT, failedSnapshot } from '../fogsplit/pune/loader.js';
 
 function deferred() {
@@ -382,10 +383,231 @@ test('map load: runForSave cancels pending/failed Pune loads for ready or curren
   assert.deepEqual(applied, ['newer-sf', 'ready-nyc', 'retry-ready-pune']);
 });
 
-test('app.js wires custom retry callbacks for cross-city flyGatewaySafe, enterInteriorSafe, and hydrateWorldSave', () => {
+test('map load: cross-city save and Retry build destination geometry before applying mutations so render never wipes them', async () => {
+  const harness = createOverlayHarness();
+  const validMaps = new Set(['sf', 'nyc', 'pune', 'stadium']);
+  let selectedMapId = 'sf';
+  let builtMapId = 'sf';
+  let puneReady = false;
+  let failOnce = true;
+  const evolution = [];
+  const appliedSavedPrompts = new Set();
+  const events = [];
+
+  function ensureMapBuilt(mapId) {
+    if (mapId && mapId !== builtMapId && (mapId !== 'pune' || puneReady)) {
+      events.push(`build:${mapId}`);
+      builtMapId = mapId;
+      // Mirrors world.js buildMapGeometry() calling resetEvolution() when switching geometry.
+      evolution.length = 0;
+    }
+    return builtMapId === mapId;
+  }
+
+  function simulateRenderFrame() {
+    ensureMapBuilt(selectedMapId);
+  }
+
+  const loader = createMapLoadController({
+    isMapReady: id => id !== 'pune' || puneReady,
+    prepareMap: async () => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('Pune manifest: HTTP 503');
+      }
+      puneReady = true;
+    },
+    loadOverlayModules: async () => ({ createLoadingOverlay: harness.createLoadingOverlay, IDLE_SNAPSHOT, failedSnapshot }),
+    onReady: mapId => {
+      events.push(`init:${mapId}`);
+      selectedMapId = mapId;
+      appliedSavedPrompts.clear();
+    },
+    onError: () => {},
+    setTimer: () => 1,
+    clearTimer: () => {}
+  });
+
+  const hydrate = save => loader.runForSave({
+    mapId: save.mapId,
+    seed: save.seed,
+    getCurrentMapId: () => selectedMapId,
+    isValidMap: id => validMaps.has(id),
+    ensureMapBuilt,
+    onSwitchReady: mapId => {
+      events.push(`init:${mapId}`);
+      selectedMapId = mapId;
+      appliedSavedPrompts.clear();
+    },
+    onApply: () => {
+      events.push(`apply:${builtMapId}`);
+      for (const p of save.prompts) {
+        if (appliedSavedPrompts.has(p)) continue;
+        appliedSavedPrompts.add(p);
+        evolution.push({ mapId: builtMapId, prompt: p });
+      }
+    }
+  });
+
+  // 1) Cross-city Pune save fails initially, then succeeds on Retry after Pune became prepared.
+  assert.equal(await hydrate({ mapId: 'pune', seed: 's1', prompts: ['Add monsoon lanterns'] }), false);
+  puneReady = true;
+  assert.equal(await harness.state.onRetry(), true);
+  assert.deepEqual(events, ['init:pune', 'build:pune', 'apply:pune']);
+  simulateRenderFrame();
+  assert.deepEqual(evolution, [{ mapId: 'pune', prompt: 'Add monsoon lanterns' }], 'subsequent render frame must NOT wipe hydrated mutations');
+
+  // 2) Cross-city save with unready Pune (async prepareMap path) also builds destination geometry before applying.
+  events.length = 0;
+  selectedMapId = 'sf';
+  builtMapId = 'sf';
+  puneReady = false;
+  assert.equal(await hydrate({ mapId: 'pune', seed: 's2', prompts: ['Raise Baner Sky Spire'] }), true);
+  assert.deepEqual(events, ['init:pune', 'build:pune', 'apply:pune']);
+  simulateRenderFrame();
+  assert.deepEqual(evolution, [{ mapId: 'pune', prompt: 'Raise Baner Sky Spire' }]);
+});
+
+test('map load: background world save never cancels an active player-initiated Pune switch while still superseding older save loads', async () => {
+  const userGate = deferred();
+  const harness = createOverlayHarness();
+  const validMaps = new Set(['sf', 'nyc', 'pune', 'stadium']);
+  let currentMapId = 'sf';
+  const applied = [];
+  const signals = [];
+
+  const loader = createMapLoadController({
+    isMapReady: id => id !== 'pune',
+    prepareMap: async (_id, { signal }) => {
+      signals.push(signal);
+      return userGate.promise;
+    },
+    loadOverlayModules: async () => ({ createLoadingOverlay: harness.createLoadingOverlay, IDLE_SNAPSHOT, failedSnapshot }),
+    onReady: mapId => { currentMapId = mapId; },
+    onError: () => {},
+    setTimer: () => 1,
+    clearTimer: () => {}
+  });
+
+  // Player explicitly clicks Pune (source: 'user').
+  const userPune = loader.loadThenInit('pune', 'seed-user');
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(loader.getActiveSource(), 'user');
+  assert.equal(harness.state.visible, true);
+  assert.equal(signals[0].aborted, false);
+
+  // While player's Pune load is pending, a current-map ('sf') save arrives (e.g. Auto-Evolve/peer save):
+  // MUST NOT abort player's Pune download or hide the loading overlay.
+  const sfOk = await loader.runForSave({
+    mapId: 'sf',
+    seed: 'seed-user',
+    getCurrentMapId: () => currentMapId,
+    isValidMap: id => validMaps.has(id),
+    onSwitchReady: mapId => { currentMapId = mapId; },
+    onApply: () => applied.push('bg-sf')
+  });
+  assert.equal(sfOk, true);
+  assert.equal(signals[0].aborted, false, 'current-map save must not abort player-initiated Pune load');
+  assert.equal(harness.state.visible, true, 'current-map save must not hide player loading overlay');
+  assert.equal(loader.getActiveSource(), 'user');
+  assert.deepEqual(applied, ['bg-sf']);
+
+  // A different-map background save while user load is in flight also must not hijack or cancel the player's switch.
+  const nycOk = await loader.runForSave({
+    mapId: 'nyc',
+    seed: 'seed-other',
+    getCurrentMapId: () => currentMapId,
+    isValidMap: id => validMaps.has(id),
+    onSwitchReady: mapId => { currentMapId = mapId; },
+    onApply: () => applied.push('bg-nyc')
+  });
+  assert.equal(nycOk, false);
+  assert.equal(signals[0].aborted, false);
+  assert.equal(harness.state.visible, true);
+  assert.equal(currentMapId, 'sf');
+  assert.deepEqual(applied, ['bg-sf']);
+
+  // Player's Pune load now finishes cleanly.
+  userGate.resolve();
+  assert.equal(await userPune, true);
+  assert.equal(currentMapId, 'pune');
+  assert.equal(harness.state.visible, false);
+  assert.equal(loader.getActiveSource(), null);
+});
+
+test('multiplayer: pollCloud deduplicates self-echoed saves while still hydrating saves from other peers', async t => {
+  let cloudSave = null;
+  let serverClock = Date.now() + 2000;
+  let pollCount = 0;
+  const loadedSaves = [];
+
+  t.mock.method(globalThis, 'fetch', async (_url, opts) => {
+    const method = opts?.method || 'GET';
+    if (method === 'POST') {
+      const body = JSON.parse(opts.body);
+      if (body.worldSave) {
+        serverClock += 5000; // Server timestamp ahead of client clock
+        cloudSave = { ...body.worldSave, updatedAt: serverClock };
+      }
+      return Response.json({
+        roomId: body.roomId,
+        seq: 1,
+        players: [],
+        events: [],
+        worldSave: cloudSave,
+        storageBackend: 'cloudflare-durable-sqlite',
+        cosmosEnabled: false
+      });
+    }
+    pollCount++;
+    return Response.json({
+      roomId: 'demo-room',
+      seq: 1,
+      players: [],
+      events: [],
+      worldSave: cloudSave,
+      storageBackend: 'cloudflare-durable-sqlite',
+      cosmosEnabled: false
+    });
+  });
+
+  const client = createMultiplayerClient({
+    pollIntervalMs: 25,
+    onWorldLoaded: save => loadedSaves.push(save)
+  });
+  t.after(() => client.leave());
+
+  await client.join('demo-room');
+  assert.equal(loadedSaves.length, 0);
+
+  // Auto-Evolve publishes a current-map save; server stores it with a newer server timestamp.
+  // Even if pollCloud() fires before POST returns or with a skewed server timestamp, self-echo is suppressed.
+  await client.send('CITY_EVOLVE', { prompt: 'Add rooftop garden' }, { mapId: 'sf', seed: 1, prompts: [{ actor: 'AI', prompt: 'Add rooftop garden' }] });
+  const pollsBeforeEcho = pollCount;
+  // Simulate server clock bump on the same self-authored save so pollCloud enters the worldSave branch.
+  serverClock += 5000;
+  cloudSave = { ...cloudSave, updatedAt: serverClock };
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.ok(pollCount > pollsBeforeEcho, 'pollCloud must have observed the echoed self-save');
+  assert.equal(loadedSaves.length, 0, 'self-echoed cloud worldSave must not trigger onWorldLoaded');
+
+  // A different peer publishes a newer save -> MUST trigger onWorldLoaded.
+  serverClock += 5000;
+  cloudSave = { mapId: 'nyc', seed: 2, prompts: [], savedBy: 'other-peer-id', saveSeq: 1, updatedAt: serverClock };
+  await new Promise(resolve => setTimeout(resolve, 90));
+  assert.equal(loadedSaves.length, 1, 'peer worldSave must still hydrate normally');
+  assert.equal(loadedSaves[0].mapId, 'nyc');
+});
+
+test('app.js wires custom retry callbacks and ensureMapBuilt for cross-city flyGatewaySafe, enterInteriorSafe, and hydrateWorldSave', () => {
   const src = readFileSync(new URL('../fogsplit/app.js', import.meta.url), 'utf8');
   assert.match(src, /createMapLoadController\(/, 'app.js must delegate map loading to createMapLoadController');
   assert.match(src, /flyGatewaySafe\(connectorId,\s*opts\)[\s\S]{0,220}retry:\s*\(\)\s*=>\s*flyGatewaySafe\(connectorId,\s*opts\)/);
   assert.match(src, /enterInteriorSafe\(interiorId,\s*opts\)[\s\S]{0,260}retry:\s*\(\)\s*=>\s*enterInteriorSafe\(interiorId,\s*opts\)/);
-  assert.match(src, /function hydrateWorldSave\([\s\S]{0,180}mapLoader\.runForSave\(/, 'hydrateWorldSave must route through mapLoader.runForSave');
+  const hydrateStart = src.indexOf('function hydrateWorldSave(');
+  assert.ok(hydrateStart > 0);
+  const hydrateBody = src.slice(hydrateStart, hydrateStart + 900);
+  assert.match(hydrateBody, /mapLoader\.runForSave\(/);
+  assert.match(hydrateBody, /ensureMapBuilt:\s*mapId\s*=>\s*!world\.ensureMapBuilt\s*\|\|\s*world\.ensureMapBuilt\(mapId\)/);
 });
