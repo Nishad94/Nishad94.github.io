@@ -4,6 +4,7 @@ import { lonLatToWorld } from './pune/geo.js';
 import {
   ODDITIES_BY_MAP,
   isRosterBackedOddity,
+  stepCatRubEncounter,
   createJournalState,
   recordDiscovery,
   recordReaction,
@@ -779,6 +780,11 @@ export function createOdditiesManager({
 
   function clearActiveMap() {
     clearSelection();
+    for (const actor of actors) {
+      if (actor.rosterBacked && actor.drivingRoster && actor.rosterPersonId) {
+        getRosterActor?.(actor.rosterPersonId)?.clearPose?.();
+      }
+    }
     while (rootGroup.children.length) {
       rootGroup.remove(rootGroup.children[0]);
     }
@@ -860,6 +866,7 @@ export function createOdditiesManager({
         z: startZ,
         rosterBacked,
         rosterPersonId: rosterBacked ? oddity.talkPersonId : null,
+        drivingRoster: false,
         phaseOffset: index * 1.37,
         catAngle: index * 0.9,
         catHeading: rosterBacked && Number.isFinite(rosterLive.yaw) ? rosterLive.yaw : 0,
@@ -961,8 +968,58 @@ export function createOdditiesManager({
       }
 
       if (oddity.kind === 'cat-rub') {
+        const live = actor.rosterBacked && actor.rosterPersonId
+          ? getRosterActor?.(actor.rosterPersonId)
+          : null;
+
         if (actor.rosterBacked) {
-          syncRosterActor(actor);
+          if (live?.talking) {
+            // While talking in People mode, let people.js hold Toffee stationary facing the camera.
+            syncRosterActor(actor);
+          } else {
+            const next = stepCatRubEncounter({
+              x: actor.drivingRoster ? actor.x : (Number.isFinite(live?.x) ? live.x : actor.x),
+              z: actor.drivingRoster ? actor.z : (Number.isFinite(live?.z) ? live.z : actor.z),
+              baseX: actor.baseX,
+              baseZ: actor.baseZ,
+              catAngle: actor.catAngle,
+              catHeading: actor.catHeading,
+              dt: stepDt,
+              focusTarget,
+              mapId: currentMapId,
+              getHeightAt: safeHeightAt,
+              reducedMotion,
+              patrolTarget: live && Number.isFinite(live.patrolX) && Number.isFinite(live.patrolZ)
+                ? { x: live.patrolX, z: live.patrolZ }
+                : null,
+              rosterBacked: true,
+              drivingRoster: actor.drivingRoster
+            });
+            actor.catAngle = next.catAngle;
+            actor.catHeading = next.catHeading;
+            if (next.drivingRoster) {
+              actor.drivingRoster = true;
+              const applied = live?.setPose?.({
+                x: next.x,
+                y: next.y,
+                z: next.z,
+                yaw: next.catHeading,
+                roll: next.roll,
+                stepDist: next.stepDist,
+                amp: next.stepDist > 1e-5 ? 1 : 0
+              });
+              actor.x = Number.isFinite(applied?.x) ? applied.x : next.x;
+              actor.z = Number.isFinite(applied?.z) ? applied.z : next.z;
+              actor.y = Number.isFinite(applied?.y) ? applied.y : next.y;
+              container.position.set(actor.x, actor.y, actor.z);
+            } else {
+              if (actor.drivingRoster) {
+                actor.drivingRoster = false;
+                live?.clearPose?.();
+              }
+              syncRosterActor(actor);
+            }
+          }
           ring.position.set(0, 0.014, 0);
           const ringScale = Math.min(0.24, Math.max(0.09, s * 0.48));
           ring.scale.setScalar(ringScale * (isSelected ? 1.32 : pulse));
@@ -983,54 +1040,30 @@ export function createOdditiesManager({
 
         built.group.scale.setScalar(s);
 
-        // Choose live ankle-rub center: follow focusTarget smoothly when player roams nearby on land
-        let anchorX = actor.baseX;
-        let anchorZ = actor.baseZ;
-        if (focusTarget && Number.isFinite(focusTarget.x) && Number.isFinite(focusTarget.z)) {
-          const fx = focusTarget.x;
-          const fz = focusTarget.z;
-          const followRadius = currentMapId === 'pune' ? 4.4 : 5.4;
-          const fHeight = safeHeightAt(currentMapId, fx, fz);
-          if (fHeight >= 0.02 && Math.hypot(fx - actor.baseX, fz - actor.baseZ) <= followRadius) {
-            anchorX = fx;
-            anchorZ = fz;
-          }
-        }
-
-        const dx = anchorX - actor.x;
-        const dz = anchorZ - actor.z;
-        const distToAnchor = Math.hypot(dx, dz);
-
-        if (distToAnchor > 0.42) {
-          // Smooth trot toward player's ground focus (closed-loop, zero teleport)
-          const step = Math.min(distToAnchor - 0.24, (reducedMotion ? 0.35 : 0.95) * stepDt);
-          const nx = dx / distToAnchor;
-          const nz = dz / distToAnchor;
-          actor.x += nx * step;
-          actor.z += nz * step;
-          actor.catHeading = Math.atan2(nx, nz);
-        } else {
-          // Gentle figure-8 ankle-rub weave around the focus point (~0.18-0.34 units radius)
-          actor.catAngle += stepDt * (reducedMotion ? 0.45 : 1.75);
-          const rx = 0.28;
-          const rz = 0.17;
-          const targetX = anchorX + Math.sin(actor.catAngle) * rx;
-          const targetZ = anchorZ + Math.sin(actor.catAngle * 2) * rz;
-          const mx = targetX - actor.x;
-          const mz = targetZ - actor.z;
-          actor.x += mx * Math.min(1, stepDt * 6.5);
-          actor.z += mz * Math.min(1, stepDt * 6.5);
-          if (Math.hypot(mx, mz) > 0.001) {
-            actor.catHeading = Math.atan2(mx, mz);
-          }
-        }
-
-        actor.y = safeHeightAt(currentMapId, actor.x, actor.z);
+        const next = stepCatRubEncounter({
+          x: actor.x,
+          z: actor.z,
+          baseX: actor.baseX,
+          baseZ: actor.baseZ,
+          catAngle: actor.catAngle,
+          catHeading: actor.catHeading,
+          dt: stepDt,
+          focusTarget,
+          mapId: currentMapId,
+          getHeightAt: safeHeightAt,
+          reducedMotion,
+          rosterBacked: false
+        });
+        actor.x = next.x;
+        actor.y = next.y;
+        actor.z = next.z;
+        actor.catAngle = next.catAngle;
+        actor.catHeading = next.catHeading;
         container.position.set(actor.x, actor.y, actor.z);
         ring.position.set(0, 0.014, 0);
 
         built.cat.rotation.y = actor.catHeading;
-        built.cat.rotation.z = reducedMotion ? 0 : Math.sin(actor.catAngle * 2) * 0.11;
+        built.cat.rotation.z = next.roll;
         built.tailPivot.rotation.z = Math.sin(localT * 5.2 * motionScale) * 0.38;
 
         built.paws.forEach((paw, i) => {
@@ -1248,6 +1281,7 @@ export function createOdditiesManager({
       y: a.y,
       z: a.z,
       rosterBacked: Boolean(a.rosterBacked),
+      drivingRoster: Boolean(a.drivingRoster),
       hasCatMesh: Boolean(a.built?.cat),
       discovered: discSet.has(a.oddity.id)
     }));

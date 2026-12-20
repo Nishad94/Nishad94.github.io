@@ -8,6 +8,7 @@ import {
   getOdditiesForMap,
   getOddityById,
   isRosterBackedOddity,
+  stepCatRubEncounter,
   createJournalState,
   recordDiscovery,
   recordInteriorVisit,
@@ -189,12 +190,76 @@ test('pune-cat-toffee aligns with Toffee ROSTER anchor (balewadi-high-street) an
   assert.match(toffeeOddity.hint, /Balewadi High Street/);
 });
 
-test('pune-cat-toffee is roster-backed so oddities.js suppresses duplicate cat meshes and tracks the single live roster Toffee', () => {
-  assert.equal(isRosterBackedOddity(getOddityById('pune-cat-toffee')), true);
+test('pune-cat-toffee is roster-backed, drives follow/figure-8/return movement on the single roster cat, and suppresses duplicate cat meshes', () => {
+  const toffeeOddity = getOddityById('pune-cat-toffee');
+  assert.equal(isRosterBackedOddity(toffeeOddity), true);
   assert.equal(isRosterBackedOddity(getOddityById('sf-cat-bodega')), false);
   assert.equal(isRosterBackedOddity(getOddityById('nyc-cat-bodega')), false);
   assert.equal(isRosterBackedOddity(getOddityById('stadium-cat-gate')), false);
   assert.equal(isRosterBackedOddity(getOddityById('pune-chase-foot')), false);
+
+  const base = lonLatToWorld(toffeeOddity.lon, toffeeOddity.lat);
+  const patrol = { x: base.x + 0.14, z: base.z + 0.14 };
+  const flatGround = () => 0.22;
+
+  // 1) Far away from Balewadi -> stays on street patrol (not driven externally).
+  const farStep = stepCatRubEncounter({
+    x: patrol.x, z: patrol.z, baseX: base.x, baseZ: base.z,
+    dt: 0.05, focusTarget: { x: base.x + 6.5, z: base.z + 6.5 },
+    mapId: 'pune', getHeightAt: flatGround, patrolTarget: patrol,
+    rosterBacked: true, drivingRoster: false
+  });
+  assert.equal(farStep.mode, 'patrol');
+  assert.equal(farStep.drivingRoster, false);
+  assert.equal(farStep.x, patrol.x);
+
+  // 2) Player enters Balewadi encounter range -> Toffee trots smoothly toward player (follow) then weaves figure-8 circles.
+  const playerFocus = { x: patrol.x + 0.9, z: patrol.z - 0.4 };
+  let st = { x: patrol.x, z: patrol.z, catAngle: 0, catHeading: 0, drivingRoster: false };
+  const modesSeen = new Set();
+  const weaveXs = [];
+  const weaveZs = [];
+  let maxRoll = 0;
+  for (let i = 0; i < 160; i++) {
+    const res = stepCatRubEncounter({
+      ...st, baseX: base.x, baseZ: base.z,
+      dt: 0.05, focusTarget: playerFocus, mapId: 'pune',
+      getHeightAt: flatGround, patrolTarget: patrol, rosterBacked: true
+    });
+    modesSeen.add(res.mode);
+    assert.equal(res.drivingRoster, true);
+    if (res.mode === 'weave') {
+      weaveXs.push(res.x - playerFocus.x);
+      weaveZs.push(res.z - playerFocus.z);
+      maxRoll = Math.max(maxRoll, Math.abs(res.roll));
+    }
+    st = { x: res.x, z: res.z, catAngle: res.catAngle, catHeading: res.catHeading, drivingRoster: res.drivingRoster };
+  }
+  assert.ok(modesSeen.has('follow'), 'Toffee must smoothly trot toward nearby player');
+  assert.ok(modesSeen.has('weave'), 'Toffee must enter figure-8 ankle-rub weave once near player');
+  assert.ok(Math.min(...weaveXs) < -0.05 && Math.max(...weaveXs) > 0.05, 'figure-8 weaves across both X sides of player focus');
+  assert.ok(Math.min(...weaveZs) < -0.03 && Math.max(...weaveZs) > 0.03, 'figure-8 weaves across both Z sides of player focus');
+  assert.ok(maxRoll > 0.05, 'ankle-rub weave applies gentle feline roll');
+
+  // 3) Player pans far away -> Toffee smoothly returns to her street patrol and releases external control.
+  let sawReturn = false;
+  let returnedToPatrol = false;
+  for (let i = 0; i < 120; i++) {
+    const res = stepCatRubEncounter({
+      ...st, baseX: base.x, baseZ: base.z,
+      dt: 0.05, focusTarget: { x: base.x + 8, z: base.z + 8 }, mapId: 'pune',
+      getHeightAt: flatGround, patrolTarget: patrol, rosterBacked: true
+    });
+    if (res.mode === 'return') sawReturn = true;
+    st = { x: res.x, z: res.z, catAngle: res.catAngle, catHeading: res.catHeading, drivingRoster: res.drivingRoster };
+    if (res.mode === 'patrol' && !res.drivingRoster) {
+      returnedToPatrol = true;
+      break;
+    }
+  }
+  assert.ok(sawReturn, 'leaving encounter range smoothly trots Toffee back instead of teleporting');
+  assert.ok(returnedToPatrol, 'Toffee yields control back to street patrol after reaching patrol point');
+  assert.ok(Math.hypot(st.x - patrol.x, st.z - patrol.z) < 0.06);
 
   const odditiesSrc = readFileSync(new URL('../fogsplit/oddities.js', import.meta.url), 'utf8');
   assert.match(odditiesSrc, /function buildCatRub\(B,\s*oddity,\s*\{\s*rosterBacked\s*=\s*false\s*\}\s*=\s*\{\}\)/);
@@ -202,9 +267,19 @@ test('pune-cat-toffee is roster-backed so oddities.js suppresses duplicate cat m
   assert.match(buildCatFn, /if\s*\(!rosterBacked\)\s*\{/, 'duplicate procedural cat model must be skipped when rosterBacked is true');
   assert.match(buildCatFn, /purrMotes\.push\(mote\)/, 'golden purr motes remain active around the roster Toffee');
   assert.match(odditiesSrc, /isRosterBackedOddity\(oddity\)\s*\?\s*getRosterActor\?\.\(oddity\.talkPersonId\)\s*:\s*null/);
-  assert.match(odditiesSrc, /if\s*\(actor\.rosterBacked\)\s*\{[\s\S]{0,180}syncRosterActor\(actor\)/);
+  const catRubStart = odditiesSrc.lastIndexOf("if (oddity.kind === 'cat-rub')");
+  assert.ok(catRubStart > 0);
+  const catRubBlock = odditiesSrc.slice(catRubStart, catRubStart + 2400);
+  assert.match(catRubBlock, /stepCatRubEncounter\(/);
+  assert.match(catRubBlock, /rosterBacked:\s*true/);
+  assert.match(catRubBlock, /live\?\.setPose\?\.\(/);
+  assert.match(catRubBlock, /live\?\.clearPose\?\.\(/);
   assert.match(odditiesSrc, /function triggerOddity\(id\)[\s\S]{0,200}syncRosterActor\(actor\)/);
 
   const worldSrc = readFileSync(new URL('../fogsplit/world.js', import.meta.url), 'utf8');
-  assert.match(worldSrc, /createOdditiesManager\(\{[\s\S]{0,320}getRosterActor:\s*id\s*=>[\s\S]{0,140}puneScene\?\.people\?\.named\?\.find/);
+  const rosterStart = worldSrc.indexOf('getRosterActor:');
+  assert.ok(rosterStart > 0);
+  const rosterBlock = worldSrc.slice(rosterStart, rosterStart + 650);
+  assert.match(rosterBlock, /setPose:\s*pose\s*=>\s*people\.setExternalPose\?\.\(id,\s*pose\)/);
+  assert.match(rosterBlock, /clearPose:\s*\(\)\s*=>\s*people\.clearExternalPose\?\.\(id\)/);
 });

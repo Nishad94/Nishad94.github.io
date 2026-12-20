@@ -15,7 +15,16 @@ export function createMapLoadController({
   let activeAbort = null;
   let activeRetry = null;
   let activeSource = null;
+  let activeMapId = null;
+  let pendingSave = null;
   let overlay = null;
+
+  function discardPendingSave() {
+    if (!pendingSave) return;
+    const prev = pendingSave;
+    pendingSave = null;
+    prev.resolve(false);
+  }
 
   function cancel() {
     requestToken++;
@@ -23,6 +32,8 @@ export function createMapLoadController({
     activeAbort = null;
     activeRetry = null;
     activeSource = null;
+    activeMapId = null;
+    discardPendingSave();
     overlay?.hide();
   }
 
@@ -31,6 +42,7 @@ export function createMapLoadController({
       if (token === requestToken) {
         activeRetry = null;
         activeSource = null;
+        activeMapId = null;
         overlay?.hide();
       }
       return token === requestToken;
@@ -42,6 +54,7 @@ export function createMapLoadController({
     activeAbort = controller;
     activeRetry = retry;
     activeSource = source;
+    activeMapId = mapId;
     let timer = null;
     let succeeded = false;
 
@@ -55,6 +68,7 @@ export function createMapLoadController({
         if (isCurrent()) {
           activeRetry = null;
           activeSource = null;
+          activeMapId = null;
           onError?.(err);
         }
         return false;
@@ -95,6 +109,7 @@ export function createMapLoadController({
           if (token === requestToken && controller.signal.aborted) {
             activeRetry = null;
             activeSource = null;
+            activeMapId = null;
             overlay.hide();
           }
           return false;
@@ -103,6 +118,7 @@ export function createMapLoadController({
         overlay.hide();
         activeRetry = null;
         activeSource = null;
+        activeMapId = null;
         succeeded = true;
         return true;
       } catch (err) {
@@ -110,6 +126,7 @@ export function createMapLoadController({
         if (controller.signal.aborted) {
           activeRetry = null;
           activeSource = null;
+          activeMapId = null;
           overlay.hide();
           return false;
         }
@@ -124,7 +141,10 @@ export function createMapLoadController({
     } finally {
       if (timer != null) clearTimer(timer);
       if (!succeeded && !controller.signal.aborted) controller.abort();
-      if (activeAbort === controller) activeAbort = null;
+      if (activeAbort === controller) {
+        activeAbort = null;
+        activeMapId = null;
+      }
     }
   }
 
@@ -138,6 +158,8 @@ export function createMapLoadController({
     activeAbort = null;
     activeRetry = null;
     activeSource = source;
+    activeMapId = mapId;
+    discardPendingSave();
     return runEnsureMapReady(mapId, token, retry, source);
   }
 
@@ -151,8 +173,11 @@ export function createMapLoadController({
     activeAbort = null;
     activeRetry = null;
     activeSource = source;
+    activeMapId = mapId;
+    discardPendingSave();
     if (isMapReady(mapId)) {
       activeSource = null;
+      activeMapId = null;
       overlay?.hide();
       onReady?.(mapId, seed);
       return true;
@@ -161,8 +186,25 @@ export function createMapLoadController({
       ? options
       : (typeof options?.retry === 'function' ? options.retry : () => loadThenInit(mapId, seed, { source }));
     const ok = await runEnsureMapReady(mapId, token, retry, source);
-    if (!ok || token !== requestToken) return false;
-    onReady?.(mapId, seed);
+    if (!ok || token !== requestToken) {
+      if (pendingSave?.token === token) discardPendingSave();
+      return false;
+    }
+    const deferred = pendingSave && pendingSave.token === token && pendingSave.mapId === mapId
+      ? pendingSave
+      : null;
+    if (deferred) pendingSave = null;
+    else if (pendingSave?.token === token) discardPendingSave();
+    onReady?.(mapId, deferred?.seed ?? seed);
+    if (deferred) {
+      if (token !== requestToken) {
+        deferred.resolve(false);
+        return false;
+      }
+      const built = !deferred.ensureMapBuilt || deferred.ensureMapBuilt(mapId);
+      if (built) deferred.onApply?.();
+      deferred.resolve(Boolean(built));
+    }
     return true;
   }
 
@@ -174,7 +216,24 @@ export function createMapLoadController({
 
     if (hasActiveUserLoad) {
       // Background world saves must never cancel or hide an in-flight player-initiated map switch.
-      if (switchesMap) return false;
+      // When a room save targets the pending destination (e.g. Pune room invite loading while still on SF),
+      // defer the latest matching save until that user load succeeds, and discard it if navigation changes.
+      if (switchesMap) {
+        if (targetMapId !== activeMapId) return false;
+        discardPendingSave();
+        const pendingToken = requestToken;
+        return new Promise(resolve => {
+          pendingSave = {
+            token: pendingToken,
+            mapId: targetMapId,
+            seed,
+            ensureMapBuilt,
+            onSwitchReady,
+            onApply,
+            resolve
+          };
+        });
+      }
       const activeMap = targetMapId || currentMapId;
       if (ensureMapBuilt && !ensureMapBuilt(activeMap)) return false;
       onApply?.();
@@ -210,6 +269,7 @@ export function createMapLoadController({
     runForSave,
     cancel,
     getActiveAbort: () => activeAbort,
-    getActiveSource: () => activeSource
+    getActiveSource: () => activeSource,
+    getActiveMapId: () => activeMapId
   };
 }

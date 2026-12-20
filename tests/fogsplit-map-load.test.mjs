@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createMapLoadController } from '../fogsplit/map-load-controller.js';
-import { createMultiplayerClient } from '../fogsplit/multiplayer.js';
+import { createMultiplayerClient, loadLocalWorldSave } from '../fogsplit/multiplayer.js';
 import { IDLE_SNAPSHOT, failedSnapshot } from '../fogsplit/pune/loader.js';
 
 function deferred() {
@@ -598,6 +598,210 @@ test('multiplayer: pollCloud deduplicates self-echoed saves while still hydratin
   await new Promise(resolve => setTimeout(resolve, 90));
   assert.equal(loadedSaves.length, 1, 'peer worldSave must still hydrate normally');
   assert.equal(loadedSaves[0].mapId, 'nyc');
+});
+
+test('map load: room invite save targeting pending Pune destination is deferred until user load succeeds and discarded on navigation change', async () => {
+  const prepGate1 = deferred();
+  const harness = createOverlayHarness();
+  const validMaps = new Set(['sf', 'nyc', 'pune', 'stadium']);
+  let currentMapId = 'sf';
+  let builtMapId = 'sf';
+  let puneReady = false;
+  const events = [];
+  const applied = [];
+
+  const ensureMapBuilt = mapId => {
+    if (mapId !== builtMapId) {
+      events.push(`build:${mapId}`);
+      builtMapId = mapId;
+    }
+    return builtMapId === mapId;
+  };
+
+  let activeGate = prepGate1;
+  const loader = createMapLoadController({
+    isMapReady: id => id !== 'pune' || puneReady,
+    prepareMap: async () => {
+      await activeGate.promise;
+      puneReady = true;
+    },
+    loadOverlayModules: async () => ({ createLoadingOverlay: harness.createLoadingOverlay, IDLE_SNAPSHOT, failedSnapshot }),
+    onReady: (mapId, seed) => {
+      events.push(`init:${mapId}:${seed}`);
+      currentMapId = mapId;
+    },
+    onError: () => {},
+    setTimer: () => 1,
+    clearTimer: () => {}
+  });
+
+  // 1) Pune room invite starts user load for 'pune' while currentMapId is still 'sf'.
+  const userPune = loader.loadThenInit('pune', 'default-seed');
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(loader.getActiveMapId(), 'pune');
+  assert.equal(loader.getActiveSource(), 'user');
+
+  // Room local-cache save arrives first, then a newer cloud save arrives for 'pune' mid-load.
+  const firstDeferred = loader.runForSave({
+    mapId: 'pune',
+    seed: 'stale-seed',
+    getCurrentMapId: () => currentMapId,
+    isValidMap: id => validMaps.has(id),
+    ensureMapBuilt,
+    onApply: () => { events.push('apply:first'); applied.push('first'); }
+  });
+  const latestDeferred = loader.runForSave({
+    mapId: 'pune',
+    seed: 'cloud-seed',
+    getCurrentMapId: () => currentMapId,
+    isValidMap: id => validMaps.has(id),
+    ensureMapBuilt,
+    onApply: () => { events.push('apply:latest'); applied.push('latest'); }
+  });
+
+  // Earlier deferred save is superseded immediately while user load stays active.
+  assert.equal(await firstDeferred, false);
+  assert.equal(applied.length, 0);
+  assert.equal(harness.state.visible, true);
+
+  // User Pune load finishes -> initShift runs with saved seed, destination geometry builds, and latest save applies.
+  prepGate1.resolve();
+  assert.equal(await userPune, true);
+  assert.equal(await latestDeferred, true);
+  assert.deepEqual(events, ['init:pune:cloud-seed', 'build:pune', 'apply:latest']);
+  assert.deepEqual(applied, ['latest']);
+  assert.equal(loader.getActiveMapId(), null);
+
+  // 2) If player switches away (or cancels) while a deferred save is pending, discard it without applying.
+  currentMapId = 'sf';
+  builtMapId = 'sf';
+  puneReady = false;
+  events.length = 0;
+  applied.length = 0;
+  const prepGate2 = deferred();
+  activeGate = prepGate2;
+
+  const userPune2 = loader.loadThenInit('pune', 'default-seed');
+  await Promise.resolve();
+  await Promise.resolve();
+  const discardedSave = loader.runForSave({
+    mapId: 'pune',
+    seed: 'invite-seed',
+    getCurrentMapId: () => currentMapId,
+    isValidMap: id => validMaps.has(id),
+    ensureMapBuilt,
+    onApply: () => { applied.push('should-not-apply'); }
+  });
+
+  // Player navigates to NYC before Pune finishes.
+  assert.equal(await loader.loadThenInit('nyc', 'nyc-seed'), true);
+  assert.equal(await discardedSave, false, 'deferred save must be discarded when navigation changes');
+  prepGate2.resolve();
+  assert.equal(await userPune2, false);
+  assert.equal(currentMapId, 'nyc');
+  assert.deepEqual(applied, []);
+});
+
+test('multiplayer: overlapping out-of-order save POST responses never overwrite a newer local world-save cache', async t => {
+  const store = new Map();
+  const mockStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: k => { store.delete(k); }
+  };
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { value: mockStorage, configurable: true, writable: true });
+  t.after(() => {
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage);
+    else delete globalThis.localStorage;
+  });
+
+  const postGates = [];
+  let cloudSave = null;
+  const loadedSaves = [];
+
+  t.mock.method(globalThis, 'fetch', async (_url, opts) => {
+    const method = opts?.method || 'GET';
+    if (method === 'POST') {
+      const body = JSON.parse(opts.body);
+      if (body.worldSave) {
+        const gate = deferred();
+        postGates.push({ gate, body });
+        return gate.promise;
+      }
+      return Response.json({
+        roomId: body.roomId,
+        seq: 1,
+        players: [],
+        events: [],
+        worldSave: cloudSave,
+        storageBackend: 'cloudflare-durable-sqlite',
+        cosmosEnabled: false
+      });
+    }
+    return Response.json({
+      roomId: 'overlap-room',
+      seq: 1,
+      players: [],
+      events: [],
+      worldSave: cloudSave,
+      storageBackend: 'cloudflare-durable-sqlite',
+      cosmosEnabled: false
+    });
+  });
+
+  const client = createMultiplayerClient({
+    pollIntervalMs: 30,
+    onWorldLoaded: save => loadedSaves.push(save)
+  });
+  t.after(() => client.leave());
+
+  await client.join('overlap-room');
+
+  // Start two overlapping saves: save #1 (stale) then save #2 (newer).
+  const p1 = client.send('SAVE_WORLD', { generation: 1 }, { mapId: 'sf', seed: 1, prompts: [{ actor: 'A', prompt: 'first' }] });
+  const p2 = client.send('SAVE_WORLD', { generation: 2 }, { mapId: 'sf', seed: 1, prompts: [{ actor: 'A', prompt: 'first' }, { actor: 'B', prompt: 'second' }] });
+  assert.equal(postGates.length, 2);
+
+  // Newer POST #2 resolves FIRST with server timestamp 20000.
+  const baseTs = Date.now() + 10000;
+  cloudSave = { ...postGates[1].body.worldSave, updatedAt: baseTs + 5000 };
+  postGates[1].gate.resolve(Response.json({
+    roomId: 'overlap-room',
+    seq: 2,
+    players: [],
+    events: [],
+    worldSave: cloudSave,
+    storageBackend: 'cloudflare-durable-sqlite',
+    cosmosEnabled: false
+  }));
+  await p2;
+
+  // Older POST #1 resolves LAST with stale snapshot (updatedAt 15000).
+  const staleServerSave = { ...postGates[0].body.worldSave, updatedAt: baseTs };
+  postGates[0].gate.resolve(Response.json({
+    roomId: 'overlap-room',
+    seq: 1,
+    players: [],
+    events: [],
+    worldSave: staleServerSave,
+    storageBackend: 'cloudflare-durable-sqlite',
+    cosmosEnabled: false
+  }));
+  await p1;
+
+  // Local cache MUST retain the newer snapshot persisted before POST #2.
+  const cachedAfterAck = loadLocalWorldSave('overlap-room');
+  assert.equal(cachedAfterAck?.prompts?.length, 2, 'stale POST acknowledgement must not overwrite newer local cache');
+  assert.equal(cachedAfterAck.prompts[1].prompt, 'second');
+
+  // Even if pollCloud echoes an older self-save with a bumped server timestamp, local cache still keeps save #2.
+  cloudSave = { ...postGates[0].body.worldSave, updatedAt: baseTs + 9000 };
+  await new Promise(resolve => setTimeout(resolve, 90));
+  const cachedAfterPoll = loadLocalWorldSave('overlap-room');
+  assert.equal(cachedAfterPoll?.prompts?.length, 2, 'self-echoed pollCloud save must not overwrite newer local cache');
+  assert.equal(loadedSaves.length, 0);
 });
 
 test('app.js wires custom retry callbacks and ensureMapBuilt for cross-city flyGatewaySafe, enterInteriorSafe, and hydrateWorldSave', () => {

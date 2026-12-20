@@ -237,6 +237,23 @@ export function insideHero(zones, x, z, pad = 0) {
   for (const h of zones) { const dx = x - h.x, dz = z - h.z, r = h.r + pad; if (dx * dx + dz * dz < r * r) return true; }
   return false;
 }
+// Pushes an externally driven world coordinate radially outside any landmark plate so an encounter walker never clips a plinth.
+export function clampOutsideHero(zones, x, z, pad = 0.008) {
+  let outX = x, outZ = z;
+  for (const h of zones) {
+    const dx = outX - h.x, dz = outZ - h.z;
+    const minR = h.r + pad;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < minR * minR) {
+      const d = Math.sqrt(d2);
+      const nx = d > 1e-6 ? dx / d : 1;
+      const nz = d > 1e-6 ? dz / d : 0;
+      outX = h.x + nx * minR;
+      outZ = h.z + nz * minR;
+    }
+  }
+  return { x: outX, z: outZ };
+}
 const LANE_PAD = 0.008;
 
 // --- crowd ---------------------------------------------------------------------------------------------------------
@@ -316,6 +333,8 @@ export function createCrowd({ net, seed = 1, pool = 300, radius = 3.2, roster = 
     // Lateral offset keeps pedestrians on the pavement rather than the carriageway centre line.
     w.x = tmp.x - tmp.hz * w.lane;
     w.z = tmp.z + tmp.hx * w.lane;
+    w.patrolX = w.x;
+    w.patrolZ = w.z;
     w.hx = tmp.hx * w.dir; w.hz = tmp.hz * w.dir;
   }
 
@@ -338,6 +357,9 @@ export function createCrowd({ net, seed = 1, pool = 300, radius = 3.2, roster = 
           d = Math.atan2(Math.sin(d), Math.cos(d));
           w.yaw += d * Math.min(1, dt * 8);
         }
+        continue;
+      }
+      if (w.externalPose) {
         continue;
       }
       const moving = w.state === 'walk' || named;

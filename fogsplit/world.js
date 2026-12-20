@@ -1903,14 +1903,20 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     dom: renderer.domElement,
     getHeightAt: (mId, wx, wz) => getTerrainHeight(mId, wx, wz),
     getRosterActor: id => {
-      const w = puneScene?.people?.named?.find(x => x.person?.id === id);
+      const people = puneScene?.people;
+      const w = people?.named?.find(x => x.person?.id === id);
       if (!w) return null;
       return {
         id,
         x: w.x,
         y: Number.isFinite(w.y) ? w.y : getTerrainHeight('pune', w.x, w.z),
         z: w.z,
-        yaw: w.yaw || 0
+        yaw: w.yaw || 0,
+        patrolX: Number.isFinite(w.patrolX) ? w.patrolX : w.x,
+        patrolZ: Number.isFinite(w.patrolZ) ? w.patrolZ : w.z,
+        talking: w.state === 'talk',
+        setPose: pose => people.setExternalPose?.(id, pose),
+        clearPose: () => people.clearExternalPose?.(id)
       };
     },
     onFocusPoint: pt => focusWorldPoint(pt),

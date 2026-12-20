@@ -410,10 +410,162 @@ export function getOddityById(oddityId) {
 }
 
 // True when an oddity's physical 3D actor is already rendered by the map's live roster/people system
-// (e.g. Pune's Toffee cat in people.js), so oddities.js binds to that single roster actor instead of
+// (e.g. Pune's Toffee cat in people.js), so oddities.js drives that single roster actor instead of
 // spawning a second independent cat mesh.
 export function isRosterBackedOddity(oddity) {
   return Boolean(oddity && oddity.kind === 'cat-rub' && oddity.talkPersonId);
+}
+
+// Pure follow-and-figure-eight ankle-rub movement stepper shared by standalone cat oddities (SF/NYC/Stadium)
+// and roster-backed Pune Toffee. Returns next world pose and whether a roster-backed cat is actively driven
+// by the encounter (yielding smoothly back to street patrol once outside encounter range).
+export function stepCatRubEncounter({
+  x,
+  z,
+  baseX,
+  baseZ,
+  catAngle = 0,
+  catHeading = 0,
+  dt = 0.016,
+  focusTarget = null,
+  mapId = 'sf',
+  getHeightAt = null,
+  reducedMotion = false,
+  patrolTarget = null,
+  rosterBacked = false,
+  drivingRoster = false
+}) {
+  const stepDt = Math.min(0.1, Math.max(0, Number.isFinite(dt) ? dt : 0.016));
+  const isPune = mapId === 'pune';
+  const followRadius = isPune ? 4.4 : 5.4;
+  const stopDist = isPune ? 0.22 : 0.42;
+  const minStepOffset = isPune ? 0.12 : 0.24;
+  const trotSpeed = (isPune ? 0.55 : 0.95) * (reducedMotion ? 0.37 : 1);
+  const rx = isPune ? 0.13 : 0.28;
+  const rz = isPune ? 0.08 : 0.17;
+  const safeH = (wx, wz) => {
+    if (typeof getHeightAt === 'function') {
+      const y = getHeightAt(mapId, wx, wz);
+      if (Number.isFinite(y)) return y;
+    }
+    return 0.18;
+  };
+
+  let anchorX = baseX;
+  let anchorZ = baseZ;
+  let inRange = false;
+  if (focusTarget && Number.isFinite(focusTarget.x) && Number.isFinite(focusTarget.z)) {
+    const fx = focusTarget.x;
+    const fz = focusTarget.z;
+    if (safeH(fx, fz) >= 0.02 && Math.hypot(fx - baseX, fz - baseZ) <= followRadius) {
+      anchorX = fx;
+      anchorZ = fz;
+      inRange = true;
+    }
+  }
+
+  if (rosterBacked && !inRange) {
+    if (!drivingRoster) {
+      return {
+        x,
+        y: safeH(x, z),
+        z,
+        catAngle,
+        catHeading,
+        roll: 0,
+        stepDist: 0,
+        mode: 'patrol',
+        inRange: false,
+        drivingRoster: false
+      };
+    }
+    const homeX = Number.isFinite(patrolTarget?.x) ? patrolTarget.x : baseX;
+    const homeZ = Number.isFinite(patrolTarget?.z) ? patrolTarget.z : baseZ;
+    const dx = homeX - x;
+    const dz = homeZ - z;
+    const distHome = Math.hypot(dx, dz);
+    if (distHome <= 0.05) {
+      return {
+        x: homeX,
+        y: safeH(homeX, homeZ),
+        z: homeZ,
+        catAngle,
+        catHeading,
+        roll: 0,
+        stepDist: distHome,
+        mode: 'patrol',
+        inRange: false,
+        drivingRoster: false
+      };
+    }
+    const step = Math.min(distHome, trotSpeed * stepDt);
+    const nx = dx / distHome;
+    const nz = dz / distHome;
+    const nextX = x + nx * step;
+    const nextZ = z + nz * step;
+    return {
+      x: nextX,
+      y: safeH(nextX, nextZ),
+      z: nextZ,
+      catAngle,
+      catHeading: Math.atan2(nx, nz),
+      roll: 0,
+      stepDist: step,
+      mode: 'return',
+      inRange: false,
+      drivingRoster: true
+    };
+  }
+
+  const dx = anchorX - x;
+  const dz = anchorZ - z;
+  const distToAnchor = Math.hypot(dx, dz);
+  let nextX = x;
+  let nextZ = z;
+  let nextAngle = catAngle;
+  let nextHeading = catHeading;
+  let mode = 'weave';
+  let stepDist = 0;
+
+  if (distToAnchor > stopDist) {
+    // Smooth trot toward player's ground focus (closed-loop, zero teleport)
+    const step = Math.min(distToAnchor - minStepOffset, trotSpeed * stepDt);
+    const nx = dx / distToAnchor;
+    const nz = dz / distToAnchor;
+    nextX += nx * step;
+    nextZ += nz * step;
+    nextHeading = Math.atan2(nx, nz);
+    stepDist = Math.max(0, step);
+    mode = 'follow';
+  } else {
+    // Gentle figure-8 ankle-rub weave around the focus point
+    nextAngle += stepDt * (reducedMotion ? 0.45 : 1.75);
+    const targetX = anchorX + Math.sin(nextAngle) * rx;
+    const targetZ = anchorZ + Math.sin(nextAngle * 2) * rz;
+    const mx = targetX - x;
+    const mz = targetZ - z;
+    const blend = Math.min(1, stepDt * 6.5);
+    nextX += mx * blend;
+    nextZ += mz * blend;
+    stepDist = Math.hypot(nextX - x, nextZ - z);
+    if (Math.hypot(mx, mz) > 0.001) {
+      nextHeading = Math.atan2(mx, mz);
+    }
+  }
+
+  const roll = reducedMotion ? 0 : Math.sin(nextAngle * 2) * 0.11;
+  return {
+    x: nextX,
+    y: safeH(nextX, nextZ),
+    z: nextZ,
+    catAngle: nextAngle,
+    catHeading: nextHeading,
+    roll,
+    stepDist,
+    mode,
+    inRange,
+    drivingRoster: Boolean(rosterBacked)
+  };
 }
 
 // --- Optional City Field Journal (pure, deterministic, serializable) ---

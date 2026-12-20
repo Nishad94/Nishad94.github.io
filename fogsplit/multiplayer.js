@@ -359,8 +359,8 @@ export function createMultiplayerClient({
       rebuildPlayers();
       if (data.worldSave && (!lastSavedAt || (data.worldSave.updatedAt || 0) > lastSavedAt)) {
         lastSavedAt = data.worldSave.updatedAt || now();
-        persistLocalWorldSave(roomId, data.worldSave);
         if (!isSelfEchoedSave(data.worldSave)) {
+          persistLocalWorldSave(roomId, data.worldSave);
           onWorldLoaded?.(data.worldSave, storageBackend);
         }
       }
@@ -450,7 +450,7 @@ export function createMultiplayerClient({
       if (sentSaveKeys.size > 64) {
         sentSaveKeys.delete(sentSaveKeys.values().next().value);
       }
-      lastSavedAt = now();
+      lastSavedAt = Math.max(lastSavedAt, now());
       persistLocalWorldSave(roomId, outboundSave);
     }
     const localEvent = {
@@ -493,10 +493,10 @@ export function createMultiplayerClient({
       if (data.worldSave) {
         const serverTs = Number(data.worldSave.updatedAt) || 0;
         if (outboundSave) {
+          // Keep the snapshot already persisted before POST so out-of-order save acknowledgements never overwrite a newer local cache.
           if (serverTs > lastSavedAt) lastSavedAt = serverTs;
-          persistLocalWorldSave(roomId, data.worldSave);
         } else if (lastSeq === 0 && !isSelfEchoedSave(data.worldSave)) {
-          lastSavedAt = serverTs || now();
+          lastSavedAt = Math.max(lastSavedAt, serverTs || now());
           persistLocalWorldSave(roomId, data.worldSave);
           onWorldLoaded?.(data.worldSave, storageBackend);
         }

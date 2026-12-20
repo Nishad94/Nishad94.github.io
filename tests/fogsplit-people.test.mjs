@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ROSTER, ROSTER_BY_ID, createCrowd, buildWalkNet, chainsNear, pointAt, nearestOnNet, mulberry32, flagMask, FLAG_BITS, heroZones, insideHero, backgroundPersona } from '../fogsplit/pune/people-data.js';
+import { ROSTER, ROSTER_BY_ID, createCrowd, buildWalkNet, chainsNear, pointAt, nearestOnNet, mulberry32, flagMask, FLAG_BITS, heroZones, insideHero, clampOutsideHero, backgroundPersona } from '../fogsplit/pune/people-data.js';
 import { buildMessages, boundedHistory, offlineReply, askPerson, personaSystemPrompt, MAX_HISTORY_TURNS, MAX_USER_CHARS, MAX_REPLY_CHARS } from '../fogsplit/pune/talk.js';
 import { LANDMARKS, worldOf } from '../fogsplit/pune/landmarks.js';
 import { GRID_SIZE } from '../fogsplit/pune/geo.js';
@@ -101,6 +101,42 @@ test('crowd: a person in conversation stops, faces the camera and is never recyc
   assert.equal(w.x, x0); assert.equal(w.z, z0);
   assert.ok(w.amp < 0.05);
   assert.ok(Math.abs(Math.atan2(Math.sin(w.yaw - Math.PI / 2), Math.cos(w.yaw - Math.PI / 2))) < 0.1, 'faces +x');
+});
+
+test('crowd: externalPose yields street patrol to oddity encounters while talk state keeps priority and clampOutsideHero avoids plates', () => {
+  const net = buildWalkNet(syntheticVectors());
+  const crowd = createCrowd({ net, seed: 7, pool: 20, radius: 2.5 });
+  const zones = heroZones();
+  const focus = worldOf(LANDMARKS.find(l => l.id === 'balewadi-high-street'));
+  const toffee = crowd.walkers.find(w => w.person?.id === 'toffee');
+  assert.ok(toffee && toffee.active);
+  assert.ok(Number.isFinite(toffee.patrolX) && Number.isFinite(toffee.patrolZ), 'patrol coords recorded on spawn');
+
+  // Under externalPose, crowd.update must not overwrite externally driven encounter coords.
+  const ext = clampOutsideHero(zones, focus.x + 0.01, focus.z + 0.01);
+  assert.equal(insideHero(zones, ext.x, ext.z), false, 'clampOutsideHero pushes coords outside landmark plinths');
+  toffee.externalPose = true;
+  toffee.x = ext.x;
+  toffee.z = ext.z;
+  toffee.yaw = 1.25;
+  for (let i = 0; i < 30; i++) crowd.update(0.05, focus);
+  assert.equal(toffee.x, ext.x);
+  assert.equal(toffee.z, ext.z);
+  assert.equal(toffee.yaw, 1.25);
+
+  // Talk state still takes priority over externalPose (stops motion and turns toward camera).
+  toffee.state = 'talk';
+  toffee.face = { x: toffee.x + 1, z: toffee.z };
+  for (let i = 0; i < 60; i++) crowd.update(0.05, focus);
+  assert.ok(toffee.amp < 0.05);
+  assert.ok(Math.abs(Math.atan2(Math.sin(toffee.yaw - Math.PI / 2), Math.cos(toffee.yaw - Math.PI / 2))) < 0.1);
+
+  // Releasing talk + externalPose resumes normal street patrol cleanly.
+  toffee.state = 'walk';
+  toffee.face = null;
+  toffee.externalPose = false;
+  crowd.update(0.05, focus);
+  assert.ok(Math.hypot(toffee.x - toffee.patrolX, toffee.z - toffee.patrolZ) < 0.05);
 });
 
 test('flags and rng are stable', () => {
