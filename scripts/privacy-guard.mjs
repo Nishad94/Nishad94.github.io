@@ -17,6 +17,7 @@ import { promisify } from 'node:util';
 import { readdir, readFile } from 'node:fs/promises';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { decodeHTML } from 'entities';
 
 const execFileAsync = promisify(execFile);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -40,8 +41,8 @@ export const DEFERRED_WORKERS_SUBDOMAINS = [];
 
 const LINKEDIN_PROFILE = /(?:linkedin\.com\/(?:in|pub)\/|lnkd\.in\/)/gi;
 const LINKEDIN_URL_REDACT = /(?:https?:\/\/)?(?:www\.)?(?:linkedin\.com\/(?:in|pub)\/[^\s<>'"()[\]{},;]+|lnkd\.in\/[^\s<>'"()[\]{},;]+)/gi;
-const EMAIL = /[a-z0-9._%+-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:[a-z]{2,}|xn--[a-z0-9-]+))(?![a-z0-9-])/gi;
-const EMAIL_WITH_MAILTO = /(mailto:)?([a-z0-9._%+-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:[a-z]{2,}|xn--[a-z0-9-]+)))(?![a-z0-9-])/gi;
+const EMAIL = /[\p{L}\p{M}\p{N}._%+-]+@([\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:\p{L}{2,}|xn--[a-z0-9-]+))(?![\p{L}\p{M}\p{N}-])/giu;
+const EMAIL_WITH_MAILTO = /(mailto:)?([\p{L}\p{M}\p{N}._%+-]+@([\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:\p{L}{2,}|xn--[a-z0-9-]+)))(?![\p{L}\p{M}\p{N}-])/giu;
 
 // Email addresses are rejected by default across arbitrary domains. Narrow
 // exemptions cover only the site's shell prompt, GitHub noreply commit
@@ -64,10 +65,6 @@ const GITHUB_NOREPLY_EMAIL = /^(?:\d+\+)?[a-z0-9-]+@users\.noreply\.github\.com$
 const SYNTHETIC_URL_CREDENTIAL_PREFIX = /:\/\/(?:user|synthetic):$/i;
 const SYNTHETIC_URL_PASSWORDS = new Set(['pass', 'password', 'synthetic-test-only']);
 
-const NAMED_HTML_ENTITIES = {
-  amp: '&', apos: "'", colon: ':', commat: '@', gt: '>', lt: '<',
-  nbsp: ' ', period: '.', quot: '"', shy: '', sol: '/', zwj: '', zwnj: ''
-};
 const INVISIBLE_CHARS = /[\u00ad\u200b-\u200f\u2060\ufeff]/g;
 const HTML_INLINE_TAG_NAMES = new Set([
   'a', 'abbr', 'b', 'bdi', 'bdo', 'cite', 'code', 'data', 'del', 'dfn', 'em', 'font', 'i', 'ins',
@@ -192,18 +189,14 @@ function stripHtmlMarkupWithLineMap(text, baseLineNumbers = null) {
   return { text: parts.join(''), lineNumbers };
 }
 
+// Decodes full HTML5 named entities (e.g. &lowbar;, &commat;) and numeric
+// character references including semicolonless decimal/hex forms (e.g. &#122,
+// &#x7a) per line so decoded line breaks never shift source line numbers.
 function decodeHtmlEntities(text) {
   if (!text.includes('&')) return text;
-  return text.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]+));/gi, (match, dec, hex, named) => {
-    if (dec !== undefined || hex !== undefined) {
-      const code = Number.parseInt(dec ?? hex, dec !== undefined ? 10 : 16);
-      if (!Number.isInteger(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return match;
-      if (code === 0x0a || code === 0x0d || code === 0xa0) return ' ';
-      return String.fromCodePoint(code);
-    }
-    const key = named.toLowerCase();
-    return Object.hasOwn(NAMED_HTML_ENTITIES, key) ? NAMED_HTML_ENTITIES[key] : match;
-  });
+  return text.split('\n').map(line => (
+    line.includes('&') ? decodeHTML(line).replace(/[\r\n\u00a0]/g, ' ') : line
+  )).join('\n');
 }
 
 function decodePercentEscapes(text) {
@@ -337,16 +330,18 @@ export function scanText(text, file = '', options = {}) {
   scanView(masked, { blocked, lengths, cache, addFinding, scanCollapsed: false, scanDirect: true });
 
   // Scan decoded attribute-preserving view so encoded identifiers inside HTML
-  // attributes (e.g. entity-encoded mailto: hrefs, alt, or title) are caught.
+  // attributes (e.g. entity-encoded mailto: hrefs, alt, or title, including
+  // entity-escaped tags like &lt;span title="..."&gt;) are caught.
   const decodedRaw = maskDeferredWorkers(decodePreservingMarkup(masked), deferred);
   const decodedRawChanged = decodedRaw !== masked;
-  if (decodedRawChanged || masked.includes('<')) {
+  const hasMarkup = masked.includes('<') || decodedRaw.includes('<');
+  if (decodedRawChanged || hasMarkup) {
     scanView(decodedRaw, {
       blocked,
       lengths,
       cache,
       addFinding,
-      scanCollapsed: masked.includes('<'),
+      scanCollapsed: hasMarkup,
       scanDirect: decodedRawChanged
     });
   }

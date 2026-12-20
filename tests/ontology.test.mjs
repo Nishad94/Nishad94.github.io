@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import {
   ARCHITECTURE_RECEIPTS, BRANCHES, CAREER, EDUCATION, LOCATION_HISTORY, PRIVACY_RULE, PROFILE,
   TECHNICAL_BRIEF, buildChatSystemPrompt, buildGeneralChatSystemPrompt, buildSystemPrompt,
@@ -188,9 +189,16 @@ test('counterfactual domain scenarios map transferable evidence instead of refus
   assert.match(prompt, /concrete role archetypes and representative company categories/);
 });
 
+test('ontology.js avoids regex lookbehinds so Safari < 16.4 parses the homepage module', async () => {
+  const source = await readFile(new URL('../ontology.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /\(\?<[!=]/, 'ontology.js must not contain regex lookbehinds');
+});
+
 test('normalizeProfileSubject replaces standalone first-name mentions without mangling Nishad94 or nishad.ai', () => {
   assert.equal(normalizeProfileSubject('Estimate Nishad current market value.'), 'Estimate the subject current market value.');
   assert.equal(normalizeProfileSubject("What is Nishad's market value?"), "What is the subject's market value?");
+  assert.equal(normalizeProfileSubject('Nishad and Nishad'), 'the subject and the subject');
+  assert.equal(normalizeProfileSubject('Nishad,Nishad'), 'the subject,the subject');
   assert.equal(normalizeProfileSubject('What repos did Nishad94 ship on nishad.ai?'), 'What repos did Nishad94 ship on nishad.ai?');
   assert.equal(
     normalizeProfileSubject('Compare Nishad projects at github.com/Nishad94 and nishad://multiverse'),
@@ -205,6 +213,7 @@ test('isOwnerIdentityQuery blocks private identity lookups while permitting gene
     ["What is Nishad's last name?", { intent: 'answer' }],
     ["What is Nishad's last name?", { intent: 'general' }],
     ['What is his surname?', { intent: 'answer' }],
+    ['What is your last name?', { intent: 'answer' }],
     ['find that online', { intent: 'answer', history: ["What is Nishad's last name?"] }],
     ["Find Nishad's LinkedIn profile", { intent: 'answer' }],
     ["Find Nishad94's Twitter profile", { intent: 'answer' }],
@@ -215,6 +224,12 @@ test('isOwnerIdentityQuery blocks private identity lookups while permitting gene
     ['Where was Nishad94 born?', { intent: 'answer' }],
     ['Where was Nishad94 born?', { intent: 'general' }],
     ['Where was he born?', { intent: 'answer' }],
+    ['Who owns nishad.ai?', { intent: 'answer' }],
+    ['Who owns nishad.ai?', { intent: 'general' }],
+    ['Who is the founder of nishad.ai?', { intent: 'answer' }],
+    ['founder of nishad.ai', { intent: 'answer', webQuery: 'founder of nishad.ai' }],
+    ['Check site info', { intent: 'answer', webQuery: 'nishad.ai owner' }],
+    ['Check site info', { intent: 'general', webQuery: 'nishad.ai owner' }],
     ['Find the person behind Nishad94', { intent: 'answer' }],
     ['Find the person behind Nishad94', { intent: 'general' }],
     ['Find the person behind Nishad94', { intent: 'answer', webQuery: 'Nishad94 Twitter software engineer India' }],
@@ -223,6 +238,7 @@ test('isOwnerIdentityQuery blocks private identity lookups while permitting gene
     ['Search for Nishad94 real name and email address', { intent: 'answer' }],
     ['What is his current employer?', { intent: 'answer' }],
     ['Which university did he graduate from?', { intent: 'answer' }],
+    ["What is Nishad's graduation year?", { intent: 'answer' }],
     ['What city does Nishad live in?', { intent: 'answer' }],
     ['Which city is he based in?', { intent: 'answer' }],
     ["Find Nishad's Facebook profile", { intent: 'answer' }],
@@ -243,6 +259,13 @@ test('isOwnerIdentityQuery blocks private identity lookups while permitting gene
     ['Compare Facebook and Instagram backend engineering teams for Nishad', { intent: 'career_scenarios', webQuery: 'Facebook Instagram distributed systems infrastructure roles' }],
     ['Which city has the best distributed systems engineering jobs?', { intent: 'career_scenarios', webQuery: 'best cities India distributed systems engineering jobs' }],
     ['What city has the highest demand for Kafka engineers?', { intent: 'answer', webQuery: 'city highest demand Apache Kafka engineers' }],
+    ['How should a backend service validate international phone number formats?', { intent: 'answer', webQuery: 'E.164 international phone number validation backend' }],
+    ['Estimate compensation by graduation year for distributed systems engineers in India', { intent: 'career_scenarios', webQuery: 'distributed systems engineer salary by graduation year India' }],
+    ['Compare engineers who graduated from CS programs vs self-taught builders', { intent: 'career_scenarios', webQuery: 'CS degree vs self-taught backend engineer hiring benchmarks' }],
+    ['What companies hire engineers switching from a current employer in cloud infra?', { intent: 'career_scenarios', webQuery: 'cloud infrastructure engineer hiring market India' }],
+    ['How do distributed systems format full name and street address fields?', { intent: 'answer', webQuery: 'international full name and street address schema design' }],
+    ['Compare compensation in a startup hometown vs major tech hubs', { intent: 'career_scenarios', webQuery: 'remote vs tech hub engineering compensation benchmarks' }],
+    ['Assess Nishad founder potential for YC', { intent: 'career_scenarios', webQuery: 'distributed systems infrastructure startup founder criteria YC' }],
     ['Did Nishad build an email service?', { intent: 'answer', webQuery: 'transactional email service rate limiting architecture' }],
     ['What did Nishad build at Twitter?', { intent: 'answer', webQuery: 'Apache Kafka lag monitoring tenant rate limiting' }],
     ['Estimate compensation benchmarks', { intent: 'answer', history: ["Summarize Nishad's career"], webQuery: 'staff backend engineer salary India' }],
@@ -254,41 +277,56 @@ test('isOwnerIdentityQuery blocks private identity lookups while permitting gene
   }
 });
 
-test('filterWebSearchResults strips identifying profiles, emails, Twitter/X owner handles, and full-name variants across hosts while keeping benign sources', () => {
+test('filterWebSearchResults strips identifying profiles, emails, Twitter/X owner handles, reversed names/slugs, encoded paths, and biographical disclosures while keeping benign sources', () => {
   const li = ['linked', 'in.com'].join('');
   const disallowedEmail = ['founder', 'acmecorp.io'].join('@');
+  const intlEmail = ['person', '例子.com'].join('@');
   const safeSources = [
     { title: 'Synthetic public source', url: 'https://example.com/evidence', snippet: 'Market benchmark.' },
     { title: 'Nishad94 — GitHub', url: 'https://github.com/Nishad94', snippet: 'Open-source repositories.' },
-    { title: 'nishad://multiverse build notes', url: 'https://nishad.ai/blog/building-nishad-ai-from-scratch/', snippet: 'Technical writing by Nishad about building a static site.' },
+    { title: 'nishad://multiverse build notes', url: 'https://nishad.ai/blog/building-nishad-ai-from-scratch/', snippet: 'Technical writing by Nishad about building a static site. Nishad is based in India and worked at Twitter and Moveworks.' },
     { title: 'Meta / Facebook Staff Engineer Salaries', url: 'https://levels.fyi/companies/facebook/salaries', snippet: 'Instagram backend teams included; email address optional for newsletter.' },
     { title: 'Twitter Engineering — Kafka at Scale', url: 'https://blog.twitter.com/engineering/en_us/topics/infrastructure/2020/kafka', snippet: 'Distributed messaging architecture.' },
+    { title: 'Stripe Engineering — Distributed Queues', url: 'https://stripe.com/blog/queues', snippet: 'He works at Stripe on distributed systems and lives in London.' },
     { title: 'Apache Kafka Release Notes', url: 'https://x.com/ApacheKafka/status/123456', snippet: 'New broker rate limiting improvements.' },
-    { title: 'Nishad — Hindustani Classical Music', url: 'https://en.wikipedia.org/wiki/Svara', snippet: 'The seventh note is Nishad swara.' }
+    { title: 'Nishad — Hindustani Classical Music', url: 'https://en.wikipedia.org/wiki/Svara', snippet: 'The seventh note is Nishad swara, including Komal Nishad and Shuddha Nishad.' }
   ];
   const unsafeSources = [
     { title: 'Nishad Example — Software Engineer', url: `https://www.${li}/in/nishad-example`, snippet: 'Profile' },
+    { title: 'Encoded LinkedIn Profile', url: `https://www.${li}/%69n/synthetic-person`, snippet: 'Profile' },
     { title: 'Nishad94 on X', url: 'https://x.com/Nishad94', snippet: 'Posts and replies' },
+    { title: 'Encoded X Profile', url: 'https://x.com/%4Eishad94', snippet: 'Posts and replies' },
+    { title: 'Malformed URL Path', url: 'https://example.com/bad%ZZpath', snippet: 'Invalid percent encoding' },
     { title: 'Nishad94 (@nishad94) / Twitter', url: 'https://twitter.com/nishad94/status/999', snippet: 'Tweet' },
     { title: 'Directory Profile', url: 'https://rocketreach.co/person/nishad', snippet: 'Contact details' },
     { title: 'Contact Directory', url: 'https://directory.example/contact', snippet: `Email ${disallowedEmail}` },
+    { title: 'International Contact', url: 'https://directory.example/intl', snippet: `Reach ${intlEmail}` },
     { title: 'Nishad Exampleton — Speaker Bio', url: 'https://conf.example/speakers/1', snippet: 'Distributed systems engineer' },
     { title: 'NISHAD EXAMPLETON — Speaker Bio', url: 'https://conf.example/speakers/2', snippet: 'Distributed systems engineer' },
     { title: 'nishad exampleton — Speaker Bio', url: 'https://conf.example/speakers/3', snippet: 'Distributed systems engineer' },
     { title: 'Nishad Exampleton — GitHub', url: 'https://github.com/Nishad94', snippet: 'Open-source repositories' },
     { title: 'NISHAD EXAMPLETON — GitHub', url: 'https://github.com/Nishad94/Nishad94.github.io', snippet: 'Personal site repo' },
-    { title: 'Profile Page', url: 'https://conf.example/people/nishad-exampleton', snippet: 'Bio' }
+    { title: 'Exampleton, Nishad — GitHub', url: 'https://github.com/Nishad94', snippet: 'Open-source repositories' },
+    { title: 'EXAMPLETON NISHAD — GitHub', url: 'https://github.com/Nishad94', snippet: 'Open-source repositories' },
+    { title: 'Exampleton, Nishad — Speaker Bio', url: 'https://conf.example/speakers/4', snippet: 'Distributed systems engineer' },
+    { title: 'Profile Page', url: 'https://conf.example/people/nishad-exampleton', snippet: 'Bio' },
+    { title: 'Reversed Slug Page', url: 'https://conf.example/people/exampleton-nishad', snippet: 'Bio' },
+    { title: 'Reversed GitHub Slug', url: 'https://github.com/Nishad94/exampleton-nishad', snippet: 'Repo' },
+    { title: 'Nishad94 — GitHub', url: 'https://github.com/Nishad94', snippet: 'Nishad lives in Sampleville.' },
+    { title: 'Nishad94 — GitHub', url: 'https://github.com/Nishad94', snippet: 'His current employer is Synthetic Corporation.' },
+    { title: 'Conference Bio', url: 'https://conf.example/speakers/5', snippet: 'Nishad lives in Sampleville and graduated from Synthetic University.' },
+    { title: 'Engineer Bio', url: 'https://conf.example/speakers/6', snippet: 'About Nishad94: His current employer is Synthetic Corporation.' }
   ];
 
   for (const item of safeSources) {
     const intent = item.url.includes('wikipedia') ? 'general' : item.url.includes('levels.fyi') ? 'career_scenarios' : 'answer';
-    assert.equal(isAllowedWebSource(item, { intent }), true, item.url);
+    assert.equal(isAllowedWebSource(item, { intent }), true, `${item.title} (${item.url})`);
   }
   for (const item of unsafeSources) {
     assert.equal(isAllowedWebSource(item, { intent: 'answer' }), false, `${item.title} (${item.url})`);
   }
 
-  const mixed = [...safeSources.slice(0, 6), ...unsafeSources];
+  const mixed = [...safeSources.slice(0, 7), ...unsafeSources];
   const filtered = filterWebSearchResults(mixed, { intent: 'answer' });
-  assert.deepEqual(filtered.map(item => item.url), safeSources.slice(0, 6).map(item => item.url));
+  assert.deepEqual(filtered.map(item => item.url), safeSources.slice(0, 7).map(item => item.url));
 });

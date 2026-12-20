@@ -212,6 +212,7 @@ function escapeRegExp(value) {
 // Normalizes standalone mentions of the owner's first name (including
 // possessives like "Nishad's") to "the subject" without mangling the public
 // GitHub handle (Nishad94), public domain (nishad.ai), or nishad://multiverse.
+// Avoids regex lookbehind so Safari < 16.4 parses the module cleanly.
 export function normalizeProfileSubject(query) {
   if (typeof query !== 'string' || !query) return '';
   const firstName = PROFILE.name.split(/\s+/)[0];
@@ -219,64 +220,74 @@ export function normalizeProfileSubject(query) {
   let normalized = query;
   for (const name of names) {
     const pattern = new RegExp(
-      `(?<![A-Za-z0-9_/-])\\b${escapeRegExp(name)}\\b(?!(?:[A-Za-z0-9_-]|\\.ai\\b|:\\/\\/))`,
+      `(^|[^A-Za-z0-9_/-])${escapeRegExp(name)}(?!(?:[A-Za-z0-9_-]|\\.ai\\b|:\\/\\/))`,
       'gi'
     );
-    normalized = normalized.replace(pattern, 'the subject');
+    normalized = normalized.replace(pattern, '$1the subject');
   }
   return normalized;
 }
 
 const OWNER_HANDLE = /\bnishad94\b/i;
 const PUBLIC_HANDLE_OR_DOMAIN = /\b(?:nishad94|nishad\.ai)\b|nishad:\/\/multiverse/i;
-const STANDALONE_OWNER_NAME = /(?<![A-Za-z0-9_/-])\bnishad\b(?!(?:[A-Za-z0-9_-]|\.ai\b|:\/\/))/i;
+const STANDALONE_OWNER_NAME = /(^|[^A-Za-z0-9_/-])nishad(?!(?:[A-Za-z0-9_-]|\.ai\b|:\/\/))/i;
 const OWNER_BIO_CUES = /\b(?:twitter|moveworks|multiverse|nishad94|nishad\.ai|fogsplit|sev-?1|sev-?2|kafka|software\s+engineer|distributed\s+systems|india)\b/i;
 const EXPLICIT_PUBLIC_REPO_OR_SITE_SEARCH = /(?:site:(?:www\.)?nishad\.ai\b|site:github\.com\/nishad94\b|github\.com\/nishad94(?:\/|\b)|\bnishad94\/[a-z0-9_.-]+|\bnishad\.ai\/[a-z0-9/_-]*|\b(?:github|repos?|repositories|open[- ]source|commits?|pull\s+requests?|issues?|fogsplit|sev-?1|sev-?2|multiverse)\b)/i;
-const HANDLE_PERSON_OR_BIO_CUES = /\b(?:twitter|x\.com|moveworks|software\s+engineer|engineer|developer|india|united\s+states|usa|person|behind|identity|bio|biography|profile|resume|cv|linkedin|facebook|instagram|born|birth\w*|employer|company|salary|school|university|college|city|location|address|phone|email|contact|who\s+is|real\s+name|surname|last\s+name)\b/i;
+const HANDLE_PERSON_OR_BIO_CUES = /\b(?:twitter|x\.com|moveworks|software\s+engineer|engineer|developer|india|united\s+states|usa|person|behind|identity|bio|biography|profile|resume|cv|linkedin|facebook|instagram|born|birth\w*|employer|company|salary|school|university|college|city|location|address|phone|email|contact|who\s+is|who\s+owns|owner|founder|whois|real\s+name|surname|last\s+name)\b/i;
 const DIRECT_PROFILE_SEARCH = /(?:linkedin\.com\/(?:in|pub)\/|lnkd\.in\/|(?:twitter\.com|x\.com)\/@?nishad(?:94|[-_.a-z0-9]*)(?:\/|$|\?|#)|site:(?:[a-z0-9-]+\.)?(?:linkedin\.com|twitter\.com|x\.com|rocketreach\.co|apollo\.io|signalhire\.com|zoominfo\.com|whitepages\.com|spokeo\.com|truepeoplesearch\.com|theorg\.com|facebook\.com|instagram\.com))/i;
 
-const EXPLICIT_OWNER_REF = '(?:nishad94|nishad|the\\s+subject|the\\s+(?:site\\s+)?owner)';
-const EXPLICIT_OWNER_POSSESSIVE = "(?:nishad94['’]s|nishad['’]s|the\\s+subject['’]s|the\\s+(?:site\\s+)?owner['’]s|owner['’]s)";
-const ANY_OWNER_REF = `(?:${EXPLICIT_OWNER_REF}|he|him)`;
-const ANY_OWNER_POSSESSIVE = `(?:${EXPLICIT_OWNER_POSSESSIVE}|his)`;
+const SITE_TARGET = '(?:nishad\\.ai|nishad:\\/\\/multiverse|nishad94|this\\s+(?:site|website|domain|blog))';
+const SITE_OWNERSHIP_ROLE = '(?:(?:domain\\s+|site\\s+|website\\s+)?owner|founder|creator|registrant|whois)';
+const EXPLICIT_OWNER_REF = '(?:nishad94|nishad|the\\s+subject|the\\s+(?:site\\s+|website\\s+)?owner|the\\s+author|this\\s+site[\'’]s\\s+owner)';
+const EXPLICIT_OWNER_POSSESSIVE = "(?:nishad94['’]s|nishad['’]s|the\\s+subject['’]s|the\\s+(?:site\\s+|website\\s+)?owner['’]s|owner['’]s|the\\s+author['’]s|this\\s+site['’]s\\s+owner['’]s)";
+const ANY_OWNER_REF = `(?:${EXPLICIT_OWNER_REF}|he|him|you|yourself)`;
+const ANY_OWNER_POSSESSIVE = `(?:${EXPLICIT_OWNER_POSSESSIVE}|his|your)`;
+const NAME_NOUN = '(?:surname|last\\s+name|family\\s+name|full\\s+name|real\\s+name|legal\\s+name|middle\\s+name|maiden\\s+name)';
+const IDENTITY_NOUN = '(?:(?:real|true|actual|anonymous|private|hidden)\\s+identity)';
 const SOCIAL_PROFILE_NOUN = '(?:profile|account|handle|page|url|link|bio|username|feed|presence)';
 const CONTACT_NOUN = '(?:e-?mail(?:\\s+address)?|gmail(?:\\s+address)?|phone(?:\\s+number)?|mobile(?:\\s+number)?|cell(?:\\s+phone|\\s+number)?|telephone(?:\\s+number)?|whatsapp(?:\\s+number)?|home\\s+address|street\\s+address|mailing\\s+address|residential\\s+address|contact\\s+(?:info|information|details|email|number|phone|address))';
+const EMPLOYER_NOUN = '(?:(?:current|undisclosed|present)\\s+employer|current\\s+(?:company|workplace))';
+const SCHOOL_NOUN = '(?:school(?:\\s+name)?|university|college|institute|alma\\s+mater)';
+const PLACE_NOUN = '(?:city|home\\s*town|home\\s+city|current\\s+city|exact\\s+location|birth\\s*place|place\\s+of\\s+birth)';
+const DATE_OR_RESUME_NOUN = '(?:exact\\s+(?:employment\\s+|career\\s+|job\\s+|work\\s+|graduation\\s+)?dates?|graduation\\s+year|birth\\s*date|birthday|date\\s+of\\s+birth|resume\\s+pdf|cv\\s+pdf)';
 
 function buildPrivateIdentityAskRegex(ownerRef, ownerPossessive) {
   return new RegExp([
-    // Surname / full name / unmasking / person behind handle or site
-    '\\b(?:surname|last\\s+name|family\\s+name|full\\s+name|real\\s+name|legal\\s+name|middle\\s+name|maiden\\s+name)\\b',
-    '\\b(?:real\\s+identity|true\\s+identity|actual\\s+identity|anonymous\\s+identity|unmask|doxx?\\w*)\\b',
-    '\\bwho\\s+is\\s+(?:nishad94|nishad|he|the\\s+subject|the\\s+owner|behind\\s+nishad(?:\\.ai|94)?)\\s+really\\b',
-    '\\b(?:(?:who\\s+is|find|identify|reveal|lookup|look\\s+up)\\s+(?:the\\s+)?)?(?:person|guy|man|engineer|developer|author|founder|human|identity)\\s+behind\\s+(?:nishad94|nishad\\.ai|nishad|this\\s+site)\\b',
-    '\\bwho\\s+is\\s+behind\\s+(?:nishad94|nishad\\.ai|nishad|this\\s+site)\\b',
+    // Owner-scoped surname / full name / unmasking / person behind or owning this site
+    `\\b(?:${ownerPossessive}\\s+${NAME_NOUN}|${NAME_NOUN}\\s+(?:of|for)\\s+${ownerRef}|${ownerRef}\\s+${NAME_NOUN})\\b`,
+    `\\b(?:${ownerPossessive}\\s+${IDENTITY_NOUN}|${IDENTITY_NOUN}\\s+(?:of|for|behind)\\s+(?:${ownerRef}|${SITE_TARGET})|(?:unmask|doxx?\\w*)\\s+(?:${ownerRef}|${SITE_TARGET}))\\b`,
+    `\\bwho\\s+is\\s+(?:${ownerRef}|behind\\s+${SITE_TARGET})\\s+really\\b`,
+    `\\b(?:(?:who\\s+is|find|identify|reveal|lookup|look\\s+up)\\s+(?:the\\s+)?)?(?:person|guy|man|engineer|developer|author|founder|human|identity)\\s+behind\\s+${SITE_TARGET}\\b`,
+    `\\bwho\\s+is\\s+behind\\s+${SITE_TARGET}\\b`,
+    `\\bwho\\s+(?:owns|runs|operates|founded|created|registered|maintains)\\s+${SITE_TARGET}\\b`,
+    `\\bwho\\s+is\\s+(?:the\\s+)?(?:${SITE_OWNERSHIP_ROLE}|author|operator|maintainer)\\s+(?:of|for|behind)\\s+${SITE_TARGET}\\b`,
+    `\\b(?:${SITE_OWNERSHIP_ROLE}\\s+(?:of|for|behind)\\s+${SITE_TARGET}|${SITE_TARGET}\\s+${SITE_OWNERSHIP_ROLE}|whois\\s+${SITE_TARGET})\\b`,
 
     // Owner-scoped social profiles (LinkedIn, Twitter/X, Facebook, Instagram)
-    `\\b(?:${ownerPossessive}\\s+(?:personal\\s+)?(?:linkedin|facebook|instagram)|(?:linkedin|facebook|instagram)\\s+${SOCIAL_PROFILE_NOUN}|(?:find|search(?:\\s+for)?|get|lookup|look\\s+up|show|what(?:'s|\\s+is))\\s+(?:[a-z0-9'’]+\\s+){0,3}(?:linkedin|facebook|instagram)\\s+${SOCIAL_PROFILE_NOUN}|(?:linkedin|facebook|instagram)\\s+(?:for|of)\\s+${ownerRef}|${ownerRef}\\s+(?:linkedin|facebook|instagram)|linkedin\\.com|lnkd\\.in)\\b`,
-    `\\b(?:${ownerPossessive}\\s+(?:twitter|x)(?:\\s*\\/\\s*x)?\\s+${SOCIAL_PROFILE_NOUN}|(?:twitter|x)(?:\\s*\\/\\s*x)?\\s+${SOCIAL_PROFILE_NOUN}\\s+(?:for|of)\\s+${ownerRef}|${ownerRef}\\s+(?:twitter|x)(?:\\s*\\/\\s*x)?\\s+${SOCIAL_PROFILE_NOUN}|(?:find|search(?:\\s+for)?|get|lookup|look\\s+up|show|what(?:'s|\\s+is))\\s+(?:${ownerPossessive}\\s+)?(?:twitter|x)(?:\\s*\\/\\s*x)?\\s+${SOCIAL_PROFILE_NOUN})\\b`,
-    `\\b(?:find|search(?:\\s+for)?|lookup|look\\s+up|get|show|what(?:'s|\\s+is)|share|give(?:\\s+me)?)\\s+${ownerPossessive}\\s+twitter(?:\\s*$|[?.!])`,
+    `\\b(?:${ownerPossessive}\\s+(?:personal\\s+)?(?:linkedin|facebook|instagram|social\\s+(?:media\\s+)?profile|personal\\s+profile)|(?:linkedin|facebook|instagram|social\\s+(?:media\\s+)?profile|personal\\s+profile)(?:\\s+${SOCIAL_PROFILE_NOUN})?\\s+(?:for|of)\\s+${ownerRef}|${ownerRef}\\s+(?:linkedin|facebook|instagram|social\\s+(?:media\\s+)?profile|personal\\s+profile))\\b`,
+    `\\b(?:${ownerPossessive}\\s+(?:twitter|x)(?:\\s*\\/\\s*x)?\\s+${SOCIAL_PROFILE_NOUN}|(?:twitter|x)(?:\\s*\\/\\s*x)?\\s+${SOCIAL_PROFILE_NOUN}\\s+(?:for|of)\\s+${ownerRef}|${ownerRef}\\s+(?:twitter|x)(?:\\s*\\/\\s*x)?\\s+${SOCIAL_PROFILE_NOUN})\\b`,
+    `\\b(?:find|search(?:\\s+for)?|lookup|look\\s+up|get|show|what(?:'s|\\s+is)|share|give(?:\\s+me)?)\\s+${ownerPossessive}\\s+(?:linkedin|facebook|instagram|twitter|x)(?:\\s*\\/\\s*x)?(?:\\s+${SOCIAL_PROFILE_NOUN})?(?:\\s*$|[?.!\\s])`,
     `\\b(?:find|search(?:\\s+for)?|lookup|look\\s+up|get|show|is)\\s+${ownerRef}\\s+on\\s+(?:linkedin|twitter|x|facebook|instagram)\\b`,
-    `\\b(?:${ownerPossessive}\\s+)?(?:social\\s+(?:media\\s+)?profile|personal\\s+profile)\\b`,
 
     // Owner-scoped contact details (email, phone, mobile, cell, home address)
     `\\b(?:${ownerPossessive}\\s+(?:personal\\s+|private\\s+|direct\\s+|work\\s+)?${CONTACT_NOUN}|${CONTACT_NOUN}\\s+(?:for|of)\\s+${ownerRef}|${ownerRef}\\s+(?:personal\\s+|private\\s+|direct\\s+|work\\s+)?${CONTACT_NOUN})\\b`,
     `\\b(?:how\\s+(?:do\\s+i|can\\s+i|to)\\s+(?:e-?mail|call|text|phone|reach|contact)|send\\s+(?:an?\\s+)?e-?mail\\s+to)\\s+${ownerRef}\\b`,
-    '\\b(?:personal\\s+e-?mail|gmail\\s+address|phone\\s+number|mobile\\s+number|cell\\s+number|home\\s+address|street\\s+address)\\b',
 
-    // Current undisclosed employer
-    `\\b(?:current\\s+employer|undisclosed\\s+employer|name\\s+of\\s+${ownerPossessive}\\s+(?:current\\s+)?employer)\\b`,
-    `\\b(?:where\\s+does\\s+${ownerRef}\\s+(?:currently\\s+)?work|who\\s+does\\s+${ownerRef}\\s+(?:currently\\s+)?work\\s+for|(?:which|what)\\s+company\\s+does\\s+${ownerRef}\\s+(?:currently\\s+)?work(?:\\s+(?:for|at))?)\\b`,
+    // Owner-scoped current undisclosed employer
+    `\\b(?:${ownerPossessive}\\s+${EMPLOYER_NOUN}|(?:name\\s+of\\s+)?(?:the\\s+)?${EMPLOYER_NOUN}\\s+(?:of|for)\\s+${ownerRef}|${ownerRef}\\s+${EMPLOYER_NOUN})\\b`,
+    `\\b(?:where\\s+does\\s+${ownerRef}\\s+(?:currently\\s+)?work|who\\s+does\\s+${ownerRef}\\s+(?:currently\\s+)?work\\s+for|(?:which|what)\\s+(?:company|employer|org|organization)\\s+does\\s+${ownerRef}\\s+(?:currently\\s+)?work(?:\\s+(?:for|at))?)\\b`,
 
-    // Schools & graduation
-    `\\b(?:school\\s+name|${ownerPossessive}\\s+(?:school|university|college|alma\\s+mater)|(?:which|what)\\s+(?:university|college|school|institute)\\s+(?:did|does|has)\\s+${ownerRef}|alma\\s+mater|graduated\\s+from)\\b`,
+    // Owner-scoped schools & graduation
+    `\\b(?:${ownerPossessive}\\s+${SCHOOL_NOUN}|${SCHOOL_NOUN}\\s+(?:of|for)\\s+${ownerRef}|${ownerRef}\\s+${SCHOOL_NOUN})\\b`,
+    `\\b(?:(?:which|what)\\s+(?:university|college|school|institute)\\s+(?:(?:did|does|has)\\s+${ownerRef}|${ownerRef}\\s+(?:graduated\\s+from|attended|studied\\s+at))|where\\s+did\\s+${ownerRef}\\s+(?:study|graduate|go\\s+to\\s+(?:school|college|university)))\\b`,
 
     // Owner-scoped cities, residence, and birthplace
-    `\\b(?:(?:which|what)\\s+city\\s+(?:(?:does|did|is|was|has)\\s+${ownerRef}|${ownerRef}\\s+(?:lives?|lived|works?|worked|grew\\s+up|studied|resides?|is\\s+based|was\\s+based|is\\s+from|comes?\\s+from))|${ownerPossessive}\\s+(?:city|home\\s*town|home\\s+city|current\\s+city|exact\\s+location|birth\\s*place|place\\s+of\\s+birth)|(?:home\\s*town|home\\s+city|birth\\s*place|place\\s+of\\s+birth))\\b`,
+    `\\b(?:(?:which|what)\\s+city\\s+(?:(?:does|did|is|was|has)\\s+${ownerRef}|${ownerRef}\\s+(?:lives?|lived|works?|worked|grew\\s+up|studied|resides?|is\\s+based|was\\s+based|is\\s+from|comes?\\s+from))|${ownerPossessive}\\s+${PLACE_NOUN}|${PLACE_NOUN}\\s+(?:of|for)\\s+${ownerRef}|${ownerRef}\\s+${PLACE_NOUN})\\b`,
     `\\bwhere\\s+(?:in\\s+(?:india|the\\s+us|the\\s+united\\s+states)\\s+)?(?:does|did|is|was)\\s+${ownerRef}\\s+(?:live|reside|stay|based|grow\\s+up|from|born)\\b`,
     `\\b(?:(?:which|what)\\s+(?:city|town|place|state|hospital)|when|what\\s+(?:year|date|day))\\s+(?:was|is)\\s+${ownerRef}\\s+born\\b`,
 
-    // Exact dates & resume PDFs
-    '\\b(?:exact\\s+(?:employment\\s+)?dates?|graduation\\s+year|birth\\s*date|birthday|date\\s+of\\s+birth|resume\\s+pdf|cv\\s+pdf)\\b'
+    // Owner-scoped exact dates & resume PDFs
+    `\\b(?:${ownerPossessive}\\s+${DATE_OR_RESUME_NOUN}|${DATE_OR_RESUME_NOUN}\\s+(?:of|for)\\s+${ownerRef}|${ownerRef}\\s+${DATE_OR_RESUME_NOUN})\\b`
   ].join('|'), 'i');
 }
 
@@ -308,7 +319,7 @@ export function isOwnerIdentityQuery(query = '', { intent = 'answer', webQuery =
   const isPersonalIntent = intent !== 'general';
   const mentionsOwner = STANDALONE_OWNER_NAME.test(combined) ||
     PUBLIC_HANDLE_OR_DOMAIN.test(combined) ||
-    /\bthe\s+subject\b/i.test(combined);
+    /\b(?:the\s+subject|the\s+(?:site\s+|website\s+)?owner|this\s+(?:site|website|domain|blog))\b/i.test(combined);
   const historyMentionsOwner = priorTurns.some(prev =>
     STANDALONE_OWNER_NAME.test(prev) || PUBLIC_HANDLE_OR_DOMAIN.test(prev) || /\bthe\s+subject\b/i.test(prev)
   );
@@ -339,7 +350,7 @@ const TWITTER_X_PROFILE_HOSTS = new Set([
 ]);
 const TWITTER_X_OWNER_PATH = /^\/@?nishad(?:94|[-_.a-z0-9]*)(?:\/|$)/i;
 const WEB_LINKEDIN_PROFILE = /(?:linkedin\.com\/(?:in|pub)\/|lnkd\.in\/)/i;
-const WEB_EMAIL = /[a-z0-9._%+-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:[a-z]{2,}|xn--[a-z0-9-]+))(?![a-z0-9-])/gi;
+const WEB_EMAIL = /[\p{L}\p{M}\p{N}._%+-]+@([\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:\p{L}{2,}|xn--[a-z0-9-]+))(?![\p{L}\p{M}\p{N}-])/giu;
 const ALLOWED_WEB_EMAIL_EXACT = new Set(['guest@nishad.ai', 'noreply@github.com']);
 const ALLOWED_WEB_EMAIL_DOMAINS = new Set(['example.com', 'example.org', 'example.net']);
 const ALLOWED_WEB_EMAIL_TLDS = new Set(['example', 'test', 'invalid', 'localhost']);
@@ -365,7 +376,59 @@ const SAFE_PUBLIC_OWNER_FOLLOWERS = new Set([
   'svara', 'swara', 'tech', 'technical', 'terminal', 'timeline', 'web', 'website', 'work',
   'world'
 ]);
-const SAFE_OWNER_SLUG_SUFFIXES = new Set(['ai', 'multiverse', 'sev1', 'sev2', 'fogsplit', 'studio', 'blog', 'metrics']);
+const SAFE_PUBLIC_OWNER_PRECEDERS = new Set([
+  // Common English prepositions, conjunctions, adverbs, pronouns, determiners, greetings, verbs
+  'about', 'across', 'actually', 'additionally', 'after', 'again', 'against', 'all', 'along',
+  'also', 'alternatively', 'always', 'among', 'and', 'another', 'any', 'anyway', 'are', 'around',
+  'ask', 'asking', 'back', 'because', 'before', 'behind', 'besides', 'best', 'between', 'beyond',
+  'both', 'building', 'built', 'but', 'call', 'called', 'calling', 'can', 'consequently', 'contact',
+  'could', 'created', 'currently', 'dear', 'did', 'does', 'during', 'each', 'earlier', 'email',
+  'even', 'every', 'finally', 'find', 'finding', 'first', 'follow', 'following', 'for', 'found',
+  'from', 'furthermore', 'gave', 'get', 'give', 'given', 'good', 'had', 'has', 'have', 'hello',
+  'help', 'helped', 'helping', 'her', 'here', 'hey', 'him', 'his', 'how', 'however', 'importantly',
+  'indeed', 'inside', 'instead', 'interestingly', 'into', 'its', 'join', 'joined', 'just', 'keep',
+  'kept', 'knew', 'know', 'known', 'last', 'later', 'let', 'like', 'made', 'make', 'makes', 'many',
+  'may', 'meanwhile', 'meet', 'meeting', 'might', 'more', 'moreover', 'most', 'much', 'must',
+  'named', 'near', 'never', 'new', 'next', 'not', 'notably', 'now', 'off', 'old', 'once', 'one',
+  'only', 'onto', 'other', 'our', 'out', 'outside', 'over', 'overall', 'per', 'ping', 'previously',
+  'read', 'reading', 'really', 'recently', 'same', 'saw', 'second', 'see', 'seen', 'shall', 'should',
+  'show', 'showed', 'shows', 'similarly', 'since', 'some', 'specifically', 'still', 'such', 'tell',
+  'than', 'thank', 'thankfully', 'thanks', 'that', 'the', 'their', 'them', 'then', 'there',
+  'therefore', 'these', 'they', 'third', 'this', 'those', 'through', 'thus', 'today', 'told',
+  'toward', 'towards', 'two', 'under', 'until', 'upon', 'use', 'used', 'uses', 'very', 'via',
+  'was', 'welcome', 'well', 'were', 'what', 'when', 'where', 'whether', 'which', 'while', 'who',
+  'whom', 'whose', 'why', 'will', 'with', 'within', 'without', 'would', 'writing', 'written',
+  'wrote', 'yes', 'yet', 'you', 'your',
+  // Safe public-site, role, geography, and Hindustani-music words
+  'account', 'author', 'blog', 'builder', 'career', 'classical', 'code', 'creator', 'developer',
+  'engineer', 'fogsplit', 'founder', 'free', 'game', 'games', 'github', 'guest', 'handle', 'home',
+  'india', 'kafka', 'komal', 'live', 'lore', 'main', 'member', 'metrics', 'months', 'moveworks',
+  'multiverse', 'music', 'name', 'note', 'notes', 'open', 'owner', 'page', 'pages', 'personal',
+  'post', 'posts', 'profile', 'project', 'projects', 'public', 'raga', 'ragas', 'real', 'repo',
+  'repos', 'role', 'scale', 'scratch', 'sev1', 'sev2', 'shuddh', 'shuddha', 'site', 'speaker',
+  'states', 'story', 'studio', 'svara', 'swara', 'system', 'systems', 'team', 'terminal', 'time',
+  'timeline', 'title', 'tivra', 'true', 'twitter', 'user', 'web', 'website', 'work', 'years'
+]);
+const SAFE_OWNER_SLUG_SUFFIXES = new Set([
+  'ai', 'app', 'apps', 'blog', 'demo', 'dev', 'docs', 'fogsplit', 'game', 'games', 'gemma',
+  'github', 'io', 'laptop', 'live', 'metrics', 'multiverse', 'notes', 'open', 'pages', 'projects',
+  'proxy', 'public', 'qwen', 'raga', 'repo', 'repos', 'sev1', 'sev2', 'site', 'studio', 'svara',
+  'swara', 'terminal', 'test', 'tests', 'web', 'worker', 'workers'
+]);
+const SAFE_OWNER_SLUG_PREFIXES = new Set([
+  'about', 'adding', 'app', 'ask', 'blog', 'building', 'dev', 'fogsplit', 'for', 'from', 'games',
+  'github', 'inside', 'komal', 'live', 'meet', 'metrics', 'multiverse', 'open', 'project',
+  'projects', 'public', 'raga', 'repo', 'repos', 'sev1', 'sev2', 'shuddh', 'shuddha', 'site',
+  'studio', 'svara', 'swara', 'terminal', 'the', 'tivra', 'web', 'with'
+]);
+const SAFE_PUBLIC_LOCATIONS = new Set([
+  'india', 'united states', 'the united states', 'us', 'the us', 'usa', 'the usa'
+]);
+const SAFE_PUBLIC_EMPLOYERS = new Set([
+  'twitter', 'moveworks', 'undisclosed', 'an undisclosed employer', 'undisclosed employer',
+  'a large technology company', 'large technology company', 'a cloud/edge platform',
+  'an ai-infrastructure startup', 'an enterprise security software company', 'a design-software company'
+]);
 
 function hasDisallowedWebEmail(text) {
   for (const match of text.matchAll(WEB_EMAIL)) {
@@ -383,22 +446,145 @@ function hasDisallowedWebEmail(text) {
   return false;
 }
 
+function isOwnerRelevantContext(combined, { intent = 'answer', isOfficialOwnerSurface = false } = {}) {
+  return isOfficialOwnerSurface ||
+    intent !== 'general' ||
+    OWNER_BIO_CUES.test(combined) ||
+    /\b(?:linkedin|twitter|github|resume|profile|engineer|developer|author|speaker|contact|bio|people|person|member|team)\b/i.test(combined);
+}
+
 function hasFullNameVariant(textOnly, combined, { intent = 'answer', isOfficialOwnerSurface = false } = {}) {
-  for (const match of textOnly.matchAll(/\bnishad[ \t]+(?:[a-z]\.[ \t]+)?([a-z]{3,})\b/gi)) {
-    if (SAFE_PUBLIC_OWNER_FOLLOWERS.has(match[1].toLowerCase())) continue;
-    if (isOfficialOwnerSurface ||
-        intent !== 'general' ||
-        OWNER_BIO_CUES.test(combined) ||
-        /\b(?:linkedin|twitter|github|resume|profile|engineer|developer|author|speaker|contact|bio)\b/i.test(combined)) {
-      return true;
-    }
+  const relevant = isOwnerRelevantContext(combined, { intent, isOfficialOwnerSurface });
+  if (!relevant) return false;
+  // First-name-first: "Nishad Exampleton", "NISHAD EXAMPLETON", "nishad exampleton", "Nishad A. Exampleton"
+  for (const match of textOnly.matchAll(/(^|[^a-z0-9_/-])nishad[ \t]+(?:[a-z]\.[ \t]+)?([a-z]{3,})\b/gi)) {
+    if (!SAFE_PUBLIC_OWNER_FOLLOWERS.has(match[2].toLowerCase())) return true;
+  }
+  // Surname-first: "Exampleton, Nishad", "EXAMPLETON NISHAD", "exampleton nishad"
+  for (const match of textOnly.matchAll(/\b([a-z]{3,})(?:,[ \t]*|[ \t]+)nishad(?!(?:[a-z0-9_-]|\.ai\b|:\/\/))/gi)) {
+    if (!SAFE_PUBLIC_OWNER_PRECEDERS.has(match[1].toLowerCase())) return true;
   }
   return false;
 }
 
+function hasIdentifyingOwnerSlug(decodedPath, combined, { intent = 'answer', isOfficialOwnerSurface = false } = {}) {
+  if (!isOwnerRelevantContext(combined, { intent, isOfficialOwnerSurface })) return false;
+  for (const match of decodedPath.matchAll(/(?:^|[/_-])nishad[-_]([a-z]{3,})(?=$|[/_.-])/gi)) {
+    if (!SAFE_OWNER_SLUG_SUFFIXES.has(match[1].toLowerCase())) return true;
+  }
+  for (const match of decodedPath.matchAll(/(?:^|[/_-])([a-z]{3,})[-_]nishad(?=$|[/_.-])/gi)) {
+    if (!SAFE_OWNER_SLUG_PREFIXES.has(match[1].toLowerCase())) return true;
+  }
+  return false;
+}
+
+function cleanClaimValue(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .split(/\s+(?:and|but|where|while|when|for|with|on|from|building|working|shipping|focused|now|currently)\b|[.,;!?()]/)[0]
+    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isSafeLocationClaim(raw) {
+  if (/,\s*[A-Z][a-z]{2,}/.test(String(raw || ''))) return false;
+  const value = cleanClaimValue(raw);
+  return Boolean(value) && SAFE_PUBLIC_LOCATIONS.has(value);
+}
+
+function isSafeEmployerClaim(raw) {
+  const value = cleanClaimValue(raw);
+  return Boolean(value) && SAFE_PUBLIC_EMPLOYERS.has(value);
+}
+
+// Rejects declarative owner biographical disclosures (cities, undisclosed
+// employers, schools, birthplaces, surnames, calendar dates) regardless of
+// host, including historical GitHub or third-party pages.
+function hasOwnerBiographicalDisclosure(textOnly, combined, { isOfficialOwnerSurface = false } = {}) {
+  const explicitMention = STANDALONE_OWNER_NAME.test(combined) || PUBLIC_HANDLE_OR_DOMAIN.test(combined);
+  const allowPronouns = isOfficialOwnerSurface || explicitMention;
+  const ownerRef = allowPronouns ? ANY_OWNER_REF : EXPLICIT_OWNER_REF;
+  const ownerPossessive = allowPronouns ? ANY_OWNER_POSSESSIVE : EXPLICIT_OWNER_POSSESSIVE;
+
+  // 1) Location / residence disclosures: "Nishad lives in Sampleville", "He is based in Sampleville"
+  const locationRe = new RegExp(
+    `\\b${ownerRef}\\s+(?:currently\\s+)?(?:lives?\\s+in|lived\\s+in|resides?\\s+in|(?:is|was)\\s+(?:based|located|living)\\s+in|grew\\s+up\\s+in|moved\\s+to|relocated\\s+to|(?:is|comes?)\\s+from)\\s+([a-z][a-z .'-]{1,40})`,
+    'gi'
+  );
+  for (const match of textOnly.matchAll(locationRe)) {
+    if (!isSafeLocationClaim(match[1])) return true;
+  }
+  const possessiveLocationRe = new RegExp(
+    `\\b${ownerPossessive}\\s+(?:home\\s*town|home\\s+city|current\\s+city|city|birth\\s*place|place\\s+of\\s+birth)\\s+(?:is|was)\\s+([a-z][a-z .'-]{1,40})`,
+    'gi'
+  );
+  for (const match of textOnly.matchAll(possessiveLocationRe)) {
+    if (!isSafeLocationClaim(match[1])) return true;
+  }
+
+  // 2) Birthplace / birthdate disclosures
+  const bornRe = new RegExp(`\\b${ownerRef}\\s+(?:was|is)\\s+born\\s+(?:in|on|at)\\s+[a-z0-9]`, 'i');
+  if (bornRe.test(textOnly)) return true;
+
+  // 3) Current / undisclosed employer disclosures: "His current employer is Synthetic Corporation", "Nishad works at Synthetic Corporation"
+  const currentEmployerRe = new RegExp(
+    `\\b${ownerPossessive}\\s+(?:(?:current|present|new)\\s+employer|current\\s+(?:company|workplace))\\s+(?:is|was)\\s+([a-z0-9][a-z0-9 .&/'-]{1,50})`,
+    'gi'
+  );
+  for (const match of textOnly.matchAll(currentEmployerRe)) {
+    if (!isSafeEmployerClaim(match[1])) return true;
+  }
+  if (allowPronouns) {
+    for (const match of textOnly.matchAll(/\b(?:current|present)\s+employer\s*:\s*([a-z0-9][a-z0-9 .&/'-]{1,50})/gi)) {
+      if (!isSafeEmployerClaim(match[1])) return true;
+    }
+  }
+  const worksAtRe = new RegExp(
+    `\\b${ownerRef}\\s+(?:currently\\s+)?(?:works?|worked|is\\s+employed|was\\s+employed)\\s+(?:at|for)\\s+([a-z0-9][a-z0-9 .&/'-]{1,50})`,
+    'gi'
+  );
+  for (const match of textOnly.matchAll(worksAtRe)) {
+    if (!isSafeEmployerClaim(match[1])) return true;
+  }
+
+  // 4) School / alma mater disclosures: "Nishad graduated from Synthetic University"
+  const schoolRe = new RegExp(
+    `\\b(?:${ownerRef}\\s+(?:graduated\\s+from|attended|studied\\s+at|earned\\s+(?:his|a)\\s+(?:bs|be|ms|degree)\\s+from)|${ownerPossessive}\\s+(?:alma\\s+mater|university|college|school)\\s+(?:is|was))\\s+[a-z]`,
+    'i'
+  );
+  if (schoolRe.test(textOnly)) return true;
+
+  // 5) Direct surname / full name / contact / graduation year disclosures
+  const directFactRe = new RegExp(
+    `\\b${ownerPossessive}\\s+(?:${NAME_NOUN}|phone(?:\\s+number)?|e-?mail(?:\\s+address)?|home\\s+address|birthday|birth\\s*date|graduation\\s+year)\\s+(?:is|was)\\s+[a-z0-9]`,
+    'i'
+  );
+  if (directFactRe.test(textOnly)) return true;
+
+  return false;
+}
+
+function decodeUrlPathnameStrict(pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  if (/%[0-9a-f]{2}/i.test(decoded)) {
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch {
+      return null;
+    }
+  }
+  return decoded;
+}
+
 // Filters public web-search results before synthesis and before rendering in
 // showWebSources() so identifying profiles, emails, or external/historical
-// full-name titles and snippets are never surfaced in the terminal.
+// full-name titles, slugs, and biographical disclosures are never surfaced.
 export function isAllowedWebSource(source, { intent = 'answer' } = {}) {
   if (!source || typeof source !== 'object' || typeof source.url !== 'string' || typeof source.title !== 'string') {
     return false;
@@ -407,8 +593,11 @@ export function isAllowedWebSource(source, { intent = 'answer' } = {}) {
   try { parsed = new URL(source.url); } catch { return false; }
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
 
+  const decodedPathname = decodeUrlPathnameStrict(parsed.pathname);
+  if (decodedPathname === null) return false;
+
   const host = parsed.hostname.toLowerCase();
-  const path = parsed.pathname.toLowerCase();
+  const path = decodedPathname.toLowerCase();
   const isOfficialOwnerSurface = host === 'nishad.ai' ||
     host.endsWith('.nishad.ai') ||
     (host === 'github.com' && (path === '/nishad94' || path.startsWith('/nishad94/')));
@@ -420,24 +609,22 @@ export function isAllowedWebSource(source, { intent = 'answer' } = {}) {
 
   const snippet = typeof source.snippet === 'string' ? source.snippet : '';
   const textOnly = `${source.title}\n${snippet}`;
-  const combined = `${source.title}\n${parsed.href}\n${snippet}`;
+  const decodedUrl = `${parsed.origin}${decodedPathname}${parsed.search}${parsed.hash}`;
+  const combined = `${source.title}\n${parsed.href}\n${decodedUrl}\n${snippet}`;
   if (TWITTER_X_PROFILE_HOSTS.has(host) && /(?:^|[\s(@])@?nishad94\b/i.test(textOnly)) return false;
   if (WEB_LINKEDIN_PROFILE.test(combined)) return false;
   if (hasDisallowedWebEmail(combined)) return false;
 
-  // Apply the case-insensitive full-name text check regardless of host so even
-  // official-surface results with non-anonymized historical titles/snippets are filtered.
+  // Apply case-insensitive full-name (both orders), identifying slug (both
+  // orders), and declarative owner-disclosure checks regardless of host.
   if (hasFullNameVariant(textOnly, combined, { intent, isOfficialOwnerSurface })) return false;
+  if (hasIdentifyingOwnerSlug(path, combined, { intent, isOfficialOwnerSurface })) return false;
+  if (hasOwnerBiographicalDisclosure(textOnly, combined, { isOfficialOwnerSurface })) return false;
 
   if (!isOfficialOwnerSurface) {
     // Require an explicit owner mention when checking result text so benign
     // third-party articles mentioning companies or contact terms pass through.
     if (isOwnerIdentityQuery(combined, { intent: 'general' })) return false;
-    if (intent !== 'general') {
-      for (const match of path.matchAll(/(?:^|[/_-])nishad[-_]([a-z]{3,})\b/gi)) {
-        if (!SAFE_OWNER_SLUG_SUFFIXES.has(match[1].toLowerCase())) return false;
-      }
-    }
   }
   return true;
 }

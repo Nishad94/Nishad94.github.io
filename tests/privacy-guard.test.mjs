@@ -39,7 +39,8 @@ test('LinkedIn profile links and arbitrary email addresses fail by default, narr
     `someone${at}gmail.com`, `someone${at}outlook.com`, `someone${at}corp.microsoft.com`,
     `founder${at}acmecorp.io`, `alice${at}startup.ai`, `dev${at}customdomain.dev`,
     `bob${at}my-employer.co.uk`, `contact${at}nishad.ai`, `\\ncontact${at}nishad.ai`, `nguest${at}nishad.ai`, `someone${at}github.com`,
-    `alice${at}acme.service`, `support${at}vendor.service`
+    `alice${at}acme.service`, `support${at}vendor.service`,
+    `person${at}例子.com`, `用户${at}例子.中国`, `josé${at}münchen.de`
   ];
   for (const sample of bad) assert.equal(scanText(sample, 'x', synthetic).length, 1, sample);
   const ok = [
@@ -67,6 +68,8 @@ test('decoded and text-normalized scanning catches HTML, entity, percent, multil
     'zyx<wbr>wvuts',
     '&#122;&#121;&#120;wvuts',
     '&#x7a;yxwvuts',
+    '&#122yxwvuts',
+    '&#x7ayxwvuts',
     'zyx&shy;wvuts',
     'zyx\u200bwvuts',
     'z.y.x.w.v.u.t.s',
@@ -77,10 +80,12 @@ test('decoded and text-normalized scanning catches HTML, entity, percent, multil
     'zyx-wvu ts',
     ['someone', '&#64;', host].join(''),
     ['someone', '&commat;', host].join(''),
+    ['alice', '&lowbar;', '&commat;', 'acme', '.io'].join(''),
     ['someone', '<span>@</span>', host].join(''),
     ['<a href="mailto:fixture', '&#64;', vendor, '">Contact</a>'].join(''),
     ['<a href="https://www.', li, '%2Fin%2Fsomeone">Profile</a>'].join(''),
     '<span title="&#122;yxwvuts">Safe label</span>',
+    '&lt;span title="zyx-wvuts"&gt;Visible&lt;/span&gt;',
     '<img alt="z.y.x.w.v.u.t.s" src="ok.png">',
     `https://www.${li}%2Fin%2Fsomeone`,
     ['https://linked', '<span>in</span>.com/in/someone'].join('')
@@ -137,6 +142,27 @@ test('redactText removes disallowed emails, LinkedIn links, multiline markup spl
   const redactedAttr = redactText(encodedAttr, synthetic);
   assert.equal(scanText(redactedAttr, 'boards.json', synthetic).length, 0);
   assert.equal(redactedAttr, '<span title="[redacted]">Visible</span>');
+
+  // Internationalized email addresses, full HTML5 named entities, semicolonless numeric refs, and entity-escaped markup.
+  const intlEmail = ['Contact person', '@', '例子.com and 用户', '@', '例子.中国'].join('');
+  const redactedIntl = redactText(intlEmail, synthetic);
+  assert.equal(scanText(redactedIntl, 'boards.json', synthetic).length, 0);
+  assert.equal(redactedIntl, 'Contact [redacted] and [redacted]');
+
+  const namedEntityEmail = ['Ping alice', '&lowbar;', '&commat;', 'acme', '.io now'].join('');
+  const redactedNamed = redactText(namedEntityEmail, synthetic);
+  assert.equal(scanText(redactedNamed, 'boards.json', synthetic).length, 0);
+  assert.equal(redactedNamed, 'Ping [redacted] now');
+
+  const semicolonless = 'Refs &#122yxwvuts and &#x7ayxwvuts here';
+  const redactedSemi = redactText(semicolonless, synthetic);
+  assert.equal(scanText(redactedSemi, 'boards.json', synthetic).length, 0);
+  assert.equal(redactedSemi, 'Refs [redacted] and [redacted] here');
+
+  const escapedTag = '&lt;span title="zyx-wvuts"&gt;Visible&lt;/span&gt;';
+  const redactedEscapedTag = redactText(escapedTag, synthetic);
+  assert.equal(scanText(redactedEscapedTag, 'boards.json', synthetic).length, 0);
+  assert.doesNotMatch(redactedEscapedTag, /zyx-wvuts/i);
 });
 
 test('extra private tokens from the environment match across separators and case', () => {
@@ -223,7 +249,7 @@ test('externally sourced boards.json fields are redacted cleanly while repo-auth
       eta: `Pending reply from z.y.x.w.v.u.t.s`,
       labels: [{ name: 'bug', color: 'ee0701' }],
       area_labels: ['studio'],
-      assignees: ['Nishad94'],
+      assignees: ['zyx', 'wvuts'],
       linked_prs: [{ number: 13, url: 'https://github.com/Nishad94/Nishad94.github.io/pull/13', title: `Fix mailto:someone${at}agency.org` }],
       latest_update: {
         kind: 'issue',
@@ -242,6 +268,9 @@ test('externally sourced boards.json fields are redacted cleanly while repo-auth
   assert.equal(redacted.epics[0].number, 10);
   assert.equal(redacted.epics[0].url, 'https://github.com/Nishad94/Nishad94.github.io/issues/10');
   assert.equal(redacted.epics[0].assignees[0], 'Nishad94');
+  // Cross-field JSON reassembly (['zyx', 'wvuts']) is broken while preserving issue schema.
+  assert.equal(redacted.issues[0].number, 12);
+  assert.deepEqual(redacted.issues[0].assignees, ['zyx', '[redacted]']);
 
   const directory = await mkdtemp(join(tmpdir(), 'privacy-boards-'));
   try {
