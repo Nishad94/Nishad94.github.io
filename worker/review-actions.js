@@ -537,10 +537,12 @@ async function land(ctx, p, f, stage, data) {
           fix.mergeable !== 'MERGEABLE' || fix.mergeStateStatus !== 'CLEAN' || fix.reviewRequests?.totalCount !== 0 ||
           ![null,'APPROVED'].includes(fix.reviewDecision) || fix.threads.some(t => !t.isResolved) ||
           fix.reviews.some(r => r.state === 'PENDING')) return later;
+      data.repairHead = fix.headRefOid;
+      await ctx.save(stage, data);
+      await ctx.saveRepairHead(stage, data);
       // GitHub's merge API can condition on the child SHA, but not on the parent.
       await note(ctx, p, null, `stack:${fix.number}:${fix.headRefOid}`,
         `@Nishad94 inspect the stacked repair ${repoURL}/pull/${fix.number} at ${fix.headRefOid} against parent ${data.parent}. Automatic landing cannot guard both heads; please handle the squash manually.`);
-      data.repairHead = fix.headRefOid;
       return later;
     } else {
       const gate = await checkReview(fix.number, fix.headRefOid, data.inspected, ctx.api);

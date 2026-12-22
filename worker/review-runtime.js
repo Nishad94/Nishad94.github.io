@@ -10,6 +10,12 @@ export const bucket = now => Math.floor(now / TICK) * TICK;
 
 // A bad payload fails this job. Fetch and body-stream errors still signal an outage.
 class PayloadError extends Error {}
+// GraphQL can report a service failure with HTTP 200. Only typed data errors are deterministic.
+const DATA_ERRORS = new Set(['NOT_FOUND', 'FORBIDDEN', 'INSUFFICIENT_SCOPES', 'UNPROCESSABLE']);
+const payloadOnly = error => {
+  if (error instanceof PayloadError) return null;
+  throw error;
+};
 
 function rateLimited(error) {
   return [error?.type, error?.extensions?.code, error?.extensions?.type].some(code =>
@@ -154,7 +160,7 @@ export function runtime(env, now = Date.now(), intakeBatch) {
       if (!response.ok) {
         // A secondary rate limit can be a 403 without Retry-After or exhausted
         // primary quota; only its bounded body distinguishes it from a denial.
-        const detail = response.status === 403 ? await boundedJSON(response).catch(() => null) : null;
+        const detail = response.status === 403 ? await boundedJSON(response).catch(payloadOnly) : null;
         throw Object.assign(new Error('GitHub HTTP error'), { status: response.status, limited: rateLimited(detail) });
       }
       const data = response.status === 204 || (response.status === 202 && path.startsWith('hooks/')) ?
@@ -163,8 +169,12 @@ export function runtime(env, now = Date.now(), intakeBatch) {
         throw Object.assign(new Error('GitHub GraphQL rate limit'), { status: 429 });
       }
       if (graph && (data?.errors?.length || !data?.data)) {
+        const details = { errors: data?.errors, data: data?.data };
+        if (data?.errors?.some(e => !DATA_ERRORS.has(e?.type))) {
+          throw Object.assign(new Error('GitHub GraphQL service error'), { status: 502 }, details);
+        }
         // Callers may classify deterministic lookup errors such as NOT_FOUND.
-        throw Object.assign(new PayloadError('Incomplete GraphQL response'), { errors: data?.errors, data: data?.data });
+        throw Object.assign(new PayloadError('Incomplete GraphQL response'), details);
       }
       return data;
     } catch (error) {

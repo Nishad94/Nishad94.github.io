@@ -77,7 +77,9 @@ async function usage(ctx, start, end) {
 export async function cacheMetrics(ctx) {
   const tick = bucket(ctx.now);
   const heartbeat = ctx.control.heartbeat ?? null;
-  const states = await ctx.sql('SELECT state,COUNT(*) AS n,MIN(created) AS oldest FROM dispatch_jobs GROUP BY state');
+  // Completed jobs are retained for deduplication; the indexed state filter never rescans them.
+  const states = await ctx.sql(`SELECT state,COUNT(*) AS n,MIN(created) AS oldest FROM dispatch_jobs
+    WHERE state IN ('queued','leased','preview','dead') GROUP BY state`);
   const samples = await ctx.one(`SELECT COUNT(*) AS week,SUM(bucket>?) AS day,MIN(bucket) AS first,MAX(bucket) AS last
     FROM dispatch_metrics WHERE key='heartbeat' AND bucket>? AND bucket<=?`, tick - DAY, tick - 7 * DAY, tick);
   // The sweep's heartbeat may still be pending in ctx.flush(). Count a repeated sweep in this bucket only once.

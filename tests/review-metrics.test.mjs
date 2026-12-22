@@ -53,13 +53,18 @@ test('sweep snapshot includes the pending heartbeat once and bounds warm poll re
     await ctx.flush();
     assert.deepEqual((await get()).uptime, { day: 287 / 288, week: 2015 / 2016 });
   }
+  // Completed history is retained, but sweeps must not rescan it.
+  const states = queries.find(q => q.sql.includes('FROM dispatch_jobs'));
+  const plan = db.prepare(`EXPLAIN QUERY PLAN ${states.sql}`).all(...states.args).map(r => r.detail).join('\n');
+  assert.match(plan, /SEARCH dispatch_jobs USING (?:COVERING )?INDEX dispatch_due/);
+  assert.doesNotMatch(plan, /SCAN dispatch_jobs/);
   queries.length = 0;
   assert.deepEqual(await get('/readyz'), { ok: true });
   assert.ok(!queries.some(q => q.sql.includes('FROM dispatch_metrics')));
   const first = await get();
   assert.equal(first.mode, 'on');
   assert.deepEqual(first.queue, { depth: 2, oldestSeconds: 60, dead: 1,
-    states: { done: 1, queued: 1, leased: 1, dead: 1 } });
+    states: { queued: 1, leased: 1, dead: 1 } });
   assert.equal(first.quota.neurons, .28);
   record.run(now, 'neurons', 400);
   db.prepare(`UPDATE dispatch_metrics SET value=value+100 WHERE key='neurons' AND bucket=?`).run(now - TICK);

@@ -69,6 +69,14 @@ export async function runOne(env, id, now = Date.now()) {
       throw new Error('Lost lease');
     }
   };
+  // Share inspected child evidence with every still-matching batch member while this lease is held.
+  ctx.saveRepairHead = (stage, progress) => ctx.sql(`UPDATE dispatch_jobs
+    SET progress=json_set(progress,'$.repairHead',?)
+    WHERE pr=? AND id<>? AND stage=? AND state='queued' AND id IN (SELECT value FROM json_each(?))
+    AND json_extract(progress,'$.key')=? AND json_extract(progress,'$.parent')=?
+    AND EXISTS (SELECT 1 FROM dispatch_jobs WHERE id=? AND state='leased' AND lease=?)`,
+  progress.repairHead, job.pr, id, stage, JSON.stringify(progress.items ?? []), progress.key ?? null,
+  progress.parent ?? null, id, job.lease);
   ctx.saveBatch = async (members, stage, progress) => {
     // Keep the lease until normal completion. Even if this invocation dies
     // after the update, recovery observes the same membership as every peer.

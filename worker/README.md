@@ -40,7 +40,7 @@ fine-grained PAT with metadata read and **Actions, contents, issues and pull
 requests read/write**, and an approved premium-request budget. See
 [Copilot assignment permissions](https://github.github.com/gh-aw/reference/copilot-cloud-agent/).
 An assignment denial hands off; it does not grant permissions or retry as a
-service outage. Rate limits still pause GitHub calls.
+service outage. Rate limits and interrupted responses still pause GitHub calls.
 
 Configure Copilot workflow approval separately; the Worker never approves a
 workflow. Use account Analytics read only. Without Webhooks access, polling
@@ -89,8 +89,9 @@ cannot undo an external write: inspect the recorded marker and ref first.
 - The dispatcher rechecks the PR, waits 15 minutes after observing a new open
   head and skips drafts, protected work and forks. Protected, ambiguous or
   missing references (REST 404 or GraphQL `NOT_FOUND`) preserve progress for
-  reinspection rather than exhausting retries; transport and rate-limit
-  failures still retry.
+  reinspection rather than exhausting retries; transport, rate-limit and
+  untyped or service GraphQL errors (even with HTTP 200) still retry and
+  pause GitHub calls.
   Up to 20 non-closing references are checked in a single request per
   inspection, including the final check before each write.
 - Inline patches must replace unique complete lines in one allowed regular

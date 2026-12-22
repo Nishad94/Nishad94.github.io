@@ -85,6 +85,36 @@ test('a 403 body naming a rate limit trips the circuit; a plain permission denia
   assert.equal(denied.control.github_until, undefined);
 });
 
+test('HTTP 200 GraphQL execution failures trip the shared circuit and keep error details', async t => {
+  const { env } = fixture(t);
+  const timeout = { message: 'Something went wrong while executing your query. This may be the result of a timeout.' };
+  const missing = { type: 'NOT_FOUND', path: ['repository', 'i9'], message: 'Missing issue' };
+  const replies = [[timeout], [{ type: 'SERVICE_UNAVAILABLE', message: 'Unavailable' }], [missing, timeout]];
+  let current;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: null, errors: current }));
+  for (const errors of replies) {
+    current = errors;
+    const ctx = runtime(env);
+    await assert.rejects(ctx.api('graphql', query), e => e.status === 502 && e.errors?.length === errors.length);
+    assert.equal(ctx.control.github_until, ctx.now + TICK);
+    await ctx.flush();
+  }
+  assert.equal((await health(runtime(env))).dependencies.github.failures, 3);
+});
+
+test('an interrupted 403 body is a transport failure, not a permission denial', async t => {
+  const { env } = fixture(t);
+  const body = new ReadableStream({ start(c) { c.error(new Error('Disconnected')); } });
+  t.mock.method(globalThis, 'fetch', async () => new Response(body,
+    { status: 403, headers: { 'x-ratelimit-remaining': '4000' } }));
+  const ctx = await runtime(env).load();
+  await assert.rejects(ctx.api('issues/81/assignees', 'POST', {}), e => e.status === undefined && /Disconnected/.test(e.message));
+  assert.equal(ctx.control.github_until, ctx.now + TICK);
+  await ctx.flush();
+  const { dependencies } = await health(runtime(env));
+  assert.equal(dependencies.github.failures, 1);
+});
+
 test('Workers AI JSON Mode failures use local fallback without affecting dependency health', async t => {
   const { env } = fixture(t);
   env.AI = { run: async () => { throw new Error("JSON Mode couldn't be met"); } };

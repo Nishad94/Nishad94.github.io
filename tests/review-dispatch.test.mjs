@@ -1143,6 +1143,30 @@ test('regression evidence is required per application finding and accepts Python
   assert.equal(await check(), 'agent');
 });
 
+test('stacked inspection shares the inspected child head with matching batch members before inviting a squash', async t => {
+  const { data, fix, source, ctx, db, route, check, calls } = await stackedRepair(t);
+  source.reviewThreads.nodes.push({ ...thread(18), comments: page({ ...finding(18), path: 'tests/list.test.mjs' }) });
+  data.items.push('7:inline:18');
+  data.revisions['7:inline:18'] = '';
+  fix.body += `\nFixed 7:inline:18 at ${sha}`;
+  for (const [id, progress] of [['inline:18', data], ['inline:19', { ...data, key: 'agent:7:2' }]]) {
+    await enqueue(ctx, 7, id);
+    db.prepare(`UPDATE dispatch_jobs SET stage='agent',progress=? WHERE id=?`).run(JSON.stringify(progress), `7:${id}`);
+  }
+  const peer = id => JSON.parse(db.prepare('SELECT progress FROM dispatch_jobs WHERE id=?').get(id).progress);
+  const handler = route.handler;
+  let invited;
+  route.handler = (path, method, body) => {
+    if (path === 'issues/7/comments' && method === 'POST') invited = peer('7:inline:18').repairHead;
+    return handler(path, method, body);
+  };
+  assert.equal(await check(), 'agent');
+  assert.match(calls.at(-1).body.body, /squash manually/);
+  assert.equal(invited, fix.headRefOid);
+  assert.equal(peer('7:inline:18').repairHead, fix.headRefOid);
+  assert.equal(peer('7:inline:19').repairHead, undefined);
+});
+
 test('resolved owner replies are independently revisioned; an edit can stop landing without reopening a thread', async t => {
   const { fix, db, check, calls } = await stackedRepair(t);
   const reply = { ...finding(43), author: { login: owner }, body: 'LGTM', updatedAt: 'v1' };
