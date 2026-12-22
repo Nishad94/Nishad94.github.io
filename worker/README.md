@@ -91,7 +91,9 @@ cannot undo an external write: inspect the recorded marker and ref first.
   it lists every finding in the batch, so a late finding that reuses an
   unchanged-master key never adopts or blocks an earlier batch's issue; the
   final pre-write check repeats that membership test. A stop fences every
-  queued member of the same repair batch before it is announced, and an edit
+  queued or previewed member of the same repair batch before it is announced
+  (one lease per PR means no peer is leased at that moment), and `land()`
+  refuses while any member of its batch has stopped. An edit
   to a merged batch with a saved key hands off instead of resetting it. The
   blocked note states the exact blocker and the owner decision required.
   Regression evidence must be a changed test file with a recognised test name

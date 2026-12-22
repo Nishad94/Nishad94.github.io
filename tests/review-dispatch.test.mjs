@@ -1035,7 +1035,8 @@ test('a membership change on the final issue read prevents the blocked note and 
   assert.ok(!calls.some(c => c.method === 'PATCH'));
 });
 
-test('a stop fences every queued batch peer before announcing, so no peer can land the repair', async t => {
+for (const peerState of ['queued', 'preview']) {
+  test(`a stop fences every ${peerState} batch peer before announcing, so no peer can land the repair`, async t => {
   const { seed, run, job, issue, comments, calls, route, data, db, ctx, source } = ownedIssue(t);
   source.reviewThreads.nodes.push(thread(18));
   const items = ['7:inline:17', '7:inline:18'];
@@ -1043,8 +1044,8 @@ test('a stop fences every queued batch peer before announcing, so no peer can la
   const progress = { ...data, items, revisions: { '7:inline:17': '', '7:inline:18': '' } };
   await seed('agent', progress);
   await enqueue(ctx, 7, 'inline:18');
-  db.prepare(`UPDATE dispatch_jobs SET stage='agent',progress=?,due=? WHERE id='7:inline:18'`)
-    .run(JSON.stringify(progress), ctx.now + 10 * TICK);
+  db.prepare(`UPDATE dispatch_jobs SET stage='agent',state=?,progress=?,due=? WHERE id='7:inline:18'`)
+    .run(peerState, JSON.stringify(progress), ctx.now + 10 * TICK);
   db.exec(`UPDATE dispatch_jobs SET revision='v1' WHERE id='7:inline:17'`);
   source.reviewThreads.nodes[0].comments.nodes[0].updatedAt = 'v2';
   const peer = () => db.prepare(`SELECT stage,progress FROM dispatch_jobs WHERE id='7:inline:18'`).get();
@@ -1062,6 +1063,25 @@ test('a stop fences every queued batch peer before announcing, so no peer can la
   assert.match(JSON.parse(peer().progress).notice, /^Another finding in this repair batch stopped automatic repair: Feedback changed/);
   assert.equal(comments.length, 1);
   assert.ok(!calls.some(c => c.method === 'PUT'));
+  });
+}
+
+test('a batch peer that escaped the stop fence cannot land the repair later', async t => {
+  const { seed, run, job, issue, calls, data, db, ctx, source } = ownedIssue(t);
+  source.reviewThreads.nodes.push(thread(18));
+  const items = ['7:inline:17', '7:inline:18'];
+  issue.body += `\n7:inline:18 https://github.com/${REPO}/pull/7#discussion_r18`;
+  const progress = { ...data, items, revisions: { '7:inline:17': '', '7:inline:18': '' } };
+  await seed('agent', progress);
+  // A peer stopped while this job was outside the fence, e.g. leased by an earlier invocation.
+  await enqueue(ctx, 7, 'inline:18');
+  db.prepare(`UPDATE dispatch_jobs SET stage='handoff',state='done',progress=? WHERE id='7:inline:18'`)
+    .run(JSON.stringify({ ...progress, outcome: 'handoff' }));
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.equal(job().state, 'done');
+  assert.match(calls.filter(c => c.path.endsWith('/replies')).at(-1).body.body, /Another finding in this repair batch stopped/);
+  assert.ok(!calls.some(c => c.method === 'PUT' || c.path.startsWith('pulls?')));
 });
 
 test('a merged batch with a saved key but lost issue response hands off on edit and blocks the rediscovered issue', async t => {

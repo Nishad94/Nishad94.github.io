@@ -517,6 +517,13 @@ async function reviewedBuild(ctx, pr, sha) {
 }
 
 async function land(ctx, p, f, stage, data) {
+  // Shared latch: once any member of this batch has stopped, no other member may land its repair.
+  if (data.key && data.items?.length && await ctx.one(`SELECT 1 FROM dispatch_jobs WHERE pr=? AND id<>?
+    AND stage IN ('reconcile','handoff','notify') AND json_extract(progress,'$.key')=?
+    AND (CASE WHEN generation THEN id||':r'||generation ELSE id END) IN (SELECT value FROM json_each(?)) LIMIT 1`,
+  p.number, f.id, data.key, JSON.stringify(data.items))) {
+    return handoff(ctx, p, f, 'Another finding in this repair batch stopped automatic repair. Inspect the batch before landing.');
+  }
   data.started ??= ctx.now;
   if (ctx.now - data.started >= DAY) return handoff(ctx, p, f, 'The repair has not cleared verification within 24 hours.');
   const later = wait(stage, data);

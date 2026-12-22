@@ -79,12 +79,13 @@ export async function runOne(env, id, now = Date.now()) {
     job.attempts = 1;
     const { key, items } = job.progress;
     if (!key || !items?.length) return;
-    // Stop every queued member of this repair batch before any stop is announced, so none can land it later.
+    // Stop every queued or previewed member of this repair batch before any stop is announced. One
+    // lease per PR means no peer can be leased now; land() also refuses while a batch stop exists.
     const reason = job.progress.notice ?? (outcome === 'gone' ? 'A tracked finding is no longer available.' :
       'Retries were exhausted before the repair could be verified.');
     await ctx.sql(`UPDATE dispatch_jobs SET stage='reconcile',attempts=1,due=?,
       progress=json_set(progress,'$.outcome','handoff','$.notice',?)
-      WHERE pr=? AND id<>? AND state='queued' AND stage IN ('agent','batch')
+      WHERE pr=? AND id<>? AND state IN ('queued','preview') AND stage IN ('agent','batch')
       AND json_extract(progress,'$.key')=?
       AND (CASE WHEN generation THEN id||':r'||generation ELSE id END) IN (SELECT value FROM json_each(?))
       AND EXISTS (SELECT 1 FROM dispatch_jobs WHERE id=? AND state='leased' AND lease=?)`,
