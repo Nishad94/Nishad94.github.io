@@ -11,6 +11,10 @@ Never log webhook bodies, model inputs, tokens or the private service origin.
 Run from the repository root with the authorized Wrangler CLI. On Windows
 use the isolated x64 CLI. Record the current deployment version before rollout.
 These commands are for the separately authorized pilot, not PR validation.
+Before deploying, confirm the [redirect compatibility fix](https://github.com/Nishad94/Nishad94.github.io/issues/109):
+the pinned `2026-10-01` runtime needs `fetch_redirect_error` alongside
+`nodejs_compat` for the GitHub and Analytics clients. Keep redirect rejection
+enabled. A successful bundle alone does not verify runtime compatibility.
 
 ```powershell
 $config = 'worker\studio-webhook-wrangler.toml'
@@ -29,6 +33,15 @@ with a separate, random monitoring credential. Use a repo-only expiring
 GitHub token (metadata read, contents/issues/pull requests write, Actions read).
 Leave Webhooks access disabled by default. Reconciliation is the primary
 recovery path; delivery replay is opportunistic only with existing permission.
+Leave `DISPATCH_AGENT_ASSIGNMENT` unset by default. An unassigned merged-PR
+follow-up then goes to the owner instead of attempting Copilot assignment.
+Only set it to `on` with explicit approval, an expiring repository-scoped
+fine-grained PAT with metadata read and **Actions, contents, issues and pull
+requests read/write**, and an approved premium-request budget. See
+[Copilot assignment permissions](https://github.github.com/gh-aw/reference/copilot-cloud-agent/).
+An assignment denial hands off; it does not grant permissions or retry as a
+service outage. Rate limits still pause GitHub calls.
+
 Configure Copilot workflow approval separately; the Worker never approves a
 workflow. Use account Analytics read only. Without Webhooks access, polling
 still discovers findings. Without a dispatch token only intake and diagnostics
@@ -47,7 +60,7 @@ local Studio `/studio/ops/` panel. **Do not enable writes until
 [the activation blocker](https://github.com/Nishad94/Nishad94.github.io/issues/105)
 is closed.** Confirm the backlog, holds, probe and repository rules with the
 operator before using `--var DISPATCH_MODE:on` instead. Preview jobs are
-replayed from fresh GitHub data. Check one in-place
+replayed from fresh GitHub data. Check one in-place test-only
 commit, one agent repair and one merged-source fix PR for duplicates, CI and
 proper thread replies. Agent sessions consume premium requests.
 
@@ -65,11 +78,20 @@ cannot undo an external write: inspect the recorded marker and ref first.
   expired leases and queued work. Incomplete or oversized API results cannot
   authorize changes. One job per invocation and one lease per PR; two-minute
   leases, jittered exponential retries, dead letters on attempt five.
+  A terminal handoff marks an open, owned `review-followup` issue
+  `status:blocked` with one marked note. After exhausted retries or an expired
+  final lease, a bounded `notify` stage attempts that update before the job
+  stays dead. A `notify` retry only retries notification, not the repair.
   After correcting the cause, requeue only the inspected row:
   `UPDATE dispatch_jobs SET state='queued',attempts=0,due=0 WHERE state='dead' AND id='<job-id>';`
 - The dispatcher rechecks the PR, waits 15 minutes after observing a new open
-  head and skips drafts, protected work and forks. Inline patches must replace
-  unique complete lines in one allowed regular file. Direct code generation
+  head and skips drafts, protected work and forks. Protected or ambiguous
+  references preserve progress for reinspection rather than exhausting retries.
+  Up to 20 non-closing references are checked in a single request per
+  inspection, including the final check before each write.
+- Inline patches must replace unique complete lines in one allowed regular
+  **test file**. Application fixes need a separate regression case and go to
+  a managed repair instead. Direct code generation
   is deliberately limited to simple numeric returns in JS/TS and Python;
   unverified substitutions go to the owner. The smaller of 20 lines
   and 10% of the original diff applies, counting additions plus deletions.
@@ -85,19 +107,26 @@ cannot undo an external write: inspect the recorded marker and ref first.
   Dispatch explicitly requests a new PR, never a push to the parent. All
   managed merges use squash and the expected head. Leave branch deletion to
   the operator: GitHub's ref deletion has no atomic expected-SHA guard.
-  A non-draft, clean, matching agent child can squash into that branch only
-  after conversation and review feedback is accounted for. On a stacked
+  For patches and reverts, `updateRefs` atomically requires the expected
+  `beforeOid` and `force: false`. Never substitute a fast-forward-only REST
+  update: it can restore discarded commits after a concurrent rewind.
+  A clean, matching stacked child goes to the **operator for manual squash**:
+  the merge API cannot atomically guard both parent and child. On a stacked
   child, only acknowledgments can be triaged automatically. Other feedback
-  goes to the owner, never to another stacked repair. The Worker checks
-  the entire batch before merging, and checks each result again before
+  goes to the owner, never to another stacked repair. Outstanding change
+  requests and unaccounted owner replies even on resolved threads block
+  landing. The Worker checks the batch before landing and each result before
   resolving. Small fix PRs must retain the accepted file blobs at landing.
-  The resulting parent SHA must pass Pages and get a fresh Copilot review
+  The squash must descend directly from the saved parent, match the new
+  parent tip, pass Pages and get a fresh Copilot review
   before resolving any original finding. An already merged repair into master
   still needs a verified build and Copilot review on its repair head.
   Agent repairs require a per-finding
   `Fixed FINDING_ID at HEAD_SHA` line in the child body and changed-file
-  evidence for inline findings. Missing evidence or a 24-hour wait goes to
-  the owner, not an automatic resolution.
+  evidence for inline findings. Application repairs also need a line
+  `Regression FINDING_ID: TEST_PATH` per finding naming a test file with
+  additions in the repair diff. Inspect the test itself for relevance.
+  Missing evidence or a 24-hour wait goes to the owner, not an automatic resolution.
 - For visual and game repairs, record actual desktop and phone checks per the
   review guide. Only the owner can attest to those checks with the exact
   comment `Visual verification passed <full-head-sha>` on the repaired PR.
@@ -108,10 +137,16 @@ cannot undo an external write: inspect the recorded marker and ref first.
   Copilot. Local D1 row and model estimates are not account billing; other apps
   share the allowance. AI quota failures open a cooldown. The highest of the
   individual D1, GitHub, AI and invocation error rates drives alerts and
-  pauses writes above 20% for 30 healthy minutes. Each GitHub write checks
-  the shared pause again after eligibility checks.
+  pauses writes above 20% for 30 healthy minutes. Cron publishes the pause
+  before external requests. Each GitHub write checks it again after eligibility
+  checks. Oversized or malformed GitHub responses and model JSON-mode failures
+  are job-specific; transport and service failures still affect the circuits.
 - Metrics use five-minute UTC buckets. Uptime measures observed cron heartbeats
   (24 hours and seven days), not a provider SLA. CPU and wall-time percentiles
   are in ms; memory is reported as limit failures, not utilization. The Actions
   probe checks every 15 minutes and maintains one marked `ops-alert` issue.
+  Queue counts and uptime are snapshots from the five-minute sweep; poll
+  requests include live recent quota buckets and dependency health. When
+  authenticated metrics say `off`, the probe ignores stopped heartbeats and
+  readiness only. Receiver reachability and monitoring failures still alert.
   Review dead letters, token expiry, quota and CPU alerts before resuming.

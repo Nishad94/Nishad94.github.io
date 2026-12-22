@@ -64,17 +64,19 @@ function trustedAuthor(author) {
     (login === 'copilot-pull-request-reviewer' && author.__typename === 'Bot');
 }
 
-function complete(connection) {
+function complete(connection, Failure = Error) {
   if (!Array.isArray(connection?.nodes) || connection.pageInfo?.hasNextPage !== false) {
-    throw new Error('Incomplete GitHub data; inspect all pages before proceeding.');
+    throw new Failure('Incomplete GitHub data; inspect all pages before proceeding.');
   }
   return connection.nodes;
 }
 
+export class ProvenanceHold extends Error {}
+
 function issueNumber(repository, number) {
   if (repository?.toLowerCase() !== repo.toLowerCase() || !Number.isSafeInteger(number) ||
-      number < 1 || number === 94) {
-    throw new Error('Unknown or protected issue reference.');
+      number < 1 || number > 2147483647 || number === 94) {
+    throw new ProvenanceHold('Unknown or protected issue reference.');
   }
   return number;
 }
@@ -83,7 +85,7 @@ function issueMetadata(number, issue, labels) {
   if (issue?.number !== number || issue.pull_request || typeof issue.title !== 'string' ||
       !issue.title.trim() || typeof issue.body !== 'string' || !Array.isArray(labels) ||
       labels.some(label => typeof label?.name !== 'string' || !label.name.trim())) {
-    throw new Error('Incomplete or mismatched linked issue.');
+    throw new ProvenanceHold('Incomplete or mismatched linked issue.');
   }
   return { number, title: issue.title, body: issue.body, labels: labels.map(({ name }) => ({ name })) };
 }
@@ -93,7 +95,7 @@ function relatedIssueNumbers(body, closing) {
   function add(repository, id) {
     const number = issueNumber(repository ?? repo, Number(id));
     if (!closing.has(number)) refs.add(number);
-    if (refs.size > 20) throw new Error('Too many related issues; inspect provenance manually.');
+    if (refs.size > 20) throw new ProvenanceHold('Too many related issues; inspect provenance manually.');
     return `#${number}`;
   }
 
@@ -126,16 +128,32 @@ function relatedIssueNumbers(body, closing) {
 export async function linkedIssues(pr, api) {
   if (typeof pr.body !== 'string') throw new Error('Missing PR body for issue inspection.');
   const issues = new Map();
-  for (const issue of complete(pr.closingIssuesReferences)) {
+  for (const issue of complete(pr.closingIssuesReferences, ProvenanceHold)) {
     const number = issueNumber(issue?.repository?.nameWithOwner, issue?.number);
-    issues.set(number, issueMetadata(number, issue, complete(issue.labels)));
+    issues.set(number, issueMetadata(number, issue, complete(issue.labels, ProvenanceHold)));
   }
 
-  for (const number of relatedIssueNumbers(pr.body, issues)) {
+  const refs = [...relatedIssueNumbers(pr.body, issues)];
+  if (refs.length > 1) {
+    // Only validated positive GraphQL Ints enter the query. Refresh even the last
+    // linked issue in one request on every pre-write authorization check.
+    const fields = refs.map(n => `i${n}:issue(number:${n}) {
+      number title body labels(first:100) { nodes { name } pageInfo { hasNextPage } }
+    }`).join('\n');
+    const result = await api('graphql', { query: `query DispatchIssues {
+      repository(owner:"Nishad94",name:"Nishad94.github.io") { ${fields} }
+    }` });
+    if (result?.errors?.length || !result?.data?.repository) throw new Error('Incomplete linked issue response.');
+    for (const number of refs) {
+      const issue = result.data.repository[`i${number}`];
+      issues.set(number, issueMetadata(number, issue, complete(issue?.labels, ProvenanceHold)));
+    }
+  } else if (refs.length) {
+    const [number] = refs;
     const issue = await api(`issues/${number}`);
     if (issue && Object.hasOwn(issue, 'repository_url') &&
         issue.repository_url?.toLowerCase() !== `https://api.github.com/repos/${repo}`.toLowerCase()) {
-      throw new Error('Unexpected linked issue repository.');
+      throw new ProvenanceHold('Unexpected linked issue repository.');
     }
     // REST returns null for an empty description; an omitted body is incomplete.
     const related = issue?.body === null ? { ...issue, body: '' } : issue;

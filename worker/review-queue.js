@@ -1,17 +1,23 @@
-import { processJob } from './review-actions.js';
+import { blockFollowup, processJob } from './review-actions.js';
 import { marker, PREFIX, readPR } from './review-data.js';
 import { ownerHeld } from './review-gate.js';
-import { analytics, health } from './review-metrics.js';
+import { analytics, cacheMetrics, health } from './review-metrics.js';
 import { DAY, enabled, REPO, runtime, TICK } from './review-runtime.js';
 
 const LEASE = 120_000;
+// Preserve the failed job's evidence. A bounded final stage can report the
+// failure even when the last attempt died or tripped a dependency circuit.
+const notify = `attempts>=5 AND stage IN ('agent','batch') AND json_extract(progress,'$.issue') IS NOT NULL`;
+const recover = `state=CASE WHEN attempts<5 OR (${notify}) THEN 'queued' ELSE 'dead' END,
+  stage=CASE WHEN ${notify} THEN 'notify' ELSE stage END,
+  attempts=CASE WHEN ${notify} THEN 0 ELSE attempts END,lease=0`;
 
 function authority(pr) {
   const revision = c => [c.fullDatabaseId, c.updatedAt, c.isMinimized, c.state];
   const feedback = c => !(c.author?.login === 'Nishad94' && c.body.startsWith(PREFIX) &&
     c.body.includes('<!-- review-dispatch:v1 '));
   return JSON.stringify([pr.number, pr.state, pr.headRefName, pr.headRefOid, pr.baseRefName, pr.baseRef?.target?.oid, pr.title, pr.body,
-    pr.author?.login, pr.labels.nodes, pr.reviewDecision, pr.reviewRequests?.totalCount, pr.reviews.map(revision),
+    pr.author?.login, pr.labels.nodes, pr.reviewDecision, pr.reviewRequests?.totalCount, pr.opinions, pr.reviews.map(revision),
     pr.comments.filter(feedback).map(revision), pr.linked,
     pr.threads.map(t => [t.id, t.isResolved, t.comments.filter(feedback).map(revision)]),
     [...pr.findings].map(([id, f]) => [id, f.revision])]);
@@ -20,7 +26,10 @@ function authority(pr) {
 export async function runOne(env, id, now = Date.now()) {
   if (!enabled(env) || !env.GITHUB_DISPATCH_TOKEN) return;
   const ctx = await runtime(env, now).load();
-  if (ctx.control.github_until > now || ctx.control.d1_until > now) return;
+  if (ctx.control.github_until > now || ctx.control.d1_until > now) {
+    await ctx.flush();
+    return;
+  }
   const job = await ctx.one(`UPDATE dispatch_jobs SET state='leased',dirty=0,lease=?,attempts=attempts+1
     WHERE id=? AND state='queued' AND due<=? AND NOT EXISTS
       (SELECT 1 FROM dispatch_jobs j WHERE j.pr=dispatch_jobs.pr AND j.state='leased')
@@ -43,6 +52,8 @@ export async function runOne(env, id, now = Date.now()) {
     if (issueNumber && !targets.has(issueNumber)) {
       const issue = await ctx.api(`issues/${issueNumber}`);
       if (issue.number !== issueNumber || issue.pull_request || issue.state !== 'open' || ownerHeld(issue) ||
+          !issue.labels?.some(l => l.name === 'review-followup') ||
+          (ctx.issueLabels && JSON.stringify(issue.labels.map(l => l.name)) !== ctx.issueLabels) ||
           issue.user?.login !== 'Nishad94' || !ctx.issueKey || !issue.body?.includes(marker(ctx.issueKey))) {
         throw Object.assign(new Error('Follow-up changed'), { deferred: true });
       }
@@ -66,11 +77,16 @@ export async function runOne(env, id, now = Date.now()) {
       RETURNING id`, stage, JSON.stringify(progress), now + TICK, job.pr, JSON.stringify(members),
     id, job.lease, id, job.lease);
     if (saved.length !== members.length) throw new Error('Batch membership changed');
+    job.progress = progress;
   };
   try {
     job.progress = JSON.parse(job.progress);
     const next = await processJob(ctx, job);
-    const state = next?.preview ? 'preview' : next && !next.done ? 'queued' : 'done';
+    if (next?.done && ['handoff','gone','notify'].includes(next.stage) && targets.has(job.pr)) {
+      await blockFollowup(ctx, job.progress);
+    }
+    const state = next?.stage === 'notify' && next.done ? 'dead' :
+      next?.preview ? 'preview' : next && !next.done ? 'queued' : 'done';
     await ctx.sql(`UPDATE dispatch_jobs SET state=CASE WHEN dirty THEN 'queued' ELSE ? END,
       due=CASE WHEN dirty THEN ? ELSE ? END,dirty=0,stage=?,progress=?,revision=COALESCE(?,revision),attempts=0,lease=0${fence}`,
       state, now, now + (next?.delay ?? 0), next?.stage ?? job.stage,
@@ -84,7 +100,7 @@ export async function runOne(env, id, now = Date.now()) {
     }
     const state = job.attempts >= 5 ? 'dead' : 'queued';
     const backoff = (2 ** (job.attempts - 1) + Math.random()) * 60_000;
-    await ctx.sql(`UPDATE dispatch_jobs SET state=?,due=?,lease=0${fence}`, state, Math.ceil(now + backoff), id, job.lease);
+    await ctx.sql(`UPDATE dispatch_jobs SET ${recover},due=?${fence}`, Math.ceil(now + backoff), id, job.lease);
     await ctx.action(state === 'dead' ? 'dead-letter' : error.status === 409 ? 'conflict' : 'retry');
   } finally {
     await ctx.flush();
@@ -138,9 +154,9 @@ export async function sweep(env, now = Date.now()) {
   if (errorRate > .2) {
     ctx.set('safe_until', now + 6 * TICK);
     ctx.mode = 'dry-run';
+    await ctx.flushControl();
   }
-  await ctx.sql(`UPDATE dispatch_jobs SET state=CASE WHEN attempts>=5 THEN 'dead' ELSE 'queued' END,
-    lease=0,due=? WHERE state='leased' AND lease<=?`, now, now);
+  await ctx.sql(`UPDATE dispatch_jobs SET ${recover},due=? WHERE state='leased' AND lease<=?`, now, now);
   if (ctx.mode === 'on') await ctx.sql(`UPDATE dispatch_jobs SET state='queued',due=? WHERE state='preview'`, now);
   if (pressure < .9) {
     await ctx.sql('DELETE FROM dispatch_metrics WHERE bucket<?', now - 8 * DAY);
@@ -160,13 +176,14 @@ export async function sweep(env, now = Date.now()) {
   const due = await ctx.sql(`SELECT id FROM (
     SELECT id,due,ROW_NUMBER() OVER(PARTITION BY pr ORDER BY due,id) AS position
     FROM dispatch_jobs WHERE state='queued' AND due<=?
-    AND (? OR stage IN ('ci','apply','agent','batch','fix') OR id LIKE '%:inline:%'))
+    AND (? OR stage IN ('ci','apply','agent','batch','fix','notify') OR id LIKE '%:inline:%'))
     WHERE position=1 ORDER BY due,id LIMIT 24`,
     now, Number(pressure < .9));
   const size = parallelism(due.length, pressure, errorRate, control);
   ctx.set('heartbeat', now);
   ctx.count('heartbeat');
-  ctx.count('queue.depth', (await ctx.one(`SELECT COUNT(*) AS n FROM dispatch_jobs WHERE state='queued'`)).n);
+  await cacheMetrics(ctx);
+  ctx.count('queue.depth', control.metrics_snapshot.states.find(row => row.state === 'queued')?.n ?? 0);
   await ctx.flush();
   if (env.GITHUB_DISPATCH_TOKEN && !(control.github_until > now) && !(control.d1_until > now)) {
     if (!env.SELF) throw new Error('Missing dispatcher service binding');

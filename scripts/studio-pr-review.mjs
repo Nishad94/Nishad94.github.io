@@ -15,7 +15,8 @@ async function github(...args) {
 export async function checkReview(number, head, reviewed, api = github) {
   return checkGate(number, head, reviewed, (endpoint, body) => {
     if (endpoint === 'graphql') {
-      return api('graphql', '-f', `query=${body.query}`, '-F', `number=${body.variables.number}`);
+      const variables = body.variables ? ['-F', `number=${body.variables.number}`] : [];
+      return api('graphql', '-f', `query=${body.query}`, ...variables);
     }
     return api(`repos/Nishad94/Nishad94.github.io/${endpoint}`);
   });

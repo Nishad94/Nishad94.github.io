@@ -266,10 +266,11 @@ function git({ tips = [parent, parent], message = 'base', race = false } = {}) {
     writes.push({ route, method, body });
     if (route === 'git/trees') return { sha: tree };
     if (route === 'git/commits') return { sha: commit };
-    if (method === 'PATCH' && race) throw Object.assign(new Error('not fast-forward'), { status: 422 });
-    return { object: { sha: commit } };
+    if (route !== 'graphql' || !body.query.includes('updateRefs')) throw new Error('Unexpected ref update');
+    if (race) throw new Error('Ref precondition failed');
+    return { data: { updateRefs: { clientMutationId: body.variables.input.clientMutationId } } };
   }
-  return { writes, apply: overrides => commitFix({ api, branch, parent, patch, marker, thread, ...overrides }) };
+  return { writes, apply: overrides => commitFix({ api, repositoryId: 'repo', branch, parent, patch, marker, thread, ...overrides }) };
 }
 
 test('writes only one regular blob on the parent tree and advances the branch without force', async () => {
@@ -283,7 +284,8 @@ test('writes only one regular blob on the parent tree and advances the branch wi
   assert.equal(createCommit.body.tree, tree);
   assert.ok(createCommit.body.message.includes(marker));
   assert.match(createCommit.body.message, /Review-Thread: thread_12$/);
-  assert.deepEqual(update, { route: `git/refs/heads/${branch}`, method: 'PATCH', body: { sha: commit, force: false } });
+  assert.deepEqual(update.body.variables.input, { repositoryId: 'repo', clientMutationId: marker,
+    refUpdates: [{ name: `refs/heads/${branch}`, beforeOid: parent, afterOid: commit, force: false }] });
   const retry = git({ tips: [commit], message: createCommit.body.message });
   assert.equal(await retry.apply(), commit);
   assert.equal(retry.writes.length, 0);
@@ -292,11 +294,13 @@ test('writes only one regular blob on the parent tree and advances the branch wi
 test('revert is a new fast-forward commit referencing the previous tree', async () => {
   const f = git();
   assert.equal(await f.apply({ patch: { tree } }), commit);
-  assert.deepEqual(f.writes.map(w => w.method), ['POST', 'PATCH']);
+  assert.deepEqual(f.writes.map(w => w.method), ['POST', 'POST']);
   assert.deepEqual(f.writes[0].body.parents, [parent]);
   assert.equal(f.writes[0].body.tree, tree);
   assert.match(f.writes[0].body.message, /^Revert/);
-  assert.equal(f.writes[1].body.force, false);
+  assert.deepEqual(f.writes[1].body.variables.input.refUpdates, [
+    { name: `refs/heads/${branch}`, beforeOid: parent, afterOid: commit, force: false }
+  ]);
 });
 
 test('Git Data explicitly uses the repository noreply author and committer for patches and reverts', async () => {
@@ -338,5 +342,15 @@ test('reports status 409 on stale parent, movement during commit or a final fast
     const f = git({ tips, race });
     await assert.rejects(f.apply(), { status: 409 });
     assert.equal(f.writes.length, count);
+  }
+});
+
+test('a rewind after the last read cannot fast-forward a discarded parent back into the branch', async () => {
+  for (const edit of [patch, { tree }]) {
+    const f = git({ tips: [parent, parent, other], race: true });
+    await assert.rejects(f.apply({ patch: edit }), { status: 409 });
+    const update = f.writes.at(-1);
+    assert.equal(update.body.variables.input.refUpdates[0].beforeOid, parent);
+    assert.ok(!f.writes.some(w => w.method === 'PATCH'));
   }
 });
