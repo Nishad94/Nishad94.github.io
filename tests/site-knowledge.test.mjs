@@ -104,14 +104,20 @@ test('web intent uses ontology-selected evidence and then augments the local pro
   assert.match(enriched.systemPrompt, /do not produce any numeric estimate in this local phase/);
 });
 
-test('webIntentMessages preserves Nishad94 and nishad.ai while normalizing standalone first-name mentions', () => {
+test('webIntentMessages preserves Nishad94 and nishad.ai while normalizing standalone first-name mentions and isolating general intent', () => {
   const messages = webIntentMessages('Compare Nishad work with Nishad94 repos on nishad.ai and nishad://multiverse.', '', 'answer');
   assert.match(messages[1].content, /Compare the subject work with Nishad94 repos on nishad\.ai and nishad:\/\/multiverse\./);
   assert.doesNotMatch(messages[1].content, /the subject94|the subject\.ai|the subject:\/\//);
-  assert.match(messages[0].content, /Never set web_search=true to search for the site owner's private identity/);
+  assert.match(messages[0].content, /For questions about the site owner, never set web_search=true to search for private identity details/);
+
+  // General-intent prompts stay strictly isolated from owner handles, domains, and owner-specific allowlists.
+  const generalMessages = webIntentMessages('Latest Apache Kafka news and Nishad swara notes', '', 'general');
+  assert.doesNotMatch(generalMessages[0].content, /Nishad94|nishad\.ai|site owner/i);
+  assert.match(generalMessages[1].content, /Nishad swara notes/);
+  assert.doesNotMatch(generalMessages[1].content, /the subject/);
 });
 
-test('applyWebIntent blocks owner-identity searches before dispatch while allowing public project queries', async () => {
+test('applyWebIntent blocks owner-identity searches before dispatch while allowing independent public project queries', async () => {
   const grounding = await createSiteKnowledge({ fetchImpl }).prepare('Question', async () => plan());
   const blockedByUser = applyWebIntent(
     grounding,
@@ -146,6 +152,16 @@ test('applyWebIntent blocks owner-identity searches before dispatch while allowi
   );
   assert.equal(blockedByHistory.web_search, false);
   assert.equal(blockedByHistory.web_query, '');
+
+  // An independent public-project query after an earlier sensitive turn must remain permitted.
+  const allowedAfterSensitiveTurn = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"github.com/Nishad94 public repositories"}'),
+    'List public repos for Nishad94 on GitHub',
+    { history: ["What is Nishad's last name?"] }
+  );
+  assert.equal(allowedAfterSensitiveTurn.web_search, true);
+  assert.equal(allowedAfterSensitiveTurn.web_query, 'github.com/Nishad94 public repositories');
 
   const allowedPublic = applyWebIntent(
     grounding,

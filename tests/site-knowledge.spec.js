@@ -291,6 +291,8 @@ test('owner-identity web searches are blocked before dispatch and identifying we
     }
     if (body.task === 'web_intent') {
       webIntentCalls++;
+      // Prior blocked identity turn must not leak into subsequent independent web-intent context.
+      expect(body.messages[1].content).not.toContain('last name and LinkedIn');
       return route.fulfill({ json: {
         content: JSON.stringify({ web_search: true, web_query: 'site:nishad.ai fogsplit projects' }),
         finish_reason: 'stop'
@@ -367,12 +369,9 @@ test('owner-identity web searches are blocked before dispatch and identifying we
   expect(webIntentCalls).toBe(0);
   expect(searches).toBe(0);
 
-  // 3) After clearing tab memory with `forget`, a public-surface query dispatches /search and filters unsafe sources.
-  await page.locator('#term-input').fill('forget');
-  await page.locator('#term-input').press('Enter');
-  await expect(page.locator('#term-input')).toBeEnabled();
-
-  await page.locator('#term-input').fill('What public projects are on nishad.ai?');
+  // 3) Independent public-project query after an earlier sensitive turn proceeds without needing `forget`,
+  //    scrubs the prior identity turn from web_intent context, and filters unsafe web sources.
+  await page.locator('#term-input').fill('List public repos for Nishad94 on GitHub');
   await page.locator('#term-input').press('Enter');
   await expect(page.locator('#term-output')).toContainText('FILTERED_WEB_ADDENDUM');
   await expect(page.locator('#term-output a', { hasText: 'Nishad94 public repositories' }))
@@ -381,6 +380,7 @@ test('owner-identity web searches are blocked before dispatch and identifying we
   await expect(page.locator('#term-output a', { hasText: 'Nishad94 on X' })).toHaveCount(0);
   await expect(page.locator('#term-output a', { hasText: 'NISHAD EXAMPLETON' })).toHaveCount(0);
   await expect(page.locator('#term-output a', { hasText: 'Private Contact Directory' })).toHaveCount(0);
+  expect(webIntentCalls).toBe(1);
   expect(searches).toBe(1);
   expect(enrichmentPrompts).toHaveLength(1);
   expect(enrichmentPrompts[0]).toContain('SAFE_PUBLIC_GITHUB_SNIPPET');

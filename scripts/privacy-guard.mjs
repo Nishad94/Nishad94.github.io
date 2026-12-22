@@ -41,8 +41,8 @@ export const DEFERRED_WORKERS_SUBDOMAINS = [];
 
 const LINKEDIN_PROFILE = /(?:linkedin\.com\/(?:in|pub)\/|lnkd\.in\/)/gi;
 const LINKEDIN_URL_REDACT = /(?:https?:\/\/)?(?:www\.)?(?:linkedin\.com\/(?:in|pub)\/[^\s<>'"()[\]{},;]+|lnkd\.in\/[^\s<>'"()[\]{},;]+)/gi;
-const EMAIL = /[\p{L}\p{M}\p{N}._%+-]+@([\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:\p{L}{2,}|xn--[a-z0-9-]+))(?![\p{L}\p{M}\p{N}-])/giu;
-const EMAIL_WITH_MAILTO = /(mailto:)?([\p{L}\p{M}\p{N}._%+-]+@([\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:\p{L}{2,}|xn--[a-z0-9-]+)))(?![\p{L}\p{M}\p{N}-])/giu;
+const EMAIL = /[\p{L}\p{M}\p{N}._%+-]+@([\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:(?:\p{L}\p{M}*){2,}|xn--[a-z0-9-]+))(?![\p{L}\p{M}\p{N}-])/giu;
+const EMAIL_WITH_MAILTO = /(mailto:)?([\p{L}\p{M}\p{N}._%+-]+@([\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:(?:\p{L}\p{M}*){2,}|xn--[a-z0-9-]+)))(?![\p{L}\p{M}\p{N}-])/giu;
 
 // Email addresses are rejected by default across arbitrary domains. Narrow
 // exemptions cover only the site's shell prompt, GitHub noreply commit
@@ -199,12 +199,53 @@ function decodeHtmlEntities(text) {
   )).join('\n');
 }
 
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
+
+function sanitizePercentDecoded(value) {
+  return value.replace(/[\r\n]/g, ' ').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+}
+
+// Decodes contiguous percent-escape runs as UTF-8 (supporting percent-encoded
+// internationalized domains and local parts) without throwing on malformed
+// byte sequences or introducing line breaks.
+function decodePercentRun(run) {
+  const byteCount = run.length / 3;
+  const bytes = new Uint8Array(byteCount);
+  for (let i = 0; i < byteCount; i++) {
+    bytes[i] = Number.parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16);
+  }
+  try {
+    return sanitizePercentDecoded(utf8FatalDecoder.decode(bytes));
+  } catch {
+    let out = '';
+    for (let i = 0; i < byteCount;) {
+      let decoded = null;
+      let width = 1;
+      const first = bytes[i];
+      if (first < 0x80) {
+        decoded = first === 0x0a || first === 0x0d
+          ? ' '
+          : (first >= 0x20 && first <= 0x7e ? String.fromCharCode(first) : null);
+      } else {
+        const maxLen = Math.min(4, byteCount - i);
+        for (let len = 2; len <= maxLen; len++) {
+          try {
+            decoded = sanitizePercentDecoded(utf8FatalDecoder.decode(bytes.subarray(i, i + len)));
+            width = len;
+            break;
+          } catch { /* try next length */ }
+        }
+      }
+      out += decoded !== null ? decoded : run.slice(i * 3, (i + width) * 3);
+      i += width;
+    }
+    return out;
+  }
+}
+
 function decodePercentEscapes(text) {
   if (!text.includes('%')) return text;
-  return text.replace(/%([0-9a-f]{2})/gi, (match, hex) => {
-    const code = Number.parseInt(hex, 16);
-    return code >= 0x20 && code <= 0x7e ? String.fromCharCode(code) : match;
-  });
+  return text.replace(/(?:%[0-9a-f]{2})+/gi, decodePercentRun);
 }
 
 // Decodes HTML entities, percent-escapes, accents, and invisible characters

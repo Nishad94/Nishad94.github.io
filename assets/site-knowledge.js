@@ -19,17 +19,26 @@ export function webIntentSchema() {
 }
 
 export function webIntentMessages(query, context = '', localIntent = 'answer') {
-  const normalizedQuery = normalizeProfileSubject(query);
+  const isGeneral = localIntent === 'general';
+  const normalizedQuery = isGeneral ? query : normalizeProfileSubject(query);
+  const privacyAndSubjectRules = isGeneral
+    ? `Do not search for private personal data, unrelated namesakes, or a person's name when the user is really asking for a category, benchmark, comparison, market, role, technology, or general estimate.
+For markets, estimates, comparisons, compensation, rankings, recommendations, or categories, do not include a personal name in web_query; replace names and pronouns with relevant factual attributes.`
+    : `For questions about the site owner, never set web_search=true to search for private identity details (surname, full name, LinkedIn or social profiles, email, phone, undisclosed current employer, schools, exact dates, or city); owner-directed searches are limited to public projects on nishad.ai or github.com/Nishad94, while general external benchmarks, markets, news, and technologies may still be searched.
+Do not search for private personal data, unrelated namesakes, or a person's name when the user is really asking for a category, benchmark, comparison, market, role, technology, or general estimate.
+For markets, estimates, comparisons, compensation, rankings, recommendations, or categories, do not include a personal name in web_query; replace names and pronouns with relevant factual attributes from the distilled context. Keep public project handles such as Nishad94 or domains such as nishad.ai intact when explicitly researching public repositories or site pages.`;
+  const userSectionLabel = isGeneral
+    ? 'Current user question:'
+    : 'Current user question, with the profile subject normalized:';
   return [
     {
       role: 'system',
       content: `Classify whether the current user question requires fresh or external public web evidence.
 Use web_search=true for explicit requests to search public sources or obtain current, latest, recent, up-to-date, live, market, benchmark, news, external-source, or public-web information. Also use it when a requested estimate or hypothesis materially benefits from current public evidence unavailable in a static personal-site ontology.
 Use web_search=false for documented profile facts, questions about supplied local sources, timeless general knowledge, casual conversation, and fictional or creative requests that do not ask for current evidence.
-Never set web_search=true to search for the site owner's private identity, surname, full name, LinkedIn or social profiles, email, phone, undisclosed current employer, schools, exact dates, or city. Only public projects on nishad.ai or github.com/Nishad94, or general external benchmarks, markets, and technologies, may be searched.
 When web_search=true, web_query must be one self-contained natural-language search query of 3-300 characters that preserves the user's actual research intent. When false, web_query must be empty.
-The user message may include distilled authoritative context selected from a local ontology. Use that context only when it is relevant to resolve references, entities, roles, locations, dates, technologies, projects, or other constraints in the current question. Rewrite the search query around the actual external information needed, incorporating relevant factual qualifiers from the context. Do not search for private personal data, unrelated namesakes, or a person's name when the user is really asking for a category, benchmark, comparison, market, role, technology, or general estimate.
-For markets, estimates, comparisons, compensation, rankings, recommendations, or categories, do not include a personal name in web_query; replace names and pronouns with relevant factual attributes from the distilled context. Keep public project handles such as Nishad94 or domains such as nishad.ai intact when explicitly researching public repositories or site pages.
+The user message may include distilled authoritative context selected from a local ontology. Use that context only when it is relevant to resolve references, entities, roles, locations, dates, technologies, projects, or other constraints in the current question. Rewrite the search query around the actual external information needed, incorporating relevant factual qualifiers from the context.
+${privacyAndSubjectRules}
 For future-fit, recommendation, "what next", or likely-opportunity questions, search for companies, roles, teams, or opportunities matching the distilled skills, systems, seniority, geography, projects, and technical themes. Never phrase such a query as "companies this named person is likely to work at"; the web does not know that private future. Search the relevant opportunity market instead.
 For alternate-domain or counterfactual questions, search the intersection between documented transferable capabilities and the target domain. Include relevant role archetypes, industries, and company categories in the query instead of discarding the real technical background.
 Return only the JSON object. Do not answer the question.`
@@ -41,7 +50,7 @@ Return only the JSON object. Do not answer the question.`
 Distilled local context:
 ${context || 'No relevant local ontology evidence was selected.'}
 
-Current user question, with the profile subject normalized:
+${userSectionLabel}
 ${normalizedQuery}`
     }
   ];

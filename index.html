@@ -476,6 +476,23 @@ import { REPORT_ENDPOINT, requestReport } from './report-client.js';
       .map(message => message.content);
   }
 
+  // Omits earlier blocked owner-identity turns from web-intent routing context
+  // once the current turn has already been verified as an independent safe query.
+  function webIntentRoutingQuery(query, intent) {
+    const messages = conversationMessages(1800, intent);
+    const safeMessages = [];
+    for (let index = 0; index < messages.length; index += 2) {
+      const userMessage = messages[index];
+      const assistantMessage = messages[index + 1];
+      if (!userMessage) continue;
+      if (isOwnerIdentityQuery(userMessage.content, { intent })) continue;
+      safeMessages.push(userMessage);
+      if (assistantMessage) safeMessages.push(assistantMessage);
+    }
+    const context = safeMessages.map(message => `${message.role}: ${message.content}`).join('\n');
+    return context ? `Recent tab conversation:\n${context}\n\nCurrent question: ${query}` : query;
+  }
+
   // --- BYOK (bring-your-own-key) state ---
   // Hosted gpt-4o mode is offered up-front. The key lives ONLY in this browser
   // (localStorage) and is sent directly to OpenAI. Nothing is stored on a server.
@@ -1120,7 +1137,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
           grounding = applyWebIntent(
             grounding,
             parseWebIntent(await hostedRoutingDecision(
-              webIntentMessages(routingQuery(query, grounding.intent), grounding.search_context, grounding.intent), webIntentSchema()
+              webIntentMessages(webIntentRoutingQuery(query, grounding.intent), grounding.search_context, grounding.intent), webIntentSchema()
             )),
             query,
             { history: webHistory }
@@ -1220,7 +1237,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
         try {
           grounding = applyWebIntent(
             grounding,
-            await proxyWebIntentDecision(webIntentMessages(routingQuery(query, grounding.intent), grounding.search_context, grounding.intent)),
+            await proxyWebIntentDecision(webIntentMessages(webIntentRoutingQuery(query, grounding.intent), grounding.search_context, grounding.intent)),
             query,
             { history: webHistory }
           );
@@ -1362,7 +1379,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
       if (WEB_SEARCH_ENABLED && !isOwnerIdentityQuery(query, { intent: grounding.intent, history: webHistory })) {
         try {
           const decision = await e.chat.completions.create({
-            messages: webIntentMessages(routingQuery(query, grounding.intent), grounding.search_context, grounding.intent),
+            messages: webIntentMessages(webIntentRoutingQuery(query, grounding.intent), grounding.search_context, grounding.intent),
             temperature: 0,
             max_tokens: 96,
             stream: false,

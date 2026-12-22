@@ -40,7 +40,8 @@ test('LinkedIn profile links and arbitrary email addresses fail by default, narr
     `founder${at}acmecorp.io`, `alice${at}startup.ai`, `dev${at}customdomain.dev`,
     `bob${at}my-employer.co.uk`, `contact${at}nishad.ai`, `\\ncontact${at}nishad.ai`, `nguest${at}nishad.ai`, `someone${at}github.com`,
     `alice${at}acme.service`, `support${at}vendor.service`,
-    `person${at}例子.com`, `用户${at}例子.中国`, `josé${at}münchen.de`
+    `person${at}例子.com`, `用户${at}例子.中国`, `josé${at}münchen.de`,
+    `person${at}example.भारत`, `व्यक्ति${at}उदाहरण.भारत`
   ];
   for (const sample of bad) assert.equal(scanText(sample, 'x', synthetic).length, 1, sample);
   const ok = [
@@ -83,6 +84,8 @@ test('decoded and text-normalized scanning catches HTML, entity, percent, multil
     ['alice', '&lowbar;', '&commat;', 'acme', '.io'].join(''),
     ['someone', '<span>@</span>', host].join(''),
     ['<a href="mailto:fixture', '&#64;', vendor, '">Contact</a>'].join(''),
+    ['mailto:person', '%40%E4%BE%8B%E5%AD%90.com'].join(''),
+    ['<a href="mailto:person', '%40%E4%BE%8B%E5%AD%90.com">Contact</a>'].join(''),
     ['<a href="https://www.', li, '%2Fin%2Fsomeone">Profile</a>'].join(''),
     '<span title="&#122;yxwvuts">Safe label</span>',
     '&lt;span title="zyx-wvuts"&gt;Visible&lt;/span&gt;',
@@ -143,11 +146,27 @@ test('redactText removes disallowed emails, LinkedIn links, multiline markup spl
   assert.equal(scanText(redactedAttr, 'boards.json', synthetic).length, 0);
   assert.equal(redactedAttr, '<span title="[redacted]">Visible</span>');
 
-  // Internationalized email addresses, full HTML5 named entities, semicolonless numeric refs, and entity-escaped markup.
-  const intlEmail = ['Contact person', '@', '例子.com and 用户', '@', '例子.中国'].join('');
+  // Internationalized email addresses (including IDN TLDs with combining marks),
+  // UTF-8 percent-encoded emails, full HTML5 named entities, semicolonless numeric refs, and entity-escaped markup.
+  const intlEmail = ['Contact person', '@', '例子.com, 用户', '@', '例子.中国, and person', '@', 'example.भारत'].join('');
   const redactedIntl = redactText(intlEmail, synthetic);
   assert.equal(scanText(redactedIntl, 'boards.json', synthetic).length, 0);
-  assert.equal(redactedIntl, 'Contact [redacted] and [redacted]');
+  assert.equal(redactedIntl, 'Contact [redacted], [redacted], and [redacted]');
+
+  const utf8PctMailto = ['Ping mailto:person', '%40%E4%BE%8B%E5%AD%90.com now'].join('');
+  const redactedUtf8Pct = redactText(utf8PctMailto, synthetic);
+  assert.equal(scanText(redactedUtf8Pct, 'boards.json', synthetic).length, 0);
+  assert.equal(redactedUtf8Pct, 'Ping [redacted] now');
+
+  const utf8PctAttr = ['<a href="mailto:person', '%40%E4%BE%8B%E5%AD%90.com">Contact</a>'].join('');
+  const redactedUtf8Attr = redactText(utf8PctAttr, synthetic);
+  assert.equal(scanText(redactedUtf8Attr, 'boards.json', synthetic).length, 0);
+  assert.equal(redactedUtf8Attr, '<a href="[redacted]">Contact</a>');
+
+  // Malformed percent sequences and encoded newlines never throw or shift source line numbers.
+  const malformedPct = 'line 1 %FF%E4%BE%0Aok\nline 2 zyxwvuts';
+  const malformedFindings = scanText(malformedPct, 'malformed.html', synthetic);
+  assert.deepEqual(malformedFindings.map(item => item.line), [2]);
 
   const namedEntityEmail = ['Ping alice', '&lowbar;', '&commat;', 'acme', '.io now'].join('');
   const redactedNamed = redactText(namedEntityEmail, synthetic);
