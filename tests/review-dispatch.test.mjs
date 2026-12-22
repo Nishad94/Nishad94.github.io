@@ -371,14 +371,51 @@ test('protected or ambiguous references remain resumable; failed issue reads sti
   assert.equal(job().stage, 'ask');
   source.closingIssuesReferences.pageInfo.hasNextPage = false;
   assert.ok(calls.every(c => c.body?.query?.startsWith('query DispatchReview')));
+  for (const fail of [
+    () => new Response(null, { status: 503 }),
+    () => { throw new TypeError('Synthetic network failure'); }
+  ]) {
+    source.body = 'Refs #9';
+    route.handler = fail;
+    await run();
+    assert.equal(job().attempts, 1);
+    source.body = '';
+    await runOne(env, id, job().due + TICK);
+    assert.equal(job().attempts, 0);
+    assert.equal(job().stage, 'ask');
+  }
+});
+
+test('a missing linked issue holds a finding until a fresh scan sees the corrected reference', async t => {
+  const { seed, source, job, run, route, calls, env, ctx, db } = fixture(t);
+  await seed('ask', { saved: true });
+  source.body = 'Refs #123456';
+  route.handler = path => {
+    if (path === 'issues/123456') return new Response(null, { status: 404 });
+    assert.equal(path, 'issues/9');
+    return { number: 9, title: 'Related work', body: '', labels: [] };
+  };
+  for (let i = 0; i < 5; i++) {
+    await run();
+    assert.equal(job().state, 'queued');
+    assert.equal(job().stage, 'ask');
+    assert.deepEqual(JSON.parse(job().progress), { saved: true });
+    assert.equal(job().attempts, 0);
+  }
+  assert.equal(calls.filter(c => c.path === 'issues/123456').length, 5);
+
+  const heldDue = job().due;
   source.body = 'Refs #9';
-  route.handler = () => new Response(null, { status: 503 });
+  await enqueue(ctx, 7, 'scan', true);
+  await runOne(env, '7:scan', ctx.now);
+  assert.equal(db.prepare("SELECT state FROM dispatch_jobs WHERE id='7:scan'").get().state, 'done');
+  assert.ok(job().due < heldDue);
   await run();
-  assert.equal(job().attempts, 1);
-  source.body = '';
-  await runOne(env, id, job().due + TICK);
-  assert.equal(job().attempts, 0);
+  assert.equal(job().state, 'queued');
   assert.equal(job().stage, 'ask');
+  assert.deepEqual(JSON.parse(job().progress), {});
+  assert.equal(job().attempts, 0);
+  assert.equal(calls.filter(c => c.path === 'issues/9').length, 2);
 });
 
 test('a linked issue hold set during classification blocks the write without a failed attempt', async t => {

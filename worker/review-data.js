@@ -136,7 +136,7 @@ export async function readPR(ctx, number) {
   try {
     linked = await linkedIssues(p, ctx.api);
   } catch (error) {
-    if (error instanceof ProvenanceHold) return { held: true };
+    if (error instanceof ProvenanceHold || error.status === 404) return { held: true };
     throw error;
   }
   if (linked.some(i => ownerHeld(i))) return { held: true };
