@@ -3,6 +3,8 @@ import * as THREE from 'three';
 import { lonLatToWorld } from './pune/geo.js';
 import {
   ODDITIES_BY_MAP,
+  isRosterBackedOddity,
+  stepCatRubEncounter,
   createJournalState,
   recordDiscovery,
   recordReaction,
@@ -442,42 +444,48 @@ function buildCarChase(B) {
   return { group, thief, officer, mRed: officer.mRed, mBlue: officer.mBlue };
 }
 
-function buildCatRub(B, oddity) {
+function buildCatRub(B, oddity, { rosterBacked = false } = {}) {
   const group = new THREE.Group();
-  const cat = new THREE.Group();
-  group.add(cat);
+  let cat = null;
+  let tailPivot = null;
+  let paws = [];
 
-  const isCalico = oddity.id === 'pune-cat-toffee' || oddity.id === 'sf-cat-bodega';
-  const mFur = B.mat({ color: isCalico ? '#e59a54' : '#d6a46c', roughness: 0.85 });
-  const mCream = B.mat({ color: '#fbf4e4', roughness: 0.88 });
-  const mPatch = B.mat({ color: isCalico ? '#29201c' : '#8a5a32', roughness: 0.88 });
-  const mNose = B.mat({ color: '#f472b6', roughness: 0.6 });
+  if (!rosterBacked) {
+    cat = new THREE.Group();
+    group.add(cat);
 
-  const body = B.mesh(B.geo(new THREE.CapsuleGeometry(0.038, 0.078, 5, 10)), mFur, [0, 0.062, 0], [Math.PI / 2, 0, 0]);
-  const chest = B.mesh(B.geo(new THREE.SphereGeometry(0.033, 8, 8)), mCream, [0, 0.056, 0.036]);
-  const patch = B.mesh(B.geo(new THREE.SphereGeometry(0.036, 8, 8)), mPatch, [0.012, 0.075, -0.012]);
-  const head = B.mesh(B.geo(new THREE.SphereGeometry(0.036, 10, 8)), mFur, [0, 0.098, 0.072]);
-  const nose = B.mesh(B.geo(new THREE.SphereGeometry(0.008, 6, 6)), mNose, [0, 0.094, 0.106]);
+    const isCalico = oddity.id === 'pune-cat-toffee' || oddity.id === 'sf-cat-bodega';
+    const mFur = B.mat({ color: isCalico ? '#e59a54' : '#d6a46c', roughness: 0.85 });
+    const mCream = B.mat({ color: '#fbf4e4', roughness: 0.88 });
+    const mPatch = B.mat({ color: isCalico ? '#29201c' : '#8a5a32', roughness: 0.88 });
+    const mNose = B.mat({ color: '#f472b6', roughness: 0.6 });
 
-  const earGeo = B.geo(new THREE.ConeGeometry(0.014, 0.028, 4));
-  const earL = B.mesh(earGeo, mPatch, [-0.021, 0.132, 0.072], [0, 0, 0.18]);
-  const earR = B.mesh(earGeo, mFur, [0.021, 0.132, 0.072], [0, 0, -0.18]);
+    const body = B.mesh(B.geo(new THREE.CapsuleGeometry(0.038, 0.078, 5, 10)), mFur, [0, 0.062, 0], [Math.PI / 2, 0, 0]);
+    const chest = B.mesh(B.geo(new THREE.SphereGeometry(0.033, 8, 8)), mCream, [0, 0.056, 0.036]);
+    const patch = B.mesh(B.geo(new THREE.SphereGeometry(0.036, 8, 8)), mPatch, [0.012, 0.075, -0.012]);
+    const head = B.mesh(B.geo(new THREE.SphereGeometry(0.036, 10, 8)), mFur, [0, 0.098, 0.072]);
+    const nose = B.mesh(B.geo(new THREE.SphereGeometry(0.008, 6, 6)), mNose, [0, 0.094, 0.106]);
 
-  const pawGeo = B.geo(new THREE.CylinderGeometry(0.01, 0.01, 0.044, 6));
-  const paws = [
-    B.mesh(pawGeo, mCream, [-0.022, 0.022, 0.042]),
-    B.mesh(pawGeo, mCream, [0.022, 0.022, 0.042]),
-    B.mesh(pawGeo, mCream, [-0.022, 0.022, -0.042]),
-    B.mesh(pawGeo, mCream, [0.022, 0.022, -0.042])
-  ];
+    const earGeo = B.geo(new THREE.ConeGeometry(0.014, 0.028, 4));
+    const earL = B.mesh(earGeo, mPatch, [-0.021, 0.132, 0.072], [0, 0, 0.18]);
+    const earR = B.mesh(earGeo, mFur, [0.021, 0.132, 0.072], [0, 0, -0.18]);
 
-  const tailPivot = new THREE.Group();
-  tailPivot.position.set(0, 0.078, -0.068);
-  const tailShaft = B.mesh(B.geo(new THREE.CylinderGeometry(0.008, 0.011, 0.092, 6)), mPatch, [0, 0.042, -0.012], [-0.35, 0, 0]);
-  const tailTip = B.mesh(B.geo(new THREE.SphereGeometry(0.011, 6, 6)), mCream, [0, 0.088, -0.028]);
-  tailPivot.add(tailShaft, tailTip);
+    const pawGeo = B.geo(new THREE.CylinderGeometry(0.01, 0.01, 0.044, 6));
+    paws = [
+      B.mesh(pawGeo, mCream, [-0.022, 0.022, 0.042]),
+      B.mesh(pawGeo, mCream, [0.022, 0.022, 0.042]),
+      B.mesh(pawGeo, mCream, [-0.022, 0.022, -0.042]),
+      B.mesh(pawGeo, mCream, [0.022, 0.022, -0.042])
+    ];
 
-  cat.add(body, chest, patch, head, nose, earL, earR, tailPivot, ...paws);
+    tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 0.078, -0.068);
+    const tailShaft = B.mesh(B.geo(new THREE.CylinderGeometry(0.008, 0.011, 0.092, 6)), mPatch, [0, 0.042, -0.012], [-0.35, 0, 0]);
+    const tailTip = B.mesh(B.geo(new THREE.SphereGeometry(0.011, 6, 6)), mCream, [0, 0.088, -0.028]);
+    tailPivot.add(tailShaft, tailTip);
+
+    cat.add(body, chest, patch, head, nose, earL, earR, tailPivot, ...paws);
+  }
 
   // Floating warm-gold *purr* motes
   const mPurr = B.mat({ color: '#f7c948', emissive: '#f59e0b', emissiveIntensity: 1.5, roughness: 0.2 });
@@ -489,7 +497,7 @@ function buildCatRub(B, oddity) {
     purrMotes.push(mote);
   }
 
-  return { group, cat, tailPivot, paws, purrMotes };
+  return { group, cat, tailPivot, paws, purrMotes, rosterBacked };
 }
 
 function buildQuirk(B, oddity) {
@@ -684,6 +692,7 @@ export function createOdditiesManager({
   camera,
   dom,
   getHeightAt,
+  getRosterActor,
   onFocusPoint,
   onDiscover,
   onTalkPerson,
@@ -771,6 +780,11 @@ export function createOdditiesManager({
 
   function clearActiveMap() {
     clearSelection();
+    for (const actor of actors) {
+      if (actor.rosterBacked && actor.drivingRoster && actor.rosterPersonId) {
+        getRosterActor?.(actor.rosterPersonId)?.clearPose?.();
+      }
+    }
     while (rootGroup.children.length) {
       rootGroup.remove(rootGroup.children[0]);
     }
@@ -785,6 +799,18 @@ export function createOdditiesManager({
     actors = [];
   }
 
+  function syncRosterActor(actor) {
+    if (!actor?.rosterBacked || !actor.rosterPersonId) return false;
+    const live = getRosterActor?.(actor.rosterPersonId);
+    if (!live || !Number.isFinite(live.x) || !Number.isFinite(live.z)) return false;
+    actor.x = live.x;
+    actor.z = live.z;
+    actor.y = Number.isFinite(live.y) ? live.y : safeHeightAt(currentMapId, live.x, live.z);
+    if (Number.isFinite(live.yaw)) actor.catHeading = live.yaw;
+    actor.container.position.set(actor.x, actor.y, actor.z);
+    return true;
+  }
+
   function setMap(mapId) {
     if (disposed) return;
     clearActiveMap();
@@ -796,11 +822,17 @@ export function createOdditiesManager({
     const initialScale = computeScale(mapId, NaN);
 
     list.forEach((oddity, index) => {
+      const rosterLive = isRosterBackedOddity(oddity) ? getRosterActor?.(oddity.talkPersonId) : null;
+      const rosterBacked = Boolean(rosterLive && Number.isFinite(rosterLive.x) && Number.isFinite(rosterLive.z));
       const base = oddityBaseWorld(oddity);
-      const y = safeHeightAt(mapId, base.x, base.z);
+      const startX = rosterBacked ? rosterLive.x : base.x;
+      const startZ = rosterBacked ? rosterLive.z : base.z;
+      const y = rosterBacked && Number.isFinite(rosterLive.y)
+        ? rosterLive.y
+        : safeHeightAt(mapId, startX, startZ);
       const container = new THREE.Group();
       container.name = `oddity-${oddity.id}`;
-      container.position.set(base.x, y, base.z);
+      container.position.set(startX, y, startZ);
 
       const { ring, mat: ringMat } = createSubtleGroundRing(B, oddity.kind);
       ring.scale.setScalar(initialScale);
@@ -812,7 +844,7 @@ export function createOdditiesManager({
         else if (oddity.chaseMode === 'car') built = buildCarChase(B);
         else built = buildFootChase(B, mapId);
       } else if (oddity.kind === 'cat-rub') {
-        built = buildCatRub(B, oddity);
+        built = buildCatRub(B, oddity, { rosterBacked });
       } else {
         built = buildQuirk(B, oddity);
       }
@@ -829,12 +861,15 @@ export function createOdditiesManager({
         built,
         baseX: base.x,
         baseZ: base.z,
-        x: base.x,
+        x: startX,
         y,
-        z: base.z,
+        z: startZ,
+        rosterBacked,
+        rosterPersonId: rosterBacked ? oddity.talkPersonId : null,
+        drivingRoster: false,
         phaseOffset: index * 1.37,
         catAngle: index * 0.9,
-        catHeading: 0,
+        catHeading: rosterBacked && Number.isFinite(rosterLive.yaw) ? rosterLive.yaw : 0,
         scale: initialScale
       });
     });
@@ -933,56 +968,115 @@ export function createOdditiesManager({
       }
 
       if (oddity.kind === 'cat-rub') {
+        const live = actor.rosterBacked && actor.rosterPersonId
+          ? getRosterActor?.(actor.rosterPersonId)
+          : null;
+
+        if (actor.rosterBacked) {
+          if (live?.talking) {
+            // While talking in People mode, let people.js hold Toffee stationary facing the camera.
+            syncRosterActor(actor);
+          } else {
+            const next = stepCatRubEncounter({
+              x: actor.drivingRoster ? actor.x : (Number.isFinite(live?.x) ? live.x : actor.x),
+              z: actor.drivingRoster ? actor.z : (Number.isFinite(live?.z) ? live.z : actor.z),
+              baseX: actor.baseX,
+              baseZ: actor.baseZ,
+              catAngle: actor.catAngle,
+              catHeading: actor.catHeading,
+              dt: stepDt,
+              focusTarget,
+              mapId: currentMapId,
+              getHeightAt: safeHeightAt,
+              reducedMotion,
+              patrolTarget: live && Number.isFinite(live.patrolX) && Number.isFinite(live.patrolZ)
+                ? { x: live.patrolX, z: live.patrolZ }
+                : null,
+              avoidZones: live?.avoidZones || null,
+              rosterBacked: true,
+              drivingRoster: actor.drivingRoster
+            });
+            actor.catAngle = next.catAngle;
+            actor.catHeading = next.catHeading;
+            if (next.drivingRoster) {
+              actor.drivingRoster = true;
+              const applied = live?.setPose?.({
+                x: next.x,
+                y: next.y,
+                z: next.z,
+                yaw: next.catHeading,
+                roll: next.roll,
+                stepDist: next.stepDist,
+                amp: next.stepDist > 1e-5 ? 1 : 0
+              });
+              actor.x = Number.isFinite(applied?.x) ? applied.x : next.x;
+              actor.z = Number.isFinite(applied?.z) ? applied.z : next.z;
+              actor.y = Number.isFinite(applied?.y) ? applied.y : next.y;
+              container.position.set(actor.x, actor.y, actor.z);
+            } else {
+              if (actor.drivingRoster) {
+                if (next.released) {
+                  // Apply exact returned home pose (<= 1 frame's movement budget) before releasing external control.
+                  live?.setPose?.({
+                    x: next.x,
+                    y: next.y,
+                    z: next.z,
+                    yaw: next.catHeading,
+                    roll: 0,
+                    stepDist: next.stepDist,
+                    amp: next.stepDist > 1e-5 ? 1 : 0
+                  });
+                }
+                actor.drivingRoster = false;
+                live?.clearPose?.();
+              }
+              syncRosterActor(actor);
+            }
+          }
+          ring.position.set(0, 0.014, 0);
+          const ringScale = Math.min(0.24, Math.max(0.09, s * 0.48));
+          ring.scale.setScalar(ringScale * (isSelected ? 1.32 : pulse));
+          const moteScale = Math.min(0.26, Math.max(0.08, s * 0.42));
+          built.group.scale.setScalar(moteScale);
+          built.purrMotes.forEach((mote, i) => {
+            const cyc = ((localT * 0.75 + i * 0.33) % 1);
+            mote.position.set(
+              Math.sin(localT * 2.5 + i * 2.1) * 0.045,
+              0.14 + cyc * 0.13,
+              Math.cos(localT * 2.1 + i * 1.7) * 0.045
+            );
+            mote.scale.setScalar(0.6 + Math.sin(cyc * Math.PI) * 0.65);
+            mote.rotation.y = localT * 2;
+          });
+          continue;
+        }
+
         built.group.scale.setScalar(s);
 
-        // Choose live ankle-rub center: follow focusTarget smoothly when player roams nearby on land
-        let anchorX = actor.baseX;
-        let anchorZ = actor.baseZ;
-        if (focusTarget && Number.isFinite(focusTarget.x) && Number.isFinite(focusTarget.z)) {
-          const fx = focusTarget.x;
-          const fz = focusTarget.z;
-          const followRadius = currentMapId === 'pune' ? 4.4 : 5.4;
-          const fHeight = safeHeightAt(currentMapId, fx, fz);
-          if (fHeight >= 0.02 && Math.hypot(fx - actor.baseX, fz - actor.baseZ) <= followRadius) {
-            anchorX = fx;
-            anchorZ = fz;
-          }
-        }
-
-        const dx = anchorX - actor.x;
-        const dz = anchorZ - actor.z;
-        const distToAnchor = Math.hypot(dx, dz);
-
-        if (distToAnchor > 0.42) {
-          // Smooth trot toward player's ground focus (closed-loop, zero teleport)
-          const step = Math.min(distToAnchor - 0.24, (reducedMotion ? 0.35 : 0.95) * stepDt);
-          const nx = dx / distToAnchor;
-          const nz = dz / distToAnchor;
-          actor.x += nx * step;
-          actor.z += nz * step;
-          actor.catHeading = Math.atan2(nx, nz);
-        } else {
-          // Gentle figure-8 ankle-rub weave around the focus point (~0.18-0.34 units radius)
-          actor.catAngle += stepDt * (reducedMotion ? 0.45 : 1.75);
-          const rx = 0.28;
-          const rz = 0.17;
-          const targetX = anchorX + Math.sin(actor.catAngle) * rx;
-          const targetZ = anchorZ + Math.sin(actor.catAngle * 2) * rz;
-          const mx = targetX - actor.x;
-          const mz = targetZ - actor.z;
-          actor.x += mx * Math.min(1, stepDt * 6.5);
-          actor.z += mz * Math.min(1, stepDt * 6.5);
-          if (Math.hypot(mx, mz) > 0.001) {
-            actor.catHeading = Math.atan2(mx, mz);
-          }
-        }
-
-        actor.y = safeHeightAt(currentMapId, actor.x, actor.z);
+        const next = stepCatRubEncounter({
+          x: actor.x,
+          z: actor.z,
+          baseX: actor.baseX,
+          baseZ: actor.baseZ,
+          catAngle: actor.catAngle,
+          catHeading: actor.catHeading,
+          dt: stepDt,
+          focusTarget,
+          mapId: currentMapId,
+          getHeightAt: safeHeightAt,
+          reducedMotion,
+          rosterBacked: false
+        });
+        actor.x = next.x;
+        actor.y = next.y;
+        actor.z = next.z;
+        actor.catAngle = next.catAngle;
+        actor.catHeading = next.catHeading;
         container.position.set(actor.x, actor.y, actor.z);
         ring.position.set(0, 0.014, 0);
 
         built.cat.rotation.y = actor.catHeading;
-        built.cat.rotation.z = reducedMotion ? 0 : Math.sin(actor.catAngle * 2) * 0.11;
+        built.cat.rotation.z = next.roll;
         built.tailPivot.rotation.z = Math.sin(localT * 5.2 * motionScale) * 0.38;
 
         built.paws.forEach((paw, i) => {
@@ -1159,6 +1253,7 @@ export function createOdditiesManager({
     const actor = actors.find(a => a.oddity.id === id);
     if (!actor) return null;
 
+    syncRosterActor(actor);
     selectedId = id;
     const { oddity } = actor;
     const dist = currentMapId === 'pune' ? 1.85 : 3.2;
@@ -1198,6 +1293,9 @@ export function createOdditiesManager({
       x: a.x,
       y: a.y,
       z: a.z,
+      rosterBacked: Boolean(a.rosterBacked),
+      drivingRoster: Boolean(a.drivingRoster),
+      hasCatMesh: Boolean(a.built?.cat),
       discovered: discSet.has(a.oddity.id)
     }));
   }

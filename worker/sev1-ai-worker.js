@@ -1462,6 +1462,17 @@ export class PresenceCounter {
         device TEXT NOT NULL,
         last_seen_ms INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS fog_save_writers (
+        player_id TEXT PRIMARY KEY,
+        save_seq INTEGER NOT NULL
+      );
+      INSERT OR IGNORE INTO fog_save_writers (player_id, save_seq)
+        SELECT json_extract(state_json, '$.savedBy'), json_extract(state_json, '$.saveSeq')
+        FROM fog_world_state
+        WHERE json_valid(state_json)
+          AND json_type(state_json, '$.savedBy') = 'text'
+          AND json_type(state_json, '$.saveSeq') = 'integer'
+          AND json_extract(state_json, '$.saveSeq') > 0;
       CREATE TABLE IF NOT EXISTS fog_room_events (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         ts_ms INTEGER NOT NULL,
@@ -1560,12 +1571,25 @@ export class PresenceCounter {
       }
 
       if (worldSave && typeof worldSave === 'object') {
-        const compactSave = JSON.stringify(worldSave);
-        this.sql.exec(
-          'INSERT INTO fog_world_state (id, state_json, updated_at_ms) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json, updated_at_ms = excluded.updated_at_ms',
-          compactSave,
-          nowMs
-        );
+        const saveSeq = Number.isSafeInteger(worldSave.saveSeq) && worldSave.saveSeq > 0 ? worldSave.saveSeq : 0;
+        const previous = this.sql.exec('SELECT save_seq AS saveSeq FROM fog_save_writers WHERE player_id = ?', playerId).toArray();
+        const previousSeq = Number(previous[0]?.saveSeq || 0);
+        // A timed-out POST can still commit late, including after another writer's snapshot.
+        if ((!saveSeq && !previousSeq) || saveSeq > previousSeq) {
+          const compactSave = JSON.stringify({ ...worldSave, savedBy: playerId });
+          this.sql.exec(
+            'INSERT INTO fog_world_state (id, state_json, updated_at_ms) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json, updated_at_ms = MAX(fog_world_state.updated_at_ms + 1, excluded.updated_at_ms)',
+            compactSave,
+            nowMs
+          );
+          if (saveSeq) {
+            this.sql.exec(
+              'INSERT INTO fog_save_writers (player_id, save_seq) VALUES (?, ?) ON CONFLICT(player_id) DO UPDATE SET save_seq = excluded.save_seq',
+              playerId,
+              saveSeq
+            );
+          }
+        }
       }
 
       return Response.json(this.getRoomSnapshot(nowMs, Math.max(0, Number(since) || 0)));

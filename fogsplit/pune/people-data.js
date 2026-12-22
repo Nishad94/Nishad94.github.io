@@ -237,6 +237,115 @@ export function insideHero(zones, x, z, pad = 0) {
   for (const h of zones) { const dx = x - h.x, dz = z - h.z, r = h.r + pad; if (dx * dx + dz * dz < r * r) return true; }
   return false;
 }
+// Pushes an externally driven world coordinate radially outside any landmark plate so an encounter walker never clips a plinth.
+export function clampOutsideHero(zones, x, z, pad = 0) {
+  let outX = x, outZ = z;
+  if (!Array.isArray(zones) || !zones.length) return { x: outX, z: outZ };
+  for (const h of zones) {
+    const dx = outX - h.x, dz = outZ - h.z;
+    const minR = h.r + pad;
+    const d2 = dx * dx + dz * dz;
+    if (d2 < minR * minR) {
+      const d = Math.sqrt(d2);
+      const nx = d > 1e-6 ? dx / d : 1;
+      const nz = d > 1e-6 ? dz / d : 0;
+      const clearR = minR + 1e-10;
+      outX = h.x + nx * clearR;
+      outZ = h.z + nz * clearR;
+    }
+  }
+  return { x: outX, z: outZ };
+}
+
+function segmentEntersCircle(ax, az, bx, bz, cx, cz, r) {
+  const vx = bx - ax, vz = bz - az;
+  const len2 = vx * vx + vz * vz;
+  let t = 0;
+  if (len2 > 0) {
+    t = Math.max(0, Math.min(1, ((cx - ax) * vx + (cz - az) * vz) / len2));
+  }
+  const px = ax + vx * t - cx;
+  const pz = az + vz * t - cz;
+  return px * px + pz * pz < r * r;
+}
+
+// Advances (x, z) toward (targetX, targetZ) by at most `maxStep` while steering tangentially around any
+// hero landmark exclusion circle instead of getting stuck radially clamped on the opposite edge.
+export function stepOutsideHero(zones, x, z, targetX, targetZ, maxStep, pad = 0) {
+  const hasZones = Array.isArray(zones) && zones.length > 0;
+  const goal = hasZones ? clampOutsideHero(zones, targetX, targetZ, pad) : { x: targetX, z: targetZ };
+  const dx = goal.x - x, dz = goal.z - z;
+  const dist = Math.hypot(dx, dz);
+  if (dist === 0) {
+    return { x: goal.x, z: goal.z, stepDist: dist, reached: true };
+  }
+  const budget = Math.max(0, Number.isFinite(maxStep) ? maxStep : 0);
+  if (budget <= 0) {
+    return { x, z, stepDist: 0, reached: false };
+  }
+
+  const straightStep = Math.min(dist, budget);
+  const candX = x + (dx / dist) * straightStep;
+  const candZ = z + (dz / dist) * straightStep;
+
+  let blocker = null;
+  if (hasZones) {
+    let bestPen = Infinity;
+    for (const h of zones) {
+      const minR = h.r + pad;
+      if (segmentEntersCircle(x, z, candX, candZ, h.x, h.z, minR)) {
+        const dCenter = Math.hypot(x - h.x, z - h.z) - minR;
+        if (dCenter < bestPen) {
+          bestPen = dCenter;
+          blocker = h;
+        }
+      }
+    }
+  }
+
+  if (!blocker) {
+    return {
+      x: straightStep === dist ? goal.x : candX,
+      z: straightStep === dist ? goal.z : candZ,
+      stepDist: straightStep,
+      reached: straightStep === dist
+    };
+  }
+
+  // Steer along the circular perimeter arc of the blocking plate toward the shorter side (deterministic CCW tie-break at 180 deg).
+  const minR = blocker.r + pad;
+  const rx = x - blocker.x, rz = z - blocker.z;
+  const rLen = Math.hypot(rx, rz);
+  const urx = rLen > 1e-6 ? rx / rLen : 1;
+  const urz = rLen > 1e-6 ? rz / rLen : 0;
+  const rWalk = Math.max(rLen, minR + Math.min(1e-4, budget / 4));
+  const arcBudget = Math.max(0, budget - (rWalk - rLen));
+  const tx = goal.x - blocker.x, tz = goal.z - blocker.z;
+  const cross = urx * tz - urz * tx;
+  const dot = urx * tx + urz * tz;
+  const deltaTheta = Math.atan2(cross, dot);
+  if (Math.abs(deltaTheta) < 1e-6) {
+    const safe = clampOutsideHero(zones, candX, candZ, pad);
+    const moved = Math.hypot(safe.x - x, safe.z - z);
+    if (moved <= budget + 1e-12) {
+      return { x: safe.x, z: safe.z, stepDist: moved, reached: straightStep === dist };
+    }
+  }
+  const sign = deltaTheta < -1e-6 ? -1 : 1;
+  const remArc = Math.abs(deltaTheta);
+  const dTheta = sign * Math.min(arcBudget / rWalk, remArc);
+  const theta = Math.atan2(urz, urx) + dTheta;
+  const arcX = blocker.x + Math.cos(theta) * rWalk;
+  const arcZ = blocker.z + Math.sin(theta) * rWalk;
+  const safe = clampOutsideHero(zones, arcX, arcZ, pad);
+  const moved = Math.hypot(safe.x - x, safe.z - z);
+  return {
+    x: safe.x,
+    z: safe.z,
+    stepDist: moved,
+    reached: safe.x === goal.x && safe.z === goal.z
+  };
+}
 const LANE_PAD = 0.008;
 
 // --- crowd ---------------------------------------------------------------------------------------------------------
@@ -278,7 +387,7 @@ export function createCrowd({ net, seed = 1, pool = 300, radius = 3.2, roster = 
     walkers.push({
       id: pool + k, person, cat: !!person.cat, chain: a ? a.id : -1, s: a ? a.s : 0, dir: k % 2 ? 1 : -1,
       speed: (person.cat ? 0.016 : 0.018) * SPEED_K, lane: person.cat ? 0.002 : (k % 2 ? 0.0035 : -0.0035), height: person.height || 1, look: { ...person.look, flags: flagMask(person.look.flags) },
-      x: w.x, z: w.z, hx: 0, hz: 1, yaw: 0, phase: rnd() * 6.28, amp: 1, state: 'walk', active: !!chain,
+      x: w.x, z: w.z, patrolX: w.x, patrolZ: w.z, hx: 0, hz: 1, yaw: 0, phase: rnd() * 6.28, amp: 1, state: 'walk', active: !!chain,
       min: lo, max: hi, named: true, offset: 0
     });
     if (chain) place(walkers[walkers.length - 1]);
@@ -316,6 +425,8 @@ export function createCrowd({ net, seed = 1, pool = 300, radius = 3.2, roster = 
     // Lateral offset keeps pedestrians on the pavement rather than the carriageway centre line.
     w.x = tmp.x - tmp.hz * w.lane;
     w.z = tmp.z + tmp.hx * w.lane;
+    w.patrolX = w.x;
+    w.patrolZ = w.z;
     w.hx = tmp.hx * w.dir; w.hz = tmp.hz * w.dir;
   }
 
@@ -338,6 +449,9 @@ export function createCrowd({ net, seed = 1, pool = 300, radius = 3.2, roster = 
           d = Math.atan2(Math.sin(d), Math.cos(d));
           w.yaw += d * Math.min(1, dt * 8);
         }
+        continue;
+      }
+      if (w.externalPose) {
         continue;
       }
       const moving = w.state === 'walk' || named;

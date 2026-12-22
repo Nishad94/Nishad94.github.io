@@ -95,9 +95,52 @@ export function createMultiplayerClient({
   const departedPeers = new Map();
   let players = [{ id: identity.id, name: identity.name, device: identity.device, lastSeenMs: now() }];
   let lastSavedAt = 0;
+  let lastServerRevision = 0;
+  let visibleSaveKey = null;
   let membership = 0;
   let eventNumber = 0;
+  let saveNumber = 0;
+  let postInFlightToken = 0;
+  let nextPostToken = 0;
+  const outboundQueue = [];
   const seenEventKeys = new Set();
+  const sentSaveKeys = new Set();
+
+  function clearQueuedSave() {
+    postInFlightToken = 0;
+    for (const entry of outboundQueue.splice(0)) {
+      for (const resolve of entry.resolvers) resolve({ ok: false });
+    }
+  }
+
+  function isSelfEchoedSave(save) {
+    return Boolean(
+      save &&
+      typeof save === 'object' &&
+      save.savedBy === identity.id &&
+      typeof save.saveSeq === 'number' &&
+      sentSaveKeys.has(`${save.savedBy}:${save.saveSeq}`)
+    );
+  }
+
+  function saveKey(save) {
+    return `${save.savedBy}:${save.saveSeq}`;
+  }
+
+  function observeCloudSave(save, outboundSave = null) {
+    const revision = Number(save?.updatedAt) || 0;
+    if (!save || revision <= lastServerRevision) return;
+    lastServerRevision = revision;
+    lastSavedAt = Math.max(lastSavedAt, revision);
+    // An older acknowledgement cannot replace a newer optimistic/queued snapshot.
+    if (outboundSave && outboundSave.saveSeq < saveNumber) return;
+    const selfEcho = isSelfEchoedSave(save);
+    if (selfEcho && (save.saveSeq < saveNumber || visibleSaveKey === saveKey(save))) return;
+    // A newer self acknowledgement must restore our committed snapshot if a peer poll replaced it.
+    visibleSaveKey = saveKey(save);
+    persistLocalWorldSave(roomId, save);
+    onWorldLoaded?.(save, storageBackend);
+  }
 
   function sanitizePeerDevice(device, name) {
     if (device === 'phone' || device === 'tablet' || device === 'laptop') return device;
@@ -345,11 +388,7 @@ export function createMultiplayerClient({
       cosmosEnabled = Boolean(data.cosmosEnabled);
       applyCloudRoster(data.players);
       rebuildPlayers();
-      if (data.worldSave && (!lastSavedAt || (data.worldSave.updatedAt || 0) > lastSavedAt)) {
-        lastSavedAt = data.worldSave.updatedAt || now();
-        persistLocalWorldSave(roomId, data.worldSave);
-        onWorldLoaded?.(data.worldSave, storageBackend);
-      }
+      observeCloudSave(data.worldSave);
       handleIncomingEvents(data.events || []);
       emitStatus();
     } catch {
@@ -373,7 +412,11 @@ export function createMultiplayerClient({
     connected = true;
     lastSeq = 0;
     lastSavedAt = 0;
+    lastServerRevision = 0;
+    visibleSaveKey = null;
     seenEventKeys.clear();
+    sentSaveKeys.clear();
+    clearQueuedSave();
     rebuildPlayers();
     attachBroadcastChannel(roomId);
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -386,6 +429,7 @@ export function createMultiplayerClient({
     const localSave = loadLocalWorldSave(roomId);
     if (localSave) {
       lastSavedAt = localSave.updatedAt || now();
+      visibleSaveKey = saveKey(localSave);
       onWorldLoaded?.(localSave, 'local-cache');
     }
 
@@ -408,6 +452,8 @@ export function createMultiplayerClient({
   function leave() {
     membership++;
     connected = false;
+    sentSaveKeys.clear();
+    clearQueuedSave();
     detachPageHide();
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     if (channel) {
@@ -423,12 +469,72 @@ export function createMultiplayerClient({
     emitStatus();
   }
 
+  async function postToCloud(epoch, kind, payload, outboundSave) {
+    if (epoch !== membership || !connected) return { ok: false };
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        signal: AbortSignal.timeout(5000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomId,
+          playerId: identity.id,
+          playerName: identity.name,
+          device: identity.device,
+          kind,
+          since: lastSeq,
+          payload,
+          worldSave: outboundSave
+        })
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (epoch !== membership || data.roomId !== roomId) return { ok: false };
+      if (data.storageBackend === 'ephemeral-fallback') throw new Error('No room backend');
+      storageBackend = data.storageBackend || 'cloudflare-durable-sqlite';
+      cosmosEnabled = Boolean(data.cosmosEnabled);
+      applyCloudRoster(data.players);
+      rebuildPlayers();
+      observeCloudSave(data.worldSave, outboundSave);
+      handleIncomingEvents(data.events || []);
+      emitStatus();
+      return { ok: true, cloud: true, data };
+    } catch {
+      if (epoch !== membership) return { ok: false };
+      storageBackend = 'local-browser+broadcast';
+      rebuildPlayers();
+      emitStatus();
+      return { ok: true, localOnly: true };
+    }
+  }
+
+  function startNextPost() {
+    if (postInFlightToken || !connected || !outboundQueue.length) return;
+    const next = outboundQueue.shift();
+    const token = ++nextPostToken;
+    postInFlightToken = token;
+    void postToCloud(next.epoch, next.kind, next.payload, next.worldSave).then(result => {
+      for (const resolve of next.resolvers) resolve(result);
+      if (postInFlightToken !== token) return;
+      postInFlightToken = 0;
+      startNextPost();
+    });
+  }
+
   async function send(kind, payload = {}, worldSave = null) {
     const epoch = membership;
     if (kind !== 'HEARTBEAT') payload = { ...payload, eventId: ++eventNumber };
-    if (worldSave) {
-      lastSavedAt = now();
-      persistLocalWorldSave(roomId, worldSave);
+    let outboundSave = worldSave;
+    if (worldSave && typeof worldSave === 'object') {
+      const saveSeq = ++saveNumber;
+      outboundSave = { ...worldSave, savedBy: identity.id, saveSeq };
+      sentSaveKeys.add(`${identity.id}:${saveSeq}`);
+      if (sentSaveKeys.size > 64) {
+        sentSaveKeys.delete(sentSaveKeys.values().next().value);
+      }
+      lastSavedAt = Math.max(lastSavedAt, now());
+      visibleSaveKey = saveKey(outboundSave);
+      persistLocalWorldSave(roomId, outboundSave);
     }
     const localEvent = {
       ts: now(),
@@ -443,45 +549,24 @@ export function createMultiplayerClient({
     }
     if (!connected) return { ok: true, localOnly: true };
 
-    try {
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        signal: AbortSignal.timeout(5000),
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          roomId,
-          playerId: identity.id,
-          playerName: identity.name,
-          device: identity.device,
-          kind,
-          since: lastSeq,
-          payload,
-          worldSave
-        })
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data = await resp.json();
-      if (epoch !== membership || data.roomId !== roomId) return { ok: false };
-      if (data.storageBackend === 'ephemeral-fallback') throw new Error('No room backend');
-      storageBackend = data.storageBackend || 'cloudflare-durable-sqlite';
-      cosmosEnabled = Boolean(data.cosmosEnabled);
-      applyCloudRoster(data.players);
-      rebuildPlayers();
-      if (data.worldSave && lastSeq === 0 && !worldSave) {
-        lastSavedAt = data.worldSave.updatedAt || now();
-        persistLocalWorldSave(roomId, data.worldSave);
-        onWorldLoaded?.(data.worldSave, storageBackend);
+    return new Promise(resolve => {
+      const resolvers = [resolve];
+      if (outboundSave) {
+        for (let i = outboundQueue.length - 1; i >= 0; i--) {
+          const previous = outboundQueue[i];
+          if (!previous.worldSave) continue;
+          if (previous.kind === 'SAVE_WORLD') {
+            outboundQueue.splice(i, 1);
+            resolvers.push(...previous.resolvers);
+          } else {
+            previous.worldSave = null;
+          }
+        }
       }
-      handleIncomingEvents(data.events || []);
-      emitStatus();
-      return { ok: true, cloud: true, data };
-    } catch {
-      if (epoch !== membership) return { ok: false };
-      storageBackend = 'local-browser+broadcast';
-      rebuildPlayers();
-      emitStatus();
-      return { ok: true, localOnly: true };
-    }
+      // Preserve every event's POST order; only superseded snapshots/save-only entries coalesce.
+      outboundQueue.push({ epoch, kind, payload, worldSave: outboundSave, resolvers });
+      startNextPost();
+    });
   }
 
   return {

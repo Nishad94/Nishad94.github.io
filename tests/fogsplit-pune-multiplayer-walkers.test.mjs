@@ -845,11 +845,23 @@ test('people-ui: clicking a remote human walker opens & focuses Room chat and NE
   ui.dispose();
 });
 
-test('people.js renders chips strictly with textContent (never innerHTML) and cleans up remote walkers on dispose', () => {
+test('people.js renders chips strictly with textContent (never innerHTML) and cleans up remote walkers and InstancedMesh buffers on dispose', () => {
   const src = readFileSync(new URL('../fogsplit/pune/people.js', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /\.innerHTML\s*=/, 'people.js must never assign innerHTML for player/character chips');
   assert.match(src, /remoteChips\.clear\(\)/);
   assert.match(src, /remoteTracker\.clear\(\)/);
   assert.match(src, /auraGeo\.dispose\(\)/);
   assert.match(src, /auraMat\.dispose\(\)/);
+
+  const disposeStart = src.indexOf('dispose() {');
+  assert.ok(disposeStart > 0);
+  const disposeBody = src.slice(disposeStart);
+  const detachIdx = disposeBody.indexOf('group.removeFromParent()');
+  const crowdDisposeIdx = disposeBody.indexOf('mesh.dispose()');
+  const auraDisposeIdx = disposeBody.indexOf('humanAuraMesh.dispose()');
+  const catDisposeIdx = disposeBody.indexOf('disposeGroupResources(catHolder)');
+  assert.ok(detachIdx > 0, 'people.dispose must detach group');
+  assert.ok(crowdDisposeIdx > 0 && crowdDisposeIdx < detachIdx, 'crowd InstancedMesh.dispose() must run before detaching people.group');
+  assert.ok(auraDisposeIdx > 0 && auraDisposeIdx < detachIdx, 'remote-player aura InstancedMesh.dispose() must run before detaching people.group');
+  assert.ok(catDisposeIdx > 0 && catDisposeIdx < detachIdx, 'catHolder resources must dispose before detaching people.group');
 });

@@ -10,6 +10,7 @@ import { INSTANCE_STRIDE } from './buildings.js';
 import { SEGMENT_STRIDE } from './structures.js';
 import { TREE_STRIDE } from './vegetation.js';
 import { createPeople } from './people.js';
+import { disposeGroupResources } from './dispose.js';
 import { createSurfaceDetailController } from '../surface-detail.js';
 import { computeZoomScale } from '../scale-lod.js';
 
@@ -839,9 +840,12 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
   const modernFacade = track(createFacadeMaterial({ kind: 'modern', tileU: 0.021, tileV: 0.1, roofColor: '#4a525c', emissiveIntensity: 0.52, roughness: 0.66, metalness: 0.14 }));
   const towerFacade = track(createFacadeMaterial({ kind: 'tower', tileU: 0.024, tileV: 0.1, roofColor: '#253242', emissiveIntensity: 0.64, roughness: 0.22, metalness: 0.68 }));
 
-  if (oldCount) group.add(boxInstances(oldData, oldCount, oldCityFacade, PALETTE.oldCity, { castShadow: quality === 'high' }));
-  if (modCount) group.add(boxInstances(modData, modCount, modernFacade, PALETTE.modern, { castShadow: quality === 'high' }));
-  if (towers.count) group.add(boxInstances(towers.instances, towers.count, towerFacade, PALETTE.tower, { castShadow: true }));
+  const focusOccluders = [
+    oldCount && boxInstances(oldData, oldCount, oldCityFacade, PALETTE.oldCity, { castShadow: quality === 'high' }),
+    modCount && boxInstances(modData, modCount, modernFacade, PALETTE.modern, { castShadow: quality === 'high' }),
+    towers.count && boxInstances(towers.instances, towers.count, towerFacade, PALETTE.tower, { castShadow: true })
+  ].filter(Boolean);
+  group.add(...focusOccluders);
 
   // --- bridges & sculpted architectural elevated metro ---
   const deckMat = track(new THREE.MeshStandardMaterial({ color: '#8f969e', roughness: 0.74, metalness: 0.08 }));
@@ -1003,6 +1007,7 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
 
   return {
     heightAt: field.heightAt,
+    focusOccluders,
     labels,
     landmarks: landmarks.placed,
     reservoirs: landmarks.reservoirs || [],
@@ -1037,26 +1042,4 @@ export function buildPuneScene({ prepared, group, anisotropy = 8, surfaceDetail 
       for (const d of disposables) d.dispose?.();
     }
   };
-}
-
-function disposeGroupResources(group, externalNormalMap) {
-  const seen = new Set();
-  const free = r => {
-    if (!r || seen.has(r) || r === externalNormalMap) return;
-    seen.add(r);
-    r.dispose?.();
-  };
-  group.traverse(o => {
-    free(o.geometry);
-    const m = o.material;
-    if (!m) return;
-    for (const mm of Array.isArray(m) ? m : [m]) {
-      free(mm.map);
-      free(mm.emissiveMap);
-      free(mm.alphaMap);
-      free(mm.normalMap);
-      free(mm.bumpMap);
-      free(mm);
-    }
-  });
 }

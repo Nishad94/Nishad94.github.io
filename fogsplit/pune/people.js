@@ -4,8 +4,9 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { PERSON_SCALE, CAT_SCALE, createCrowd, buildWalkNet, backgroundPersona } from './people-data.js';
+import { PERSON_SCALE, CAT_SCALE, createCrowd, buildWalkNet, backgroundPersona, heroZones, clampOutsideHero } from './people-data.js';
 import { MAX_REMOTE_PLAYERS, HUMAN_BADGE, HUMAN_RING_COLOR, createRemotePlayerTracker, isHumanWalker } from './remote-players.js';
+import { disposeGroupResources } from './dispose.js';
 
 const FLAG = { skirt: 1, tunic: 2, bag: 4, cap: 8, shawl: 16, topi: 32, apron: 64 };
 
@@ -183,6 +184,7 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
   const radius = quality === 'high' ? 1.8 : quality === 'medium' ? 1.5 : 1.1;
   const net = buildWalkNet(vectors);
   const crowd = createCrowd({ net, seed, pool, radius });
+  const zones = heroZones();
   const remoteTracker = createRemotePlayerTracker({ net });
   const { walkers } = crowd;
   const group = new THREE.Group();
@@ -300,7 +302,7 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
   const catWalker = walkers.find(w => w.cat);
   const abort = new AbortController();
   loadCatModel({ url: catUrl, signal: abort.signal }).then(res => {
-    if (abort.signal.aborted) return;
+    if (abort.signal.aborted) { disposeGroupResources(res.object); return; }
     catHolder = res.object; catInfo = { source: res.source, error: res.error };
     group.add(catHolder);
   });
@@ -388,6 +390,7 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
       catHolder.scale.setScalar(zoom);
       catHolder.position.set(catWalker.x, catWalker.y + Math.abs(Math.sin(catWalker.phase)) * CAT_SCALE * 0.03 * catWalker.amp, catWalker.z);
       catHolder.rotation.y = catWalker.yaw;
+      catHolder.rotation.z = catWalker.state === 'talk' || !catWalker.externalPose ? 0 : (catWalker.roll || 0);
     }
 
     const place = (ring, w) => {
@@ -533,13 +536,59 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
     }
   }
 
+  function setExternalPose(id, pose) {
+    const w = named.find(x => x.person?.id === id);
+    if (!w || !pose || w.state === 'talk') return null;
+    if (!Number.isFinite(pose.x) || !Number.isFinite(pose.z)) return null;
+    const pos = clampOutsideHero(zones, pose.x, pose.z);
+    w.externalPose = true;
+    w.x = pos.x;
+    w.z = pos.z;
+    if (Number.isFinite(pose.yaw)) {
+      w.yaw = pose.yaw;
+      w.hx = Math.sin(pose.yaw);
+      w.hz = Math.cos(pose.yaw);
+    }
+    w.y = groundY(w.x, w.z, w.hx, w.hz);
+    const stepDist = Number.isFinite(pose.stepDist) ? Math.max(0, pose.stepDist) : 0;
+    if (stepDist > 0) {
+      w.phase += (stepDist / (0.8 * (w.cat ? 0.5 : 1) * PERSON_SCALE * (w.height || 1))) * Math.PI * 2;
+    }
+    w.amp = Number.isFinite(pose.amp) ? pose.amp : (stepDist > 1e-5 ? 1 : 0);
+    w.roll = Number.isFinite(pose.roll) ? pose.roll : 0;
+    if (w === catWalker && catHolder) {
+      const zoom = catWalker.zoom || 1;
+      catHolder.scale.setScalar(zoom);
+      catHolder.position.set(
+        catWalker.x,
+        catWalker.y + Math.abs(Math.sin(catWalker.phase)) * CAT_SCALE * 0.03 * catWalker.amp,
+        catWalker.z
+      );
+      catHolder.rotation.y = catWalker.yaw;
+      catHolder.rotation.z = catWalker.roll;
+    }
+    return { x: w.x, y: w.y, z: w.z, yaw: w.yaw };
+  }
+
+  function clearExternalPose(id) {
+    const w = named.find(x => x.person?.id === id);
+    if (!w) return;
+    w.externalPose = false;
+    w.roll = 0;
+    if (w === catWalker && catHolder) {
+      catHolder.rotation.z = 0;
+    }
+  }
+
   return {
     group, crowd, mesh,
+    avoidZones: zones,
     get peopleMode() { return peopleMode; },
     get suspended() { return suspended; },
     get selected() { return selected; },
     get remotePlayers() { return remoteTracker.list(); },
     named, update, pick, select, setPeopleMode, setSuspended,
+    setExternalPose, clearExternalPose,
     setRemotePlayers, reportRemotePlayerPosition,
     findRemotePlayer: id => remoteTracker.get(id),
     // Closest active unnamed pedestrian to a world point; lets checks tap "anyone on the street" without screen coordinates.
@@ -559,10 +608,13 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
       for (const el of remoteChips.values()) el.remove();
       remoteChips.clear();
       remoteTracker.clear();
-      layer.remove(); geo.dispose(); mat.dispose(); ringGeo.dispose();
+      layer.remove();
+      mesh.dispose();
+      humanAuraMesh.dispose();
+      geo.dispose(); mat.dispose(); ringGeo.dispose();
       auraGeo.dispose(); auraTex?.dispose(); auraMat.dispose();
       selRing.material.dispose(); hoverRing.material.dispose();
-      catHolder?.traverse(o => { o.geometry?.dispose?.(); const m = o.material; if (m) for (const mm of Array.isArray(m) ? m : [m]) { mm.map?.dispose?.(); mm.dispose?.(); } });
+      if (catHolder) disposeGroupResources(catHolder);
       group.removeFromParent();
     }
   };
