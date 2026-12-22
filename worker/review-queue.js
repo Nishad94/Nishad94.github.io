@@ -6,8 +6,10 @@ import { DAY, enabled, REPO, runtime, TICK } from './review-runtime.js';
 
 const LEASE = 120_000;
 // Preserve the failed job's evidence. A bounded final stage can report the
-// failure even when the last attempt died or tripped a dependency circuit.
-const notify = `attempts>=5 AND stage IN ('agent','batch') AND json_extract(progress,'$.issue') IS NOT NULL`;
+// failure even when the last attempt died or tripped a dependency circuit. A
+// merged batch may own a marked issue whose number was never saved.
+const notify = `attempts>=5 AND stage IN ('agent','batch') AND (json_extract(progress,'$.issue') IS NOT NULL OR
+  (json_extract(progress,'$.key') IS NOT NULL AND json_extract(progress,'$.base')='master'))`;
 const recover = `state=CASE WHEN attempts<5 OR (${notify}) THEN 'queued' ELSE 'dead' END,
   stage=CASE WHEN ${notify} THEN 'notify' ELSE stage END,
   attempts=CASE WHEN ${notify} THEN 0 ELSE attempts END,lease=0`;

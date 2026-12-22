@@ -82,11 +82,15 @@ cannot undo an external write: inspect the recorded marker and ref first.
   `status:blocked` with one marked note. After exhausted retries or an expired
   final lease, a bounded `notify` stage attempts that update before the job
   stays dead. A `notify` retry only retries notification, not the repair.
+  A follow-up whose number was never saved is rediscovered through its marker
+  and ownership checks before it is blocked.
   After correcting the cause, requeue only the inspected row:
   `UPDATE dispatch_jobs SET state='queued',attempts=0,due=0 WHERE state='dead' AND id='<job-id>';`
 - The dispatcher rechecks the PR, waits 15 minutes after observing a new open
-  head and skips drafts, protected work and forks. Protected or ambiguous
-  references preserve progress for reinspection rather than exhausting retries.
+  head and skips drafts, protected work and forks. Protected, ambiguous or
+  missing references (REST 404 or GraphQL `NOT_FOUND`) preserve progress for
+  reinspection rather than exhausting retries; transport and rate-limit
+  failures still retry.
   Up to 20 non-closing references are checked in a single request per
   inspection, including the final check before each write.
 - Inline patches must replace unique complete lines in one allowed regular

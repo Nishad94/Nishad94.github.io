@@ -140,10 +140,27 @@ export async function linkedIssues(pr, api) {
     const fields = refs.map(n => `i${n}:issue(number:${n}) {
       number title body labels(first:100) { nodes { name } pageInfo { hasNextPage } }
     }`).join('\n');
-    const result = await api('graphql', { query: `query DispatchIssues {
-      repository(owner:"Nishad94",name:"Nishad94.github.io") { ${fields} }
-    }` });
-    if (result?.errors?.length || !result?.data?.repository) throw new Error('Incomplete linked issue response.');
+    let result;
+    try {
+      result = await api('graphql', { query: `query DispatchIssues {
+        repository(owner:"Nishad94",name:"Nishad94.github.io") { ${fields} }
+      }` });
+    } catch (error) {
+      // The Worker runtime rejects any GraphQL error but keeps its details.
+      if (!Array.isArray(error?.errors)) throw error;
+      result = { errors: error.errors, data: error.data };
+    }
+    if (result?.errors?.length) {
+      // A missing issue, or a PR number, is deterministic until the PR body is
+      // corrected. Hold for reinspection; every other error still retries.
+      const aliases = new Set(refs.map(n => `i${n}`));
+      if (result.errors.every(e => e?.type === 'NOT_FOUND' && e.path?.length === 2 &&
+          e.path[0] === 'repository' && aliases.has(e.path[1]))) {
+        throw new ProvenanceHold('A linked reference is missing or is not an issue.');
+      }
+      throw new Error('Incomplete linked issue response.');
+    }
+    if (!result?.data?.repository) throw new Error('Incomplete linked issue response.');
     for (const number of refs) {
       const issue = result.data.repository[`i${number}`];
       issues.set(number, issueMetadata(number, issue, complete(issue?.labels, ProvenanceHold)));

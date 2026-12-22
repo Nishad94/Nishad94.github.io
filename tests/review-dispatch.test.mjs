@@ -386,38 +386,69 @@ test('protected or ambiguous references remain resumable; failed issue reads sti
   }
 });
 
-test('a missing linked issue holds a finding until a fresh scan sees the corrected reference', async t => {
-  const { seed, source, job, run, route, calls, env, ctx, db } = fixture(t);
-  await seed('ask', { saved: true });
-  source.body = 'Refs #123456';
-  route.handler = path => {
-    if (path === 'issues/123456') return new Response(null, { status: 404 });
-    assert.equal(path, 'issues/9');
-    return { number: 9, title: 'Related work', body: '', labels: [] };
-  };
-  for (let i = 0; i < 5; i++) {
+for (const batched of [false, true]) {
+  test(`a missing linked issue holds a finding until a fresh scan sees the corrected reference (batched=${batched})`, async t => {
+    const { seed, source, job, run, route, calls, env, ctx, db, id } = fixture(t);
+    await seed('ask', { saved: true });
+    // In a batched lookup a PR number fails the same way as a missing issue.
+    source.body = batched ? 'Refs #9, #123456, #7' : 'Refs #123456';
+    const related = n => ({ number: n, title: 'Related work', body: '', labels: batched ? page() : [] });
+    let failure = null;
+    route.handler = (path, method, body) => {
+      if (body?.query?.startsWith('query DispatchIssues')) {
+        if (failure) return failure();
+        const repository = {}, errors = [];
+        for (const [, n] of body.query.matchAll(/i(\d+):issue/g)) {
+          if (['123456', '7'].includes(n)) {
+            repository[`i${n}`] = null;
+            errors.push({ type: 'NOT_FOUND', path: ['repository', `i${n}`], message: `Could not resolve to an Issue with the number of ${n}.` });
+          } else repository[`i${n}`] = related(Number(n));
+        }
+        return errors.length ? { data: { repository }, errors } : { data: { repository } };
+      }
+      if (path === 'issues/123456') return new Response(null, { status: 404 });
+      assert.equal(path, 'issues/9');
+      return related(9);
+    };
+    for (let i = 0; i < 5; i++) {
+      await run();
+      assert.equal(job().state, 'queued');
+      assert.equal(job().stage, 'ask');
+      assert.deepEqual(JSON.parse(job().progress), { saved: true });
+      assert.equal(job().attempts, 0);
+    }
+    const lookups = () => calls.filter(c => batched ? c.body?.query?.startsWith('query DispatchIssues') : c.path === 'issues/123456');
+    assert.equal(lookups().length, 5);
+    if (batched) {
+      // Other GraphQL errors and rate limits still consume a retry.
+      const held = job().due;
+      for (const error of [{ type: 'FORBIDDEN', path: ['repository', 'i9'] }, { type: 'RATE_LIMITED' }]) {
+        failure = () => ({ data: null, errors: [error] });
+        await runOne(env, id, Math.max(job().due, ctx.now) + TICK);
+        assert.equal(job().attempts, 1);
+        db.prepare(`UPDATE dispatch_jobs SET attempts=0,due=? WHERE id=?`).run(held, id);
+        db.exec(`DELETE FROM dispatch_control`);
+      }
+      failure = null;
+    }
+
+    const heldDue = job().due;
+    source.body = batched ? 'Refs #9, #10' : 'Refs #9';
+    if (batched) route.handler = (path, method, body) => {
+      assert.ok(body?.query?.startsWith('query DispatchIssues'));
+      return { data: { repository: { i9: related(9), i10: related(10) } } };
+    };
+    await enqueue(ctx, 7, 'scan', true);
+    await runOne(env, '7:scan', ctx.now);
+    assert.equal(db.prepare("SELECT state FROM dispatch_jobs WHERE id='7:scan'").get().state, 'done');
+    assert.ok(job().due < heldDue);
     await run();
     assert.equal(job().state, 'queued');
     assert.equal(job().stage, 'ask');
-    assert.deepEqual(JSON.parse(job().progress), { saved: true });
+    assert.deepEqual(JSON.parse(job().progress), {});
     assert.equal(job().attempts, 0);
-  }
-  assert.equal(calls.filter(c => c.path === 'issues/123456').length, 5);
-
-  const heldDue = job().due;
-  source.body = 'Refs #9';
-  await enqueue(ctx, 7, 'scan', true);
-  await runOne(env, '7:scan', ctx.now);
-  assert.equal(db.prepare("SELECT state FROM dispatch_jobs WHERE id='7:scan'").get().state, 'done');
-  assert.ok(job().due < heldDue);
-  await run();
-  assert.equal(job().state, 'queued');
-  assert.equal(job().stage, 'ask');
-  assert.deepEqual(JSON.parse(job().progress), {});
-  assert.equal(job().attempts, 0);
-  assert.equal(calls.filter(c => c.path === 'issues/9').length, 2);
-});
-
+  });
+}
 test('a linked issue hold set during classification blocks the write without a failed attempt', async t => {
   const { seed, run, source, env, route, job, calls } = fixture(t);
   await seed();
@@ -853,16 +884,20 @@ for (const optIn of [false, true]) {
   });
 }
 
-test('rate-limited assignment retains its exact issue and cannot resume after an operator blocks it', async t => {
+for (const secondary of [false, true]) {
+test(`rate-limited assignment retains its exact issue and cannot resume after an operator blocks it (secondary=${secondary})`, async t => {
   const { env, seed, run, job, issue, calls, route, id } = ownedIssue(t);
   env.DISPATCH_AGENT_ASSIGNMENT = 'on';
   const handler = route.handler;
-  route.handler = (path, ...args) => path.endsWith('/assignees')
-    ? new Response(null, { status: 403, headers: { 'retry-after': '600' } }) : handler(path, ...args);
+  // A secondary limit can be a 403 with remaining primary quota and no Retry-After.
+  const limited = () => secondary ? Response.json({ message: 'You have exceeded a secondary rate limit. Please wait.' },
+    { status: 403, headers: { 'x-ratelimit-remaining': '4000' } }) : new Response(null, { status: 403, headers: { 'retry-after': '600' } });
+  route.handler = (path, ...args) => path.endsWith('/assignees') ? limited() : handler(path, ...args);
   await seed('batch');
   await run();
   const { github_until } = (await runtime(env).load()).control;
-  assert.ok(github_until > job().due);
+  assert.ok(github_until >= job().due);
+  assert.equal(job().state, 'queued');
   assert.equal(job().attempts, 1);
   assert.equal(JSON.parse(job().progress).issue, issue.number);
   issue.labels = [{ name: 'review-followup' }, { name: 'status:blocked' }];
@@ -872,6 +907,7 @@ test('rate-limited assignment retains its exact issue and cannot resume after an
   assert.equal(calls.filter(c => c.path.endsWith('/assignees')).length, 1);
   assert.ok(!calls.some(c => c.path === 'issues' || c.method === 'PATCH'));
 });
+}
 
 test('a label change on the last read prevents assignment; a removed ownership marker prevents cleanup', async t => {
   const { env, seed, run, job, issue, calls, comments, route } = ownedIssue(t);
@@ -893,6 +929,69 @@ test('a label change on the last read prevents assignment; a removed ownership m
   assert.ok(!calls.some(c => c.path.endsWith('/assignees') || c.path === 'issues' || c.method === 'PATCH'));
 });
 
+test('a rediscovered follow-up is saved before a missing-link handoff so cleanup can block it', async t => {
+  const { seed, run, job, issue, comments, calls } = ownedIssue(t);
+  issue.body = marker('agent:7:1');
+  await seed('batch');
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.equal(JSON.parse(job().progress).issue, 81);
+  assert.equal(calls.filter(c => c.path.startsWith('issues?')).length, 1);
+  assert.equal(comments.length, 1);
+  assert.ok(comments[0].body.includes(marker('blocked:agent:7:1')));
+  assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
+});
+
+for (const merged of [false, true]) {
+  test(`edited feedback during patch recovery restarts without a destination handoff (merged=${merged})`, async t => {
+    const { seed, run, job, source, route, calls, db } = fixture(t);
+    if (merged) source.state = 'MERGED';
+    await seed('apply', { parent });
+    db.exec(`UPDATE dispatch_jobs SET revision='edited-before'`);
+    if (merged) db.prepare('UPDATE dispatch_heads SET fix_base=? WHERE pr=7').run(parent);
+    route.handler = (path, method) => {
+      if (method !== 'GET') return {};
+      if (path === `git/commits/${sha}`) return { message: 'unrelated', parents: [{ sha: revert }] };
+      if (path.startsWith('git/ref/')) return new Response(null, { status: 404 });
+      throw new Error(`Unexpected request ${path}`);
+    };
+    await run();
+    assert.equal(job().stage, 'new');
+    assert.equal(job().state, 'queued');
+    assert.equal(job().generation, 1);
+    assert.ok(!calls.some(c => c.path.endsWith('/replies') || c.path.endsWith('/comments')));
+  });
+}
+
+test('a merged-source retry keeps its saved master destination; the owned fix branch must stay put', async t => {
+  const { seed, run, job, route, issue, calls, env, db, data } = ownedIssue(t);
+  env.DISPATCH_AGENT_ASSIGNMENT = 'on';
+  const handler = route.handler;
+  let master = revert;
+  route.handler = (path, method, body) => {
+    if (path === 'git/ref/heads/master') return { object: { sha: master } };
+    if (path === 'issues/81/assignees') {
+      issue.assignees = [{ login: 'copilot-swe-agent[bot]' }];
+      return issue;
+    }
+    if (path === 'git/ref/heads/review-dispatch/fix-7') return { object: { sha: master } };
+    return handler(path, method, body);
+  };
+  const saved = { ...data, destination: parent, tag: 'dispatch-7-1', parent: sha, items: ['7:inline:17'],
+    revisions: { '7:inline:17': '' } };
+  db.prepare('INSERT INTO dispatch_rounds VALUES(?,?,?)').run(7, parent, 1);
+  await seed('batch', saved);
+  await run();
+  assert.equal(job().stage, 'agent');
+  assert.equal(JSON.parse(job().progress).destination, parent);
+  assert.ok(!calls.some(c => c.path === 'git/ref/heads/master'));
+  db.prepare('UPDATE dispatch_heads SET fix_base=? WHERE pr=7').run(parent);
+  await seed('batch', saved);
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.match(calls.filter(c => c.path.endsWith('/replies')).at(-1).body.body, /missing or changed/);
+});
+
 test('timeout handoff marks an owned issue once, retaining unrelated labels and respecting holds', async t => {
   const { seed, run, issue, comments, calls, data } = ownedIssue(t);
   data.started -= 86_400_000;
@@ -910,10 +1009,11 @@ test('timeout handoff marks an owned issue once, retaining unrelated labels and 
   assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
 });
 
-for (const expired of [false, true]) {
-  test(`terminal repair failures report the blocked issue before staying dead (expired=${expired})`, async t => {
+for (const [expired, known] of [[false, true], [true, true], [false, false], [true, false]]) {
+  test(`terminal repair failures report the blocked issue before staying dead (expired=${expired}, saved issue=${known})`, async t => {
     const { seed, run, job, db, data, env, issue, comments } = ownedIssue(t);
-    await seed('agent', data);
+    // An unsaved number is rediscovered through the marker before cleanup.
+    await seed('agent', known ? data : { ...data, issue: undefined });
     if (expired) {
       db.exec(`UPDATE dispatch_jobs SET state='leased',lease=1,attempts=5`);
       await sweep(env);
@@ -1019,8 +1119,29 @@ async function stackedRepair(t) {
     assert.ok(!f.calls.some(c => c.method === 'PUT'));
     return f.job().stage;
   };
-  return { ...f, fix, files, check };
+  return { ...f, data, fix, files, check };
 }
+
+test('regression evidence is required per application finding and accepts Python and PowerShell suites', async t => {
+  const { data, fix, files, source, check, calls } = await stackedRepair(t);
+  const app = { ...thread(18) };
+  app.comments.nodes[0].path = 'inference/gateway.py';
+  source.reviewThreads.nodes.push(app);
+  data.items.push('7:inline:18');
+  data.revisions['7:inline:18'] = '';
+  files.push({ filename: 'inference/gateway.py', changes: 2, additions: 1 },
+    { filename: 'tests/gateway_test.py', changes: 3, additions: 3 });
+  fix.body += `\nFixed 7:inline:18 at ${sha}`;
+  assert.equal(await check(), 'handoff');
+  assert.match(calls.at(-1).body.body, /missing verified outcomes/);
+  // The test-only finding needs no regression line even beside an application fix.
+  fix.body += '\nRegression 7:inline:18: tests/gateway_test.py';
+  assert.equal(await check(), 'agent');
+  assert.match(calls.at(-1).body.body, /squash manually/);
+  files[2].filename = 'tests/tunnel-health.test.ps1';
+  fix.body = fix.body.replace('tests/gateway_test.py', 'tests/tunnel-health.test.ps1');
+  assert.equal(await check(), 'agent');
+});
 
 test('resolved owner replies are independently revisioned; an edit can stop landing without reopening a thread', async t => {
   const { fix, db, check, calls } = await stackedRepair(t);
@@ -1238,7 +1359,7 @@ test('agent wait reaches a marked owner handoff even without a matching repair',
 test('stacked outcomes require the actual squash build, fresh parent review and evidence per finding', async t => {
   const { seed, run, source, route, job, calls } = fixture(t);
   const data = { key: 'agent:7:1', tag: 'dispatch-7-1', parent, base: 'feature', squash: sha, items: ['7:inline:17'],
-    revisions: { '7:inline:17': '' } };
+    revisions: { '7:inline:17': '' }, repairHead: tree };
   await seed('agent', data);
   source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.mjs';
   source.comments.nodes.push({ author: { login: owner }, body: marker(data.key) });
@@ -1272,6 +1393,11 @@ test('stacked outcomes require the actual squash build, fresh parent review and 
   await run();
   assert.equal(job().stage, 'handoff');
   assert.match(calls.at(-1).body.body, /uninspected parent/);
+  // A child squashed before its inspected head was saved cannot be trusted.
+  await seed('agent', { ...data, repairHead: undefined });
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.match(calls.at(-1).body.body, /uninspected parent or child/);
   await seed('agent', data);
   await run();
   assert.equal(job().stage, 'resolved');

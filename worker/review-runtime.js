@@ -151,17 +151,25 @@ export function runtime(env, now = Date.now(), intakeBatch) {
       }
       const expiry = Date.parse(h.get('github-authentication-token-expiration'));
       if (Number.isFinite(expiry)) set('expiresAt', expiry);
-      if (!response.ok) throw Object.assign(new Error('GitHub HTTP error'), { status: response.status });
+      if (!response.ok) {
+        // A secondary rate limit can be a 403 without Retry-After or exhausted
+        // primary quota; only its bounded body distinguishes it from a denial.
+        const detail = response.status === 403 ? await boundedJSON(response).catch(() => null) : null;
+        throw Object.assign(new Error('GitHub HTTP error'), { status: response.status, limited: rateLimited(detail) });
+      }
       const data = response.status === 204 || (response.status === 202 && path.startsWith('hooks/')) ?
         null : await boundedJSON(response);
       if (graph && Array.isArray(data?.errors) && data.errors.some(rateLimited)) {
         throw Object.assign(new Error('GitHub GraphQL rate limit'), { status: 429 });
       }
-      if (graph && (data?.errors?.length || !data?.data)) throw new PayloadError('Incomplete GraphQL response');
+      if (graph && (data?.errors?.length || !data?.data)) {
+        // Callers may classify deterministic lookup errors such as NOT_FOUND.
+        throw Object.assign(new PayloadError('Incomplete GraphQL response'), { errors: data?.errors, data: data?.data });
+      }
       return data;
     } catch (error) {
       if (error instanceof PayloadError) throw error;
-      const denied = error.status === 403 &&
+      const denied = error.status === 403 && !error.limited &&
         !response.headers.has('retry-after') && response.headers.get('x-ratelimit-remaining') !== '0';
       if (denied && path.startsWith('hooks/')) count('redelivery.denied');
       else if (denied && path.endsWith('/assignees')) count('assignment.denied');

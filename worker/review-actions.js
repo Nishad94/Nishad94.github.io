@@ -178,7 +178,8 @@ async function openFix(ctx, p, sha) {
 
 async function apply(ctx, p, f, head, prior, revised) {
   const dest = await target(ctx, p, head);
-  if (!dest) return handoff(ctx, p, f, 'The earlier repair PR is no longer available for updates.');
+  // Edited feedback restarts the repair, so it must not tell the owner automation stopped.
+  if (!dest) return revised ? done('superseded') : handoff(ctx, p, f, 'The earlier repair PR is no longer available for updates.');
   const { branch, parent, create } = dest;
   const key = marker(`patch:${f.id}`);
   if (prior.parent && prior.parent !== parent) {
@@ -186,6 +187,7 @@ async function apply(ctx, p, f, head, prior, revised) {
     if (tip.message.split('\n').includes(key) && tip.parents?.[0]?.sha === prior.parent) {
       return p.state === 'MERGED' ? openFix(ctx, p, parent) : wait('ci', { ...prior, sha: parent });
     }
+    if (revised) return done('superseded');
     return handoff(ctx, p, f, 'The patch destination changed. Verify the new head before retrying.');
   }
   if (revised) return done('superseded');
@@ -232,8 +234,26 @@ function ownedFollowup(issue, data) {
     issue.labels.some(l => l.name === 'review-followup');
 }
 
+// Search the owner's recent issues for the follow-up marker. Merged sources
+// stop at their merge time; cleanup without one checks a bounded window.
+async function findFollowup(ctx, key, since) {
+  for (let page = 1; page <= 10; page++) {
+    const issues = await ctx.api(`issues?creator=Nishad94&state=all&sort=created&direction=desc&per_page=50&page=${page}`);
+    const issue = issues.find(i => !i.pull_request && i.user?.login === 'Nishad94' && i.body?.includes(marker(key)));
+    if (issue) return issue;
+    if (issues.length < 50 || (since && Date.parse(issues.at(-1).created_at) < Date.parse(since))) return null;
+  }
+  throw new Error('Incomplete follow-up search');
+}
+
 export async function blockFollowup(ctx, data) {
-  if (!data.issue || !data.key || ctx.mode !== 'on') return;
+  if (!data.key || ctx.mode !== 'on' || (!data.issue && data.base !== 'master')) return;
+  if (!data.issue) {
+    // Creation may have succeeded before its response or the next save was lost.
+    const found = await findFollowup(ctx, data.key);
+    if (!found) return;
+    data = { ...data, issue: found.number };
+  }
   const path = `issues/${data.issue}`;
   const issue = await ctx.api(path);
   if (!ownedFollowup(issue, data)) return;
@@ -257,20 +277,19 @@ async function followup(ctx, p, data, ids, message, links) {
   const { key } = data;
   let issue = data.issue ? await ctx.api(`issues/${data.issue}`) : null;
   if (data.issue && !issue) throw new Error('Incomplete follow-up response');
-  for (let page = 1; !issue; page++) {
-    const issues = await ctx.api(`issues?creator=Nishad94&state=all&sort=created&direction=desc&per_page=50&page=${page}`);
-    issue = issues.find(i => !i.pull_request && i.user?.login === 'Nishad94' && i.body?.includes(marker(key)));
-    if (issues.length < 50 || Date.parse(issues.at(-1).created_at) < Date.parse(p.mergedAt)) break;
-    if (page >= 10 && !issue) throw new Error('Incomplete follow-up search');
-  }
+  issue ??= await findFollowup(ctx, key, p.mergedAt);
   if (!issue) {
     issue = await ctx.api('issues', 'POST', { title: `Review follow-up for #${p.number}`,
       labels: ['review-followup','status:in-progress','priority:p2','bug','studio'],
       assignees: ['Nishad94'], body: text(key, message) });
     await ctx.action('follow-up');
   }
+  // Record a verified owned issue before any early handoff so cleanup can block it.
+  if (!data.issue && ownedFollowup(issue, { ...data, issue: issue.number })) {
+    data.issue = issue.number;
+    await ctx.saveBatch(ids, 'batch', data);
+  }
   if (!links.every(url => issue.body?.includes(url)) || issue.labels.some(l => l.name === 'status:blocked')) return null;
-  data.issue ??= issue.number;
   if (!ownedFollowup(issue, data)) return null;
   await ctx.saveBatch(ids, 'batch', data);
   if (!issue.assignees.some(a => agentLogin(a.login))) {
@@ -306,7 +325,9 @@ async function batch(ctx, p, f, head, progress) {
   }
   if (members.some(j => j.revision !== p.findings.get(j.id).revision)) return wait('batch', progress);
   let destination = progress.destination || p.headRefOid;
-  if (p.state === 'MERGED') {
+  if (p.state === 'MERGED' && (head.fix_base || !progress.destination)) {
+    // Only the dispatcher-owned fix branch must stay at the saved tip. Unrelated
+    // merges legitimately advance master, so a retry reuses its saved base.
     const branch = await optional(ctx, ref(head.fix_base ? fixBranch(p.number) : 'master'));
     if (!branch?.object?.sha || (progress.destination && progress.destination !== branch.object.sha)) {
       return handoff(ctx, p, f, 'The repair branch is missing or changed. Inspect the saved base before resuming.');
@@ -427,10 +448,15 @@ async function outcomes(ctx, fix, p, data) {
   if (files.length >= 100) return { verified, visualChange: false };
   const application = [...changed].some(needsRegression);
   const tests = files.filter(file => file.additions > 0 && file.status !== 'removed' &&
-    /(?:\.(?:test|spec)\.[cm]?[jt]sx?|_test\.go|(?:^|\/)test_[^/]+\.py)$/.test(file.filename));
+    /(?:\.(?:test|spec)\.[cm]?[jt]sx?|_test\.(?:go|py)|\.test\.ps1|(?:^|\/)test_[^/]+\.py)$/.test(file.filename));
+  const findingOf = id => p.findings.get(id.replace(/:r\d+$/, ''));
+  // Require regression evidence per application finding. Findings without a
+  // path, or application changes no listed finding owns, keep the batch rule.
+  const owned = data.items.some(id => findingOf(id)?.path && needsRegression(findingOf(id).path));
+  const required = finding => finding?.path ? needsRegression(finding.path) || (application && !owned) : application;
   for (const id of data.items) {
-    const finding = p.findings.get(id.replace(/:r\d+$/, ''));
-    if (application && !tests.some(file => reported.has(`Regression ${id}: ${file.filename}`))) continue;
+    const finding = findingOf(id);
+    if (required(finding) && !tests.some(file => reported.has(`Regression ${id}: ${file.filename}`))) continue;
     if (reported.has(`Fixed ${id} at ${fix.headRefOid}`) && finding?.id === id && !opposed(finding.answer) &&
         data.revisions?.[id] === finding.revision &&
         (finding.path ? changed.has(finding.path) : changed.size > 0)) verified.add(id);
@@ -540,8 +566,8 @@ async function land(ctx, p, f, stage, data) {
       return handoff(ctx, p, f, 'The parent no longer matches the merged repair.');
     }
     const merged = await ctx.api(`git/commits/${squash}`);
-    if (merged.parents?.length !== 1 || merged.parents[0].sha !== data.parent ||
-        (data.repairHead && data.repairHead !== fix.headRefOid)) {
+    // A child squashed before its inspected head was saved is never trusted.
+    if (merged.parents?.length !== 1 || merged.parents[0].sha !== data.parent || data.repairHead !== fix.headRefOid) {
       return handoff(ctx, p, f, 'The squash used an uninspected parent or child revision.');
     }
     data.squash = squash;

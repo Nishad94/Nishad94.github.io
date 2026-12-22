@@ -69,6 +69,22 @@ test('GitHub rate limits and transport failures including interrupted bodies tri
   assert.equal((await health(runtime(env))).dependencies.github.failures, count);
 });
 
+test('a 403 body naming a rate limit trips the circuit; a plain permission denial does not', async t => {
+  const { env } = fixture(t);
+  const headers = { 'x-ratelimit-remaining': '4000' };
+  const replies = [
+    Response.json({ message: 'You have exceeded a secondary rate limit.' }, { status: 403, headers }),
+    Response.json({ message: 'Resource not accessible by integration' }, { status: 403, headers })
+  ];
+  t.mock.method(globalThis, 'fetch', async () => replies.shift());
+  const limited = await runtime(env).load();
+  await assert.rejects(limited.api('issues/81/assignees', 'POST', {}), e => e.status === 403 && e.limited);
+  assert.equal(limited.control.github_until, limited.now + TICK);
+  const denied = await runtime(env).load();
+  await assert.rejects(denied.api('issues/81/assignees', 'POST', {}), e => e.status === 403 && !e.limited);
+  assert.equal(denied.control.github_until, undefined);
+});
+
 test('Workers AI JSON Mode failures use local fallback without affecting dependency health', async t => {
   const { env } = fixture(t);
   env.AI = { run: async () => { throw new Error("JSON Mode couldn't be met"); } };
