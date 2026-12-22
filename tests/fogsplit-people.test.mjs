@@ -197,6 +197,27 @@ test('landmark steering respects small frame budgets even when starting exactly 
   assert.equal(stopped.reached, false);
 });
 
+test('landmark steering settles at clamped radial goals without half-circle detours', () => {
+  const zones = [{ x: 1.234, z: 0.987, r: 0.192 }];
+  for (const angle of [0.1, 0.3, 1, 2.4]) {
+    const zone = zones[0];
+    const tx = zone.x + Math.cos(angle) * 0.01;
+    const tz = zone.z + Math.sin(angle) * 0.01;
+    let x = zone.x + Math.cos(angle) * 0.25;
+    let z = zone.z + Math.sin(angle) * 0.25;
+    let reached = false;
+    for (let i = 0; i < 100; i++) {
+      const step = stepOutsideHero(zones, x, z, tx, tz, 0.001);
+      assert.ok(step.stepDist <= 0.001 + 1e-12);
+      assert.equal(insideHero(zones, step.x, step.z), false);
+      assert.ok(Math.hypot(step.x - tx, step.z - tz) <= Math.hypot(x - tx, z - tz) + 1e-10);
+      x = step.x; z = step.z;
+      if (step.reached) { reached = true; break; }
+    }
+    assert.equal(reached, true, `radial arrival must settle at angle ${angle}`);
+  }
+});
+
 test('landmark steering preserves tangent, outward and zero-length steps', () => {
   const zones = [{ x: 0, z: 0, r: 0.05 }];
   const tangent = stepOutsideHero(zones, -0.02, 0.05, 0.02, 0.05, 0.04);

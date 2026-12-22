@@ -95,21 +95,22 @@ export function createMultiplayerClient({
   const departedPeers = new Map();
   let players = [{ id: identity.id, name: identity.name, device: identity.device, lastSeenMs: now() }];
   let lastSavedAt = 0;
+  let lastServerRevision = 0;
+  let visibleSaveKey = null;
   let membership = 0;
   let eventNumber = 0;
   let saveNumber = 0;
-  let saveInFlightToken = 0;
-  let nextSaveToken = 0;
-  let queuedSave = null;
+  let postInFlightToken = 0;
+  let nextPostToken = 0;
+  const outboundQueue = [];
   const seenEventKeys = new Set();
   const sentSaveKeys = new Set();
 
   function clearQueuedSave() {
-    saveInFlightToken = 0;
-    if (!queuedSave) return;
-    const prev = queuedSave;
-    queuedSave = null;
-    for (const resolve of prev.resolvers) resolve({ ok: false });
+    postInFlightToken = 0;
+    for (const entry of outboundQueue.splice(0)) {
+      for (const resolve of entry.resolvers) resolve({ ok: false });
+    }
   }
 
   function isSelfEchoedSave(save) {
@@ -120,6 +121,25 @@ export function createMultiplayerClient({
       typeof save.saveSeq === 'number' &&
       sentSaveKeys.has(`${save.savedBy}:${save.saveSeq}`)
     );
+  }
+
+  function saveKey(save) {
+    return `${save.savedBy}:${save.saveSeq}`;
+  }
+
+  function observeCloudSave(save, outboundSave = null) {
+    const revision = Number(save?.updatedAt) || 0;
+    if (!save || revision <= lastServerRevision) return;
+    lastServerRevision = revision;
+    lastSavedAt = Math.max(lastSavedAt, revision);
+    // An older acknowledgement cannot replace a newer optimistic/queued snapshot.
+    if (outboundSave && outboundSave.saveSeq < saveNumber) return;
+    const selfEcho = isSelfEchoedSave(save);
+    if (selfEcho && (save.saveSeq < saveNumber || visibleSaveKey === saveKey(save))) return;
+    // A newer self acknowledgement must restore our committed snapshot if a peer poll replaced it.
+    visibleSaveKey = saveKey(save);
+    persistLocalWorldSave(roomId, save);
+    onWorldLoaded?.(save, storageBackend);
   }
 
   function sanitizePeerDevice(device, name) {
@@ -368,13 +388,7 @@ export function createMultiplayerClient({
       cosmosEnabled = Boolean(data.cosmosEnabled);
       applyCloudRoster(data.players);
       rebuildPlayers();
-      if (data.worldSave && (!lastSavedAt || (data.worldSave.updatedAt || 0) > lastSavedAt)) {
-        lastSavedAt = data.worldSave.updatedAt || now();
-        if (!isSelfEchoedSave(data.worldSave)) {
-          persistLocalWorldSave(roomId, data.worldSave);
-          onWorldLoaded?.(data.worldSave, storageBackend);
-        }
-      }
+      observeCloudSave(data.worldSave);
       handleIncomingEvents(data.events || []);
       emitStatus();
     } catch {
@@ -398,6 +412,8 @@ export function createMultiplayerClient({
     connected = true;
     lastSeq = 0;
     lastSavedAt = 0;
+    lastServerRevision = 0;
+    visibleSaveKey = null;
     seenEventKeys.clear();
     sentSaveKeys.clear();
     clearQueuedSave();
@@ -413,6 +429,7 @@ export function createMultiplayerClient({
     const localSave = loadLocalWorldSave(roomId);
     if (localSave) {
       lastSavedAt = localSave.updatedAt || now();
+      visibleSaveKey = saveKey(localSave);
       onWorldLoaded?.(localSave, 'local-cache');
     }
 
@@ -478,17 +495,7 @@ export function createMultiplayerClient({
       cosmosEnabled = Boolean(data.cosmosEnabled);
       applyCloudRoster(data.players);
       rebuildPlayers();
-      if (data.worldSave) {
-        const serverTs = Number(data.worldSave.updatedAt) || 0;
-        if (outboundSave) {
-          // Keep the snapshot already persisted before POST so save acknowledgements never overwrite a newer local cache.
-          if (serverTs > lastSavedAt) lastSavedAt = serverTs;
-        } else if (lastSeq === 0 && !isSelfEchoedSave(data.worldSave)) {
-          lastSavedAt = Math.max(lastSavedAt, serverTs || now());
-          persistLocalWorldSave(roomId, data.worldSave);
-          onWorldLoaded?.(data.worldSave, storageBackend);
-        }
-      }
+      observeCloudSave(data.worldSave, outboundSave);
       handleIncomingEvents(data.events || []);
       emitStatus();
       return { ok: true, cloud: true, data };
@@ -501,21 +508,16 @@ export function createMultiplayerClient({
     }
   }
 
-  function startSerializedSave(epoch, kind, payload, outboundSave, resolvers = []) {
-    const token = ++nextSaveToken;
-    saveInFlightToken = token;
-    return postToCloud(epoch, kind, payload, outboundSave).then(result => {
-      for (const resolve of resolvers) resolve(result);
-      if (saveInFlightToken !== token) return result;
-      if (queuedSave && queuedSave.epoch === membership && connected) {
-        const next = queuedSave;
-        queuedSave = null;
-        startSerializedSave(next.epoch, next.kind, next.payload, next.worldSave, next.resolvers);
-      } else {
-        saveInFlightToken = 0;
-        if (queuedSave) clearQueuedSave();
-      }
-      return result;
+  function startNextPost() {
+    if (postInFlightToken || !connected || !outboundQueue.length) return;
+    const next = outboundQueue.shift();
+    const token = ++nextPostToken;
+    postInFlightToken = token;
+    void postToCloud(next.epoch, next.kind, next.payload, next.worldSave).then(result => {
+      for (const resolve of next.resolvers) resolve(result);
+      if (postInFlightToken !== token) return;
+      postInFlightToken = 0;
+      startNextPost();
     });
   }
 
@@ -531,6 +533,7 @@ export function createMultiplayerClient({
         sentSaveKeys.delete(sentSaveKeys.values().next().value);
       }
       lastSavedAt = Math.max(lastSavedAt, now());
+      visibleSaveKey = saveKey(outboundSave);
       persistLocalWorldSave(roomId, outboundSave);
     }
     const localEvent = {
@@ -546,29 +549,24 @@ export function createMultiplayerClient({
     }
     if (!connected) return { ok: true, localOnly: true };
 
-    if (outboundSave) {
-      if (saveInFlightToken === 0) {
-        return startSerializedSave(epoch, kind, payload, outboundSave);
-      }
-      // Serialize outbound save POSTs so an older saveSeq can never arrive at the room after a newer one.
-      // Coalesce multiple saves queued while one POST is in flight, flushing only the latest snapshot next.
-      return new Promise(resolve => {
-        const prev = queuedSave;
-        if (prev && prev.kind !== 'SAVE_WORLD') {
-          // Preserve non-save room events (e.g. CITY_EVOLVE / STORY_PITCH) without sending the superseded worldSave.
-          postToCloud(prev.epoch, prev.kind, prev.payload, null);
+    return new Promise(resolve => {
+      const resolvers = [resolve];
+      if (outboundSave) {
+        for (let i = outboundQueue.length - 1; i >= 0; i--) {
+          const previous = outboundQueue[i];
+          if (!previous.worldSave) continue;
+          if (previous.kind === 'SAVE_WORLD') {
+            outboundQueue.splice(i, 1);
+            resolvers.push(...previous.resolvers);
+          } else {
+            previous.worldSave = null;
+          }
         }
-        queuedSave = {
-          epoch,
-          kind,
-          payload,
-          worldSave: outboundSave,
-          resolvers: prev ? [...prev.resolvers, resolve] : [resolve]
-        };
-      });
-    }
-
-    return postToCloud(epoch, kind, payload, null);
+      }
+      // Preserve every event's POST order; only superseded snapshots/save-only entries coalesce.
+      outboundQueue.push({ epoch, kind, payload, worldSave: outboundSave, resolvers });
+      startNextPost();
+    });
   }
 
   return {

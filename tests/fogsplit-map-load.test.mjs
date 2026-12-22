@@ -37,6 +37,137 @@ function createOverlayHarness() {
   return { state, createLoadingOverlay };
 }
 
+test('map load: repeated save-owned Pune loads keep one download and apply only the latest snapshot', async t => {
+  const gate = deferred();
+  const overlay = createOverlayHarness();
+  const applied = [];
+  const initialized = [];
+  let ready = false;
+  let prepares = 0;
+  let current = 'sf';
+  const loader = createMapLoadController({
+    isMapReady: id => id !== 'pune' || ready,
+    prepareMap: async (_id, { signal }) => {
+      prepares++;
+      await gate.promise;
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      ready = true;
+    },
+    loadOverlayModules: async () => ({ createLoadingOverlay: overlay.createLoadingOverlay, IDLE_SNAPSHOT, failedSnapshot }),
+    onReady: (id, seed) => { current = id; initialized.push(seed); },
+    onError: () => {},
+    setTimer: () => 1,
+    clearTimer: () => {}
+  });
+  t.after(() => { loader.cancel(); gate.resolve(); });
+  const save = seed => loader.runForSave({
+    mapId: 'pune', seed, getCurrentMapId: () => current,
+    onApply: () => applied.push(seed)
+  });
+  const first = save('first');
+  await new Promise(setImmediate);
+  const signal = loader.getActiveAbort().signal;
+  const second = save('second');
+  const third = save('third');
+  await new Promise(setImmediate);
+  assert.equal(prepares, 1, 'periodic saves must not restart a slow map download');
+  assert.equal(signal.aborted, false);
+  gate.resolve();
+  assert.deepEqual(await Promise.all([first, second, third]), [false, false, true]);
+  assert.deepEqual(initialized, ['third']);
+  assert.deepEqual(applied, ['third']);
+});
+
+async function reviewCloudHarness(t, { clock = () => 10_000_000, initialSave = null, localSave = null } = {}) {
+  const store = new Map();
+  if (localSave) store.set('nishad_fogsplit_world_save_v1:review-room', JSON.stringify(localSave));
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) }
+  });
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
+    else delete globalThis.localStorage;
+  });
+  let tick;
+  let cloud = initialSave;
+  const posts = [];
+  const loaded = [];
+  const snapshot = () => ({ roomId: 'review-room', seq: 0, players: [], events: [], worldSave: cloud });
+  t.mock.method(globalThis, 'setInterval', fn => { tick = fn; return 0; });
+  t.mock.method(globalThis, 'clearInterval', () => {});
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    if (options?.method !== 'POST') return Response.json(snapshot());
+    const body = JSON.parse(options.body);
+    if (body.kind === 'HEARTBEAT') return Response.json(snapshot());
+    const gate = deferred();
+    posts.push({ body, gate });
+    return gate.promise;
+  });
+  const client = createMultiplayerClient({ now: clock, onWorldLoaded: save => loaded.push(save) });
+  t.after(() => client.leave());
+  await client.join('review-room');
+  return {
+    client, posts, loaded,
+    async poll(save) { cloud = save; tick(); await new Promise(setImmediate); },
+    complete(index, updatedAt) {
+      cloud = { ...posts[index].body.worldSave, updatedAt };
+      posts[index].gate.resolve(Response.json(snapshot()));
+    }
+  };
+}
+
+for (const queued of [false, true]) {
+  test(`multiplayer: a newer POST acknowledgement reconciles peer hydration without replacing a newer queued save (${queued})`, async t => {
+    const h = await reviewCloudHarness(t, { clock: () => 0 });
+    const first = h.client.send('SAVE_WORLD', {}, { mapId: 'sf' });
+    await h.poll({ mapId: 'nyc', savedBy: 'peer', saveSeq: 1, updatedAt: 1000 });
+    assert.equal(h.loaded.at(-1).mapId, 'nyc');
+    const second = queued ? h.client.send('SAVE_WORLD', {}, { mapId: 'pune' }) : null;
+    h.complete(0, 2000);
+    await first;
+    assert.equal(loadLocalWorldSave('review-room').mapId, queued ? 'pune' : 'sf');
+    assert.equal(h.loaded.at(-1).mapId, queued ? 'nyc' : 'sf');
+    if (queued) {
+      h.complete(1, 3000);
+      await second;
+    }
+    const before = h.loaded.length;
+    await h.poll({ ...h.posts.at(-1).body.worldSave, updatedAt: 4000 });
+    assert.equal(h.loaded.length, before, 'ordinary self echoes must not rehydrate the world');
+  });
+}
+
+test('multiplayer: ahead-of-server local/cache clocks cannot suppress peer cloud revisions', async t => {
+  const h = await reviewCloudHarness(t, {
+    localSave: { mapId: 'sf', updatedAt: 90_000_000 },
+    initialSave: { mapId: 'nyc', savedBy: 'peer', saveSeq: 1, updatedAt: 1000 }
+  });
+  assert.deepEqual(h.loaded.map(save => save.mapId), ['sf', 'nyc']);
+  const sent = h.client.send('SAVE_WORLD', {}, { mapId: 'sf' });
+  h.complete(0, 2000);
+  await sent;
+  await h.poll({ mapId: 'pune', savedBy: 'peer', saveSeq: 2, updatedAt: 3000 });
+  assert.equal(h.loaded.at(-1).mapId, 'pune');
+});
+
+test('multiplayer: all event POSTs retain order while queued snapshots coalesce', async t => {
+  const h = await reviewCloudHarness(t);
+  const first = h.client.send('CITY_EVOLVE', { generation: 1 }, { generation: 1 });
+  const second = h.client.send('CITY_EVOLVE', { generation: 2 }, { generation: 2 });
+  const third = h.client.send('STORY_PITCH', { generation: 3 }, { generation: 3 });
+  const fourth = h.client.send('SAVE_WORLD', {}, { generation: 4 });
+  assert.equal(h.posts.length, 1, 'no event may bypass an earlier in-flight POST');
+  for (let i = 0; i < 4; i++) {
+    h.complete(i, 1000 + i);
+    await new Promise(setImmediate);
+  }
+  await Promise.all([first, second, third, fourth]);
+  assert.deepEqual(h.posts.map(post => post.body.kind), ['CITY_EVOLVE', 'CITY_EVOLVE', 'STORY_PITCH', 'SAVE_WORLD']);
+  assert.deepEqual(h.posts.map(post => post.body.worldSave?.generation ?? null), [1, null, null, 4]);
+});
+
 test('map load: early switch away from Pune before dynamic import resolves aborts cleanly with zero overlay flash or prepareMap call', async () => {
   const importGate = deferred();
   const harness = createOverlayHarness();
@@ -967,9 +1098,7 @@ test('multiplayer: overlapping outbound save POSTs serialize in strict saveSeq o
   const p3 = client.send('CITY_EVOLVE', { prompt: 'third' }, { mapId: 'sf', seed: 1, prompts: [{ actor: 'A', prompt: 'first' }, { actor: 'B', prompt: 'second' }, { actor: 'C', prompt: 'third' }] });
   const p4 = client.send('SAVE_WORLD', { generation: 4 }, { mapId: 'sf', seed: 1, prompts: [{ actor: 'A', prompt: 'first' }, { actor: 'B', prompt: 'second' }, { actor: 'C', prompt: 'third' }, { actor: 'D', prompt: 'fourth' }] });
   assert.equal(savePosts.length, 2, 'still at most one save POST in flight');
-  assert.equal(eventOnlyPosts.length, 1, 'superseded CITY_EVOLVE event still delivered without stale worldSave');
-  assert.equal(eventOnlyPosts[0].kind, 'CITY_EVOLVE');
-  assert.equal(eventOnlyPosts[0].worldSave, null);
+  assert.equal(eventOnlyPosts.length, 0, 'queued CITY_EVOLVE must wait for the preceding POST');
 
   // Finish save #2 -> coalesced save #4 (saveSeq: 4) dispatches next, skipping stale save #3!
   cloudSave = { ...savePosts[1].body.worldSave, updatedAt: baseTs + 2000 };
@@ -983,7 +1112,11 @@ test('multiplayer: overlapping outbound save POSTs serialize in strict saveSeq o
     cosmosEnabled: false
   }));
   await p2;
+  await new Promise(setImmediate);
 
+  assert.equal(eventOnlyPosts.length, 1, 'superseded CITY_EVOLVE is delivered in order without stale worldSave');
+  assert.equal(eventOnlyPosts[0].kind, 'CITY_EVOLVE');
+  assert.equal(eventOnlyPosts[0].worldSave, null);
   assert.equal(savePosts.length, 3);
   assert.deepEqual(savePosts.map(p => p.body.worldSave.saveSeq), [1, 2, 4], 'save POSTs execute in strictly increasing saveSeq order');
 

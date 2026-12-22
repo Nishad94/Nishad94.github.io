@@ -90,6 +90,8 @@ A side benefit: real-GPU rendering is what players see, and it unblocks real fra
 | houses standing on roads | road clearance drops/trims boxes; none overlaps a street |
 | named characters buried in a landmark plate | nobody is ever inside a plate; walkers turn back at its edge |
 | Toffee speeding up during weave or plate-edge returns | encounter movement, including steering clearance, fits each frame's Pune-scaled speed budget |
+| repeated room saves restarting Pune or overwriting peer state | save-owned downloads retain only the latest snapshot; ordered event POSTs coalesce snapshots, acknowledgements use a server-only revision cursor, and SQLite retains per-writer save sequence high-water marks even across peer writes |
+| Toffee flipping direction at a clamped landmark-edge goal | clamped goals retain outward numeric clearance and aligned radial arrivals settle without half-circle detours |
 | a building hiding Toffee after Field Note → Talk | selected-cat focus temporarily cuts away only blocking building instances, restoring their exact transforms on deselection/map changes; `fogsplit-people.test.mjs` covers duplicate hits and restoration |
 
 ## Still open

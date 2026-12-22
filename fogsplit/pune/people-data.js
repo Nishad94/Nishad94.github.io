@@ -249,8 +249,9 @@ export function clampOutsideHero(zones, x, z, pad = 0) {
       const d = Math.sqrt(d2);
       const nx = d > 1e-6 ? dx / d : 1;
       const nz = d > 1e-6 ? dz / d : 0;
-      outX = h.x + nx * minR;
-      outZ = h.z + nz * minR;
+      const clearR = minR + 1e-10;
+      outX = h.x + nx * clearR;
+      outZ = h.z + nz * clearR;
     }
   }
   return { x: outX, z: outZ };
@@ -323,8 +324,15 @@ export function stepOutsideHero(zones, x, z, targetX, targetZ, maxStep, pad = 0)
   const cross = urx * tz - urz * tx;
   const dot = urx * tx + urz * tz;
   const deltaTheta = Math.atan2(cross, dot);
+  if (Math.abs(deltaTheta) < 1e-6) {
+    const safe = clampOutsideHero(zones, candX, candZ, pad);
+    const moved = Math.hypot(safe.x - x, safe.z - z);
+    if (moved <= budget + 1e-12) {
+      return { x: safe.x, z: safe.z, stepDist: moved, reached: straightStep === dist };
+    }
+  }
   const sign = deltaTheta < -1e-6 ? -1 : 1;
-  const remArc = Math.abs(deltaTheta) < 1e-6 ? Math.PI : Math.abs(deltaTheta);
+  const remArc = Math.abs(deltaTheta);
   const dTheta = sign * Math.min(arcBudget / rWalk, remArc);
   const theta = Math.atan2(urz, urx) + dTheta;
   const arcX = blocker.x + Math.cos(theta) * rWalk;

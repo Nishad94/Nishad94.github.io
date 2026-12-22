@@ -1,6 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import worker, { resetRateLimits, SPECIALIST_PROFILES } from '../worker/sev1-ai-worker.js';
+import worker, { resetRateLimits, SPECIALIST_PROFILES, PresenceCounter } from '../worker/sev1-ai-worker.js';
+
+test('room SQLite rejects late/duplicate writer sequences even after another writer saves', async t => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const room = new PresenceCounter({ storage: { sql: {
+    exec(query, ...values) {
+      if (/^\s*CREATE/.test(query)) { db.exec(query); return; }
+      const statement = db.prepare(query);
+      const rows = /^\s*SELECT/.test(query) ? statement.all(...values) : (statement.run(...values), []);
+      return { toArray: () => rows, one: () => rows[0] };
+    }
+  } } });
+  const save = async (playerId, saveSeq, generation) => {
+    const response = await room.fetch(new Request('https://presence.internal/room/action', {
+      method: 'POST',
+      body: JSON.stringify({
+        playerId, playerName: 'Player', device: 'laptop', kind: 'SAVE_WORLD',
+        worldSave: { savedBy: playerId, saveSeq, generation }
+      })
+    }));
+    return (await response.json()).worldSave;
+  };
+  await save('writer-a', 2, 'newer-a');
+  const peer = await save('writer-b', 1, 'peer');
+  assert.equal((await save('writer-a', 1, 'late-a')).generation, 'peer');
+  assert.equal((await save('writer-a', 2, 'duplicate-a')).generation, 'peer');
+  const newer = await save('writer-a', 3, 'latest-a');
+  assert.equal(newer.generation, 'latest-a');
+  assert.ok(newer.updatedAt > peer.updatedAt, 'accepted server revisions must advance even within one millisecond');
+});
 
 const ALLOWED_ORIGIN =
   'https://nishad.ai,http://127.0.0.1:8000,http://localhost:8000,http://127.0.0.1:18765';

@@ -220,6 +220,9 @@ export function createMapLoadController({
       // Retain pendingSave across Retry when this load failed with Retry available; discard on Cancel/navigation/import error.
       if (pendingSave?.token === token && (token !== requestToken || !activeRetry)) {
         discardPendingSave();
+      } else if (pendingSave?.token === token && source === 'save') {
+        // Report this failed attempt while retaining its latest snapshot for the Retry continuation.
+        pendingSave.resolve(false);
       }
       return false;
     }
@@ -258,14 +261,15 @@ export function createMapLoadController({
     }
 
     if (switchesMap && !isMapReady(targetMapId)) {
-      const retry = () => runForSave({ mapId, seed, getCurrentMapId, isValidMap, ensureMapBuilt, onSwitchReady, onApply });
-      const loadPromise = loadThenInit(targetMapId, seed, { retry, source: 'save' });
-      const token = requestToken;
-      const ok = await loadPromise;
-      if (!ok || token !== requestToken) return false;
-      if (ensureMapBuilt && !ensureMapBuilt(targetMapId)) return false;
-      onApply?.();
-      return true;
+      const reuseLoad = activeSource === 'save' && activeMapId === targetMapId && activeAbort !== null;
+      discardPendingSave();
+      if (!reuseLoad) {
+        // The deferred snapshot, not the original caller, owns application after loading/Retry.
+        void loadThenInit(targetMapId, seed, { source: 'save' });
+      }
+      return new Promise(resolve => {
+        pendingSave = { token: requestToken, mapId: targetMapId, seed, ensureMapBuilt, onSwitchReady, onApply, resolve };
+      });
     }
 
     if (activeSource === 'save' || switchesMap) {
