@@ -6,7 +6,12 @@ import { DAY, REPO, TICK } from './review-runtime.js';
 const repoURL = `https://github.com/${REPO}`;
 const wait = (stage, progress, delay = TICK) => ({ stage, progress, delay });
 const done = stage => ({ done: true, stage });
-const testFile = path => /^tests\//.test(path) || /(?:\.(?:test|spec)\.[cm]?[jt]sx?|_test\.go)$/.test(path);
+// Recognised test names only: helpers under tests/ (e.g. serve.py) are application code, and
+// Python or PowerShell names outside tests/ (e.g. a test_*.py publisher) are never trusted as tests.
+const testName = path => /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.(?:go|py)|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|[^/]+\.test\.ps1)$/.test(path);
+const testFile = path => /^tests\//.test(path) ?
+  testName(path) || !/\.(?:[cm]?[jt]sx?|py|ps1|sh|go)$/.test(path) :
+  /(?:\.(?:test|spec)\.[cm]?[jt]sx?|_test\.go)$/.test(path);
 const needsRegression = path => !testFile(path) && !/\.(?:md|txt)$/i.test(path);
 const visual = path => /^(?:(?:assets|studio|fogsplit|sev1|sev2|blog|posts)\/|[^/]+\.[cm]?js$)/.test(path) ||
   /\.(?:css|html|tsx|jsx|svg|png|webp|jpe?g)$/i.test(path);
@@ -234,12 +239,23 @@ async function apply(ctx, p, f, head, prior, revised) {
   return p.state === 'MERGED' ? openFix(ctx, p, sha) : wait('ci', { parent, sha });
 }
 
+// The issue must list every batch item; the final pre-write guard reuses this check.
+export const listsItems = (body, items = []) =>
+  items.every(id => new RegExp(`(?:^|\\s)${id} ${repoURL}/pull/`, 'm').test(body ?? ''));
+
 function ownedFollowup(issue, data) {
   // A key alone can be shared by a late finding on unchanged master; the issue must list every batch item.
   return issue?.number === data.issue && !issue.pull_request && issue.state === 'open' && !ownerHeld(issue) &&
     issue.user?.login === 'Nishad94' && issue.body?.includes(marker(data.key)) &&
-    issue.labels.some(l => l.name === 'review-followup') &&
-    (data.items ?? []).every(id => new RegExp(`(?:^|\\s)${id} ${repoURL}/pull/`, 'm').test(issue.body));
+    issue.labels.some(l => l.name === 'review-followup') && listsItems(issue.body, data.items);
+}
+
+// Exact blocker and decision for the blocked note, derived only from dispatcher-authored text.
+function blocker(data) {
+  const reason = data.notice ? data.notice :
+    data.outcome === 'gone' ? 'A tracked finding or its pull request is no longer available.' :
+    'Retries were exhausted before the repair could be verified.';
+  return `@Nishad94 automatic repair stopped. Blocker: ${reason} Decision needed: inspect the linked findings, repair PR and dispatch status, then resume the repair manually or close this follow-up.`;
 }
 
 // Search the owner's recent issues for the follow-up marker. Merged sources
@@ -266,13 +282,13 @@ export async function blockFollowup(ctx, data) {
   const issue = await ctx.api(path);
   if (!ownedFollowup(issue, data)) return;
   ctx.issueKey = data.key;
+  ctx.issueItems = data.items ?? [];
   ctx.issueLabels = JSON.stringify(issue.labels.map(l => l.name));
   const key = `blocked:${data.key}`;
   const comments = await ctx.api(`${path}/comments?per_page=100`);
   if (!comments.some(c => c.user?.login === 'Nishad94' && c.body?.includes(marker(key)))) {
     if (comments.length >= 100) throw new Error('Incomplete issue comments');
-    await ctx.api(`${path}/comments`, 'POST', { body: text(key,
-      '@Nishad94 automatic repair stopped. Inspect the linked findings, repair and dispatch status before resuming.') });
+    await ctx.api(`${path}/comments`, 'POST', { body: text(key, blocker(data)) });
   }
   const labels = issue.labels.map(l => l.name);
   const statuses = labels.filter(name => name.startsWith('status:'));
@@ -303,6 +319,7 @@ async function followup(ctx, p, data, ids, message, links) {
   if (!issue.assignees.some(a => agentLogin(a.login))) {
     if (ctx.env.DISPATCH_AGENT_ASSIGNMENT !== 'on') return null;
     ctx.issueKey = key;
+    ctx.issueItems = data.items ?? [];
     ctx.issueLabels = JSON.stringify(issue.labels.map(l => l.name));
     let assigned;
     try {
@@ -455,8 +472,8 @@ async function outcomes(ctx, fix, p, data) {
   const verified = new Set();
   if (files.length >= 100) return { verified, visualChange: false };
   const application = [...changed].some(needsRegression);
-  const tests = files.filter(file => file.additions > 0 && file.status !== 'removed' && testFile(file.filename) &&
-    /(?:\.(?:test|spec)\.[cm]?[jt]sx?|_test\.(?:go|py)|\.test\.ps1|(?:^|\/)test_[^/]+\.py)$/.test(file.filename));
+  const tests = files.filter(file => file.additions > 0 && file.status !== 'removed' &&
+    testFile(file.filename) && testName(file.filename));
   const findingOf = id => p.findings.get(id.replace(/:r\d+$/, ''));
   // Require regression evidence per application finding. Findings without a
   // path, or application changes no listed finding owns, keep the batch rule.
@@ -613,6 +630,7 @@ async function land(ctx, p, f, stage, data) {
   await note(ctx, p, null, `land:${fix.number}`, message);
   if (data.issue) {
     ctx.issueKey = data.key;
+    ctx.issueItems = data.items ?? [];
     const issue = await ctx.api(`issues/${data.issue}`);
     if (ownedFollowup(issue, data) && !issue.labels.some(l => l.name === 'status:blocked')) {
       ctx.issueLabels = JSON.stringify(issue.labels.map(l => l.name));
@@ -671,13 +689,17 @@ export async function processJob(ctx, job) {
   }
   if (!f) return recovering ? recoverRetired(ctx, p, job) : done('gone');
   const revised = job.revision && job.revision !== f.revision;
-  if (revised && (stage === 'agent' || stage === 'fix' || (stage === 'batch' && progress.issue))) {
+  // A merged batch with a saved key may have an issue whose creation response was lost; never reset it.
+  const pending = stage === 'batch' && (progress.issue || (p.state === 'MERGED' && progress.key));
+  if (revised && (stage === 'agent' || stage === 'fix' || pending)) {
     const result = await handoff(ctx, p, f, 'Feedback changed while a repair PR was pending. Verify the revised request before landing.');
     return { ...result, revision: f.revision };
   }
   if (recovering && revised) {
     const result = stage === 'ci' ? await ci(ctx, p, f, progress, true) : await apply(ctx, p, f, head, progress, true);
     if (result && ['ci','apply','fix'].includes(result.stage)) return result;
+    // A recovery handoff is terminal; only a superseded result restarts the finding.
+    if (result?.done && result.stage === 'handoff') return { ...result, revision: f.revision };
   }
   if (job.revision !== f.revision) {
     const restart = job.revision && !(stage === 'ask' && f.answer);

@@ -1,4 +1,4 @@
-import { blockFollowup, processJob } from './review-actions.js';
+import { blockFollowup, listsItems, processJob } from './review-actions.js';
 import { marker, PREFIX, readPR } from './review-data.js';
 import { ownerHeld } from './review-gate.js';
 import { analytics, cacheMetrics, health } from './review-metrics.js';
@@ -56,7 +56,8 @@ export async function runOne(env, id, now = Date.now()) {
       if (issue.number !== issueNumber || issue.pull_request || issue.state !== 'open' || ownerHeld(issue) ||
           !issue.labels?.some(l => l.name === 'review-followup') ||
           (ctx.issueLabels && JSON.stringify(issue.labels.map(l => l.name)) !== ctx.issueLabels) ||
-          issue.user?.login !== 'Nishad94' || !ctx.issueKey || !issue.body?.includes(marker(ctx.issueKey))) {
+          issue.user?.login !== 'Nishad94' || !ctx.issueKey || !issue.body?.includes(marker(ctx.issueKey)) ||
+          !listsItems(issue.body, ctx.issueItems)) {
         throw Object.assign(new Error('Follow-up changed'), { deferred: true });
       }
     }
@@ -76,6 +77,19 @@ export async function runOne(env, id, now = Date.now()) {
       JSON.stringify(job.progress), id, job.lease)) throw new Error('Lost lease');
     job.stage = 'reconcile';
     job.attempts = 1;
+    const { key, items } = job.progress;
+    if (!key || !items?.length) return;
+    // Stop every queued member of this repair batch before any stop is announced, so none can land it later.
+    const reason = job.progress.notice ?? (outcome === 'gone' ? 'A tracked finding is no longer available.' :
+      'Retries were exhausted before the repair could be verified.');
+    await ctx.sql(`UPDATE dispatch_jobs SET stage='reconcile',attempts=1,due=?,
+      progress=json_set(progress,'$.outcome','handoff','$.notice',?)
+      WHERE pr=? AND id<>? AND state='queued' AND stage IN ('agent','batch')
+      AND json_extract(progress,'$.key')=?
+      AND (CASE WHEN generation THEN id||':r'||generation ELSE id END) IN (SELECT value FROM json_each(?))
+      AND EXISTS (SELECT 1 FROM dispatch_jobs WHERE id=? AND state='leased' AND lease=?)`,
+    now, `Another finding in this repair batch stopped automatic repair: ${reason}`, job.pr, id, key,
+    JSON.stringify(items), id, job.lease);
   };
   // Share inspected child evidence with every still-matching batch member while this lease is held.
   ctx.saveRepairHead = (stage, progress) => ctx.sql(`UPDATE dispatch_jobs

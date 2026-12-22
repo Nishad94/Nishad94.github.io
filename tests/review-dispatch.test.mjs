@@ -470,7 +470,7 @@ for (const lateHold of [false, true]) {
   test(`20 linked issues fit the free request budget with a final authorization refresh (hold=${lateHold})`, async t => {
     const { seed, source, env, run, route, calls, job } = fixture(t);
     source.body = 'Refs ' + Array.from({ length: 20 }, (_, i) => `#${i + 10}`).join(', ');
-    source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.js';
+    source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.js';
     await seed();
     let ai = 0, reads = 0, created = false;
     env.AI = { run: async model => {
@@ -490,7 +490,7 @@ for (const lateHold of [false, true]) {
       }
       if (path === `git/commits/${sha}`) return { tree: { sha: tree }, message: 'base' };
       if (path === `git/trees/${tree}`) return { tree: [{ type: 'tree', path: 'tests', sha, mode: '040000' }] };
-      if (path === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.js', mode: '100644', size: 9, sha }] };
+      if (path === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.test.js', mode: '100644', size: 9, sha }] };
       if (path === `git/blobs/${sha}`) return { encoding: 'base64', content: Buffer.from('return n;').toString('base64') };
       if (path === 'git/ref/heads/feature') return { object: { sha } };
       if (path === 'git/trees') return { sha: parent };
@@ -620,14 +620,14 @@ test('a merged in-place repair waits for its saved build and verifies the merged
   await seed('ci', { sha, parent });
   source.state = 'MERGED';
   source.mergeCommit = { oid: revert };
-  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.js';
+  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.js';
   let green = false;
   route.handler = (path, method, body) => {
     if (path.startsWith('actions/')) return { workflow_runs: green ? [{ head_sha: sha, event: 'pull_request',
       status: 'completed', conclusion: 'success', path: '.github/workflows/pages.yml', pull_requests: [{ number: 7 }] }] : [] };
     if (path.startsWith('git/commits/')) return { tree: { sha: tree } };
     if (path === `git/trees/${tree}`) return { tree: [{ type: 'tree', path: 'tests', mode: '040000', sha }] };
-    if (path === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.js', mode: '100644', size: 8, sha }] };
+    if (path === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.test.js', mode: '100644', size: 8, sha }] };
     if (body?.query?.startsWith('mutation')) return { data: { resolveReviewThread: { thread: { isResolved: true } } } };
     return {};
   };
@@ -778,7 +778,7 @@ test('interrupted branch creation cannot dead-letter a batch or recreate a missi
 test('merged-source test edit creates a dedicated fix branch at master and never patches master', async t => {
   const { env, seed, run, job, source, route, calls } = fixture(t);
   source.state = 'MERGED';
-  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.js';
+  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.js';
   await seed();
   env.AI = { run: async model => ({ response: model.includes('coder') ?
     { before: 'return n;', after: 'return n + 1;' } : { decision: 'clear', lines: 2 } }) };
@@ -789,7 +789,7 @@ test('merged-source test edit creates a dedicated fix branch at master and never
     if (url === 'git/ref/heads/master') return { object: { sha: parent } };
     if (url === `git/commits/${parent}` || url === `git/commits/${sha}`) return { tree: { sha: tree }, message: 'initial' };
     if (url === `git/trees/${tree}`) return { tree: [{ type: 'tree', path: 'tests', sha, mode: '040000' }] };
-    if (url === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.js', mode: '100644', size: 9, sha }] };
+    if (url === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.test.js', mode: '100644', size: 9, sha }] };
     if (url === `git/blobs/${sha}`) return { encoding: 'base64', content: Buffer.from('return n;').toString('base64') };
     if (url === 'git/refs') {
       assert.deepEqual(body, { ref: `refs/heads/${path}`, sha: parent });
@@ -1012,6 +1012,68 @@ test('timeout handoff marks an owned issue once, retaining unrelated labels and 
   assert.equal(comments.length, 1);
   assert.equal(calls.filter(c => c.method === 'PATCH').length, 1);
   assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
+  // The blocked note names the exact blocker and the owner decision required.
+  assert.match(comments[0].body,
+    /Blocker: The repair has not cleared verification within 24 hours\. Decision needed: inspect/);
+});
+
+test('a membership change on the final issue read prevents the blocked note and label', async t => {
+  const { seed, run, job, issue, comments, calls, route, data } = ownedIssue(t);
+  data.started -= 86_400_000;
+  await seed('agent', { ...data, items: ['7:inline:17'] });
+  const handler = route.handler;
+  let reads = 0;
+  route.handler = (path, method, body) => {
+    // The final pre-write GET sees the finding line removed after the ownership read.
+    if (path === 'issues/81' && method === 'GET' && ++reads > 1) issue.body = marker('agent:7:1');
+    return handler(path, method, body);
+  };
+  await run();
+  assert.equal(job().stage, 'reconcile');
+  assert.equal(job().state, 'queued');
+  assert.equal(comments.length, 0);
+  assert.ok(!calls.some(c => c.method === 'PATCH'));
+});
+
+test('a stop fences every queued batch peer before announcing, so no peer can land the repair', async t => {
+  const { seed, run, job, issue, comments, calls, route, data, db, ctx, source } = ownedIssue(t);
+  source.reviewThreads.nodes.push(thread(18));
+  const items = ['7:inline:17', '7:inline:18'];
+  issue.body += `\n7:inline:18 https://github.com/${REPO}/pull/7#discussion_r18`;
+  const progress = { ...data, items, revisions: { '7:inline:17': '', '7:inline:18': '' } };
+  await seed('agent', progress);
+  await enqueue(ctx, 7, 'inline:18');
+  db.prepare(`UPDATE dispatch_jobs SET stage='agent',progress=?,due=? WHERE id='7:inline:18'`)
+    .run(JSON.stringify(progress), ctx.now + 10 * TICK);
+  db.exec(`UPDATE dispatch_jobs SET revision='v1' WHERE id='7:inline:17'`);
+  source.reviewThreads.nodes[0].comments.nodes[0].updatedAt = 'v2';
+  const peer = () => db.prepare(`SELECT stage,progress FROM dispatch_jobs WHERE id='7:inline:18'`).get();
+  const handler = route.handler;
+  let atAnnouncement;
+  route.handler = (path, method, body) => {
+    if (path.endsWith('/replies') && !atAnnouncement) atAnnouncement = peer().stage;
+    if (path === 'issues/81' && method === 'PATCH') return new Response(null, { status: 422 });
+    return handler(path, method, body);
+  };
+  await run();
+  assert.equal(job().stage, 'reconcile');
+  assert.equal(atAnnouncement, 'reconcile');
+  assert.equal(peer().stage, 'reconcile');
+  assert.match(JSON.parse(peer().progress).notice, /^Another finding in this repair batch stopped automatic repair: Feedback changed/);
+  assert.equal(comments.length, 1);
+  assert.ok(!calls.some(c => c.method === 'PUT'));
+});
+
+test('a merged batch with a saved key but lost issue response hands off on edit and blocks the rediscovered issue', async t => {
+  const { seed, run, job, issue, comments, data, db, source } = ownedIssue(t);
+  await seed('batch', { key: data.key, base: 'master', started: data.started, items: ['7:inline:17'],
+    revisions: { '7:inline:17': 'v1' } });
+  db.exec(`UPDATE dispatch_jobs SET revision='v1'`);
+  source.reviewThreads.nodes[0].comments.nodes[0].updatedAt = 'v2';
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.equal(comments.length, 1);
+  assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
 });
 
 for (const prior of [0, 4]) {
@@ -1088,6 +1150,7 @@ for (const [expired, known] of [[false, true], [true, true], [false, false], [tr
     assert.equal(job().state, 'dead');
     assert.equal(comments.length, 1);
     assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
+    assert.match(comments[0].body, /Blocker: Retries were exhausted before the repair could be verified\. Decision needed/);
   });
 }
 
@@ -1204,6 +1267,44 @@ test('regression evidence is required per application finding and accepts Python
   fix.body = fix.body.replace('tests/gateway_test.py', 'tests/tunnel-health.test.ps1');
   assert.equal(await check(), 'agent');
 });
+
+test('an executable helper under tests/ needs regression evidence from a recognised test file', async t => {
+  const { data, fix, files, source, check, calls } = await stackedRepair(t);
+  const app = { ...thread(18) };
+  app.comments.nodes[0].path = 'tests/serve.py';
+  source.reviewThreads.nodes.push(app);
+  data.items.push('7:inline:18');
+  data.revisions['7:inline:18'] = '';
+  files.push({ filename: 'tests/serve.py', changes: 2, additions: 1 });
+  fix.body += `\nFixed 7:inline:18 at ${sha}`;
+  assert.equal(await check(), 'handoff');
+  assert.match(calls.at(-1).body.body, /missing verified outcomes/);
+  files.push({ filename: 'tests/serve_test.py', changes: 3, additions: 3 });
+  fix.body += '\nRegression 7:inline:18: tests/serve_test.py';
+  assert.equal(await check(), 'agent');
+});
+
+for (const conclusion of ['cancelled', 'timed_out']) {
+  test(`an edited merged-source finding whose CI was ${conclusion} stays handed off instead of restarting`, async t => {
+    const { seed, run, source, route, job, db, calls } = fixture(t);
+    await seed('ci', { sha, parent });
+    source.state = 'MERGED';
+    db.exec(`UPDATE dispatch_jobs SET revision='v1'`);
+    source.reviewThreads.nodes[0].comments.nodes[0].updatedAt = 'v2';
+    route.handler = path => {
+      if (path.startsWith('actions/')) return { workflow_runs: [{ head_sha: sha, event: 'pull_request', status: 'completed',
+        conclusion, path: '.github/workflows/pages.yml', pull_requests: [{ number: 7 }] }] };
+      if (path.endsWith('/replies')) return {};
+      throw new Error(`Unexpected request ${path}`);
+    };
+    await run();
+    assert.equal(job().stage, 'handoff');
+    assert.equal(job().state, 'done');
+    assert.equal(job().generation, 0);
+    assert.match(job().revision, /v2/);
+    assert.match(calls.filter(c => c.path.endsWith('/replies')).at(-1).body.body, /merged repair needs verification/);
+  });
+}
 
 test('a modified application file named like a test is not its own regression evidence', async t => {
   const { data, fix, files, source, check, calls } = await stackedRepair(t);
@@ -1343,7 +1444,7 @@ test('an altered small patch blocks both landing and post-merge resolution', asy
     if (path === `git/trees/${tree}` || path === `git/trees/${revert}`) return { tree: [
       { path: 'studio', mode: '040000', type: 'tree', sha: path.endsWith(tree) ? parent : sha }] };
     if (path.startsWith('git/trees/')) return { tree: [
-      { path: 'list.js', mode: '100644', type: 'blob', size: 15, sha: path.endsWith(parent) ? tree : revert }] };
+      { path: 'list.test.js', mode: '100644', type: 'blob', size: 15, sha: path.endsWith(parent) ? tree : revert }] };
     return {};
   };
   for (const state of ['OPEN','MERGED']) {
@@ -1360,7 +1461,7 @@ test('an altered small patch blocks both landing and post-merge resolution', asy
 test('a managed fix into master uses squash and the reviewed SHA only after gate inspection', async t => {
   const { seed, ctx, run, source, route, calls, db, job } = fixture(t);
   source.state = 'MERGED';
-  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.js';
+  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.js';
   const review = { id: 'review', state: 'COMMENTED', isCopilotCodeReview: true, isMinimized: false,
     submittedAt: '2026-01-01', commit: { oid: sha }, body: '' };
   const build = { name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS',
@@ -1377,7 +1478,7 @@ test('a managed fix into master uses squash and the reviewed SHA only after gate
     if (body?.variables?.number === 8) return { data: { repository: { pullRequest: fix } } };
     if (path === `git/commits/${sha}`) return { tree: { sha: tree } };
     if (path === `git/trees/${tree}`) return { tree: [{ type: 'tree', path: 'tests', mode: '040000', sha }] };
-    if (path === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.js', mode: '100644', size: 8, sha }] };
+    if (path === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.test.js', mode: '100644', size: 8, sha }] };
     if (path === 'actions/runs/23') return { path: '.github/workflows/pages.yml', event: 'pull_request',
       conclusion: 'success', head_sha: sha, pull_requests: [{ number: 8, head: { sha } }] };
     if (path === 'pulls/8/merge') return { merged: true, sha: revert };

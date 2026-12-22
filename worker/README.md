@@ -89,9 +89,15 @@ cannot undo an external write: inspect the recorded marker and ref first.
   A follow-up whose number was never saved is rediscovered through its marker
   and ownership checks before it is blocked. An issue counts as owned only if
   it lists every finding in the batch, so a late finding that reuses an
-  unchanged-master key never adopts or blocks an earlier batch's issue.
-  Regression evidence must be a changed test file (under `tests/` or a
-  recognised test suffix), never the modified application file itself.
+  unchanged-master key never adopts or blocks an earlier batch's issue; the
+  final pre-write check repeats that membership test. A stop fences every
+  queued member of the same repair batch before it is announced, and an edit
+  to a merged batch with a saved key hands off instead of resetting it. The
+  blocked note states the exact blocker and the owner decision required.
+  Regression evidence must be a changed test file with a recognised test name
+  (`*.test.*`, `*.spec.*`, `*_test.*`, `test_*.py` or `*.test.ps1`; Python and
+  PowerShell only under `tests/`). Executable helpers under `tests/`, such as
+  `serve.py`, are application code.
   After correcting the cause, requeue only the inspected row:
   `UPDATE dispatch_jobs SET state='queued',attempts=0,due=0 WHERE state='dead' AND id='<job-id>';`
 - The dispatcher rechecks the PR, waits 15 minutes after observing a new open
