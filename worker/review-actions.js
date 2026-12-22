@@ -26,13 +26,19 @@ async function note(ctx, p, f, key, message) {
   await ctx.api(path, 'POST', { body: text(key, message) });
 }
 
+async function announce(ctx, p, f, reason) {
+  await note(ctx, p, f, `handoff:${f.id}`, `@Nishad94 ${reason} Please review [this finding](${link(p, f)}).`);
+  await ctx.action('handoff');
+}
+
 async function handoff(ctx, p, f, reason) {
   if (ctx.mode !== 'on') {
     await ctx.action('preview-handoff');
     return { preview: true };
   }
-  await note(ctx, p, f, `handoff:${f.id}`, `@Nishad94 ${reason} Please review [this finding](${link(p, f)}).`);
-  await ctx.action('handoff');
+  // Fence the terminal outcome before the reply becomes visible; retries only re-announce and clean up.
+  await ctx.terminal?.('handoff', { revision: f.revision, notice: reason });
+  await announce(ctx, p, f, reason);
   return done('handoff');
 }
 
@@ -229,9 +235,11 @@ async function apply(ctx, p, f, head, prior, revised) {
 }
 
 function ownedFollowup(issue, data) {
+  // A key alone can be shared by a late finding on unchanged master; the issue must list every batch item.
   return issue?.number === data.issue && !issue.pull_request && issue.state === 'open' && !ownerHeld(issue) &&
     issue.user?.login === 'Nishad94' && issue.body?.includes(marker(data.key)) &&
-    issue.labels.some(l => l.name === 'review-followup');
+    issue.labels.some(l => l.name === 'review-followup') &&
+    (data.items ?? []).every(id => new RegExp(`(?:^|\\s)${id} ${repoURL}/pull/`, 'm').test(issue.body));
 }
 
 // Search the owner's recent issues for the follow-up marker. Merged sources
@@ -447,7 +455,7 @@ async function outcomes(ctx, fix, p, data) {
   const verified = new Set();
   if (files.length >= 100) return { verified, visualChange: false };
   const application = [...changed].some(needsRegression);
-  const tests = files.filter(file => file.additions > 0 && file.status !== 'removed' &&
+  const tests = files.filter(file => file.additions > 0 && file.status !== 'removed' && testFile(file.filename) &&
     /(?:\.(?:test|spec)\.[cm]?[jt]sx?|_test\.(?:go|py)|\.test\.ps1|(?:^|\/)test_[^/]+\.py)$/.test(file.filename));
   const findingOf = id => p.findings.get(id.replace(/:r\d+$/, ''));
   // Require regression evidence per application finding. Findings without a
@@ -656,8 +664,11 @@ export async function processJob(ctx, job) {
     return { preview: true };
   }
   if (stage === 'notify') return done('notify');
-  // Only follow-up cleanup remains after a committed terminal outcome.
-  if (stage === 'reconcile') return { ...done(progress.outcome), revision: progress.revision ?? undefined };
+  // Only the announcement and follow-up cleanup remain after a committed terminal outcome.
+  if (stage === 'reconcile') {
+    if (progress.outcome === 'handoff' && progress.notice && f) await announce(ctx, p, f, progress.notice);
+    return { ...done(progress.outcome), revision: progress.revision ?? undefined };
+  }
   if (!f) return recovering ? recoverRetired(ctx, p, job) : done('gone');
   const revised = job.revision && job.revision !== f.revision;
   if (revised && (stage === 'agent' || stage === 'fix' || (stage === 'batch' && progress.issue))) {

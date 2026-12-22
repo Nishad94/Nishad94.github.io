@@ -69,6 +69,14 @@ export async function runOne(env, id, now = Date.now()) {
       throw new Error('Lost lease');
     }
   };
+  ctx.terminal = async (outcome, extra) => {
+    if (['reconcile','notify'].includes(job.stage)) return;
+    job.progress = { ...job.progress, ...extra, outcome };
+    if (!await ctx.one(`UPDATE dispatch_jobs SET stage='reconcile',progress=?,attempts=1${fence}`,
+      JSON.stringify(job.progress), id, job.lease)) throw new Error('Lost lease');
+    job.stage = 'reconcile';
+    job.attempts = 1;
+  };
   // Share inspected child evidence with every still-matching batch member while this lease is held.
   ctx.saveRepairHead = (stage, progress) => ctx.sql(`UPDATE dispatch_jobs
     SET progress=json_set(progress,'$.repairHead',?)
@@ -94,14 +102,8 @@ export async function runOne(env, id, now = Date.now()) {
     job.progress = JSON.parse(job.progress);
     const next = await processJob(ctx, job);
     if (next?.done && ['handoff','gone','notify'].includes(next.stage) && targets.has(job.pr)) {
-      if (!['reconcile','notify'].includes(job.stage)) {
-        // Commit the terminal outcome before cleanup so a failed note can never resume repair work.
-        job.progress = { ...job.progress, outcome: next.stage, revision: next.revision ?? null };
-        if (!await ctx.one(`UPDATE dispatch_jobs SET stage='reconcile',progress=?,attempts=1${fence}`,
-          JSON.stringify(job.progress), id, job.lease)) throw new Error('Lost lease');
-        job.stage = 'reconcile';
-        job.attempts = 1;
-      }
+      // Commit the terminal outcome before cleanup so a failed note can never resume repair work.
+      await ctx.terminal(next.stage, { revision: next.revision ?? null });
       await blockFollowup(ctx, job.progress);
     }
     const state = next?.stage === 'notify' && next.done ? 'dead' :

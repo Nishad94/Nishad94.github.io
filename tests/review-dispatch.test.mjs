@@ -862,8 +862,12 @@ function ownedIssue(t) {
     if (path === 'issues/81/comments?per_page=100') return comments;
     if (path === 'issues/81/comments') { comments.push({ ...body, user: { login: owner } }); return {}; }
     if (path === 'issues/81/assignees') return new Response(null, { status: 403 });
-    if (path.endsWith('/replies')) return {};
-    if (path.startsWith('pulls?')) return new Response('{');
+    if (path.endsWith('/replies')) {
+      // GitHub shows an accepted reply on the next read, even if its response is lost.
+      f.source.reviewThreads.nodes[0].comments.nodes.push({ author: { login: owner }, body: body.body, isMinimized: false });
+      return {};
+    }
+          if (path.startsWith('pulls?')) return new Response('{');
     return [];
   };
   return { ...f, issue, comments, data: { key, base: 'master', issue: 81, started: f.ctx.now } };
@@ -929,17 +933,18 @@ test('a label change on the last read prevents assignment; a removed ownership m
   assert.ok(!calls.some(c => c.path.endsWith('/assignees') || c.path === 'issues' || c.method === 'PATCH'));
 });
 
-test('a rediscovered follow-up is saved before a missing-link handoff so cleanup can block it', async t => {
+test('a late finding sharing an unchanged-master batch key never adopts or blocks that batch issue', async t => {
   const { seed, run, job, issue, comments, calls } = ownedIssue(t);
-  issue.body = marker('agent:7:1');
+  // The earlier batch owns this key and issue, but lists only its own finding.
+  issue.body = `${marker('agent:7:1')}\n7:inline:18 https://github.com/${REPO}/pull/7#discussion_r18`;
   await seed('batch');
   await run();
   assert.equal(job().stage, 'handoff');
-  assert.equal(JSON.parse(job().progress).issue, 81);
-  assert.equal(calls.filter(c => c.path.startsWith('issues?')).length, 1);
-  assert.equal(comments.length, 1);
-  assert.ok(comments[0].body.includes(marker('blocked:agent:7:1')));
-  assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
+  assert.equal(JSON.parse(job().progress).issue, undefined);
+  assert.ok(calls.filter(c => c.path.startsWith('issues?')).length >= 1);
+  assert.equal(comments.length, 0);
+  assert.ok(!calls.some(c => c.method === 'PATCH' || c.path === 'issues'));
+  assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','status:in-progress','priority:p2','status:ready']);
 });
 
 for (const merged of [false, true]) {
@@ -1037,6 +1042,34 @@ for (const prior of [0, 4]) {
   assert.ok(!calls.some(c => c.method === 'PUT' || c.path.startsWith('pulls?')));
   });
 }
+
+test('a handoff reply whose response is lost is fenced first, so retries only re-announce and clean up', async t => {
+  const { seed, run, job, issue, comments, calls, route, data, env, id, source } = ownedIssue(t);
+  data.started -= 86_400_000;
+  await seed('agent', data);
+  const handler = route.handler;
+  let lose = true;
+  route.handler = (path, method, body) => {
+    const result = handler(path, method, body);
+    if (path.endsWith('/replies') && lose) {
+      lose = false;
+      throw new TypeError('Response lost after GitHub accepted the reply');
+    }
+    return result;
+  };
+  await run();
+  assert.equal(job().state, 'queued');
+  assert.equal(job().stage, 'reconcile');
+  assert.equal(JSON.parse(job().progress).notice, 'The repair has not cleared verification within 24 hours.');
+  assert.equal(source.reviewThreads.nodes[0].comments.nodes.length, 2);
+  await runOne(env, id, Date.now() + 2 * TICK);
+  assert.equal(job().state, 'done');
+  assert.equal(job().stage, 'handoff');
+  assert.equal(calls.filter(c => c.path.endsWith('/replies')).length, 1);
+  assert.equal(comments.length, 1);
+  assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
+  assert.ok(!calls.some(c => c.method === 'PUT' || c.path.startsWith('pulls?')));
+});
 
 for (const [expired, known] of [[false, true], [true, true], [false, false], [true, false]]) {
   test(`terminal repair failures report the blocked issue before staying dead (expired=${expired}, saved issue=${known})`, async t => {
@@ -1169,6 +1202,22 @@ test('regression evidence is required per application finding and accepts Python
   assert.match(calls.at(-1).body.body, /squash manually/);
   files[2].filename = 'tests/tunnel-health.test.ps1';
   fix.body = fix.body.replace('tests/gateway_test.py', 'tests/tunnel-health.test.ps1');
+  assert.equal(await check(), 'agent');
+});
+
+test('a modified application file named like a test is not its own regression evidence', async t => {
+  const { data, fix, files, source, check, calls } = await stackedRepair(t);
+  const app = { ...thread(18) };
+  app.comments.nodes[0].path = 'inference/test_threads_post.py';
+  source.reviewThreads.nodes.push(app);
+  data.items.push('7:inline:18');
+  data.revisions['7:inline:18'] = '';
+  files.push({ filename: 'inference/test_threads_post.py', changes: 2, additions: 1 });
+  fix.body += `\nFixed 7:inline:18 at ${sha}\nRegression 7:inline:18: inference/test_threads_post.py`;
+  assert.equal(await check(), 'handoff');
+  assert.match(calls.at(-1).body.body, /missing verified outcomes/);
+  files.push({ filename: 'tests/test_threads_post.py', changes: 3, additions: 3 });
+  fix.body = fix.body.replace('Regression 7:inline:18: inference/', 'Regression 7:inline:18: tests/');
   assert.equal(await check(), 'agent');
 });
 

@@ -82,11 +82,16 @@ cannot undo an external write: inspect the recorded marker and ref first.
   `status:blocked` with one marked note. After exhausted retries or an expired
   final lease, a bounded `notify` stage attempts that update before the job
   stays dead. A `notify` retry only retries notification, not the repair.
-  A handoff first commits a lease-fenced `reconcile` stage with its terminal
-  outcome, so a failed blocked note or label update retries only that cleanup
-  under a fresh five-attempt budget and can never resume or land the repair.
+  A handoff commits a lease-fenced `reconcile` stage with its terminal
+  outcome before its owner reply is posted, so a lost reply response or a
+  failed blocked note or label update retries only the idempotent reply and
+  cleanup under a fresh five-attempt budget and can never resume or land the repair.
   A follow-up whose number was never saved is rediscovered through its marker
-  and ownership checks before it is blocked.
+  and ownership checks before it is blocked. An issue counts as owned only if
+  it lists every finding in the batch, so a late finding that reuses an
+  unchanged-master key never adopts or blocks an earlier batch's issue.
+  Regression evidence must be a changed test file (under `tests/` or a
+  recognised test suffix), never the modified application file itself.
   After correcting the cause, requeue only the inspected row:
   `UPDATE dispatch_jobs SET state='queued',attempts=0,due=0 WHERE state='dead' AND id='<job-id>';`
 - The dispatcher rechecks the PR, waits 15 minutes after observing a new open
