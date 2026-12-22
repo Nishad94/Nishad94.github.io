@@ -6,6 +6,11 @@ deploy the Worker. With dispatch off the receiver still verifies raw bytes
 (25 MiB maximum) and retains the latest 1,000 unique delivery receipts.
 Never log webhook bodies, model inputs, tokens or the private service origin.
 
+Keep both `nodejs_compat` and `fetch_redirect_error` in the checked-in
+compatibility flags. With the pinned `2026-10-01` compatibility date, workerd
+otherwise rejects the GitHub and Analytics `redirect: 'error'` requests before
+sending them. Preserve redirect rejection; do not switch to following redirects.
+
 ## Operator runbook
 
 Run from the repository root with the authorized Wrangler CLI. On Windows
