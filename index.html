@@ -470,8 +470,9 @@ import { REPORT_ENDPOINT, requestReport } from './report-client.js';
     return context ? `Recent tab conversation:\n${context}\n\nCurrent question: ${query}` : query;
   }
 
-  function routingUserHistory(intent) {
-    return conversationMessages(1800, intent)
+  // Local privacy checks span intent scopes; model prompts remain scoped.
+  function routingUserHistory() {
+    return conversationMessages(1800)
       .filter(message => message.role === 'user')
       .map(message => message.content);
   }
@@ -1131,7 +1132,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
     try {
       const routeQuery = routingQuery(query);
       grounding = await siteKnowledge.prepare(query, hostedRoutingDecision, stage => { answerLine.textContent = 'nishad.ai✨> ' + stage; }, { routingQuery: routeQuery });
-      const webHistory = routingUserHistory(grounding.intent);
+      const webHistory = routingUserHistory();
       if (WEB_SEARCH_ENABLED && !isOwnerIdentityQuery(query, { intent: grounding.intent, history: webHistory })) {
         try {
           grounding = applyWebIntent(
@@ -1232,7 +1233,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
     try {
       const routeQuery = routingQuery(query);
       grounding = await siteKnowledge.prepare(query, proxyRoutingDecision, stage => { answerLine.textContent = 'nishad.ai◆> ' + stage; }, { routingQuery: routeQuery });
-      webHistory = routingUserHistory(grounding.intent);
+      webHistory = routingUserHistory();
       if (WEB_SEARCH_ENABLED && !isOwnerIdentityQuery(query, { intent: grounding.intent, history: webHistory })) {
         try {
           grounding = applyWebIntent(
@@ -1375,7 +1376,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
         }
         return result.choices[0].message.content;
       }, stage => { answerLine.textContent = 'nishad.ai> ' + stage; }, { routingQuery: routeQuery });
-      const webHistory = routingUserHistory(grounding.intent);
+      const webHistory = routingUserHistory();
       if (WEB_SEARCH_ENABLED && !isOwnerIdentityQuery(query, { intent: grounding.intent, history: webHistory })) {
         try {
           const decision = await e.chat.completions.create({

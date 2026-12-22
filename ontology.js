@@ -233,7 +233,7 @@ const PUBLIC_HANDLE_OR_DOMAIN = /\b(?:nishad94|nishad\.ai)\b|nishad:\/\/multiver
 const STANDALONE_OWNER_NAME = /(^|[^A-Za-z0-9_/-])nishad(?!(?:[A-Za-z0-9_-]|\.ai\b|:\/\/))/i;
 const OWNER_BIO_CUES = /\b(?:twitter|moveworks|multiverse|nishad94|nishad\.ai|fogsplit|sev-?1|sev-?2|kafka|software\s+engineer|distributed\s+systems|india)\b/i;
 const EXPLICIT_PUBLIC_REPO_OR_SITE_SEARCH = /(?:site:(?:www\.)?nishad\.ai\b|site:github\.com\/nishad94\b|github\.com\/nishad94(?:\/|\b)|\bnishad94\/[a-z0-9_.-]+|\bnishad\.ai\/[a-z0-9/_-]*|\b(?:github|repos?|repositories|open[- ]source|commits?|pull\s+requests?|issues?|fogsplit|sev-?1|sev-?2|multiverse)\b)/i;
-const HANDLE_PERSON_OR_BIO_CUES = /\b(?:twitter|x\.com|moveworks|software\s+engineer|engineer|developer|india|united\s+states|usa|person|behind|identity|bio|biography|profile|resume|cv|linkedin|facebook|instagram|born|birth\w*|employer|company|salary|school|university|college|city|location|address|phone|email|contact|who\s+is|who\s+owns|owner|founder|creator|author|maintainer|whois|real\s+name|surname|last\s+name|graduation\s+year)\b/i;
+const HANDLE_PERSON_OR_BIO_CUES = /\b(?:twitter|x\.com|moveworks|india|united\s+states|usa|person|behind|identity|bio|biography|profile|resume|cv|linkedin|facebook|instagram|threads|born|birth\w*|employer|company|salary|school|university|college|city|location|address|phone|email|contact|who\s+is|who\s+owns|owner|founder|creator|author|maintainer|whois|real\s+name|surname|last\s+name|graduation\s+year)\b/i;
 const DIRECT_PROFILE_SEARCH = /(?:linkedin\.com\/(?:in|pub)\/|lnkd\.in\/|(?:twitter\.com|x\.com)\/@?nishad(?:94|[-_.a-z0-9]*)(?:\/|$|\?|#)|site:(?:[a-z0-9-]+\.)?(?:linkedin\.com|twitter\.com|x\.com|rocketreach\.co|apollo\.io|signalhire\.com|zoominfo\.com|whitepages\.com|spokeo\.com|truepeoplesearch\.com|theorg\.com|facebook\.com|instagram\.com))/i;
 
 const SITE_TARGET = '(?:nishad\\.ai|nishad:\\/\\/multiverse|nishad94|this\\s+(?:site|website|domain|blog))';
@@ -249,6 +249,7 @@ const FIRST_PERSON_OWNER_POSSESSIVE = `(?:${ANY_OWNER_POSSESSIVE}|my)`;
 const NAME_NOUN = '(?:surname|last\\s+name|family\\s+name|full\\s+name|real\\s+name|legal\\s+name|middle\\s+name|maiden\\s+name)';
 const IDENTITY_NOUN = '(?:(?:real|true|actual|anonymous|private|hidden)\\s+identity)';
 const SOCIAL_PROFILE_NOUN = '(?:profile|account|handle|page|url|link|bio|username|feed|presence)';
+const BIOGRAPHY_QUERY_NOUN = '(?:bio|biography|profile|personal\\s+profile|professional\\s+profile|resume|cv)';
 const CONTACT_NOUN = '(?:e-?mail(?:\\s+address)?|gmail(?:\\s+address)?|phone(?:\\s+number)?|mobile(?:\\s+number)?|cell(?:\\s+phone|\\s+number)?|telephone(?:\\s+number)?|whatsapp(?:\\s+number)?|home\\s+address|street\\s+address|mailing\\s+address|residential\\s+address|contact\\s+(?:info|information|details|email|number|phone|address))';
 const EMPLOYER_NOUN = '(?:(?:current|undisclosed|present)\\s+employer|current\\s+(?:company|workplace))';
 const SCHOOL_NOUN = '(?:school(?:\\s+name)?|university|college|institute|alma\\s+mater)';
@@ -267,6 +268,7 @@ function buildPrivateIdentityAskRegex(ownerRef, ownerPossessive) {
     `\\bwho\\s+(?:owns|owned|runs|ran|operates|operated|founded|created|creates|built|builds|made|makes|wrote|writes|authored|authors|developed|develops|registered|maintains|maintained)\\s+${SITE_TARGET}\\b`,
     `\\bwho\\s+is\\s+(?:the\\s+)?${SITE_OWNERSHIP_ROLE}\\s+(?:of|for|behind)\\s+${SITE_TARGET}\\b`,
     `\\b(?:${SITE_OWNERSHIP_ROLE}\\s+(?:of|for|behind)\\s+${SITE_TARGET}|${SITE_TARGET}\\s+${SITE_OWNERSHIP_ROLE_POST}|whois\\s+${SITE_TARGET})\\b`,
+    `\\b(?:${ownerPossessive}\\s+${BIOGRAPHY_QUERY_NOUN}|${BIOGRAPHY_QUERY_NOUN}\\s+(?:of|for)\\s+${ownerRef}|${ownerRef}\\s+${BIOGRAPHY_QUERY_NOUN})\\b`,
 
     // Owner-scoped social profiles (LinkedIn, Twitter/X, Facebook, Instagram)
     `\\b(?:${ownerPossessive}\\s+(?:personal\\s+)?(?:linkedin|facebook|instagram|social\\s+(?:media\\s+)?profile|personal\\s+profile)|(?:linkedin|facebook|instagram|social\\s+(?:media\\s+)?profile|personal\\s+profile)(?:\\s+${SOCIAL_PROFILE_NOUN})?\\s+(?:for|of)\\s+${ownerRef}|${ownerRef}\\s+(?:linkedin|facebook|instagram|social\\s+(?:media\\s+)?profile|personal\\s+profile))\\b`,
@@ -320,7 +322,8 @@ function isHandleIdentityWebQuery(searchText, isPersonalIntent) {
   if (!searchText || !OWNER_HANDLE.test(searchText)) return false;
   if (HANDLE_PERSON_OR_BIO_CUES.test(searchText)) return true;
   if (EXPLICIT_PUBLIC_REPO_OR_SITE_SEARCH.test(searchText)) return false;
-  return isPersonalIntent || OWNER_BIO_CUES.test(searchText) || /^\s*@?nishad94\s*$/i.test(searchText);
+  return isPersonalIntent || OWNER_BIO_CUES.test(searchText) || /\b(?:engineer|developer)\b/i.test(searchText) ||
+    /^\s*@?nishad94\s*$/i.test(searchText);
 }
 
 // Returns true when a user prompt, referential follow-up after a prior
@@ -354,11 +357,12 @@ export function isOwnerIdentityQuery(query = '', { intent = 'answer', webQuery =
   }
   if (isHandleIdentityWebQuery(searchText, isPersonalIntent)) return true;
 
-  // Use prior identity turns to block referential follow-ups (e.g. "find that
-  // online") without blocking unrelated later public-project requests.
-  if (priorTurns.length && isReferentialFollowUp(userText) &&
-      priorTurns.some(prev => isOwnerIdentityQuery(prev, { intent }))) {
-    return true;
+  // Follow the latest topic through consecutive follow-ups, stopping at an
+  // independent question instead of reviving an older identity lookup.
+  if (priorTurns.length && isReferentialFollowUp(userText)) {
+    return isOwnerIdentityQuery(priorTurns[priorTurns.length - 1], {
+      intent, history: priorTurns.slice(0, -1)
+    });
   }
   return false;
 }
@@ -375,7 +379,7 @@ const TWITTER_X_PROFILE_HOSTS = new Set([
 ]);
 const TWITTER_X_OWNER_PATH = /^\/@?nishad(?:94|[-_.a-z0-9]*)(?:\/|$)/i;
 const WEB_LINKEDIN_PROFILE = /(?:linkedin\.com\/(?:in|pub)\/|lnkd\.in\/)/i;
-const WEB_EMAIL = /[\p{L}\p{M}\p{N}._%+-]+@([\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:(?:\p{L}\p{M}*){2,}|xn--[a-z0-9-]+))(?![\p{L}\p{M}\p{N}-])/giu;
+const WEB_EMAIL = /(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|[\p{L}\p{M}\p{N}.!#$%&'*+\/=?^_`{|}~-]+)@([\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:(?:\p{L}\p{M}*){2,}|xn--[a-z0-9-]+))(?![\p{L}\p{M}\p{N}-])/giu;
 const ALLOWED_WEB_EMAIL_EXACT = new Set(['guest@nishad.ai', 'noreply@github.com']);
 const ALLOWED_WEB_EMAIL_DOMAINS = new Set(['example.com', 'example.org', 'example.net']);
 const ALLOWED_WEB_EMAIL_TLDS = new Set(['example', 'test', 'invalid', 'localhost']);
@@ -460,6 +464,7 @@ const SAFE_PUBLIC_EMPLOYERS = new Set([
   'a large technology company', 'large technology company', 'a cloud/edge platform',
   'an ai-infrastructure startup', 'an enterprise security software company', 'a design-software company'
 ]);
+const SAFE_PUBLIC_EDUCATION = new Set(EDUCATION.map(item => normalizeClaimToken(item.degree)));
 
 function hasDisallowedWebEmail(text) {
   for (const match of text.matchAll(WEB_EMAIL)) {
@@ -640,6 +645,21 @@ function hasOwnerBiographicalDisclosure(textOnly, combined, { isOfficialOwnerSur
     ? `(?:${ownerRef}\\s+(?:is|was|am)|i['’]m)`
     : `${ownerRef}\\s+(?:is|was)`;
 
+  if (allowPronouns) {
+    for (const match of textOnly.matchAll(/\b(?:location|residence|based\s+in)\s*:\s*([a-z][a-z ,.'-]{1,60})/gi)) {
+      if (!isSafeLocationClaim(match[1])) return true;
+    }
+    for (const match of textOnly.matchAll(/\b(?:(?:employer|company)\s*:\s*|works?\s+(?:at|for)\s*:?\s*)([a-z0-9][a-z0-9 ,.&/'-]{1,80})/gi)) {
+      if (!isSafeEmployerClaim(match[1])) return true;
+    }
+    for (const match of textOnly.matchAll(/\b(?:education|school|college|university|alma\s+mater)\s*:\s*([^\n|;]+)/gi)) {
+      if (!SAFE_PUBLIC_EDUCATION.has(normalizeClaimToken(match[1]))) return true;
+    }
+    if (/\b(?:(?:phone(?:\s+number)?|mobile(?:\s+number)?|telephone(?:\s+number)?|contact)\s*(?::|(?:is|was)\b)?\s*|tel\s*:)\+?\s*(?:\(\d{1,4}\)|\d)[\d\s().-]{5,}\d\b/i.test(textOnly)) {
+      return true;
+    }
+  }
+
   // 1) Location / residence disclosures: "Nishad lives in Sampleville", "I live in Sampleville", "I'm based in Sampleville"
   const locationRe = new RegExp(
     `(?:\\b${ownerRef}\\s+(?:currently\\s+)?(?:lives?\\s+in|lived\\s+in|resides?\\s+in|grew\\s+up\\s+in|moved\\s+to|relocated\\s+to|comes?\\s+from)|\\b${ownerBe}\\s+(?:currently\\s+)?(?:based\\s+in|located\\s+in|living\\s+in|from))\\s+([a-z][a-z ,.'-]{1,60})`,
@@ -752,7 +772,10 @@ export function isAllowedWebSource(source, { intent = 'answer' } = {}) {
   if ((host === 'linkedin.com' || host.endsWith('.linkedin.com')) && /^\/(?:in|pub)\//.test(path)) return false;
   if ((host === 'crunchbase.com' || host.endsWith('.crunchbase.com')) && path.startsWith('/person/')) return false;
   if (TWITTER_X_PROFILE_HOSTS.has(host) && TWITTER_X_OWNER_PATH.test(path)) return false;
-  if ([...BLOCKED_WEB_SOURCE_HOSTS].some(blocked => host === blocked || host.endsWith(`.${blocked}`))) return false;
+  if (/(?:^|\.)threads\.(?:net|com)$/.test(host) && /^\/@?nishad94(?:\/|$)/.test(path)) return false;
+  const isFacebookDocumentation = host === 'developers.facebook.com' && /^\/docs(?:\/|$)/.test(path);
+  if (!isFacebookDocumentation &&
+      [...BLOCKED_WEB_SOURCE_HOSTS].some(blocked => host === blocked || host.endsWith(`.${blocked}`))) return false;
 
   const snippet = typeof source.snippet === 'string' ? source.snippet : '';
   const textOnly = `${source.title}\n${snippet}`;
@@ -766,6 +789,9 @@ export function isAllowedWebSource(source, { intent = 'answer' } = {}) {
 
   // Apply case-insensitive full-name (both orders), identifying slug (both
   // orders), and declarative owner-disclosure checks regardless of host.
+  const urlNameText = `${host.split('.').join('\n')}\n${decodedPathname.replace(/\//g, '\n')}`;
+  if (hasFullNameVariant(urlNameText, combined, { intent: 'answer', isOfficialOwnerSurface })) return false;
+  if (hasIdentifyingOwnerSlug(urlNameText, combined, { intent: 'answer', isOfficialOwnerSurface })) return false;
   if (hasFullNameVariant(textWithUrlParams, combined, { intent, isOfficialOwnerSurface })) return false;
   if (hasIdentifyingOwnerSlug(`${path}\n${decodedSearch.toLowerCase()}\n${decodedHash.toLowerCase()}`, combined, { intent, isOfficialOwnerSurface })) return false;
   if (hasOwnerBiographicalDisclosure(textWithUrlParams, combined, { isOfficialOwnerSurface, title: source.title })) return false;

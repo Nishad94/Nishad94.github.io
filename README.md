@@ -325,6 +325,13 @@ Cloudflare and is sent to Exa; browser cookies, gateway credentials, conversatio
 history and the complete ontology are not sent to Exa. Search remains disabled
 when either configuration value is absent.
 
+Owner-identity lookups are blocked locally across recent intent scopes, including
+referential follow-ups; an independent public-project question starts a new topic.
+Answer and web-intent prompts still receive only their own scope's history.
+Search results are privacy-filtered before synthesis and rendering, including
+owner contact/profile fields and identifying URL text; public repository
+documentation and unrelated official documentation remain eligible.
+
 The launchd-managed llama.cpp process keeps Qwen loaded between requests. This
 avoids per-request model startup; it does not eliminate prompt evaluation or
 generation time. Availability still depends on memory, power, connectivity and

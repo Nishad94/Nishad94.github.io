@@ -57,6 +57,38 @@ test('LinkedIn profile links and arbitrary email addresses fail by default, narr
   for (const sample of ok) assert.equal(scanText(sample, 'x', synthetic).length, 0, sample);
 });
 
+test('complete quoted and punctuation-bearing email locals are scanned and redacted before exemptions', () => {
+  for (const local of ['"synthetic contact"', '"synthetic \\"contact\\""', 'ops!guest', 'ops#guest', 'ops/guest', "ops'guest", 'ops`guest']) {
+    const address = [local, 'nishad.ai'].join('@');
+    assert.equal(scanText(address, 'x', synthetic).length, 1, local);
+    assert.equal(redactText(`Keep ${address} safe`, synthetic), 'Keep [redacted] safe', local);
+  }
+  assert.equal(scanText(['"synthetic contact"', 'example.com'].join('@'), 'x', synthetic).length, 0);
+  const shellAddress = ['guest', 'nishad.ai'].join('@');
+  for (const text of [`'${shellAddress}'`, `\`${shellAddress}\``, `addLine('${shellAddress}:~$ ' + command)`]) {
+    assert.equal(scanText(text, 'x', synthetic).length, 0, text);
+  }
+});
+
+test('quoted attribute delimiters cannot hide joined identifiers or disrupt source line mapping', () => {
+  for (const tag of ['<span title="1 > 0">', "<span title='1 > 0'>", '<span title="1 >\\n 0">']) {
+    const markup = `Keep top\nzyx${tag.replace('\\n', '\n')}wvuts</span>\nKeep bottom`;
+    assert.deepEqual(scanText(markup, 'x', synthetic).map(item => item.line), [2]);
+    assert.equal(redactText(markup, synthetic), 'Keep top\n[redacted]\nKeep bottom');
+  }
+});
+
+test('inline-styled block tags join email fragments without joining unrelated block content', () => {
+  const host = ['synthetic-', 'vendor.io'].join('');
+  for (const style of ['display:inline', 'color:green; display: inline-block;', 'display:contents']) {
+    const markup = `Keep sender<div style="${style}">@</div>${host} safe`;
+    assert.equal(scanText(markup, 'x', synthetic).length, 1, style);
+    assert.equal(redactText(markup, synthetic), 'Keep [redacted] safe', style);
+  }
+  assert.equal(scanText(`sender<div>@</div>${host}`, 'x', synthetic).length, 0);
+  assert.equal(scanText(`sender<div style="display:block">@</div>${host}`, 'x', synthetic).length, 0);
+});
+
 test('decoded and text-normalized scanning catches HTML, entity, percent, multiline markup, attribute, and punctuation-split identifiers', () => {
   const li = ['linked', 'in.com'].join('');
   const host = ['acme', 'corp.io'].join('');
@@ -84,8 +116,8 @@ test('decoded and text-normalized scanning catches HTML, entity, percent, multil
     ['alice', '&lowbar;', '&commat;', 'acme', '.io'].join(''),
     ['someone', '<span>@</span>', host].join(''),
     ['<a href="mailto:fixture', '&#64;', vendor, '">Contact</a>'].join(''),
-    ['mailto:person', '%40%E4%BE%8B%E5%AD%90.com'].join(''),
-    ['<a href="mailto:person', '%40%E4%BE%8B%E5%AD%90.com">Contact</a>'].join(''),
+    ['mailto:person', encodeURIComponent(String.fromCharCode(64) + '例子.com')].join(''),
+    ['<a href="mailto:person', encodeURIComponent(String.fromCharCode(64) + '例子.com'), '">Contact</a>'].join(''),
     ['<a href="https://www.', li, '%2Fin%2Fsomeone">Profile</a>'].join(''),
     '<span title="&#122;yxwvuts">Safe label</span>',
     '&lt;span title="zyx-wvuts"&gt;Visible&lt;/span&gt;',
@@ -153,12 +185,12 @@ test('redactText removes disallowed emails, LinkedIn links, multiline markup spl
   assert.equal(scanText(redactedIntl, 'boards.json', synthetic).length, 0);
   assert.equal(redactedIntl, 'Contact [redacted], [redacted], and [redacted]');
 
-  const utf8PctMailto = ['Ping mailto:person', '%40%E4%BE%8B%E5%AD%90.com now'].join('');
+  const utf8PctMailto = ['Ping mailto:person', encodeURIComponent(String.fromCharCode(64) + '例子.com'), ' now'].join('');
   const redactedUtf8Pct = redactText(utf8PctMailto, synthetic);
   assert.equal(scanText(redactedUtf8Pct, 'boards.json', synthetic).length, 0);
   assert.equal(redactedUtf8Pct, 'Ping [redacted] now');
 
-  const utf8PctAttr = ['<a href="mailto:person', '%40%E4%BE%8B%E5%AD%90.com">Contact</a>'].join('');
+  const utf8PctAttr = ['<a href="mailto:person', encodeURIComponent(String.fromCharCode(64) + '例子.com'), '">Contact</a>'].join('');
   const redactedUtf8Attr = redactText(utf8PctAttr, synthetic);
   assert.equal(scanText(redactedUtf8Attr, 'boards.json', synthetic).length, 0);
   assert.equal(redactedUtf8Attr, '<a href="[redacted]">Contact</a>');

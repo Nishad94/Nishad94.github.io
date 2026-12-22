@@ -170,6 +170,13 @@ test('applyWebIntent blocks owner-identity searches before dispatch while allowi
   );
   assert.equal(allowedPublic.web_search, true);
   assert.equal(allowedPublic.web_query, 'github.com/Nishad94 public repositories');
+
+  const allowedDeveloperDocs = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"site:github.com/Nishad94/Nishad94.github.io developer docs"}'),
+    'Check site developer docs'
+  );
+  assert.equal(allowedDeveloperDocs.web_search, true);
 });
 
 test('buildless pages explicitly disclose an unavailable article index; malformed sources fail', async () => {

@@ -310,6 +310,74 @@ test('private employer and school lookups remain blocked at punctuation boundari
   }
 });
 
+test('owner biographies are blocked in questions and planned searches without blocking unrelated biographies', () => {
+  for (const intent of ['answer', 'general']) {
+    for (const query of ['Find a biography of Nishad', 'Nishad biography', "Find Nishad's profile"]) {
+      assert.equal(isOwnerIdentityQuery(query, { intent }), true, query);
+      assert.equal(isOwnerIdentityQuery('Check this reference', { intent, webQuery: query }), true, query);
+    }
+  }
+  assert.equal(isOwnerIdentityQuery('Find a biography of Alan Turing', {
+    intent: 'general', webQuery: 'Alan Turing biography'
+  }), false);
+});
+
+test('identity follow-ups follow the latest topic across consecutive referential turns', () => {
+  for (const intent of ['answer', 'general']) {
+    assert.equal(isOwnerIdentityQuery('find that online', {
+      intent, history: ["What is Nishad's surname?", 'please check that']
+    }), true);
+    assert.equal(isOwnerIdentityQuery('find those online', {
+      intent, history: ["What is Nishad's surname?", 'List public repos for Nishad94 on GitHub', 'show those']
+    }), false);
+  }
+});
+
+test('public repository developer docs remain searchable but identity cues do not gain that exemption', () => {
+  for (const intent of ['answer', 'general']) {
+    assert.equal(isOwnerIdentityQuery('Check site developer docs', {
+      intent, webQuery: 'site:github.com/Nishad94/Nishad94.github.io developer docs'
+    }), false);
+    assert.equal(isOwnerIdentityQuery('Check this reference', {
+      intent, webQuery: 'site:github.com/Nishad94/Nishad94.github.io developer real name'
+    }), true);
+  }
+});
+
+test('owner phone formats, Threads profiles, URL names, structured fields and complete email locals are filtered', () => {
+  const snippets = [
+    'His phone number is +1 (202) 555-0100.', 'His phone number is (202) 555-0100.',
+    'Contact: +1 202 555 0100', 'tel:+1-202-555-0100',
+    'Location: Sampleville', 'Works for Synthetic Corporation.', 'Education: Synthetic University',
+    ['"synthetic contact"', 'nishad.ai'].join('@'), ['ops!guest', 'nishad.ai'].join('@')
+  ];
+  const unsafe = [
+    ...snippets.map(snippet => ({ title: 'Nishad94 — GitHub', url: 'https://github.com/Nishad94', snippet })),
+    { title: 'Public notes', url: 'https://www.threads.net/@nishad94', snippet: 'Notes' },
+    { title: 'Public notes', url: 'https://www.threads.com/@nishad94', snippet: 'Notes' },
+    ...[
+      'https://nishad-exampleton.example/', 'https://exampleton-nishad.example/',
+      'https://conf.example/people/Nishad%20Exampleton', 'https://conf.example/people/Exampleton%20Nishad'
+    ].map(url => ({ title: 'Public notes', url, snippet: 'Notes' }))
+  ];
+  const safe = [
+    { title: 'Public notes', url: 'https://www.threads.net/@synthetic-account', snippet: 'Notes' },
+    { title: 'Facebook Graph API documentation', url: 'https://developers.facebook.com/docs/graph-api/', snippet: 'Official API reference.' },
+    { title: 'Public notes', url: 'https://nishad-ai.example/', snippet: 'Build notes' },
+    ...['Location: India', 'Location: United States', 'Works for Twitter.', 'Works for Moveworks.',
+      ...EDUCATION.map(item => `Education: ${item.degree}`)
+    ].map(snippet => ({ title: 'Nishad94 — GitHub', url: 'https://github.com/Nishad94', snippet })),
+    { title: 'Synthetic account', url: 'https://github.com/synthetic-account', snippet: 'Location: Sampleville. Works for Synthetic Corporation.' }
+  ];
+  for (const intent of ['answer', 'general']) {
+    for (const source of unsafe) assert.equal(isAllowedWebSource(source, { intent }), false, JSON.stringify(source));
+    for (const source of safe) assert.equal(isAllowedWebSource(source, { intent }), true, JSON.stringify(source));
+    assert.deepEqual(filterWebSearchResults([...unsafe, ...safe], { intent }), safe);
+    assert.equal(isAllowedWebSource({ ...unsafe[0], url: 'https://developers.facebook.com/docs/graph-api/' }, { intent }), false);
+    assert.equal(isAllowedWebSource({ ...safe[1], url: 'https://www.facebook.com/synthetic-profile' }, { intent }), false);
+  }
+});
+
 test('filterWebSearchResults strips identifying profiles, emails, Twitter/X owner handles, reversed names/slugs, encoded paths/params, and biographical disclosures while keeping benign sources', () => {
   const li = ['linked', 'in.com'].join('');
   const disallowedEmail = ['founder', 'acmecorp.io'].join('@');

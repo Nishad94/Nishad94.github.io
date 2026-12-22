@@ -41,8 +41,8 @@ export const DEFERRED_WORKERS_SUBDOMAINS = [];
 
 const LINKEDIN_PROFILE = /(?:linkedin\.com\/(?:in|pub)\/|lnkd\.in\/)/gi;
 const LINKEDIN_URL_REDACT = /(?:https?:\/\/)?(?:www\.)?(?:linkedin\.com\/(?:in|pub)\/[^\s<>'"()[\]{},;]+|lnkd\.in\/[^\s<>'"()[\]{},;]+)/gi;
-const EMAIL = /[\p{L}\p{M}\p{N}._%+-]+@([\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:(?:\p{L}\p{M}*){2,}|xn--[a-z0-9-]+))(?![\p{L}\p{M}\p{N}-])/giu;
-const EMAIL_WITH_MAILTO = /(mailto:)?([\p{L}\p{M}\p{N}._%+-]+@([\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:(?:\p{L}\p{M}*){2,}|xn--[a-z0-9-]+)))(?![\p{L}\p{M}\p{N}-])/giu;
+const EMAIL = /(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|[\p{L}\p{M}\p{N}.!#$%&'*+\/=?^_`{|}~-]+)@([\p{L}\p{M}\p{N}-]+(?:\.[\p{L}\p{M}\p{N}-]+)*\.(?:(?:\p{L}\p{M}*){2,}|xn--[a-z0-9-]+))(?![\p{L}\p{M}\p{N}-])/giu;
+const EMAIL_WITH_MAILTO = new RegExp(`(mailto:)?(${EMAIL.source})`, 'giu');
 
 // Email addresses are rejected by default across arbitrary domains. Narrow
 // exemptions cover only the site's shell prompt, GitHub noreply commit
@@ -71,10 +71,10 @@ const HTML_INLINE_TAG_NAMES = new Set([
   'kbd', 'mark', 'q', 'rp', 'rt', 'ruby', 's', 'samp', 'small', 'span', 'strong', 'sub', 'sup',
   'time', 'u', 'var', 'wbr'
 ]);
-const HTML_MARKUP_TOKEN = /<!--[\s\S]*?-->|<\/?([a-z][a-z0-9-]*)(?:\s+[^<>]*?)?\/?>/gi;
-const HTML_OPEN_TAG_WITH_ATTRS = /<[a-z][a-z0-9-]*\s+[^<>]*>/gi;
+const HTML_MARKUP_TOKEN = /<!--[\s\S]*?-->|<\/?([a-z][a-z0-9-]*)(?:\s+(?:"[^"]*"|'[^']*'|[^'"<>])*)?\/?>/gi;
+const HTML_OPEN_TAG_WITH_ATTRS = /<[a-z][a-z0-9-]*\s+(?:"[^"]*"|'[^']*'|[^'"<>])*>/gi;
 const HTML_ATTR_VALUE = /(\s[a-z][a-z0-9:_-]*\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
-const HTML_MARKUP_SPAN = /(?:[^\s<>]*)(?:(?:<!--[\s\S]*?-->|<\/?[a-z][a-z0-9-]*(?:\s+[^<>]*?)?\/?>)[^\s<>]*)+/gi;
+const HTML_MARKUP_SPAN = /(?:[^\s<>]*)(?:(?:<!--[\s\S]*?-->|<\/?[a-z][a-z0-9-]*(?:\s+(?:"[^"]*"|'[^']*'|[^'"<>])*)?\/?>)[^\s<>]*)+/gi;
 const INTRA_WORD_PUNCT_SPACES = /\s*([._\-/\\·•|])\s*/g;
 const SHORT_TOKEN_RUN = /(?:^|\s)((?:[a-z0-9]{1,6}\s+)+[a-z0-9]{1,6})(?=\s|$)/gi;
 
@@ -97,6 +97,15 @@ function lineOf(text, index) {
 
 export function isAllowedEmail(fullMatch, domain, text = '', matchIndex = 0) {
   let fullLower = String(fullMatch).toLowerCase();
+  // Ignore paired source delimiters around otherwise exact exemptions, including
+  // the public shell prompt when its string literal continues after the address.
+  const delimiter = fullLower[0];
+  const after = text.slice(matchIndex + fullMatch.length);
+  if ((delimiter === "'" || delimiter === '`') &&
+      (after.startsWith(delimiter) ||
+       (fullLower.slice(1) === 'guest@nishad.ai' && after.startsWith(':~$ ') && after.slice(4).includes(delimiter)))) {
+    fullLower = fullLower.slice(1);
+  }
   // In JSON/JS string literals, an escape like "\nguest@nishad.ai" leaves a
   // leading n/r/t glued onto the local part; strip only that escape letter.
   if (text && matchIndex > 0 && text[matchIndex - 1] === '\\' && /^[nrt]/.test(fullLower)) {
@@ -145,6 +154,7 @@ function stripHtmlMarkupWithLineMap(text, baseLineNumbers = null) {
   let srcLine = 1;
   let lastIndex = 0;
   let currentLineHasContent = false;
+  const inlineTagStates = new Map();
 
   HTML_MARKUP_TOKEN.lastIndex = 0;
   let match;
@@ -167,7 +177,21 @@ function stripHtmlMarkupWithLineMap(text, baseLineNumbers = null) {
     }
     const raw = match[0];
     const tagName = match[1] ? match[1].toLowerCase() : null;
-    const isCommentOrInline = raw.startsWith('<!--') || (tagName && HTML_INLINE_TAG_NAMES.has(tagName));
+    let isInline = tagName && HTML_INLINE_TAG_NAMES.has(tagName);
+    if (tagName) {
+      const states = inlineTagStates.get(tagName) || [];
+      if (raw.startsWith('</')) {
+        isInline = states.pop() ?? isInline;
+      } else {
+        const style = [...raw.matchAll(HTML_ATTR_VALUE)].find(attr => /^\sstyle\s*=/i.test(attr[1]));
+        const display = (style?.[2] ?? style?.[3] ?? style?.[4] ?? '')
+          .match(/(?:^|;)\s*display\s*:\s*([a-z-]+)\b/i)?.[1]?.toLowerCase();
+        if (display) isInline = /^(?:inline(?:-block|-flex|-grid|-table)?|contents)$/.test(display);
+        if (!raw.endsWith('/>')) states.push(isInline);
+      }
+      inlineTagStates.set(tagName, states);
+    }
+    const isCommentOrInline = raw.startsWith('<!--') || isInline;
     const skippedNewlines = countNewlines(raw);
     srcLine += skippedNewlines;
     if (!currentLineHasContent && skippedNewlines > 0) {

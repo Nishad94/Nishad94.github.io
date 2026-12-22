@@ -285,7 +285,7 @@ test('owner-identity web searches are blocked before dispatch and identifying we
     const body = route.request().postDataJSON();
     if (body.task === 'knowledge_route') {
       return route.fulfill({ json: {
-        content: JSON.stringify({ needs_site_data: false, source_ids: [], intent: 'answer' }),
+        content: JSON.stringify({ needs_site_data: false, source_ids: [], intent: localTurns === 1 ? 'general' : 'answer' }),
         finish_reason: 'stop'
       } });
     }
@@ -311,11 +311,7 @@ test('owner-identity web searches are blocked before dispatch and identifying we
 
   await page.route('http://127.0.0.1:9/search', route => {
     searches++;
-    return route.fulfill({ json: {
-      schema: 'nishad.web-search.v1',
-      query: 'site:nishad.ai fogsplit projects',
-      retrieved_at: '2026-10-21T00:00:00Z',
-      results: [
+    const results = [
         {
           title: 'Nishad Example — Software Engineer',
           url: `https://www.${li}/in/nishad-example`,
@@ -340,13 +336,26 @@ test('owner-identity web searches are blocked before dispatch and identifying we
           snippet: `IDENTIFYING_EMAIL_SNIPPET ${disallowedEmail}`,
           published_at: null
         },
+        ...[
+          { title: 'Nishad94 — GitHub', url: 'https://github.com/Nishad94', snippet: 'His phone number is +1 (202) 555-0100.' },
+          { title: 'Owner social notes', url: 'https://www.threads.net/@nishad94', snippet: 'Owner notes' },
+          { title: 'Public notes', url: 'https://nishad-exampleton.example/', snippet: 'Public notes' },
+          { title: 'Public notes', url: 'https://conf.example/people/Nishad%20Exampleton', snippet: 'Public notes' },
+          { title: 'Nishad94 — GitHub', url: 'https://github.com/Nishad94', snippet: 'Location: Sampleville' },
+          { title: 'Contact information', url: 'https://directory.example/quoted', snippet: ['"synthetic contact"', 'nishad.ai'].join('@') }
+        ].map(source => ({ ...source, snippet: `REJECTED_REVIEW_SOURCE ${source.snippet}`, published_at: null })),
         {
           title: 'Nishad94 public repositories',
           url: 'https://github.com/Nishad94',
           snippet: 'SAFE_PUBLIC_GITHUB_SNIPPET',
           published_at: null
         }
-      ]
+      ];
+    return route.fulfill({ json: {
+      schema: 'nishad.web-search.v1',
+      query: 'site:nishad.ai fogsplit projects',
+      retrieved_at: '2026-10-21T00:00:00Z',
+      results: [...results.slice(0, -1).slice((searches - 1) * 4, searches * 4), results.at(-1)]
     } });
   });
 
@@ -361,7 +370,7 @@ test('owner-identity web searches are blocked before dispatch and identifying we
   expect(webIntentCalls).toBe(0);
   expect(searches).toBe(0);
 
-  // 2) Follow-up ("find that online") with prior identity request in intent-scoped conversation history must stay blocked.
+  // An intent-label change must not bypass the local, cross-scope privacy check.
   await page.locator('#term-input').fill('find that online');
   await page.locator('#term-input').press('Enter');
   await expect(page.locator('#term-output')).toContainText('LOCAL_PRIVACY_SAFE_ANSWER_2');
@@ -388,6 +397,16 @@ test('owner-identity web searches are blocked before dispatch and identifying we
   expect(enrichmentPrompts[0]).not.toContain('IDENTIFYING_X_PROFILE_SNIPPET');
   expect(enrichmentPrompts[0]).not.toContain('IDENTIFYING_OFFICIAL_FULLNAME_SNIPPET');
   expect(enrichmentPrompts[0]).not.toContain('IDENTIFYING_EMAIL_SNIPPET');
+  for (const [index, followUp] of ['find those online', 'show those online'].entries()) {
+    await expect(page.locator('#term-input')).toBeEnabled();
+    await page.locator('#term-input').fill(followUp);
+    await page.locator('#term-input').press('Enter');
+    await expect.poll(() => searches).toBe(index + 2);
+    await expect.poll(() => enrichmentPrompts.length).toBe(index + 2);
+    await expect(page.locator('#term-input')).toBeEnabled();
+  }
+  for (const prompt of enrichmentPrompts) expect(prompt).not.toContain('REJECTED_REVIEW_SOURCE');
+  await expect(page.locator('#term-output a', { hasText: /Owner social notes|Public notes|Contact information/ })).toHaveCount(0);
 });
 
 test('hosted BYOK path blocks follow-up web-intent routing after an owner-identity turn', async ({ page }) => {
