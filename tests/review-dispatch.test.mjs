@@ -1146,13 +1146,15 @@ test('regression evidence is required per application finding and accepts Python
 test('stacked inspection shares the inspected child head with matching batch members before inviting a squash', async t => {
   const { data, fix, source, ctx, db, route, check, calls } = await stackedRepair(t);
   source.reviewThreads.nodes.push({ ...thread(18), comments: page({ ...finding(18), path: 'tests/list.test.mjs' }) });
-  data.items.push('7:inline:18');
-  data.revisions['7:inline:18'] = '';
-  fix.body += `\nFixed 7:inline:18 at ${sha}`;
+  data.items.push('7:inline:18:r1');
+  data.revisions['7:inline:18:r1'] = '';
+  fix.body += `\nFixed 7:inline:18:r1 at ${sha}`;
   for (const [id, progress] of [['inline:18', data], ['inline:19', { ...data, key: 'agent:7:2' }]]) {
     await enqueue(ctx, 7, id);
     db.prepare(`UPDATE dispatch_jobs SET stage='agent',progress=? WHERE id=?`).run(JSON.stringify(progress), `7:${id}`);
   }
+  // A restarted peer keeps its row ID, while batch progress uses its generation-qualified key.
+  db.exec(`UPDATE dispatch_jobs SET generation=1 WHERE id='7:inline:18'`);
   const peer = id => JSON.parse(db.prepare('SELECT progress FROM dispatch_jobs WHERE id=?').get(id).progress);
   const handler = route.handler;
   let invited;
