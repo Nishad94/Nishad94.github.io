@@ -656,6 +656,8 @@ export async function processJob(ctx, job) {
     return { preview: true };
   }
   if (stage === 'notify') return done('notify');
+  // Only follow-up cleanup remains after a committed terminal outcome.
+  if (stage === 'reconcile') return { ...done(progress.outcome), revision: progress.revision ?? undefined };
   if (!f) return recovering ? recoverRetired(ctx, p, job) : done('gone');
   const revised = job.revision && job.revision !== f.revision;
   if (revised && (stage === 'agent' || stage === 'fix' || (stage === 'batch' && progress.issue))) {

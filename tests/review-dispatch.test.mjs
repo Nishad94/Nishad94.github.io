@@ -1009,6 +1009,35 @@ test('timeout handoff marks an owned issue once, retaining unrelated labels and 
   assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
 });
 
+for (const prior of [0, 4]) {
+  test(`a failed blocked-issue update retries only reconciliation, with its own attempt budget (prior=${prior})`, async t => {
+  const { seed, run, job, issue, comments, calls, route, data, db, env, id } = ownedIssue(t);
+  data.started -= 86_400_000;
+  await seed('agent', data);
+  db.prepare(`UPDATE dispatch_jobs SET attempts=?`).run(prior);
+  const handler = route.handler;
+  let failures = 1;
+  route.handler = (path, method, body) => {
+    if (path === 'issues/81' && method === 'PATCH' && failures-- > 0) return new Response(null, { status: 422 });
+    return handler(path, method, body);
+  };
+  await run();
+  assert.equal(job().state, 'queued');
+  assert.equal(job().stage, 'reconcile');
+  assert.equal(job().attempts, 1);
+  assert.equal(JSON.parse(job().progress).outcome, 'handoff');
+  const handoffs = calls.filter(c => c.path.endsWith('/replies')).length;
+  assert.equal(handoffs, 1);
+  await runOne(env, id, job().due);
+  assert.equal(job().state, 'done');
+  assert.equal(job().stage, 'handoff');
+  assert.equal(comments.length, 1);
+  assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
+  assert.equal(calls.filter(c => c.path.endsWith('/replies')).length, handoffs);
+  assert.ok(!calls.some(c => c.method === 'PUT' || c.path.startsWith('pulls?')));
+  });
+}
+
 for (const [expired, known] of [[false, true], [true, true], [false, false], [true, false]]) {
   test(`terminal repair failures report the blocked issue before staying dead (expired=${expired}, saved issue=${known})`, async t => {
     const { seed, run, job, db, data, env, issue, comments } = ownedIssue(t);

@@ -82,6 +82,9 @@ cannot undo an external write: inspect the recorded marker and ref first.
   `status:blocked` with one marked note. After exhausted retries or an expired
   final lease, a bounded `notify` stage attempts that update before the job
   stays dead. A `notify` retry only retries notification, not the repair.
+  A handoff first commits a lease-fenced `reconcile` stage with its terminal
+  outcome, so a failed blocked note or label update retries only that cleanup
+  under a fresh five-attempt budget and can never resume or land the repair.
   A follow-up whose number was never saved is rediscovered through its marker
   and ownership checks before it is blocked.
   After correcting the cause, requeue only the inspected row:

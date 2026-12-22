@@ -94,6 +94,14 @@ export async function runOne(env, id, now = Date.now()) {
     job.progress = JSON.parse(job.progress);
     const next = await processJob(ctx, job);
     if (next?.done && ['handoff','gone','notify'].includes(next.stage) && targets.has(job.pr)) {
+      if (!['reconcile','notify'].includes(job.stage)) {
+        // Commit the terminal outcome before cleanup so a failed note can never resume repair work.
+        job.progress = { ...job.progress, outcome: next.stage, revision: next.revision ?? null };
+        if (!await ctx.one(`UPDATE dispatch_jobs SET stage='reconcile',progress=?,attempts=1${fence}`,
+          JSON.stringify(job.progress), id, job.lease)) throw new Error('Lost lease');
+        job.stage = 'reconcile';
+        job.attempts = 1;
+      }
       await blockFollowup(ctx, job.progress);
     }
     const state = next?.stage === 'notify' && next.done ? 'dead' :
@@ -187,7 +195,7 @@ export async function sweep(env, now = Date.now()) {
   const due = await ctx.sql(`SELECT id FROM (
     SELECT id,due,ROW_NUMBER() OVER(PARTITION BY pr ORDER BY due,id) AS position
     FROM dispatch_jobs WHERE state='queued' AND due<=?
-    AND (? OR stage IN ('ci','apply','agent','batch','fix','notify') OR id LIKE '%:inline:%'))
+    AND (? OR stage IN ('ci','apply','agent','batch','fix','notify','reconcile') OR id LIKE '%:inline:%'))
     WHERE position=1 ORDER BY due,id LIMIT 24`,
     now, Number(pressure < .9));
   const size = parallelism(due.length, pressure, errorRate, control);
