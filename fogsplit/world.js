@@ -27,6 +27,7 @@ import { detectDeviceProfile, createScaleLodManager } from './scale-lod.js';
 import { createOdditiesManager } from './oddities.js';
 import { createInteriorExplorer } from './interiors.js';
 import { CONTRAST_CONNECTORS, sampleGatewayFlyover, blendGatewayIntroPose, getFrontierWorldBounds } from './pune/connectors.js';
+import { createFocusCutaway } from './pune/focus-cutaway.js';
 
 const WORLD_SPAN = 14; // Generous real-scale peninsula span [-7..+7]
 const MAX_DRIVERS = 48;
@@ -845,6 +846,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   // limits are lowered to street level while People mode is on or someone is selected, then restored.
   let restoreOrbitLimits = false;
   let streetMode = false;
+  const personCutaway = createFocusCutaway();
   function releaseOrbitLimits() {
     if (controls.minDistance >= 2.1 && camera.near >= 0.15) return;
     const dir = camera.position.clone().sub(controls.target);
@@ -863,6 +865,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     releaseOrbitLimits();
   }
   function focusPerson(w) {
+    personCutaway.clear();
     if (!w) {
       if (!streetMode) releaseOrbitLimits();
       return;
@@ -877,6 +880,13 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     controls.minDistance = 0.012;
     camTargetGoal.set(w.x, y, w.z);
     camPosGoal.set(w.x + dir.x * d, y + d * 0.4, w.z + dir.z * d);
+    if (w.cat && puneScene) {
+      // Encounters can leave Toffee inside coarse massing; cut away only the blocking building instances until Talk closes.
+      mapGroup.updateWorldMatrix(true, true);
+      const delta = camTargetGoal.clone().sub(camPosGoal);
+      const ray = new THREE.Raycaster(camPosGoal, delta.clone().normalize(), 0, delta.length());
+      personCutaway.focus(ray.intersectObjects(puneScene.focusOccluders, false));
+    }
     // manualView pauses the automatic flyover orbit, which would otherwise overwrite this close-up every frame.
     restoreOrbitLimits = false; manualView = true; camTransitioning = true;
   }
@@ -1914,6 +1924,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
         yaw: w.yaw || 0,
         patrolX: Number.isFinite(w.patrolX) ? w.patrolX : w.x,
         patrolZ: Number.isFinite(w.patrolZ) ? w.patrolZ : w.z,
+        avoidZones: people.avoidZones || null,
         talking: w.state === 'talk',
         setPose: pose => people.setExternalPose?.(id, pose),
         clearPose: () => people.clearExternalPose?.(id)
@@ -3967,6 +3978,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   }
 
   function buildMapGeometry(mapId) {
+    personCutaway.clear();
     const cancelledGatewayTour = Boolean(gatewayTour);
     stopGatewayTour();
     if (interiors.isActive()) interiors.exit();
@@ -5078,6 +5090,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     },
     getSurfaceDetailInfo() { return surfaceDetail.getStats(); },
     dispose() {
+      personCutaway.clear();
       window.removeEventListener('resize', resize);
       resizeObserver?.disconnect();
       interiors.dispose();

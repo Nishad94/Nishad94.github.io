@@ -582,6 +582,7 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
 
   return {
     group, crowd, mesh,
+    avoidZones: zones,
     get peopleMode() { return peopleMode; },
     get suspended() { return suspended; },
     get selected() { return selected; },

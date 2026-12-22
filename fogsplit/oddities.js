@@ -992,6 +992,7 @@ export function createOdditiesManager({
               patrolTarget: live && Number.isFinite(live.patrolX) && Number.isFinite(live.patrolZ)
                 ? { x: live.patrolX, z: live.patrolZ }
                 : null,
+              avoidZones: live?.avoidZones || null,
               rosterBacked: true,
               drivingRoster: actor.drivingRoster
             });
@@ -1014,6 +1015,18 @@ export function createOdditiesManager({
               container.position.set(actor.x, actor.y, actor.z);
             } else {
               if (actor.drivingRoster) {
+                if (next.released) {
+                  // Apply exact returned home pose (<= 1 frame's movement budget) before releasing external control.
+                  live?.setPose?.({
+                    x: next.x,
+                    y: next.y,
+                    z: next.z,
+                    yaw: next.catHeading,
+                    roll: 0,
+                    stepDist: next.stepDist,
+                    amp: next.stepDist > 1e-5 ? 1 : 0
+                  });
+                }
                 actor.drivingRoster = false;
                 live?.clearPose?.();
               }

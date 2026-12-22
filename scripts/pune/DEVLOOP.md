@@ -89,9 +89,12 @@ A side benefit: real-GPU rendering is what players see, and it unblocks real fra
 | sepia low-rise skyline | `inferHeights` lifts untagged cells by district |
 | houses standing on roads | road clearance drops/trims boxes; none overlaps a street |
 | named characters buried in a landmark plate | nobody is ever inside a plate; walkers turn back at its edge |
+| Toffee speeding up during weave or plate-edge returns | encounter movement, including steering clearance, fits each frame's Pune-scaled speed budget |
+| a building hiding Toffee after Field Note → Talk | selected-cat focus temporarily cuts away only blocking building instances, restoring their exact transforms on deselection/map changes; `fogsplit-people.test.mjs` covers duplicate hits and restoration |
 
 ## Still open
 
 * A persistent dev browser (keep Pune loaded between shots) would remove the remaining ~2–3 s load per run.
 * Real-GPU frame-rate and thermal numbers for mobile devices (this laptop GPU is not a phone).
 * `GL_PROFILES.d3d12` currently resolves to SwiftShader here; kept only as a probe option.
+* Toffee encounters can still enter coarse building massing. The Talk-view cutaway preserves the existing camera and movement; it is not general pedestrian/building collision avoidance.

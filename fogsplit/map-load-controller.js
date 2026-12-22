@@ -17,6 +17,7 @@ export function createMapLoadController({
   let activeSource = null;
   let activeMapId = null;
   let pendingSave = null;
+  let retrying = false;
   let overlay = null;
 
   function discardPendingSave() {
@@ -24,6 +25,25 @@ export function createMapLoadController({
     const prev = pendingSave;
     pendingSave = null;
     prev.resolve(false);
+  }
+
+  function applyDeferredSave(mapId, token, seed) {
+    const deferred = pendingSave && pendingSave.token === token && pendingSave.mapId === mapId
+      ? pendingSave
+      : null;
+    if (deferred) pendingSave = null;
+    else if (pendingSave?.token === token) discardPendingSave();
+    onReady?.(mapId, deferred?.seed ?? seed);
+    if (deferred) {
+      if (token !== requestToken) {
+        deferred.resolve(false);
+        return false;
+      }
+      const built = !deferred.ensureMapBuilt || deferred.ensureMapBuilt(mapId);
+      if (built) deferred.onApply?.();
+      deferred.resolve(Boolean(built));
+    }
+    return true;
   }
 
   function cancel() {
@@ -80,7 +100,14 @@ export function createMapLoadController({
       overlay ||= createLoadingOverlay({
         ...overlayOptions,
         onCancel: () => cancel(),
-        onRetry: () => activeRetry?.()
+        onRetry: () => {
+          retrying = true;
+          try {
+            return activeRetry?.();
+          } finally {
+            retrying = false;
+          }
+        }
       });
 
       if (!isCurrent()) return false;
@@ -154,12 +181,14 @@ export function createMapLoadController({
       return false;
     }
     const token = ++requestToken;
+    const preservePending = retrying && pendingSave?.mapId === mapId;
     activeAbort?.abort();
     activeAbort = null;
     activeRetry = null;
     activeSource = source;
     activeMapId = mapId;
-    discardPendingSave();
+    if (preservePending) pendingSave.token = token;
+    else discardPendingSave();
     return runEnsureMapReady(mapId, token, retry, source);
   }
 
@@ -169,43 +198,32 @@ export function createMapLoadController({
       return false;
     }
     const token = ++requestToken;
+    const preservePending = retrying && pendingSave?.mapId === mapId;
     activeAbort?.abort();
     activeAbort = null;
     activeRetry = null;
     activeSource = source;
     activeMapId = mapId;
-    discardPendingSave();
+    if (preservePending) pendingSave.token = token;
+    else discardPendingSave();
     if (isMapReady(mapId)) {
       activeSource = null;
       activeMapId = null;
       overlay?.hide();
-      onReady?.(mapId, seed);
-      return true;
+      return applyDeferredSave(mapId, token, seed);
     }
     const retry = typeof options === 'function'
       ? options
       : (typeof options?.retry === 'function' ? options.retry : () => loadThenInit(mapId, seed, { source }));
     const ok = await runEnsureMapReady(mapId, token, retry, source);
     if (!ok || token !== requestToken) {
-      if (pendingSave?.token === token) discardPendingSave();
+      // Retain pendingSave across Retry when this load failed with Retry available; discard on Cancel/navigation/import error.
+      if (pendingSave?.token === token && (token !== requestToken || !activeRetry)) {
+        discardPendingSave();
+      }
       return false;
     }
-    const deferred = pendingSave && pendingSave.token === token && pendingSave.mapId === mapId
-      ? pendingSave
-      : null;
-    if (deferred) pendingSave = null;
-    else if (pendingSave?.token === token) discardPendingSave();
-    onReady?.(mapId, deferred?.seed ?? seed);
-    if (deferred) {
-      if (token !== requestToken) {
-        deferred.resolve(false);
-        return false;
-      }
-      const built = !deferred.ensureMapBuilt || deferred.ensureMapBuilt(mapId);
-      if (built) deferred.onApply?.();
-      deferred.resolve(Boolean(built));
-    }
-    return true;
+    return applyDeferredSave(mapId, token, seed);
   }
 
   async function runForSave({ mapId, seed, getCurrentMapId, isValidMap = Boolean, ensureMapBuilt, onSwitchReady, onApply }) {
@@ -215,12 +233,11 @@ export function createMapLoadController({
     const hasActiveUserLoad = activeSource === 'user' && activeAbort !== null;
 
     if (hasActiveUserLoad) {
-      // Background world saves must never cancel or hide an in-flight player-initiated map switch.
-      // When a room save targets the pending destination (e.g. Pune room invite loading while still on SF),
-      // defer the latest matching save until that user load succeeds, and discard it if navigation changes.
+      // Clear any earlier deferred save before inspecting this newer save (without cancelling the player's load)
+      // so a stale deferred save can never overwrite a newer current-map or other-destination save.
+      discardPendingSave();
       if (switchesMap) {
         if (targetMapId !== activeMapId) return false;
-        discardPendingSave();
         const pendingToken = requestToken;
         return new Promise(resolve => {
           pendingSave = {
@@ -253,6 +270,9 @@ export function createMapLoadController({
 
     if (activeSource === 'save' || switchesMap) {
       cancel();
+    } else if (pendingSave) {
+      // A newer current-map save supersedes any deferred save left over from a failed Retry overlay.
+      discardPendingSave();
     }
     if (switchesMap) {
       onSwitchReady?.(targetMapId, seed);

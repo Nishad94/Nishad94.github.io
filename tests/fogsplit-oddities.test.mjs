@@ -18,7 +18,7 @@ import {
 } from '../fogsplit/oddities-data.js';
 import { inCore, lonLatToGrid, lonLatToWorld } from '../fogsplit/pune/geo.js';
 import { LANDMARKS } from '../fogsplit/pune/landmarks.js';
-import { ROSTER_BY_ID } from '../fogsplit/pune/people-data.js';
+import { ROSTER_BY_ID, CAT_SCALE, PERSON_SCALE, heroZones, insideHero } from '../fogsplit/pune/people-data.js';
 import { isWaterPoint } from '../fogsplit/sim.js';
 
 const ALL_MAPS = ['sf', 'pune', 'nyc', 'stadium'];
@@ -190,7 +190,27 @@ test('pune-cat-toffee aligns with Toffee ROSTER anchor (balewadi-high-street) an
   assert.match(toffeeOddity.hint, /Balewadi High Street/);
 });
 
-test('pune-cat-toffee is roster-backed, drives follow/figure-8/return movement on the single roster cat, and suppresses duplicate cat meshes', () => {
+test('roster cat weave stays within a single frame movement budget without changing standalone reduced-motion speed', () => {
+  for (const dt of [0, 1 / 120, 1 / 60, 0.1]) {
+    for (const reducedMotion of [false, true]) {
+      const step = stepCatRubEncounter({
+        x: 0.01, z: 0, baseX: 0, baseZ: 0, dt, reducedMotion,
+        focusTarget: { x: 0, z: 0 }, patrolTarget: { x: 0, z: 0 },
+        mapId: 'pune', getHeightAt: () => 0.22, rosterBacked: true
+      });
+      assert.equal(step.mode, 'weave');
+      const budget = (reducedMotion ? 1.3 : 3.2) * CAT_SCALE * dt;
+      assert.ok(step.stepDist <= budget + 1e-12, `${dt}s weave step ${step.stepDist} exceeded ${budget}`);
+    }
+  }
+  const standalone = stepCatRubEncounter({
+    x: 0, z: 0, baseX: 0, baseZ: 0, dt: 0.1, reducedMotion: true,
+    focusTarget: { x: 4, z: 0 }, mapId: 'sf', getHeightAt: () => 0.22
+  });
+  assert.ok(Math.abs(standalone.stepDist - 0.95 * 0.37 * 0.1) < 1e-12);
+});
+
+test('pune-cat-toffee is roster-backed, scales movement to CAT_SCALE/PERSON_SCALE, hands off seamlessly, and steers around landmark plates', () => {
   const toffeeOddity = getOddityById('pune-cat-toffee');
   assert.equal(isRosterBackedOddity(toffeeOddity), true);
   assert.equal(isRosterBackedOddity(getOddityById('sf-cat-bodega')), false);
@@ -199,35 +219,50 @@ test('pune-cat-toffee is roster-backed, drives follow/figure-8/return movement o
   assert.equal(isRosterBackedOddity(getOddityById('pune-chase-foot')), false);
 
   const base = lonLatToWorld(toffeeOddity.lon, toffeeOddity.lat);
-  const patrol = { x: base.x + 0.14, z: base.z + 0.14 };
+  const zones = heroZones();
+  const bhsZone = zones.find(z => Math.hypot(z.x - base.x, z.z - base.z) < 0.01);
+  assert.ok(bhsZone, 'Balewadi High Street exclusion plate must exist');
+  const patrol = { x: bhsZone.x + bhsZone.r + 0.01, z: bhsZone.z };
   const flatGround = () => 0.22;
+  const maxStep50ms = 3.2 * CAT_SCALE * 0.05;
 
-  // 1) Far away from Balewadi -> stays on street patrol (not driven externally).
+  // 1) Beyond Pune-scaled follow range (~22 * PERSON_SCALE ≈ 0.303) -> stays on street patrol (not drawn kilometres away).
   const farStep = stepCatRubEncounter({
     x: patrol.x, z: patrol.z, baseX: base.x, baseZ: base.z,
-    dt: 0.05, focusTarget: { x: base.x + 6.5, z: base.z + 6.5 },
+    dt: 0.05, focusTarget: { x: patrol.x + 1.0, z: patrol.z },
     mapId: 'pune', getHeightAt: flatGround, patrolTarget: patrol,
-    rosterBacked: true, drivingRoster: false
+    avoidZones: zones, rosterBacked: true, drivingRoster: false
   });
   assert.equal(farStep.mode, 'patrol');
   assert.equal(farStep.drivingRoster, false);
   assert.equal(farStep.x, patrol.x);
 
-  // 2) Player enters Balewadi encounter range -> Toffee trots smoothly toward player (follow) then weaves figure-8 circles.
-  const playerFocus = { x: patrol.x + 0.9, z: patrol.z - 0.4 };
+  // Verify standalone SF cat keeps its original SF scale (trotSpeed = 0.95, followRadius = 5.4, rx = 0.28).
+  const sfStep = stepCatRubEncounter({
+    x: 0, z: 0, baseX: 0, baseZ: 0, dt: 0.1,
+    focusTarget: { x: 4.0, z: 0 }, mapId: 'sf', getHeightAt: flatGround, rosterBacked: false
+  });
+  assert.equal(sfStep.mode, 'follow');
+  assert.ok(Math.abs(sfStep.stepDist - 0.095) < 1e-6, 'SF standalone cat keeps 0.95 units/s trot speed');
+
+  // 2) Player enters Balewadi block (~0.06 units away) -> Toffee trots at Pune cat speed (~3.2 * CAT_SCALE/s) then weaves at ~2.4 * CAT_SCALE radius.
+  const playerFocus = { x: patrol.x + 0.05, z: patrol.z + 0.03 };
   let st = { x: patrol.x, z: patrol.z, catAngle: 0, catHeading: 0, drivingRoster: false };
   const modesSeen = new Set();
   const weaveXs = [];
   const weaveZs = [];
+  let maxFollowStep = 0;
   let maxRoll = 0;
-  for (let i = 0; i < 160; i++) {
+  for (let i = 0; i < 240; i++) {
     const res = stepCatRubEncounter({
       ...st, baseX: base.x, baseZ: base.z,
       dt: 0.05, focusTarget: playerFocus, mapId: 'pune',
-      getHeightAt: flatGround, patrolTarget: patrol, rosterBacked: true
+      getHeightAt: flatGround, patrolTarget: patrol, avoidZones: zones, rosterBacked: true
     });
     modesSeen.add(res.mode);
     assert.equal(res.drivingRoster, true);
+    assert.equal(insideHero(zones, res.x, res.z), false, 'encounter pose stays outside landmark plates');
+    if (res.mode === 'follow') maxFollowStep = Math.max(maxFollowStep, res.stepDist);
     if (res.mode === 'weave') {
       weaveXs.push(res.x - playerFocus.x);
       weaveZs.push(res.z - playerFocus.z);
@@ -235,31 +270,67 @@ test('pune-cat-toffee is roster-backed, drives follow/figure-8/return movement o
     }
     st = { x: res.x, z: res.z, catAngle: res.catAngle, catHeading: res.catHeading, drivingRoster: res.drivingRoster };
   }
-  assert.ok(modesSeen.has('follow'), 'Toffee must smoothly trot toward nearby player');
-  assert.ok(modesSeen.has('weave'), 'Toffee must enter figure-8 ankle-rub weave once near player');
-  assert.ok(Math.min(...weaveXs) < -0.05 && Math.max(...weaveXs) > 0.05, 'figure-8 weaves across both X sides of player focus');
-  assert.ok(Math.min(...weaveZs) < -0.03 && Math.max(...weaveZs) > 0.03, 'figure-8 weaves across both Z sides of player focus');
-  assert.ok(maxRoll > 0.05, 'ankle-rub weave applies gentle feline roll');
+  assert.ok(modesSeen.has('follow'), 'Toffee smoothly trots toward nearby player');
+  assert.ok(modesSeen.has('weave'), 'Toffee enters figure-8 ankle-rub weave near player');
+  assert.ok(maxFollowStep <= maxStep50ms + 1e-9 && maxFollowStep > 0, `follow step ${maxFollowStep} bounded by Pune CAT_SCALE trot`);
+  const maxWeaveX = Math.max(...weaveXs.map(Math.abs));
+  const maxWeaveZ = Math.max(...weaveZs.map(Math.abs));
+  assert.ok(maxWeaveX > CAT_SCALE && maxWeaveX <= 3.0 * CAT_SCALE, `Pune weave X ${maxWeaveX} stays proportional to CAT_SCALE (${CAT_SCALE})`);
+  assert.ok(maxWeaveZ > 0.5 * CAT_SCALE && maxWeaveZ <= 2.2 * CAT_SCALE, `Pune weave Z ${maxWeaveZ} stays proportional to CAT_SCALE (${CAT_SCALE})`);
+  assert.ok(Math.min(...weaveXs) < -CAT_SCALE && Math.max(...weaveXs) > CAT_SCALE, 'figure-8 weaves across both X sides');
+  assert.ok(Math.min(...weaveZs) < -0.5 * CAT_SCALE && Math.max(...weaveZs) > 0.5 * CAT_SCALE, 'figure-8 weaves across both Z sides');
+  assert.ok(maxRoll > 0.05);
 
-  // 3) Player pans far away -> Toffee smoothly returns to her street patrol and releases external control.
-  let sawReturn = false;
-  let returnedToPatrol = false;
-  for (let i = 0; i < 120; i++) {
+  // 3) Seamless return handoff: must NOT release at 0.05 units (or 2 * maxStep); releases ONLY within 1 frame's movement budget with exact home pose.
+  const midReturn = stepCatRubEncounter({
+    x: patrol.x + maxStep50ms * 2.5, z: patrol.z, baseX: base.x, baseZ: base.z,
+    dt: 0.05, focusTarget: { x: base.x + 8, z: base.z + 8 }, mapId: 'pune',
+    getHeightAt: flatGround, patrolTarget: patrol, avoidZones: zones, rosterBacked: true, drivingRoster: true
+  });
+  assert.equal(midReturn.mode, 'return');
+  assert.equal(midReturn.drivingRoster, true, 'must not release early when >1 frame budget from patrol');
+  assert.equal(midReturn.released, false);
+
+  const finalReturn = stepCatRubEncounter({
+    x: patrol.x + maxStep50ms * 0.75, z: patrol.z, baseX: base.x, baseZ: base.z,
+    dt: 0.05, focusTarget: { x: base.x + 8, z: base.z + 8 }, mapId: 'pune',
+    getHeightAt: flatGround, patrolTarget: patrol, avoidZones: zones, rosterBacked: true, drivingRoster: true
+  });
+  assert.equal(finalReturn.mode, 'patrol');
+  assert.equal(finalReturn.drivingRoster, false);
+  assert.equal(finalReturn.released, true, 'release frame signals exact home pose handoff');
+  assert.equal(finalReturn.x, patrol.x);
+  assert.equal(finalReturn.z, patrol.z);
+  assert.ok(finalReturn.stepDist <= maxStep50ms + 1e-9, 'final release step fits inside a single frame budget (zero jump)');
+
+  // 4) Obstacle-aware return: start & patrol home on diametrically opposite sides of Balewadi High Street plate.
+  // Straight-line steps would enter the circle and stall under radial clamping; tangent steering walks around and releases cleanly!
+  let opp = {
+    x: bhsZone.x - bhsZone.r - 0.005,
+    z: bhsZone.z,
+    catAngle: 0,
+    catHeading: 0,
+    drivingRoster: true
+  };
+  let releasedAcrossPlate = false;
+  let maxSingleStep = 0;
+  for (let i = 0; i < 2000; i++) {
     const res = stepCatRubEncounter({
-      ...st, baseX: base.x, baseZ: base.z,
+      ...opp, baseX: base.x, baseZ: base.z,
       dt: 0.05, focusTarget: { x: base.x + 8, z: base.z + 8 }, mapId: 'pune',
-      getHeightAt: flatGround, patrolTarget: patrol, rosterBacked: true
+      getHeightAt: flatGround, patrolTarget: patrol, avoidZones: zones, rosterBacked: true
     });
-    if (res.mode === 'return') sawReturn = true;
-    st = { x: res.x, z: res.z, catAngle: res.catAngle, catHeading: res.catHeading, drivingRoster: res.drivingRoster };
-    if (res.mode === 'patrol' && !res.drivingRoster) {
-      returnedToPatrol = true;
+    assert.equal(insideHero(zones, res.x, res.z), false, `step ${i} stayed outside Balewadi landmark plate`);
+    maxSingleStep = Math.max(maxSingleStep, Math.hypot(res.x - opp.x, res.z - opp.z));
+    opp = { x: res.x, z: res.z, catAngle: res.catAngle, catHeading: res.catHeading, drivingRoster: res.drivingRoster };
+    if (!res.drivingRoster && res.released) {
+      releasedAcrossPlate = true;
       break;
     }
   }
-  assert.ok(sawReturn, 'leaving encounter range smoothly trots Toffee back instead of teleporting');
-  assert.ok(returnedToPatrol, 'Toffee yields control back to street patrol after reaching patrol point');
-  assert.ok(Math.hypot(st.x - patrol.x, st.z - patrol.z) < 0.06);
+  assert.equal(releasedAcrossPlate, true, 'Toffee must steer around the Balewadi exclusion plate and release at patrol home');
+  assert.ok(Math.hypot(opp.x - patrol.x, opp.z - patrol.z) < 1e-6, 'lands on exact patrol home after rounding plate');
+  assert.ok(maxSingleStep <= maxStep50ms * 1.25, `every frame step around plate stayed smooth (${maxSingleStep})`);
 
   const odditiesSrc = readFileSync(new URL('../fogsplit/oddities.js', import.meta.url), 'utf8');
   assert.match(odditiesSrc, /function buildCatRub\(B,\s*oddity,\s*\{\s*rosterBacked\s*=\s*false\s*\}\s*=\s*\{\}\)/);
@@ -269,17 +340,21 @@ test('pune-cat-toffee is roster-backed, drives follow/figure-8/return movement o
   assert.match(odditiesSrc, /isRosterBackedOddity\(oddity\)\s*\?\s*getRosterActor\?\.\(oddity\.talkPersonId\)\s*:\s*null/);
   const catRubStart = odditiesSrc.lastIndexOf("if (oddity.kind === 'cat-rub')");
   assert.ok(catRubStart > 0);
-  const catRubBlock = odditiesSrc.slice(catRubStart, catRubStart + 2400);
+  const catRubBlock = odditiesSrc.slice(catRubStart, catRubStart + 2900);
   assert.match(catRubBlock, /stepCatRubEncounter\(/);
+  assert.match(catRubBlock, /avoidZones:\s*live\?\.avoidZones\s*\|\|\s*null/);
   assert.match(catRubBlock, /rosterBacked:\s*true/);
-  assert.match(catRubBlock, /live\?\.setPose\?\.\(/);
-  assert.match(catRubBlock, /live\?\.clearPose\?\.\(/);
+  const releasedIdx = catRubBlock.indexOf('if (next.released)');
+  const setPoseOnReleaseIdx = catRubBlock.indexOf('live?.setPose?.(', releasedIdx);
+  const clearPoseIdx = catRubBlock.indexOf('live?.clearPose?.()', releasedIdx);
+  assert.ok(releasedIdx > 0 && setPoseOnReleaseIdx > releasedIdx && clearPoseIdx > setPoseOnReleaseIdx, 'oddities.js must apply final home pose before clearing external control');
   assert.match(odditiesSrc, /function triggerOddity\(id\)[\s\S]{0,200}syncRosterActor\(actor\)/);
 
   const worldSrc = readFileSync(new URL('../fogsplit/world.js', import.meta.url), 'utf8');
   const rosterStart = worldSrc.indexOf('getRosterActor:');
   assert.ok(rosterStart > 0);
-  const rosterBlock = worldSrc.slice(rosterStart, rosterStart + 650);
+  const rosterBlock = worldSrc.slice(rosterStart, rosterStart + 700);
+  assert.match(rosterBlock, /avoidZones:\s*people\.avoidZones\s*\|\|\s*null/);
   assert.match(rosterBlock, /setPose:\s*pose\s*=>\s*people\.setExternalPose\?\.\(id,\s*pose\)/);
   assert.match(rosterBlock, /clearPose:\s*\(\)\s*=>\s*people\.clearExternalPose\?\.\(id\)/);
 });

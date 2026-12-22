@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ROSTER, ROSTER_BY_ID, createCrowd, buildWalkNet, chainsNear, pointAt, nearestOnNet, mulberry32, flagMask, FLAG_BITS, heroZones, insideHero, clampOutsideHero, backgroundPersona } from '../fogsplit/pune/people-data.js';
+import { ROSTER, ROSTER_BY_ID, createCrowd, buildWalkNet, chainsNear, pointAt, nearestOnNet, mulberry32, flagMask, FLAG_BITS, heroZones, insideHero, clampOutsideHero, stepOutsideHero, backgroundPersona } from '../fogsplit/pune/people-data.js';
 import { buildMessages, boundedHistory, offlineReply, askPerson, personaSystemPrompt, MAX_HISTORY_TURNS, MAX_USER_CHARS, MAX_REPLY_CHARS } from '../fogsplit/pune/talk.js';
 import { LANDMARKS, worldOf } from '../fogsplit/pune/landmarks.js';
 import { GRID_SIZE } from '../fogsplit/pune/geo.js';
+import { createFocusCutaway } from '../fogsplit/pune/focus-cutaway.js';
 
 // Synthetic street network: a long east-west road through the Aundh landmark plus a crossing lane (delta-coded, Q=4).
 function pack(points, q = 4) {
@@ -22,6 +23,35 @@ function syntheticVectors() {
   }
   return { q: 4, roads };
 }
+
+test('cat focus cutaway hides only intersecting building instances and restores duplicate-hit matrices exactly', () => {
+  const array = Float32Array.from({ length: 48 }, (_, i) => i + 0.5);
+  const original = array.slice();
+  const object = { isInstancedMesh: true, count: 3, instanceMatrix: { array } };
+  const cutaway = createFocusCutaway();
+  cutaway.focus([{ object, instanceId: 1 }, { object, instanceId: 1 }, { object, instanceId: -1 }, { object, instanceId: 3 }]);
+  assert.deepEqual(array.slice(0, 16), original.slice(0, 16));
+  assert.deepEqual(array.slice(32), original.slice(32));
+  assert.equal(array.slice(16, 31).every(n => n === 0), true);
+  assert.equal(array[31], 1);
+  assert.equal(object.instanceMatrix.needsUpdate, true);
+  cutaway.clear();
+  assert.deepEqual(array, original, 'closing Talk restores the original per-instance transform, not its hidden duplicate');
+});
+
+test('changing cat focus restores the prior cutaway and an unobstructed view changes no instances', () => {
+  const array = Float32Array.from({ length: 32 }, (_, i) => i + 0.25);
+  const original = array.slice();
+  const object = { isInstancedMesh: true, count: 2, instanceMatrix: { array } };
+  const cutaway = createFocusCutaway();
+  cutaway.focus([{ object, instanceId: 0 }]);
+  cutaway.focus([{ object, instanceId: 1 }]);
+  assert.deepEqual(array.slice(0, 16), original.slice(0, 16));
+  assert.notDeepEqual(array.slice(16), original.slice(16));
+  cutaway.focus([]);
+  cutaway.clear();
+  assert.deepEqual(array, original);
+});
 
 test('roster: unique ids, every anchor exists, kinds are labelled and the owner/pet are present', () => {
   const ids = new Set(ROSTER.map(p => p.id));
@@ -137,6 +167,49 @@ test('crowd: externalPose yields street patrol to oddity encounters while talk s
   toffee.externalPose = false;
   crowd.update(0.05, focus);
   assert.ok(Math.hypot(toffee.x - toffee.patrolX, toffee.z - toffee.patrolZ) < 0.05);
+
+  // stepOutsideHero steers tangentially around a landmark plate when start and goal are diametrically opposite.
+  const bhs = zones.find(z => Math.hypot(z.x - focus.x, z.z - focus.z) < 0.01);
+  let sx = bhs.x - bhs.r - 0.002, sz = bhs.z;
+  const gx = bhs.x + bhs.r + 0.002, gz = bhs.z;
+  let reached = false;
+  for (let i = 0; i < 1500; i++) {
+    const step = stepOutsideHero(zones, sx, sz, gx, gz, 0.001);
+    assert.equal(insideHero(zones, step.x, step.z), false);
+    sx = step.x; sz = step.z;
+    if (step.reached) { reached = true; break; }
+  }
+  assert.equal(reached, true, 'stepOutsideHero must navigate diametrically around the exclusion plate');
+  assert.ok(Math.hypot(sx - gx, sz - gz) < 1e-6);
+});
+
+test('landmark steering respects small frame budgets even when starting exactly on a plate edge', () => {
+  const zone = { x: 0, z: 0, r: 0.05 };
+  for (const budget of [0, 1e-8, 0.00001, 0.0002]) {
+    const x = zone.x + zone.r;
+    const moved = stepOutsideHero([zone], x, zone.z, zone.x - zone.r - 0.01, zone.z, budget);
+    assert.ok(Math.hypot(moved.x - x, moved.z - zone.z) <= budget + 1e-12);
+    assert.ok(Math.hypot(moved.x - zone.x, moved.z - zone.z) >= zone.r - 1e-12);
+    assert.equal(moved.reached, false);
+  }
+  const stopped = stepOutsideHero(null, 0, 0, 1e-8, 0, 0);
+  assert.equal(stopped.x, 0, 'a zero-budget frame cannot snap even a very short remaining distance');
+  assert.equal(stopped.reached, false);
+});
+
+test('landmark steering preserves tangent, outward and zero-length steps', () => {
+  const zones = [{ x: 0, z: 0, r: 0.05 }];
+  const tangent = stepOutsideHero(zones, -0.02, 0.05, 0.02, 0.05, 0.04);
+  assert.deepEqual(tangent, { x: 0.02, z: 0.05, stepDist: 0.04, reached: true });
+
+  const tinyTangent = stepOutsideHero(zones, 0.05, 0, 0.05, 0.01, 1e-8);
+  assert.deepEqual(tinyTangent, { x: 0.05, z: 1e-8, stepDist: 1e-8, reached: false });
+
+  const outward = stepOutsideHero(zones, 0.05, 0, 0.06, 0, 1e-8);
+  assert.deepEqual(outward, { x: 0.05 + 1e-8, z: 0, stepDist: 1e-8, reached: false });
+
+  const stationary = stepOutsideHero(zones, 0.05, 0, 0.05, 0, 0);
+  assert.deepEqual(stationary, { x: 0.05, z: 0, stepDist: 0, reached: true });
 });
 
 test('flags and rng are stable', () => {

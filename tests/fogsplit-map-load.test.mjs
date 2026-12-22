@@ -703,7 +703,183 @@ test('map load: room invite save targeting pending Pune destination is deferred 
   assert.deepEqual(applied, []);
 });
 
-test('multiplayer: overlapping out-of-order save POST responses never overwrite a newer local world-save cache', async t => {
+test('map load: deferred Pune room save survives load failure and applies after Retry succeeds, but discards on Cancel or new navigation', async () => {
+  const harness = createOverlayHarness();
+  const validMaps = new Set(['sf', 'nyc', 'pune', 'stadium']);
+  let currentMapId = 'sf';
+  let builtMapId = 'sf';
+  let puneReady = false;
+  let attempts = 0;
+  let failAttempts = 1;
+  const events = [];
+  const applied = [];
+
+  const ensureMapBuilt = mapId => {
+    if (mapId !== builtMapId) {
+      events.push(`build:${mapId}`);
+      builtMapId = mapId;
+    }
+    return builtMapId === mapId;
+  };
+
+  let gate = deferred();
+  const loader = createMapLoadController({
+    isMapReady: id => id !== 'pune' || puneReady,
+    prepareMap: async () => {
+      attempts++;
+      await gate.promise;
+      if (attempts <= failAttempts) throw new Error('Pune manifest: HTTP 503');
+      puneReady = true;
+    },
+    loadOverlayModules: async () => ({ createLoadingOverlay: harness.createLoadingOverlay, IDLE_SNAPSHOT, failedSnapshot }),
+    onReady: (mapId, seed) => {
+      events.push(`init:${mapId}:${seed}`);
+      currentMapId = mapId;
+    },
+    onError: () => {},
+    setTimer: () => 1,
+    clearTimer: () => {}
+  });
+
+  // 1) User starts Pune load, room save defers, first load attempt fails -> Retry succeeds and restores saved seed + mutations.
+  const firstLoad = loader.loadThenInit('pune', 'default-seed');
+  await Promise.resolve();
+  await Promise.resolve();
+  const deferredSave = loader.runForSave({
+    mapId: 'pune',
+    seed: 'room-seed-42',
+    getCurrentMapId: () => currentMapId,
+    isValidMap: id => validMaps.has(id),
+    ensureMapBuilt,
+    onApply: () => { events.push('apply:room-save'); applied.push('room-save'); }
+  });
+
+  gate.resolve(); // triggers HTTP 503 on attempt 1
+  assert.equal(await firstLoad, false);
+  assert.equal(harness.state.visible, true, 'failed overlay stays visible for Retry');
+  assert.equal(applied.length, 0);
+
+  // User clicks Retry -> second attempt succeeds and applies the retained deferred save!
+  gate = deferred();
+  const retryPromise = harness.state.onRetry();
+  gate.resolve();
+  assert.equal(await retryPromise, true);
+  assert.equal(await deferredSave, true, 'deferred save must survive failure and apply after Retry');
+  assert.deepEqual(events, ['init:pune:room-seed-42', 'build:pune', 'apply:room-save']);
+  assert.deepEqual(applied, ['room-save']);
+
+  // 2) After a failed load, clicking Cancel discards the retained deferred save.
+  currentMapId = 'sf';
+  builtMapId = 'sf';
+  puneReady = false;
+  attempts = 0;
+  failAttempts = 2;
+  gate = deferred();
+  const failingLoad = loader.loadThenInit('pune', 'default-seed');
+  await Promise.resolve();
+  await Promise.resolve();
+  const cancelledDeferred = loader.runForSave({
+    mapId: 'pune',
+    seed: 'cancel-seed',
+    getCurrentMapId: () => currentMapId,
+    isValidMap: id => validMaps.has(id),
+    ensureMapBuilt,
+    onApply: () => { applied.push('should-not-apply-cancel'); }
+  });
+  gate.resolve();
+  assert.equal(await failingLoad, false);
+  harness.state.onCancel();
+  assert.equal(await cancelledDeferred, false, 'Cancel on failed overlay must discard retained deferred save');
+  assert.deepEqual(applied, ['room-save']);
+});
+
+test('map load: newer current-map or other-destination save clears an older deferred Pune save without cancelling player load', async () => {
+  const harness = createOverlayHarness();
+  const validMaps = new Set(['sf', 'nyc', 'pune', 'stadium']);
+  let currentMapId = 'sf';
+  let builtMapId = 'sf';
+  let puneReady = false;
+  const applied = [];
+
+  let gate = deferred();
+  const loader = createMapLoadController({
+    isMapReady: id => id !== 'pune' || puneReady,
+    prepareMap: async () => {
+      await gate.promise;
+      puneReady = true;
+    },
+    loadOverlayModules: async () => ({ createLoadingOverlay: harness.createLoadingOverlay, IDLE_SNAPSHOT, failedSnapshot }),
+    onReady: mapId => { currentMapId = mapId; },
+    onError: () => {},
+    setTimer: () => 1,
+    clearTimer: () => {}
+  });
+
+  // Case A: Pune save defers during user Pune load, then a newer current-map ('sf') save arrives.
+  const userPuneA = loader.loadThenInit('pune', 'user-seed');
+  await Promise.resolve();
+  await Promise.resolve();
+  const stalePuneSaveA = loader.runForSave({
+    mapId: 'pune',
+    seed: 'stale-pune-seed',
+    getCurrentMapId: () => currentMapId,
+    isValidMap: id => validMaps.has(id),
+    onApply: () => applied.push('stale-pune-A')
+  });
+
+  const newerSfOk = await loader.runForSave({
+    mapId: 'sf',
+    seed: 'sf-seed',
+    getCurrentMapId: () => currentMapId,
+    isValidMap: id => validMaps.has(id),
+    onApply: () => applied.push('newer-sf')
+  });
+  assert.equal(newerSfOk, true);
+  assert.equal(await stalePuneSaveA, false, 'newer current-map save must clear older deferred Pune save');
+  assert.equal(harness.state.visible, true, 'player Pune load must remain active');
+  assert.equal(loader.getActiveAbort()?.signal.aborted, false);
+
+  gate.resolve();
+  assert.equal(await userPuneA, true);
+  assert.equal(currentMapId, 'pune');
+  assert.deepEqual(applied, ['newer-sf'], 'stale deferred Pune save must not apply after newer SF save');
+
+  // Case B: Pune save defers during user Pune load, then a newer different-map ('nyc') save arrives.
+  currentMapId = 'sf';
+  builtMapId = 'sf';
+  puneReady = false;
+  applied.length = 0;
+  gate = deferred();
+
+  const userPuneB = loader.loadThenInit('pune', 'user-seed-B');
+  await Promise.resolve();
+  await Promise.resolve();
+  const stalePuneSaveB = loader.runForSave({
+    mapId: 'pune',
+    seed: 'stale-pune-seed-B',
+    getCurrentMapId: () => currentMapId,
+    isValidMap: id => validMaps.has(id),
+    onApply: () => applied.push('stale-pune-B')
+  });
+
+  const newerNycOk = await loader.runForSave({
+    mapId: 'nyc',
+    seed: 'nyc-seed',
+    getCurrentMapId: () => currentMapId,
+    isValidMap: id => validMaps.has(id),
+    onApply: () => applied.push('newer-nyc')
+  });
+  assert.equal(newerNycOk, false);
+  assert.equal(await stalePuneSaveB, false, 'newer different-destination save must clear older deferred Pune save');
+  assert.equal(harness.state.visible, true, 'player Pune load must remain active');
+
+  gate.resolve();
+  assert.equal(await userPuneB, true);
+  assert.equal(currentMapId, 'pune');
+  assert.deepEqual(applied, [], 'stale deferred Pune save must not apply after newer NYC save');
+});
+
+test('multiplayer: overlapping outbound save POSTs serialize in strict saveSeq order and coalesce queued snapshots', async t => {
   const store = new Map();
   const mockStorage = {
     getItem: k => (store.has(k) ? store.get(k) : null),
@@ -717,7 +893,8 @@ test('multiplayer: overlapping out-of-order save POST responses never overwrite 
     else delete globalThis.localStorage;
   });
 
-  const postGates = [];
+  const savePosts = [];
+  const eventOnlyPosts = [];
   let cloudSave = null;
   const loadedSaves = [];
 
@@ -727,8 +904,11 @@ test('multiplayer: overlapping out-of-order save POST responses never overwrite 
       const body = JSON.parse(opts.body);
       if (body.worldSave) {
         const gate = deferred();
-        postGates.push({ gate, body });
+        savePosts.push({ gate, body });
         return gate.promise;
+      }
+      if (body.kind !== 'HEARTBEAT') {
+        eventOnlyPosts.push(body);
       }
       return Response.json({
         roomId: body.roomId,
@@ -759,15 +939,41 @@ test('multiplayer: overlapping out-of-order save POST responses never overwrite 
 
   await client.join('overlap-room');
 
-  // Start two overlapping saves: save #1 (stale) then save #2 (newer).
+  // 1) Two overlapping SAVE_WORLD calls serialize: only save #1 hits fetch while in flight.
   const p1 = client.send('SAVE_WORLD', { generation: 1 }, { mapId: 'sf', seed: 1, prompts: [{ actor: 'A', prompt: 'first' }] });
   const p2 = client.send('SAVE_WORLD', { generation: 2 }, { mapId: 'sf', seed: 1, prompts: [{ actor: 'A', prompt: 'first' }, { actor: 'B', prompt: 'second' }] });
-  assert.equal(postGates.length, 2);
+  assert.equal(savePosts.length, 1, 'second save must wait until first save POST completes');
+  assert.equal(savePosts[0].body.worldSave.saveSeq, 1);
 
-  // Newer POST #2 resolves FIRST with server timestamp 20000.
   const baseTs = Date.now() + 10000;
-  cloudSave = { ...postGates[1].body.worldSave, updatedAt: baseTs + 5000 };
-  postGates[1].gate.resolve(Response.json({
+  cloudSave = { ...savePosts[0].body.worldSave, updatedAt: baseTs };
+  savePosts[0].gate.resolve(Response.json({
+    roomId: 'overlap-room',
+    seq: 1,
+    players: [],
+    events: [],
+    worldSave: cloudSave,
+    storageBackend: 'cloudflare-durable-sqlite',
+    cosmosEnabled: false
+  }));
+  await p1;
+
+  // Save #1 ack must NOT overwrite the newer local cache already written by save #2, and save #2 now dispatches next.
+  assert.equal(loadLocalWorldSave('overlap-room')?.prompts?.length, 2);
+  assert.equal(savePosts.length, 2, 'queued save #2 dispatches strictly after save #1 finishes');
+  assert.equal(savePosts[1].body.worldSave.saveSeq, 2);
+
+  // 2) While save #2 is in flight, queue save #3 (CITY_EVOLVE) and save #4 (SAVE_WORLD) -> coalesces to save #4 while preserving CITY_EVOLVE event!
+  const p3 = client.send('CITY_EVOLVE', { prompt: 'third' }, { mapId: 'sf', seed: 1, prompts: [{ actor: 'A', prompt: 'first' }, { actor: 'B', prompt: 'second' }, { actor: 'C', prompt: 'third' }] });
+  const p4 = client.send('SAVE_WORLD', { generation: 4 }, { mapId: 'sf', seed: 1, prompts: [{ actor: 'A', prompt: 'first' }, { actor: 'B', prompt: 'second' }, { actor: 'C', prompt: 'third' }, { actor: 'D', prompt: 'fourth' }] });
+  assert.equal(savePosts.length, 2, 'still at most one save POST in flight');
+  assert.equal(eventOnlyPosts.length, 1, 'superseded CITY_EVOLVE event still delivered without stale worldSave');
+  assert.equal(eventOnlyPosts[0].kind, 'CITY_EVOLVE');
+  assert.equal(eventOnlyPosts[0].worldSave, null);
+
+  // Finish save #2 -> coalesced save #4 (saveSeq: 4) dispatches next, skipping stale save #3!
+  cloudSave = { ...savePosts[1].body.worldSave, updatedAt: baseTs + 2000 };
+  savePosts[1].gate.resolve(Response.json({
     roomId: 'overlap-room',
     seq: 2,
     players: [],
@@ -778,29 +984,31 @@ test('multiplayer: overlapping out-of-order save POST responses never overwrite 
   }));
   await p2;
 
-  // Older POST #1 resolves LAST with stale snapshot (updatedAt 15000).
-  const staleServerSave = { ...postGates[0].body.worldSave, updatedAt: baseTs };
-  postGates[0].gate.resolve(Response.json({
+  assert.equal(savePosts.length, 3);
+  assert.deepEqual(savePosts.map(p => p.body.worldSave.saveSeq), [1, 2, 4], 'save POSTs execute in strictly increasing saveSeq order');
+
+  cloudSave = { ...savePosts[2].body.worldSave, updatedAt: baseTs + 5000 };
+  savePosts[2].gate.resolve(Response.json({
     roomId: 'overlap-room',
-    seq: 1,
+    seq: 4,
     players: [],
     events: [],
-    worldSave: staleServerSave,
+    worldSave: cloudSave,
     storageBackend: 'cloudflare-durable-sqlite',
     cosmosEnabled: false
   }));
-  await p1;
+  const [res3, res4] = await Promise.all([p3, p4]);
+  assert.equal(res3.ok, true);
+  assert.equal(res4.ok, true);
 
-  // Local cache MUST retain the newer snapshot persisted before POST #2.
   const cachedAfterAck = loadLocalWorldSave('overlap-room');
-  assert.equal(cachedAfterAck?.prompts?.length, 2, 'stale POST acknowledgement must not overwrite newer local cache');
-  assert.equal(cachedAfterAck.prompts[1].prompt, 'second');
+  assert.equal(cachedAfterAck?.prompts?.length, 4);
+  assert.equal(cachedAfterAck.prompts[3].prompt, 'fourth');
 
-  // Even if pollCloud echoes an older self-save with a bumped server timestamp, local cache still keeps save #2.
-  cloudSave = { ...postGates[0].body.worldSave, updatedAt: baseTs + 9000 };
+  // Self-echoed pollCloud save must not trigger hydration or overwrite local cache.
+  cloudSave = { ...savePosts[2].body.worldSave, updatedAt: baseTs + 9000 };
   await new Promise(resolve => setTimeout(resolve, 90));
-  const cachedAfterPoll = loadLocalWorldSave('overlap-room');
-  assert.equal(cachedAfterPoll?.prompts?.length, 2, 'self-echoed pollCloud save must not overwrite newer local cache');
+  assert.equal(loadLocalWorldSave('overlap-room')?.prompts?.length, 4);
   assert.equal(loadedSaves.length, 0);
 });
 

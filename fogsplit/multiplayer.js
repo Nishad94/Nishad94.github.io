@@ -98,8 +98,19 @@ export function createMultiplayerClient({
   let membership = 0;
   let eventNumber = 0;
   let saveNumber = 0;
+  let saveInFlightToken = 0;
+  let nextSaveToken = 0;
+  let queuedSave = null;
   const seenEventKeys = new Set();
   const sentSaveKeys = new Set();
+
+  function clearQueuedSave() {
+    saveInFlightToken = 0;
+    if (!queuedSave) return;
+    const prev = queuedSave;
+    queuedSave = null;
+    for (const resolve of prev.resolvers) resolve({ ok: false });
+  }
 
   function isSelfEchoedSave(save) {
     return Boolean(
@@ -389,6 +400,7 @@ export function createMultiplayerClient({
     lastSavedAt = 0;
     seenEventKeys.clear();
     sentSaveKeys.clear();
+    clearQueuedSave();
     rebuildPlayers();
     attachBroadcastChannel(roomId);
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -424,6 +436,7 @@ export function createMultiplayerClient({
     membership++;
     connected = false;
     sentSaveKeys.clear();
+    clearQueuedSave();
     detachPageHide();
     if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
     if (channel) {
@@ -437,6 +450,73 @@ export function createMultiplayerClient({
     departedPeers.clear();
     players = [{ id: identity.id, name: identity.name, device: identity.device, lastSeenMs: now() }];
     emitStatus();
+  }
+
+  async function postToCloud(epoch, kind, payload, outboundSave) {
+    if (epoch !== membership || !connected) return { ok: false };
+    try {
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        signal: AbortSignal.timeout(5000),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomId,
+          playerId: identity.id,
+          playerName: identity.name,
+          device: identity.device,
+          kind,
+          since: lastSeq,
+          payload,
+          worldSave: outboundSave
+        })
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (epoch !== membership || data.roomId !== roomId) return { ok: false };
+      if (data.storageBackend === 'ephemeral-fallback') throw new Error('No room backend');
+      storageBackend = data.storageBackend || 'cloudflare-durable-sqlite';
+      cosmosEnabled = Boolean(data.cosmosEnabled);
+      applyCloudRoster(data.players);
+      rebuildPlayers();
+      if (data.worldSave) {
+        const serverTs = Number(data.worldSave.updatedAt) || 0;
+        if (outboundSave) {
+          // Keep the snapshot already persisted before POST so save acknowledgements never overwrite a newer local cache.
+          if (serverTs > lastSavedAt) lastSavedAt = serverTs;
+        } else if (lastSeq === 0 && !isSelfEchoedSave(data.worldSave)) {
+          lastSavedAt = Math.max(lastSavedAt, serverTs || now());
+          persistLocalWorldSave(roomId, data.worldSave);
+          onWorldLoaded?.(data.worldSave, storageBackend);
+        }
+      }
+      handleIncomingEvents(data.events || []);
+      emitStatus();
+      return { ok: true, cloud: true, data };
+    } catch {
+      if (epoch !== membership) return { ok: false };
+      storageBackend = 'local-browser+broadcast';
+      rebuildPlayers();
+      emitStatus();
+      return { ok: true, localOnly: true };
+    }
+  }
+
+  function startSerializedSave(epoch, kind, payload, outboundSave, resolvers = []) {
+    const token = ++nextSaveToken;
+    saveInFlightToken = token;
+    return postToCloud(epoch, kind, payload, outboundSave).then(result => {
+      for (const resolve of resolvers) resolve(result);
+      if (saveInFlightToken !== token) return result;
+      if (queuedSave && queuedSave.epoch === membership && connected) {
+        const next = queuedSave;
+        queuedSave = null;
+        startSerializedSave(next.epoch, next.kind, next.payload, next.worldSave, next.resolvers);
+      } else {
+        saveInFlightToken = 0;
+        if (queuedSave) clearQueuedSave();
+      }
+      return result;
+    });
   }
 
   async function send(kind, payload = {}, worldSave = null) {
@@ -466,51 +546,29 @@ export function createMultiplayerClient({
     }
     if (!connected) return { ok: true, localOnly: true };
 
-    try {
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        signal: AbortSignal.timeout(5000),
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          roomId,
-          playerId: identity.id,
-          playerName: identity.name,
-          device: identity.device,
-          kind,
-          since: lastSeq,
-          payload,
-          worldSave: outboundSave
-        })
-      });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const data = await resp.json();
-      if (epoch !== membership || data.roomId !== roomId) return { ok: false };
-      if (data.storageBackend === 'ephemeral-fallback') throw new Error('No room backend');
-      storageBackend = data.storageBackend || 'cloudflare-durable-sqlite';
-      cosmosEnabled = Boolean(data.cosmosEnabled);
-      applyCloudRoster(data.players);
-      rebuildPlayers();
-      if (data.worldSave) {
-        const serverTs = Number(data.worldSave.updatedAt) || 0;
-        if (outboundSave) {
-          // Keep the snapshot already persisted before POST so out-of-order save acknowledgements never overwrite a newer local cache.
-          if (serverTs > lastSavedAt) lastSavedAt = serverTs;
-        } else if (lastSeq === 0 && !isSelfEchoedSave(data.worldSave)) {
-          lastSavedAt = Math.max(lastSavedAt, serverTs || now());
-          persistLocalWorldSave(roomId, data.worldSave);
-          onWorldLoaded?.(data.worldSave, storageBackend);
-        }
+    if (outboundSave) {
+      if (saveInFlightToken === 0) {
+        return startSerializedSave(epoch, kind, payload, outboundSave);
       }
-      handleIncomingEvents(data.events || []);
-      emitStatus();
-      return { ok: true, cloud: true, data };
-    } catch {
-      if (epoch !== membership) return { ok: false };
-      storageBackend = 'local-browser+broadcast';
-      rebuildPlayers();
-      emitStatus();
-      return { ok: true, localOnly: true };
+      // Serialize outbound save POSTs so an older saveSeq can never arrive at the room after a newer one.
+      // Coalesce multiple saves queued while one POST is in flight, flushing only the latest snapshot next.
+      return new Promise(resolve => {
+        const prev = queuedSave;
+        if (prev && prev.kind !== 'SAVE_WORLD') {
+          // Preserve non-save room events (e.g. CITY_EVOLVE / STORY_PITCH) without sending the superseded worldSave.
+          postToCloud(prev.epoch, prev.kind, prev.payload, null);
+        }
+        queuedSave = {
+          epoch,
+          kind,
+          payload,
+          worldSave: outboundSave,
+          resolvers: prev ? [...prev.resolvers, resolve] : [resolve]
+        };
+      });
     }
+
+    return postToCloud(epoch, kind, payload, null);
   }
 
   return {

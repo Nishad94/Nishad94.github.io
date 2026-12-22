@@ -1,5 +1,6 @@
 // FOGSPLIT — Live Tappable City Oddities Catalog & Optional City Field Journal
 // Pure data and deterministic state helpers. Zero THREE, zero DOM, unit-testable in Node.
+import { CAT_SCALE, PERSON_SCALE, clampOutsideHero, stepOutsideHero } from './pune/people-data.js';
 
 export const ODDITY_KINDS = Object.freeze(['police-chase', 'cat-rub', 'quirk']);
 export const CHASE_MODES = Object.freeze(['foot', 'bike', 'car']);
@@ -417,8 +418,8 @@ export function isRosterBackedOddity(oddity) {
 }
 
 // Pure follow-and-figure-eight ankle-rub movement stepper shared by standalone cat oddities (SF/NYC/Stadium)
-// and roster-backed Pune Toffee. Returns next world pose and whether a roster-backed cat is actively driven
-// by the encounter (yielding smoothly back to street patrol once outside encounter range).
+// and roster-backed Pune Toffee. Roster-backed cats scale their follow range, trot speed, weave radius, and
+// release threshold directly from CAT_SCALE/PERSON_SCALE while standalone SF/NYC/Stadium cats stay unchanged.
 export function stepCatRubEncounter({
   x,
   z,
@@ -432,17 +433,23 @@ export function stepCatRubEncounter({
   getHeightAt = null,
   reducedMotion = false,
   patrolTarget = null,
+  avoidZones = null,
   rosterBacked = false,
   drivingRoster = false
 }) {
   const stepDt = Math.min(0.1, Math.max(0, Number.isFinite(dt) ? dt : 0.016));
   const isPune = mapId === 'pune';
-  const followRadius = isPune ? 4.4 : 5.4;
-  const stopDist = isPune ? 0.22 : 0.42;
-  const minStepOffset = isPune ? 0.12 : 0.24;
-  const trotSpeed = (isPune ? 0.55 : 0.95) * (reducedMotion ? 0.37 : 1);
-  const rx = isPune ? 0.13 : 0.28;
-  const rz = isPune ? 0.08 : 0.17;
+  const followRadius = rosterBacked ? 22 * PERSON_SCALE : (isPune ? 4.4 : 5.4);
+  const stopDist = rosterBacked ? 3.2 * CAT_SCALE : (isPune ? 0.22 : 0.42);
+  const minStepOffset = rosterBacked ? 2.0 * CAT_SCALE : (isPune ? 0.12 : 0.24);
+  const trotSpeed = rosterBacked
+    ? (reducedMotion ? 1.3 : 3.2) * CAT_SCALE
+    : (isPune ? 0.55 : 0.95) * (reducedMotion ? 0.37 : 1);
+  const rx = rosterBacked ? 2.4 * CAT_SCALE : (isPune ? 0.13 : 0.28);
+  const rz = rosterBacked ? 1.5 * CAT_SCALE : (isPune ? 0.08 : 0.17);
+  const weaveOmega = rosterBacked
+    ? (reducedMotion ? 0.45 : 1.35)
+    : (reducedMotion ? 0.45 : 1.75);
   const safeH = (wx, wz) => {
     if (typeof getHeightAt === 'function') {
       const y = getHeightAt(mapId, wx, wz);
@@ -451,13 +458,16 @@ export function stepCatRubEncounter({
     return 0.18;
   };
 
-  let anchorX = baseX;
-  let anchorZ = baseZ;
+  const homeX = rosterBacked && Number.isFinite(patrolTarget?.x) ? patrolTarget.x : baseX;
+  const homeZ = rosterBacked && Number.isFinite(patrolTarget?.z) ? patrolTarget.z : baseZ;
+
+  let anchorX = homeX;
+  let anchorZ = homeZ;
   let inRange = false;
   if (focusTarget && Number.isFinite(focusTarget.x) && Number.isFinite(focusTarget.z)) {
     const fx = focusTarget.x;
     const fz = focusTarget.z;
-    if (safeH(fx, fz) >= 0.02 && Math.hypot(fx - baseX, fz - baseZ) <= followRadius) {
+    if (safeH(fx, fz) >= 0.02 && Math.hypot(fx - homeX, fz - homeZ) <= followRadius) {
       anchorX = fx;
       anchorZ = fz;
       inRange = true;
@@ -476,49 +486,46 @@ export function stepCatRubEncounter({
         stepDist: 0,
         mode: 'patrol',
         inRange: false,
-        drivingRoster: false
+        drivingRoster: false,
+        released: false
       };
     }
-    const homeX = Number.isFinite(patrolTarget?.x) ? patrolTarget.x : baseX;
-    const homeZ = Number.isFinite(patrolTarget?.z) ? patrolTarget.z : baseZ;
-    const dx = homeX - x;
-    const dz = homeZ - z;
-    const distHome = Math.hypot(dx, dz);
-    if (distHome <= 0.05) {
+    const maxStep = trotSpeed * stepDt;
+    const moved = stepOutsideHero(avoidZones, x, z, homeX, homeZ, maxStep);
+    const heading = moved.stepDist > 1e-7 ? Math.atan2(moved.x - x, moved.z - z) : catHeading;
+    if (moved.reached) {
       return {
-        x: homeX,
-        y: safeH(homeX, homeZ),
-        z: homeZ,
+        x: moved.x,
+        y: safeH(moved.x, moved.z),
+        z: moved.z,
         catAngle,
-        catHeading,
+        catHeading: heading,
         roll: 0,
-        stepDist: distHome,
+        stepDist: moved.stepDist,
         mode: 'patrol',
         inRange: false,
-        drivingRoster: false
+        drivingRoster: false,
+        released: true
       };
     }
-    const step = Math.min(distHome, trotSpeed * stepDt);
-    const nx = dx / distHome;
-    const nz = dz / distHome;
-    const nextX = x + nx * step;
-    const nextZ = z + nz * step;
     return {
-      x: nextX,
-      y: safeH(nextX, nextZ),
-      z: nextZ,
+      x: moved.x,
+      y: safeH(moved.x, moved.z),
+      z: moved.z,
       catAngle,
-      catHeading: Math.atan2(nx, nz),
+      catHeading: heading,
       roll: 0,
-      stepDist: step,
+      stepDist: moved.stepDist,
       mode: 'return',
       inRange: false,
-      drivingRoster: true
+      drivingRoster: true,
+      released: false
     };
   }
 
-  const dx = anchorX - x;
-  const dz = anchorZ - z;
+  const safeAnchor = avoidZones ? clampOutsideHero(avoidZones, anchorX, anchorZ) : { x: anchorX, z: anchorZ };
+  const dx = safeAnchor.x - x;
+  const dz = safeAnchor.z - z;
   const distToAnchor = Math.hypot(dx, dz);
   let nextX = x;
   let nextZ = z;
@@ -528,28 +535,34 @@ export function stepCatRubEncounter({
   let stepDist = 0;
 
   if (distToAnchor > stopDist) {
-    // Smooth trot toward player's ground focus (closed-loop, zero teleport)
-    const step = Math.min(distToAnchor - minStepOffset, trotSpeed * stepDt);
-    const nx = dx / distToAnchor;
-    const nz = dz / distToAnchor;
-    nextX += nx * step;
-    nextZ += nz * step;
-    nextHeading = Math.atan2(nx, nz);
-    stepDist = Math.max(0, step);
+    // Smooth trot toward player's ground focus (closed-loop, zero teleport, steering around any landmark plate)
+    const stepBudget = Math.max(0, Math.min(distToAnchor - minStepOffset, trotSpeed * stepDt));
+    const moved = stepOutsideHero(avoidZones, x, z, safeAnchor.x, safeAnchor.z, stepBudget);
+    nextX = moved.x;
+    nextZ = moved.z;
+    stepDist = moved.stepDist;
+    if (stepDist > 1e-7) {
+      nextHeading = Math.atan2(nextX - x, nextZ - z);
+    }
     mode = 'follow';
   } else {
     // Gentle figure-8 ankle-rub weave around the focus point
-    nextAngle += stepDt * (reducedMotion ? 0.45 : 1.75);
-    const targetX = anchorX + Math.sin(nextAngle) * rx;
-    const targetZ = anchorZ + Math.sin(nextAngle * 2) * rz;
+    nextAngle += stepDt * weaveOmega;
+    const targetX = safeAnchor.x + Math.sin(nextAngle) * rx;
+    const targetZ = safeAnchor.z + Math.sin(nextAngle * 2) * rz;
     const mx = targetX - x;
     const mz = targetZ - z;
     const blend = Math.min(1, stepDt * 6.5);
-    nextX += mx * blend;
-    nextZ += mz * blend;
+    const rawX = x + mx * blend;
+    const rawZ = z + mz * blend;
+    const clamped = rosterBacked
+      ? stepOutsideHero(avoidZones, x, z, rawX, rawZ, trotSpeed * stepDt)
+      : (avoidZones ? clampOutsideHero(avoidZones, rawX, rawZ) : { x: rawX, z: rawZ });
+    nextX = clamped.x;
+    nextZ = clamped.z;
     stepDist = Math.hypot(nextX - x, nextZ - z);
-    if (Math.hypot(mx, mz) > 0.001) {
-      nextHeading = Math.atan2(mx, mz);
+    if (stepDist > 1e-7) {
+      nextHeading = Math.atan2(nextX - x, nextZ - z);
     }
   }
 
@@ -564,7 +577,8 @@ export function stepCatRubEncounter({
     stepDist,
     mode,
     inRange,
-    drivingRoster: Boolean(rosterBacked)
+    drivingRoster: Boolean(rosterBacked),
+    released: false
   };
 }
 
