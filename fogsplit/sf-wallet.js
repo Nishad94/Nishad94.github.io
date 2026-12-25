@@ -10,6 +10,7 @@ export const SF_FUNDS = Object.freeze({
   muni: SUBWAY_FARE_TOKENS * 100,
   repairs: 1400,
   tickets: 2300,
+  gameRewardPerSource: 4000,
   dealerFee: 0.025,
   salesTax: 0.06
 });
@@ -21,6 +22,7 @@ const integer = value => Number.isSafeInteger(value) && value >= 0;
 const identifier = value => typeof value === 'string' && /^[\w:-]{1,128}$/.test(value) &&
   !Object.hasOwn(Object.prototype, value);
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
+const gameSources = new Set(['fogdex', 'battle', 'golf', 'cycling']);
 
 export function createSfWallet() {
   return {
@@ -97,7 +99,9 @@ export function postSfWallet(wallet, key, transfers, { add, remove, certify } = 
   }
   if (add) {
     const { id, ...lot } = add;
-    if (!identifier(id)) return { ok: false, error: 'Invalid asset reference.' };
+    if (!identifier(id) || !identifier(lot.asset) || !integer(lot.quantity) || lot.quantity < 1 || !integer(lot.cost)) {
+      return { ok: false, error: 'Invalid asset lot.' };
+    }
     const existing = holdings[id];
     if (existing && (existing.asset !== lot.asset || existing.venue !== lot.venue)) {
       return { ok: false, error: 'Lot reference already in use.' };
@@ -124,6 +128,23 @@ export function earnSfFog(wallet, activity, reference) {
   return postSfWallet(wallet, `earn:${activity}:${reference}`, [
     { from: 'faucet', to: 'cash', amount: SF_FUNDS[activity] }
   ]);
+}
+
+export function settleSfGameReward(wallet, details, day) {
+  const { source, amount, id } = details ?? {};
+  if (!gameSources.has(source) || !Number.isFinite(amount) || amount <= 0 || !integer(day) ||
+      (id !== undefined && (!identifier(id) || id.length > 64))) return { ok: false, error: 'Invalid game reward.' };
+  const prefix = `game:${source}:${day}:`;
+  const seen = `result:${source}:${id}`;
+  if (id !== undefined && Object.hasOwn(wallet.keys, seen)) return { ok: true, duplicate: true };
+  const already = Object.keys(wallet.keys).filter(key => key.startsWith(prefix))
+    .reduce((sum, key) => sum + Number(key.split(':')[3]), 0);
+  const cents = Math.min(SF_FUNDS.gameRewardPerSource - already, Math.round(amount * 100));
+  if (cents < 1) return { ok: false, error: 'Daily activity payout cap reached.' };
+  const key = `${prefix}${cents}:${id ?? already}`;
+  const result = postSfWallet(wallet, key, [{ from: 'faucet', to: 'cash', amount: cents }]);
+  if (result.receipt && id !== undefined) wallet.keys[seen] = true;
+  return result;
 }
 
 export function buySfAsset(wallet, key, lot, price, fee = 0) {

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SF_FUNDS, buySfAsset, earnSfFog, loadSfWallet, openSfWallet, postSfWallet, sellSfAsset,
-  simulateSfEconomy, verifySfWallet
+  settleSfGameReward, simulateSfEconomy, verifySfWallet
 } from '../fogsplit/sf-wallet.js';
 
 test('all cash movements conserve city funds, settle atomically and deduplicate', () => {
@@ -21,6 +21,17 @@ test('all cash movements conserve city funds, settle atomically and deduplicate'
   assert.equal(sellSfAsset(wallet, 'ask:2', 'coin', 3, 900).ok, false);
   assert.equal(postSfWallet(wallet, 'sink:reverse', [{ from: 'sink', to: 'cash', amount: 1 }]).ok, false);
   assert.equal(JSON.stringify(wallet), snapshot);
+  assert.equal(verifySfWallet(wallet), true);
+});
+
+test('mini-game rewards are capped per source and stable result IDs cannot pay twice', () => {
+  const wallet = openSfWallet();
+  assert.equal(settleSfGameReward(wallet, { source: 'golf', amount: 35, id: 'hole-2' }, 1).receipt.cashChange, 3500);
+  assert.equal(settleSfGameReward(wallet, { source: 'golf', amount: 35, id: 'hole-2' }, 2).duplicate, true);
+  assert.equal(settleSfGameReward(wallet, { source: 'golf', amount: 60 }, 1).receipt.cashChange, 500);
+  assert.equal(settleSfGameReward(wallet, { source: 'golf', amount: 1 }, 1).ok, false);
+  assert.equal(settleSfGameReward(wallet, { source: 'cycling', amount: 2 }, 1).receipt.cashChange, 200);
+  assert.equal(settleSfGameReward(wallet, { source: 'golf', amount: 1 }, 2).receipt.cashChange, 100);
   assert.equal(verifySfWallet(wallet), true);
 });
 
