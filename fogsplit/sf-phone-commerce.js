@@ -15,8 +15,8 @@ const safeList = value => Array.isArray(value) ? value.filter(x => typeof x === 
 const at = minute => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
 const lotSpec = (id, lot) => ({ id, itemId: lot.asset, venueId: lot.venue ?? id.split(':')[0] });
 
-export function commerceApps({ wallet, data, day, getStory, persist, status, render, finish, go, jump, isOpen }, {
-  spotFor, indices, addListing, drive
+export function commerceApps({ wallet, data, day, getStory, persist, status, render, finish, go, jump, isViewing }, {
+  spotFor, indices, addListing, drive, checkDrive
 }) {
   let venueId = 'ferry';
   let shownSession;
@@ -83,7 +83,7 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
     if (!ruling.allowed) {
       if (ruling.confiscate) {
         const result = postSfWallet(wallet, nextKey(wallet, 'confiscation'), [], { remove: { id: listing.id, quantity: 1 } });
-        if (result.receipt) remember(trader, ruling.trustAction);
+        if (result.receipt) { remember(trader, ruling.trustAction); checkDrive(); }
         finish(result, 'Known counterfeit confiscated. City reputation fell.');
       } else {
         status('The dealer doubts this item’s authenticity. Get an independent appraisal.');
@@ -105,7 +105,9 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
     } else {
       result = sellSfAsset(wallet, nextKey(wallet, 'shop:sell'), listing.id, 1, amount, fee(amount));
     }
-    if (result.receipt) { remember(trader, 'fair-trade'); swapId = undefined; offer = undefined; }
+    if (result.receipt) {
+      remember(trader, 'fair-trade'); swapId = undefined; offer = undefined; checkDrive();
+    }
     finish(result);
   }
   function haggle(listing, side, current) {
@@ -249,7 +251,10 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
         deal ? el('p', `Angel deal: ${deal.status} · resolution day ${deal.investedDay + startup.durationDays}.`)
           : diligence.complete ? button(`Invest ${fog(cents(startup.minStake))}`, () => {
             const result = postSfWallet(wallet, `angel:${id}`, [{ from: 'cash', to: 'maker', amount: cents(startup.minStake) }]);
-            if (result.receipt) data.investments[id] = { stake: startup.minStake, investedDay: day(), status: 'pending' };
+            if (result.receipt) data.investments[id] = {
+              stake: startup.minStake, investedDay: day(), status: 'pending',
+              seed: String(crypto.getRandomValues(new Uint32Array(1))[0])
+            };
             finish(result, 'Angel deal recorded. Returns are not guaranteed.');
           }) : el('small', 'Check all three diligence leads to unlock the deal.')));
     }
@@ -265,7 +270,7 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
           const control = event.currentTarget;
           control.disabled = true;
           status('Loading your vehicle…');
-          if (!await drive()) { status('Your vehicle could not be loaded here.'); control.disabled = false; }
+          if (!await drive(id)) { status('Your vehicle could not be loaded here.'); control.disabled = false; }
         }), button(`Service · ${fog(service)}`, () => {
           const result = postSfWallet(wallet, `service:${day()}:${id}`, pay(service));
           if (result.receipt) data.carCosts[id] = day();
@@ -313,18 +318,21 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
   }
   return { apps: { Messages: renderMessages, Map: renderMap, Shops: renderShops, Garage: renderGarage },
     tick() {
-      if (isOpen() && document.querySelector('.sf-phone-apps [aria-current="page"]')?.textContent === 'Shops' &&
-          shownSession !== session()) render();
+      let redraw = isViewing('Shops') && shownSession !== session();
       if (data.rental?.until <= day() && Object.hasOwn(SF_RENTALS, data.rental.id)) {
         const { id, until } = data.rental;
         const refund = cents(SF_RENTALS[id].deposit);
         const result = postSfWallet(wallet, `checkout:${until}:${id}`, [{ from: 'maker', to: 'cash', amount: refund }]);
-        if (result.ok) { delete data.rental; data.decor = []; persist(); }
+        if (result.ok) {
+          delete data.rental; data.decor = [];
+          if (result.duplicate) persist();
+          redraw ||= isViewing('Wallet', 'Garage');
+        }
         finish(result, 'Rental deposit returned.', { redraw: false });
       }
       for (const [id, deal] of Object.entries(data.investments)) {
         if (deal?.status !== 'pending') continue;
-        const result = resolveSfInvestment(id, { ...deal, day: day() });
+        const result = resolveSfInvestment(id, { ...deal, seed: deal.seed ?? `legacy:${deal.investedDay}`, day: day() });
         if (!result || result.status === 'pending') continue;
         const amount = cents(result.payout);
         const receipt = postSfWallet(wallet, `angel:end:${id}`, amount ? [{ from: 'maker', to: 'cash', amount }] : [],
@@ -332,10 +340,12 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
         if (receipt.ok) {
           deal.status = result.status;
           if (result.listing) addListing(id, result.listing.name, deal.stake / 10);
-          persist();
+          if (receipt.duplicate) persist();
+          redraw ||= isViewing('Wallet', 'Messages') || (result.listing && isViewing('Market'));
         }
         finish(receipt, `${SF_STARTUPS[id].name}: ${result.status}.`, { redraw: false });
       }
+      if (redraw) render();
     }
   };
 }

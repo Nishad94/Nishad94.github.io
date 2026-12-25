@@ -4958,10 +4958,10 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   return {
     render,
     resize,
-    async startSfDrive() {
-      if (currentMapId !== 'sf' || interiors.isActive()) return false;
+    async startSfDrive(canDrive) {
+      if (currentMapId !== 'sf' || interiors.isActive() || !canDrive()) return false;
       const model = carTemplate ?? await loadSfCar();
-      if (currentMapId !== 'sf' || interiors.isActive()) return false;
+      if (currentMapId !== 'sf' || interiors.isActive() || !canDrive()) return false;
       stopSfDrive();
       if (model) ownedCar = model.clone(true);
       else {

@@ -198,7 +198,11 @@ let cityMarket;
 const driveControls = document.getElementById('sf-drive-controls');
 const driveStatus = document.getElementById('sf-drive-status');
 let gear = 0;
+let drivenLot;
+let driveRequest = 0;
 function stopSfDrive() {
+  driveRequest++;
+  drivenLot = undefined;
   world.stopSfDrive();
   driveControls.hidden = true;
 }
@@ -216,8 +220,15 @@ sfPhone.register(context => {
 });
 sfPhone.register(context => commerceApps(context, {
   spotFor: sfVenueSpot, indices: cityMarket.indices, addListing: cityMarket.addListing,
-  async drive() {
-    if (!await world.startSfDrive()) return false;
+  checkDrive() {
+    if (drivenLot && !Object.hasOwn(context.wallet.holdings, drivenLot)) stopSfDrive();
+  },
+  async drive(lotId) {
+    const request = ++driveRequest;
+    const canDrive = () => request === driveRequest && Object.hasOwn(context.wallet.holdings, lotId);
+    if (!await world.startSfDrive(canDrive) || request !== driveRequest) return false;
+    if (!canDrive()) { stopSfDrive(); return false; }
+    drivenLot = lotId;
     gear = 0;
     driveStatus.textContent = 'Parked · Van Ness';
     driveControls.hidden = false;

@@ -204,7 +204,8 @@ export function attachSfPhone({ getStory, onOpen, focusSpot, openStory }) {
     },
     register(create) {
       const extension = create({ wallet, data, day, getStory, persist, status, render, finish, go, jump,
-        isOpen: () => !panel.hidden, setRefresh: fn => { refresh = fn; } });
+        isOpen: () => !panel.hidden, isViewing: (...names) => !panel.hidden && names.includes(page),
+        setRefresh: fn => { refresh = fn; } });
       Object.assign(apps, extension.apps);
       if (extension.tick) activities.push(extension.tick);
       navButtons();
