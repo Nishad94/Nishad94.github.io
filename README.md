@@ -596,6 +596,16 @@ keepsakes, and XP are saved in this browser and work offline once the game is
 loaded. Optional AI chat sends a message only when you select **Send** and
 cannot change story progress.
 
+Open **City Phone** for the offline-first Breakwater economy. Wallet shows city
+credits and receipts, Quests links to the story and daily dispatch challenge,
+and Map points to neighborhood storefronts. Shops lets you inspect, haggle,
+buy, sell, and swap. Messages contains scam-awareness reports and startup
+due diligence. Garage covers vehicles, parking, rental deposits, and cosmetics.
+The Market trades only fictional assets in virtual credits, with no real
+money or cash-out. News explains quote moves and defaults to the fictional
+deck while `NEWS_FEED_ENDPOINT` is empty; players can also turn real-world
+news off in that app. Progress stays in this browser.
+
 Slide one finger to explore and pinch to zoom. Tap to slice. **Room · Save**
 opens party chat when a ping is sent or received. Rooms are shared by ID, not
 private; use no sensitive information. Messages are limited to 100 characters

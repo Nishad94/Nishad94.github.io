@@ -27,6 +27,7 @@ import { detectDeviceProfile, createScaleLodManager } from './scale-lod.js';
 import { createOdditiesManager } from './oddities.js';
 import { createInteriorExplorer } from './interiors.js';
 import { createSfLocals } from './sf-locals.js';
+import { addSfStorefronts } from './sf-storefronts.js';
 import { addSfLandmarks } from './sf-landmarks.js';
 import { CONTRAST_CONNECTORS, sampleGatewayFlyover, blendGatewayIntroPose, getFrontierWorldBounds } from './pune/connectors.js';
 
@@ -996,6 +997,28 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   // Load Real High-Detail GLB Assets from /sev1/assets/models/!
   const gltfLoader = new GLTFLoader();
   let carTemplate = null;
+  let ownedCar = null;
+  let driveTime = 0;
+  let driveSpeed = 0;
+  const driveStops = [[-.84, -1.16], [-.84, .65], [1.30, .65], [1.30, -1.16]];
+  function stopSfDrive() {
+    if (!ownedCar) return;
+    scene.remove(ownedCar);
+    ownedCar = null;
+    driveSpeed = 0;
+  }
+  function updateSfDrive(dt) {
+    if (!ownedCar) return;
+    driveTime = (driveTime + Math.min(.1, dt) * driveSpeed) % driveStops.length;
+    const segment = Math.floor(driveTime);
+    const u = driveTime - segment;
+    const [x0, z0] = driveStops[segment];
+    const [x1, z1] = driveStops[(segment + 1) % driveStops.length];
+    const x = x0 + (x1 - x0) * u, z = z0 + (z1 - z0) * u;
+    ownedCar.position.set(x, getTerrainHeight('sf', x, z) + .02, z);
+    ownedCar.rotation.y = Math.atan2(x1 - x0, z1 - z0);
+    if (driveSpeed > 0) focusWorldPoint({ x, z, dist: .9, bearing: [-.36, .93] });
+  }
   let cypressTemplate = null;
   let pineTemplate = null;
   let lampTemplate = null;
@@ -4084,6 +4107,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     } else if (mapId === 'sf') {
       setRain(0);
       addSanFranciscoArchitecture(mapGroup);
+      addSfStorefronts(mapGroup, (x, z) => getTerrainHeight('sf', x, z));
       sfLandmarks = addSfLandmarks(mapGroup, (x, z) => getTerrainHeight('sf', x, z), {
         phone: deviceProfile.tier !== 'desktop-max'
       });
@@ -4911,6 +4935,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     while (popQueue.length && popQueue[0].expiresAt <= frameNowMs) popQueue.shift().el.remove();
 
     syncOverlayPills(state);
+    updateSfDrive(frameDt);
     if (sfLocals) {
       camera.updateMatrixWorld();
       sfLocals.update(getSfStory(), timeSec, frameDt, camDist, reducedMotion);
@@ -4923,6 +4948,20 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   return {
     render,
     resize,
+    startSfDrive() {
+      if (currentMapId !== 'sf' || !carTemplate || interiors.isActive()) return false;
+      stopSfDrive();
+      ownedCar = carTemplate.clone(true);
+      scene.add(ownedCar);
+      driveTime = 0;
+      updateSfDrive(0);
+      this.focusSfStory({ x: driveStops[0][0], z: driveStops[0][1], area: 'shop' });
+      return true;
+    },
+    setSfDriveSpeed(speed) {
+      driveSpeed = [0, .085, .17, .25].includes(speed) ? speed : 0;
+    },
+    stopSfDrive,
     focusSfStory({ x, z, area }) {
       if (currentMapId === null && latestSimState === null) buildMapGeometry('sf');
       if (currentMapId !== 'sf' || interiors.isActive()) return;
@@ -4930,7 +4969,8 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
         ferry: { bearing: [-0.84, 0.54], dist: 1.10 },
         sutro: { bearing: [0.78, 0.62], dist: 1.58 },
         ridge: { bearing: [0.13, 0.99], dist: 1.58 },
-        coit: { bearing: [-0.53, 0.85], dist: 1.18 }
+        coit: { bearing: [-0.53, 0.85], dist: 1.18 },
+        shop: { bearing: [0.22, 0.98], dist: .65 }
       };
       controls.minDistance = 0.45;
       restoreOrbitLimits = false;

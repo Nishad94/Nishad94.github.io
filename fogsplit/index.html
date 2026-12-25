@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="./pune/pune.css">
   <link rel="stylesheet" href="./calm-hud.css">
   <link rel="stylesheet" href="./sf-story.css">
+  <link rel="stylesheet" href="./sf-phone.css">
   <script type="importmap">
   {
     "imports": {
@@ -72,6 +73,26 @@
       </div>
       <div id="sf-story-content" class="sf-story-content"></div>
       <p class="sf-story-notice" id="sf-story-notice" role="status"></p>
+    </section>
+  </aside>
+  <section class="sf-drive-controls" id="sf-drive-controls" aria-label="Owned car controls" hidden>
+    <span id="sf-drive-status" role="status">Parked</span>
+    <button type="button" class="util-btn" data-drive="slow">Brake</button>
+    <button type="button" class="util-btn" data-drive="fast">Accelerate</button>
+    <button type="button" class="util-btn" data-drive="exit">Exit car</button>
+  </section>
+  <aside class="sf-phone" aria-label="San Francisco city phone">
+    <button type="button" class="util-btn" id="btn-sf-phone" aria-expanded="false" aria-controls="sf-phone-panel" hidden>City Phone</button>
+    <button type="button" class="util-btn" id="btn-sf-counter" hidden>Open nearby counter</button>
+    <section class="sf-phone-panel" id="sf-phone-panel" aria-labelledby="sf-phone-heading" hidden>
+      <header class="sf-phone-top">
+        <div><p>FOGSPLIT / SAN FRANCISCO</p><h2 id="sf-phone-heading" tabindex="-1">Breakwater</h2></div>
+        <button type="button" class="util-btn" id="btn-close-sf-phone" aria-label="Close city phone">Close</button>
+      </header>
+      <p class="sf-phone-disclaimer">Simulated market &mdash; not financial advice</p>
+      <nav class="sf-phone-apps" aria-label="Phone apps"></nav>
+      <div class="sf-phone-content"></div>
+      <p class="sf-phone-status" role="status"></p>
     </section>
   </aside>
 

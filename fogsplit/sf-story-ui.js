@@ -330,6 +330,13 @@ export function attachSfStory({ focusTarget, onOpen }) {
       const now = clock();
       if (now.index !== lastPhase) refreshRoutine(now);
       return { showLocals: introDone(), target: getSfQuestStep(state)?.id, clock: now };
+    },
+    getEconomyStory() {
+      return {
+        completed: Object.keys(state.progress).filter(id => isSfQuestComplete(state, id)),
+        tracked: state.tracked ? SF_QUESTS[state.tracked]?.title : null,
+        clock: clock()
+      };
     }
   };
 }

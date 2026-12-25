@@ -1,0 +1,128 @@
+.sf-phone {
+  position: fixed;
+  inset: 68px max(12px, env(safe-area-inset-right)) auto auto;
+  z-index: 32;
+  color: var(--text);
+}
+.sf-phone [hidden] { display: none; }
+#btn-sf-phone {
+  display: block;
+  margin-left: auto;
+  min-height: 36px;
+  background: #102636;
+  color: var(--mint);
+  border-color: #39736a;
+}
+#btn-sf-phone[hidden] { display: none; }
+#btn-sf-counter {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--dock-height, 76px) + env(safe-area-inset-bottom) + 14px);
+  transform: translateX(-50%);
+  background: #102636;
+  color: var(--mint);
+  border: 1px solid #689b8a;
+  box-shadow: 0 6px 18px #0009;
+}
+.sf-phone-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(392px, calc(100vw - 24px));
+  max-height: min(680px, calc(100dvh - 195px));
+  margin-top: 6px;
+  padding: 10px;
+  border: 1px solid #467c77;
+  border-radius: 24px;
+  background: radial-gradient(ellipse at 0 0, #244054 0, #101d30 56%, #0b1626 100%);
+  box-shadow: inset 0 0 0 3px #0b1626, 0 16px 48px #000b;
+}
+.sf-phone-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 8px 2px;
+}
+.sf-phone-top p { margin: 0; color: var(--mint); font: 700 .67rem var(--font-mono); letter-spacing: .12em; }
+.sf-phone-top h2 { font-size: 1.44rem; margin: 2px 0 0; }
+#sf-phone-heading:focus { outline: none; }
+.sf-phone-disclaimer {
+  margin: 7px 8px;
+  color: #ffde99;
+  font-size: .73rem;
+}
+.sf-phone-apps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin: 0 0 6px; }
+.sf-phone button { min-height: 34px; }
+.sf-phone button:disabled { opacity: .6; cursor: not-allowed; }
+.sf-phone-apps button { padding-inline: 3px; }
+.sf-phone-apps button[aria-current="page"] { background: #1e514a; border-color: #74baa9; color: #f0fff8; }
+.sf-phone-content {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  background: #0a1422;
+  border: 1px solid #314258;
+  border-radius: 12px;
+  font-size: .84rem;
+  line-height: 1.45;
+}
+.sf-phone-content h3 { font-size: 1rem; margin: 0 0 6px; }
+.sf-phone-content h4 { font-size: .88rem; margin: 0 0 4px; color: #e8fff8; }
+.sf-phone-content p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.sf-phone-content small, .sf-phone-status { color: var(--text-soft); }
+.sf-phone-content a { color: var(--mint); }
+.sf-phone-content details { margin-block: 6px; }
+.sf-phone-content summary { cursor: pointer; }
+.sf-phone-content label { display: grid; gap: 4px; }
+.sf-phone-content input:not([type="checkbox"]), .sf-phone-content select {
+  min-width: 0;
+  padding: 6px;
+  background: #121e2e;
+  color: var(--text);
+  border: 1px solid #627d93;
+  border-radius: 6px;
+  font-size: 1rem;
+}
+.sf-phone-content label:has([type="checkbox"]) { display: flex; align-items: center; }
+.sf-phone-status { margin: 5px 8px 0; font-size: .75rem; }
+.sf-phone-status:empty { display: none; }
+.sf-phone-card {
+  padding: 9px;
+  margin-bottom: 6px;
+  border: 1px solid #334962;
+  border-radius: 9px;
+  background: #111f32;
+}
+.sf-phone-money { color: var(--mint); font: 700 1.5rem var(--font-mono); font-variant-numeric: tabular-nums; }
+.sf-phone-actions { display: flex; flex-wrap: wrap; gap: 5px; margin: 5px 0; }
+.sf-phone-actions button { white-space: normal; }
+.sf-phone svg { width: 100%; height: auto; color: var(--mint); }
+.sf-phone :focus-visible { outline: 2px solid var(--mint); outline-offset: 1px; }
+.sf-drive-controls {
+  position: fixed;
+  inset: auto 12px calc(var(--dock-height, 76px) + env(safe-area-inset-bottom) + 8px) auto;
+  z-index: 32;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 8px;
+  border: 1px solid #467c77;
+  border-radius: 12px;
+  background: #101d30;
+}
+.sf-drive-controls[hidden] { display: none; }
+#sf-drive-status { font-size: .78rem; padding-inline: 4px; color: var(--mint); }
+@media (max-width: 680px) {
+  .sf-phone { inset: calc(92px + env(safe-area-inset-top)) auto auto max(12px, env(safe-area-inset-left)); }
+  .sf-phone-panel {
+    position: fixed;
+    width: auto;
+    max-height: min(580px, calc(100dvh - 165px));
+    inset: auto 8px calc(var(--dock-height, 76px) + env(safe-area-inset-bottom) + 8px);
+    margin: 0;
+  }
+  .sf-phone button, .sf-drive-controls button { min-height: 44px; }
+  body:has(.sf-phone-panel:not([hidden])) :is(.interior-cta, .interior-portal) { visibility: hidden; }
+}
