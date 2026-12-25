@@ -42,7 +42,7 @@ test('SF City Phone settles local trades, explains moves and keeps progress', as
 
   await tab('Shops').click();
   await expect(phone.getByRole('heading', { name: 'Slipway Stalls' })).toBeVisible();
-  const lot = phone.locator('article').filter({ has: phone.getByRole('heading', { name: 'Pier Gull Enamel Pin' }) });
+  const lot = phone.locator('article').filter({ has: page.getByRole('heading', { name: 'Pier Gull Enamel Pin' }) });
   await lot.getByRole('button', { name: 'Inspect with magnifier' }).click();
   await expect(lot.getByText(/^(Check|Warning):/).first()).toBeVisible();
   await lot.getByRole('button', { name: /^Buy for/ }).click();

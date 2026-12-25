@@ -198,7 +198,9 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
   function renderMessages() {
     const list = [card('City inbox', el('p', shouldTargetSfScam(data.trust, { day: day() })
       ? 'A high-pressure offer was flagged today. Inspect it before taking action.'
-      : 'No new suspicious offers today. Previous reports are available below.'))];
+      : 'No new suspicious offers today. Previous reports are available below.'),
+      el('small', getStory().tracked ? `Story lead: ${getStory().tracked}` : 'No tracked story lead.'),
+      actions(button('See neighborhood deals', () => go('Shops'))))];
     for (const [id, scam] of Object.entries(SF_SCAMS)) {
       const details = el('details');
       details.append(el('summary', scam.title), el('p', scam.pitch));

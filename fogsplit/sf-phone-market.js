@@ -42,6 +42,10 @@ export function marketApps({ wallet, data, getStory, persist, status, render, fi
     order.units <= MARKET_LIMITS.maxOrder && Number.isFinite(order.limit) && order.limit > 0).slice(0, 30) : [];
   saved.watch = Array.isArray(saved.watch) ? saved.watch.filter(typeId) : ['fog-city-index', 'gold', 'fogweft-compute'];
   saved.alerts = navRecord(saved.alerts);
+  saved.fills = Array.isArray(saved.fills) ? saved.fills.filter(item => item && typeId(item.asset) &&
+    ['buy', 'sell'].includes(item.side) && Number.isSafeInteger(item.units) &&
+    Number.isFinite(item.price) && Number.isSafeInteger(item.gain ?? 0)).slice(0, 30) : [];
+  if (!Number.isSafeInteger(saved.realized)) saved.realized = 0;
   const asset = id => MARKET_ASSETS.find(item => item.id === id) ??
     (Object.hasOwn(saved.listings, id) && typeof saved.listings[id]?.name === 'string' &&
       Number.isFinite(saved.listings[id].basePrice) && saved.listings[id].basePrice > 0
@@ -86,7 +90,12 @@ export function marketApps({ wallet, data, getStory, persist, status, render, fi
     const result = side === 'buy'
       ? buySfAsset(wallet, key, { id: holding, asset: id, quantity: units }, cents(fill.total))
       : sellSfAsset(wallet, key, holding, units, cents(fill.total));
-    if (result.receipt && asset(id).kind !== 'startup') saved.impacts = recordMarketImpact(saved.impacts, current, side, units);
+    if (result.receipt) {
+      if (asset(id).kind !== 'startup') saved.impacts = recordMarketImpact(saved.impacts, current, side, units);
+      const { gain } = result.receipt;
+      saved.fills = [{ asset: id, side, units, price: fill.price, gain }, ...saved.fills].slice(0, 30);
+      saved.realized += gain ?? 0;
+    }
     if (order) saved.orders = saved.orders.filter(item => item.id !== order.id);
     if (order && !result.receipt) persist();
     return finish(result, `${side === 'buy' ? 'Bought' : 'Sold'} ${units} at ${money(fill.price)} · ${money(fill.total)} total.`, { redraw });
@@ -183,12 +192,13 @@ export function marketApps({ wallet, data, getStory, persist, status, render, fi
         saved.alerts[selected] = { value, above: value >= quote(selected).mid };
         persist(); status(`Alert armed for ${spec.name} at ${money(value)}.`);
       })),
-      card('Portfolio', ...(positions.length ? positions : [el('p', 'No positions yet.')])),
+      card('Portfolio', el('p', `Total realized P&L: ${fog(saved.realized)}`),
+        ...(positions.length ? positions : [el('p', 'No positions yet.')])),
       card('Open limit orders', ...saved.orders.map(order => actions(
         el('span', `${order.side} ${order.units} ${asset(order.asset)?.name ?? order.asset} @ ${money(order.limit)}`),
         button('Cancel', () => { saved.orders = saved.orders.filter(item => item.id !== order.id); persist(); render(); })))),
-      card('Recent fills', ...wallet.receipts.filter(item => item.key.startsWith('market:')).map(item =>
-        el('p', `${item.key.replaceAll(':', ' / ')} · ${fog(item.cashChange)}${item.gain === undefined ? '' : ` · realized ${fog(item.gain)}`}`)))
+      card('Recent fills', ...saved.fills.map(item =>
+        el('p', `${item.side} ${item.units} ${asset(item.asset)?.name ?? item.asset} @ ${money(item.price)}${item.gain === undefined ? '' : ` · realized ${fog(item.gain)}`}`)))
     ];
   }
   function sourceLink(url, text) {

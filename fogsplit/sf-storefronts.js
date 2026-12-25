@@ -4,12 +4,12 @@ import { SF_VENUES } from './sf-commerce.js';
 // Positions are hand-placed in the existing compressed SF scene.
 const locations = {
   'union-square': [1.30, -1.72], mission: [.34, 3.6], japantown: [-2.02, -.95],
-  wharf: [1.42, -5.19], 'van-ness': [-.84, -1.16], ferry: [4.10, -3.08], ridge: [-2.76, -2.41]
+  wharf: [1.42, -5.19], 'van-ness': [-.84, -1.16], ferry: [4.27, -2.83], ridge: [-2.76, -2.41]
 };
 
 export function sfVenueSpot(id) {
   const [x, z] = locations[id];
-  return { x, z, area: id === 'ferry' || id === 'ridge' ? id : 'shop' };
+  return { x, z, area: id === 'ferry' ? 'ferry-shop' : 'shop' };
 }
 
 function canvasTexture(width, height, draw) {

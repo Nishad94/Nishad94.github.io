@@ -305,7 +305,8 @@ function renderJournal() {
 }
 
 function scheduleAtmosphericWhisper(now) {
-  if (world.isInteriorActive() || sfStory.isOpen() || sfPhone.isOpen() || !helpModal.hidden || !mpModal.hidden || !whisperBar.hidden) return;
+  if (world.isInteriorActive() || sfStory.isOpen() || sfPhone.isOpen() ||
+      !document.getElementById('btn-sf-counter').hidden || !helpModal.hidden || !mpModal.hidden || !whisperBar.hidden) return;
   const interior = getInteriorForMap(selectedMapId);
   const visitedInterior = Boolean(interior && (journal.interiors?.[selectedMapId] || []).includes(interior.id));
   const nextOddity = pickNextNudge(journal, selectedMapId, whisperCursor++);
