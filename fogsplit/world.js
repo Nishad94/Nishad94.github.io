@@ -4971,7 +4971,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
         ridge: { bearing: [0.13, 0.99], dist: 1.58 },
         coit: { bearing: [-0.53, 0.85], dist: 1.18 },
         shop: { bearing: [0.22, 0.98], dist: .42 },
-        'ferry-shop': { bearing: [0.68, 0.73], dist: .42 }
+        'ferry-shop': { bearing: [0.10, -0.99], dist: .55 }
       };
       controls.minDistance = area === 'shop' || area === 'ferry-shop' ? .34 : .45;
       restoreOrbitLimits = false;

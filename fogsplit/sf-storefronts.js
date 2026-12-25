@@ -4,7 +4,7 @@ import { SF_VENUES } from './sf-commerce.js';
 // Positions are hand-placed in the existing compressed SF scene.
 const locations = {
   'union-square': [1.30, -1.72], mission: [.34, 3.6], japantown: [-2.02, -.95],
-  wharf: [1.42, -5.19], 'van-ness': [-.84, -1.16], ferry: [4.27, -2.83], ridge: [-2.76, -2.41]
+  wharf: [1.42, -5.19], 'van-ness': [-.84, -1.16], ferry: [4.59, -4.65], ridge: [-2.76, -2.41]
 };
 
 export function sfVenueSpot(id) {
@@ -52,7 +52,7 @@ export function addSfStorefronts(parent, ground) {
     const { x, z } = sfVenueSpot(id);
     const shop = new THREE.Group();
     shop.position.set(x, ground(x, z), z);
-    shop.rotation.y = id === 'ferry' ? -Math.PI / 4 : id === 'ridge' ? Math.PI / 6 : 0;
+    shop.rotation.y = id === 'ferry' ? Math.PI : id === 'ridge' ? Math.PI / 6 : 0;
     group.add(shop);
     piece(shop, facade, 0, .085, 0, .29, .177, .172);
     piece(shop, trim, 0, .18, 0, .315, .02, .201);
