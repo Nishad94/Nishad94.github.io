@@ -1,0 +1,37 @@
+.journal-foot:has(#btn-fogdex:not([hidden])) { flex-wrap: wrap; gap: 6px; }
+#btn-fogdex { color: var(--mint); border-color: #39736a; }
+.sf-fogdex-panel {
+  width: min(390px, calc(100vw - 24px));
+  background: linear-gradient(158deg, #172c3a 0%, #0b1624 52%);
+}
+.sf-fogdex-grid { display: grid; gap: 8px; width: 100%; }
+.sf-fogdex-grid button { text-align: left; }
+.sf-fogdex-grid button small { display: block; margin-top: 2px; }
+.sf-fogdex-card {
+  padding: 10px 12px;
+  border: 1px solid #37605f;
+  border-radius: 12px;
+  background: linear-gradient(146deg, rgb(34 227 184 / 8%), rgb(145 106 233 / 6%));
+  box-sizing: border-box;
+}
+.sf-fogdex-card strong { color: var(--mint); }
+.sf-creature-card { display: flow-root; }
+.sf-creature-art { display: block; width: min(100%, 150px); height: auto; }
+.sf-creature-art .vein { fill: none; stroke: #fff; stroke-opacity: .55; stroke-linecap: round; }
+.sf-creature-card .sf-creature-art { width: 36%; float: right; margin-left: 8px; }
+.sf-battle-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.sf-battle-stats .sf-fogdex-card { text-align: center; }
+.sf-battle-stats .sf-creature-art { width: 100%; max-height: 72px; }
+.sf-battle-stats progress { width: 100%; accent-color: var(--mint); }
+.sf-battle-moves { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.sf-battle-moves p { grid-column: 1 / -1; }
+.sf-battle-moves button { text-align: center; }
+.sf-golf-course { display: block; width: 100%; height: auto; max-height: 44dvh; border-radius: 14px; background: #112e2b99; }
+@media (max-width: 680px) {
+  .sf-fogdex-panel { width: auto; }
+  .sf-fogdex-panel .sf-story-content { max-height: min(43dvh, 350px); }
+  .sf-battle-stats .sf-fogdex-card { padding: 6px; }
+  .sf-battle-stats .sf-creature-art { max-height: 42px; margin-inline: auto; }
+  .sf-battle-stats p { margin: 0; }
+  .sf-golf-course { max-height: 140px; }
+}

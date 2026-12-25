@@ -181,10 +181,20 @@ const world = createFogsplitWorld({
   }
 });
 
-const sfStory = attachSfStory({ focusTarget: spot => world.focusSfStory(spot), onOpen() {
-  hideWhisper();
-  sfPhone.close({ restoreFocus: false });
-} });
+const sfStory = attachSfStory({
+  focusTarget: (spot, { continuous = false } = {}) => {
+    if (world.isInteriorActive()) world.exitInterior();
+    world.focusSfStory(spot, { continuous });
+  },
+  onOpen() {
+    hideWhisper();
+    sfPhone.close({ restoreFocus: false });
+  },
+  getConditions: () => ({
+    weather: cityEvo.rain > 0.01 ? 'rain' : 'dry',
+    oddities: getMapJournalSummary(journal, 'sf').items.filter(item => item.discovered).map(item => item.id)
+  })
+});
 const sfPhone = attachSfPhone({
   getStory: () => sfStory.getEconomyStory(),
   focusSpot: spot => world.focusSfStory(spot),
@@ -275,6 +285,7 @@ function renderJournal() {
 
   journalCountEl.textContent = `${foundCount} / ${totalCount}`;
   journalCityTitleEl.textContent = `${MAPS[selectedMapId]?.shortName || 'City'} · Field Journal`;
+  document.getElementById('btn-fogdex').hidden = selectedMapId !== 'sf';
 
   journalListEl.replaceChildren();
   if (interior) {
@@ -654,6 +665,12 @@ document.getElementById('btn-journal-nudge').addEventListener('click', () => {
   journalPopover.hidden = true;
   journalBtn.setAttribute('aria-expanded', 'false');
   world.focusNextOddity();
+});
+document.getElementById('btn-fogdex').addEventListener('click', () => {
+  journalPopover.hidden = true;
+  journalBtn.setAttribute('aria-expanded', 'false');
+  journalBtn.focus();
+  sfStory.openFogdex();
 });
 document.addEventListener('pointerdown', e => {
   if (!journalPopover.hidden && !journalPopover.contains(e.target) && !journalBtn.contains(e.target)) {

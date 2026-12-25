@@ -1,8 +1,15 @@
 import { test, expect } from '@playwright/test';
 import { buySfAsset, openSfWallet } from '../fogsplit/sf-wallet.js';
 import { resolveSfInvestment, SF_STARTUPS } from '../fogsplit/sf-commerce.js';
+import { NEWS_FEED_ENDPOINT } from '../deployment.js';
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+test.beforeEach(async ({ page }) => {
+  if (!NEWS_FEED_ENDPOINT) return;
+  await page.route(NEWS_FEED_ENDPOINT, route => route.fulfill({
+    status: 503, json: { error: 'feed_unavailable' }
+  }));
+});
 
 test('SF City Phone settles local trades, explains moves and keeps progress', async ({ page }) => {
   test.setTimeout(120_000);
@@ -39,6 +46,7 @@ test('SF City Phone settles local trades, explains moves and keeps progress', as
   await expect(phone.getByText(/Fog City Index · 1 units · basis/)).toBeAttached();
   await tab('Why did this move?').click();
   await expect(phone.getByRole('heading', { name: 'Why Fog City Index moved' })).toBeVisible();
+  await expect(phone.getByText(/fictional stories, simulated effects only/)).toBeVisible();
   await phone.getByRole('checkbox', { name: 'Allow real-world news' }).uncheck();
   await expect(phone.getByText(/fictional stories, simulated effects only/)).toBeVisible();
 

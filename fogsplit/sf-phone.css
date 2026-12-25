@@ -115,7 +115,8 @@
 .sf-drive-controls[hidden] { display: none; }
 #sf-drive-status { font-size: .78rem; padding-inline: 4px; color: var(--mint); }
 @media (max-width: 680px) {
-  .sf-phone { inset: calc(92px + env(safe-area-inset-top)) auto auto max(12px, env(safe-area-inset-left)); }
+  .sf-phone { inset: calc(144px + env(safe-area-inset-top)) auto auto max(12px, env(safe-area-inset-left)); }
+  body:has(#btn-journal[aria-expanded="true"]) #btn-sf-phone { visibility: hidden; }
   .sf-phone-panel {
     position: fixed;
     width: auto;

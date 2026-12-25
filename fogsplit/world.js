@@ -4980,16 +4980,19 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       driveSpeed = [0, .085, .17, .25].includes(speed) ? speed : 0;
     },
     stopSfDrive,
-    focusSfStory({ x, z, area }) {
+    focusSfStory({ x, z, area }, { continuous = false } = {}) {
       if (currentMapId === null && latestSimState === null) buildMapGeometry('sf');
-      if (currentMapId !== 'sf' || interiors.isActive()) return;
+      if (currentMapId !== 'sf' || interiors.isActive() || (continuous && reducedMotion)) return;
       const views = {
         ferry: { bearing: [-0.84, 0.54], dist: 1.10 },
         sutro: { bearing: [0.78, 0.62], dist: 1.58 },
         ridge: { bearing: [0.13, 0.99], dist: 1.58 },
         coit: { bearing: [-0.53, 0.85], dist: 1.18 },
         shop: { bearing: [0.22, 0.98], dist: .42 },
-        'ferry-shop': { bearing: [0.10, -0.99], dist: .55 }
+        'ferry-shop': { bearing: [0.10, -0.99], dist: .55 },
+        presidio: { bearing: [0.5, 0.86], dist: 1.8 },
+        peaks: { bearing: [-0.71, 0.71], dist: 2.4 },
+        ride: { bearing: [-0.53, 0.85], dist: 1.65 }
       };
       controls.minDistance = area === 'shop' || area === 'ferry-shop' ? .34 : .45;
       restoreOrbitLimits = false;

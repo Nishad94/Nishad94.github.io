@@ -1,3 +1,5 @@
+import { createSfFogdex, getSfFogdexXp } from './sf-fogdex.js';
+
 export const SF_STORY_KEY = 'fogsplit-sf-story-v1';
 
 export const SF_LOCALS = {
@@ -124,8 +126,9 @@ export function isSfQuestComplete(state, id) {
 }
 
 export function createSfStory(raw) {
-  const state = { version: 1, met: [], progress: { [SF_INTRO]: 0 }, tracked: SF_INTRO };
+  const state = { version: 1, met: [], progress: { [SF_INTRO]: 0 }, tracked: SF_INTRO, fogdex: createSfFogdex() };
   if (raw?.version !== 1) return state;
+  state.fogdex = createSfFogdex(raw.fogdex);
   const valid = id => Number.isInteger(raw.progress?.[id]) && raw.progress[id] >= 0 && raw.progress[id] <= SF_QUESTS[id].steps.length;
   if (valid(SF_INTRO)) state.progress[SF_INTRO] = raw.progress[SF_INTRO];
   if (state.progress[SF_INTRO] > 0) state.met.push('lark');
@@ -149,7 +152,7 @@ export function getSfFriendship(state, local) {
 }
 
 export function getSfStoryXp(state) {
-  return Object.entries(SF_QUESTS).reduce((xp, [id, q]) => xp + (isSfQuestComplete(state, id) ? q.xp : 0), 0);
+  return Object.entries(SF_QUESTS).reduce((xp, [id, q]) => xp + (isSfQuestComplete(state, id) ? q.xp : 0), getSfFogdexXp(state.fogdex));
 }
 
 export function getSfQuestStep(state, id = state.tracked) {
