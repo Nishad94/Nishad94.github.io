@@ -12,10 +12,7 @@ const fetchInterval = 15 * 60_000;
 const navRecord = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 const typeId = id => typeof id === 'string' && /^[\w-]{1,40}$/.test(id);
 
-function chart(points, range) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 300 83');
-  svg.setAttribute('role', 'img');
+function updateChart(svg, points, range) {
   const prices = points.map(point => point.mid);
   const low = Math.min(...prices), high = Math.max(...prices);
   svg.setAttribute('aria-label', `${range} chart, low ${money(low)}, high ${money(high)}`);
@@ -25,8 +22,7 @@ function chart(points, range) {
   path.setAttribute('fill', 'none');
   path.setAttribute('stroke', 'currentColor');
   path.setAttribute('stroke-width', '2');
-  svg.append(path);
-  return svg;
+  svg.replaceChildren(path);
 }
 
 export function marketApps({ wallet, data, getStory, persist, status, render, finish, go, setRefresh, isOpen }) {
@@ -127,19 +123,30 @@ export function marketApps({ wallet, data, getStory, persist, status, render, fi
       showPrices(next);
     }
     showSession(current);
-    setRefresh(() => showSession(quote(selected)));
     const ranges = Object.keys({ '1D': 1, '1W': 7, '1M': 30 }).map(value => {
       const control = button(value, () => { range = value; render(); });
       control.setAttribute('aria-pressed', String(value === range));
       return control;
     });
-    const points = marketHistory(spec.kind === 'startup' ? 'clockmoth-works' : selected, now, range, settings());
-    if (spec.kind === 'startup') for (const point of points) point.mid *= spec.basePrice / 12;
+    const graph = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    graph.setAttribute('viewBox', '0 0 300 83');
+    graph.setAttribute('role', 'img');
+    let chartTick;
+    function showChart(at, currentQuote) {
+      const tick = `${Math.floor(at / 60_000)}:${currentQuote.mid}:${news.generatedAt}`;
+      if (tick === chartTick) return;
+      chartTick = tick;
+      const points = marketHistory(spec.kind === 'startup' ? 'clockmoth-works' : selected, at, range, settings());
+      if (spec.kind === 'startup') for (const point of points) point.mid *= spec.basePrice / 12;
+      updateChart(graph, points, range);
+    }
+    showChart(now, current);
     const units = el('input'), limit = el('input'), alert = el('input');
     for (const [control, label, step, min] of [[units, 'Units', '1', '1'], [limit, 'Limit price (FOG)', '.01', '.01'],
       [alert, 'Price alert (FOG)', '.01', '.01']]) {
       control.type = 'number'; control.step = step; control.min = min;
       control.setAttribute('aria-label', label);
+      control.dataset.phoneField = `${selected}:market:${label}`;
     }
     units.value = '1'; units.max = String(MARKET_LIMITS.maxOrder);
     function submit(side, type) {
@@ -171,13 +178,25 @@ export function marketApps({ wallet, data, getStory, persist, status, render, fi
     }
     const preview = el('div');
     const positions = Object.entries(wallet.holdings).filter(([id, lot]) => id === lotId(lot.asset) && asset(lot.asset))
-      .map(([, lot]) => {
+      .map(([, lot]) => ({ lot, node: el('p') }));
+    function showPositions(at) {
+      for (const { lot, node } of positions) {
         const name = asset(lot.asset).name;
-        const value = cents(quote(lot.asset, now).mid) * lot.quantity;
-        return el('p', `${name} · ${lot.quantity} units · basis ${fog(lot.cost)} · unrealized ${fog(value - lot.cost)}`);
-      });
+        const value = cents(quote(lot.asset, at).mid) * lot.quantity;
+        const text = `${name} · ${lot.quantity} units · basis ${fog(lot.cost)} · unrealized ${fog(value - lot.cost)}`;
+        if (node.textContent !== text) node.textContent = text;
+      }
+    }
+    showPositions(now);
+    setRefresh(() => {
+      const at = Date.now();
+      const updated = quote(selected, at);
+      showSession(updated);
+      showChart(at, updated);
+      showPositions(at);
+    });
     return [
-      card('Breakwater Exchange', ticker, mark, touch, session, chart(points, range), actions(...ranges),
+      card('Breakwater Exchange', ticker, mark, touch, session, graph, actions(...ranges),
         actions(button(saved.watch.includes(selected) ? 'Unwatch' : 'Watch', () => {
           saved.watch = saved.watch.includes(selected) ? saved.watch.filter(id => id !== selected) : [...saved.watch, selected];
           persist(); render();
@@ -193,7 +212,7 @@ export function marketApps({ wallet, data, getStory, persist, status, render, fi
         persist(); status(`Alert armed for ${spec.name} at ${money(value)}.`);
       })),
       card('Portfolio', el('p', `Total realized P&L: ${fog(saved.realized)}`),
-        ...(positions.length ? positions : [el('p', 'No positions yet.')])),
+        ...(positions.length ? positions.map(position => position.node) : [el('p', 'No positions yet.')])),
       card('Open limit orders', ...saved.orders.map(order => actions(
         el('span', `${order.side} ${order.units} ${asset(order.asset)?.name ?? order.asset} @ ${money(order.limit)}`),
         button('Cancel', () => { saved.orders = saved.orders.filter(item => item.id !== order.id); persist(); render(); })))),

@@ -1,6 +1,6 @@
 import {
   SF_ITEMS, SF_LIFESTYLE, SF_RENTALS, SF_SCAMS, SF_STARTUPS, SF_TRADERS, SF_VENUES,
-  adjudicateSfSale, appraiseSfItem, createSfTrust, getSfDiligence, getSfVenueStock,
+  adjudicateSfSale, appraiseSfItem, createSfTrust, getSfDiligence, getSfVenueStock, isSfVenueOpen,
   haggleSfQuote, inspectSfItem, quoteSfCarCosts, quoteSfItem, quoteSfRent, resolveSfInvestment,
   resolveSfScam, shouldTargetSfScam, updateSfTrust
 } from './sf-commerce.js';
@@ -19,7 +19,7 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
   spotFor, indices, addListing, drive
 }) {
   let venueId = 'ferry';
-  let shownDay = -1;
+  let shownSession;
   let offer;
   let swapId;
   const inspected = {};
@@ -52,9 +52,15 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
     }
     return side === 'buy' ? current.ask : current.bid;
   }
-  function buy(listing) {
+  function priceChanged(price, shownPrice) {
+    if (price === shownPrice) return false;
+    status('The quote changed. Review the new total before confirming.');
+    render();
+    return true;
+  }
+  function buy(listing, shownPrice) {
     const price = priceOrError(listing, 'buy');
-    if (price === null) return;
+    if (price === null || priceChanged(price, shownPrice)) return;
     const amount = cents(price);
     const result = buySfAsset(wallet, `shop:buy:${listing.id}`, {
       id: listing.id, asset: listing.itemId, quantity: 1, venue: listing.venueId
@@ -69,9 +75,9 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
   function ownedListing(id, lot) {
     return { ...lotSpec(id, lot), condition: data.purchases[id]?.condition };
   }
-  function sell(listing, replacement) {
+  function sell(listing, shownPrice, replacement) {
     const price = priceOrError(listing, 'sell');
-    if (price === null) return;
+    if (price === null || priceChanged(price, shownPrice)) return;
     const trader = SF_VENUES[venueId].traderId;
     const ruling = adjudicateSfSale(listing, { knownFake: data.knownFakes[listing.id] === true });
     if (!ruling.allowed) {
@@ -93,7 +99,7 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
       result = postSfWallet(wallet, `shop:swap:${replacement.id}`, [
         { from: 'maker', to: 'cash', amount }, { from: 'cash', to: 'maker', amount: cost },
         ...pay(fee(amount) + buyFees(cost))
-      ], { remove: { id: listing.id, quantity: 1 },
+      ], { remove: { id: listing.id, quantity: 1 }, saleProceeds: amount - fee(amount),
         add: { id: replacement.id, asset: replacement.itemId, quantity: 1, venue: replacement.venueId, cost: cost + buyFees(cost) } });
       if (result.receipt) data.purchases[replacement.id] = { day: day(), condition: replacement.condition };
     } else {
@@ -105,6 +111,7 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
   function haggle(listing, side, current) {
     const input = el('input');
     input.type = 'number'; input.min = '1'; input.step = '1';
+    input.dataset.phoneField = `${listing.id}:${side}`;
     input.value = String(side === 'buy' ? Math.max(1, current.ask - Math.ceil(current.reference * .025)) : current.bid + 1);
     const label = el('label', 'Offer (whole FOG)');
     label.append(input);
@@ -121,10 +128,12 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
     }));
     return box;
   }
-  function appraisal(listing, owned) {
-    if (inspected[listing.id]) return;
-    inspected[listing.id] = inspectSfItem(listing, { tool: 'magnifier' });
-    if (owned && inspected[listing.id].clues.some(item => item.warning)) { data.knownFakes[listing.id] = true; persist(); }
+  function appraisal(listing) {
+    inspected[listing.id] ??= inspectSfItem(listing, { tool: 'magnifier' });
+    if (inspected[listing.id].clues.some(item => item.warning) && !data.knownFakes[listing.id]) {
+      data.knownFakes[listing.id] = true;
+      persist();
+    }
     render();
   }
   function lotCard(listing, owned, stock) {
@@ -134,12 +143,12 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
       haggleSfQuote(current, offer)?.accepted ? haggleSfQuote(current, offer).price : owned ? current.bid : current.ask);
     const ui = [el('p', `${spec.brand} · ${listing.condition ?? spec.condition} · ${spec.rarity}`)];
     if (current) ui.push(el('small', `Bid ${fog(cents(current.bid))} · Ask ${fog(cents(current.ask))} · Dealer fee 2.5%${owned ? '' : ' · sales tax 6%'}`));
-    const controls = [button('Inspect with magnifier', () => appraisal(listing, owned))];
+    const controls = [button('Inspect with magnifier', () => appraisal(listing))];
     if (owned) controls.push(button(wallet.holdings[listing.id].certified ? 'Read certificate' : 'Ask Moss to appraise', () => {
       const result = appraiseSfItem(listing, 'moss');
       if (!result.authentic) {
         data.knownFakes[listing.id] = true;
-        appraisal(listing, true);
+        appraisal(listing);
         persist(); status('Moss: this item is counterfeit. Do not resell it.'); return;
       }
       if (wallet.holdings[listing.id].certified) { status('Verified by Moss · paperwork and maker marks match.'); return; }
@@ -147,7 +156,7 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
     }));
     if (current?.open) {
       controls.push(button(owned ? `Sell for ${fog(amount - fee(amount))}` : `Buy for ${fog(amount + buyFees(amount))}`,
-        () => owned ? sell(listing) : buy(listing)));
+        () => owned ? sell(listing, amount / 100) : buy(listing, amount / 100)));
       if (owned && stock.length) controls.push(button('Select for swap', () => { swapId = listing.id; render(); }));
       if (!owned && swapId && wallet.holdings[swapId]) controls.push(button('Swap selected item', () => {
         const existing = ownedListing(swapId, wallet.holdings[swapId]);
@@ -161,7 +170,7 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
           const latestBuy = priceOrError(listing, 'buy');
           if (latestSell === null || latestBuy === null) return;
           if (latestSell !== sellAmount || latestBuy !== buyAmount) { status('Swap prices changed. Review a new quote.'); render(); return; }
-          sell(existing, listing);
+          sell(existing, sellAmount, listing);
         }));
       }));
     }
@@ -171,8 +180,9 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
       ...inspected[listing.id].clues.map(clue => el('p', `${clue.warning ? 'Warning' : 'Check'}: ${clue.text}`)));
     return card(spec.name, ...ui);
   }
+  const session = () => `${day()}:${isSfVenueOpen(venueId, options().minute)}`;
   function renderShops() {
-    shownDay = day();
+    shownSession = session();
     const shop = SF_VENUES[venueId];
     const dealer = SF_TRADERS[shop.traderId];
     const stock = getSfVenueStock(venueId, options());
@@ -251,7 +261,12 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
       const costs = quoteSfCarCosts(lot.asset, { ageDays: day() - (data.purchases[id]?.day ?? day()), slope: .2, secured: false });
       const service = cents(costs.upkeepPerWeek * indices().oil);
       list.push(card(SF_ITEMS[lot.asset].name, el('p', `Resale value ${Math.round(costs.valueMultiplier * 100)}% of new · fuel index ${indices().oil.toFixed(2)}×`),
-        actions(button('Drive a city loop', () => { if (!drive()) status('The car model is still loading.'); }), button(`Service · ${fog(service)}`, () => {
+        actions(button('Drive a city loop', async event => {
+          const control = event.currentTarget;
+          control.disabled = true;
+          status('Loading your vehicle…');
+          if (!await drive()) { status('Your vehicle could not be loaded here.'); control.disabled = false; }
+        }), button(`Service · ${fog(service)}`, () => {
           const result = postSfWallet(wallet, `service:${day()}:${id}`, pay(service));
           if (result.receipt) data.carCosts[id] = day();
           finish(result, 'Vehicle serviced.');
@@ -264,7 +279,10 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
       list.push(card(rental.name, el('p', `${rental.district} · ${rental.cosmeticSlots} décor slots · ${fog(cents(rental.dailyRent))} per day`),
         ...(data.rental?.id === id && data.rental.until > day() ? [el('p', `Active lease · checkout on day ${data.rental.until + 1}.`)] : []),
         button(`Rent for a day · ${fog(cents(rentalQuote.due))} incl. deposit`, () => {
-          if (data.rental?.until > day()) { status('Your current lease has not expired.'); return; }
+          if (data.rental) {
+            status(data.rental.until > day() ? 'Your current lease has not expired.' : 'Wait for your previous deposit to clear.');
+            return;
+          }
           const result = postSfWallet(wallet, `rent:${day()}:${id}`, [
             ...pay(cents(rentalQuote.rent)), { from: 'cash', to: 'maker', amount: cents(rentalQuote.deposit) }
           ]);
@@ -295,10 +313,8 @@ export function commerceApps({ wallet, data, day, getStory, persist, status, ren
   }
   return { apps: { Messages: renderMessages, Map: renderMap, Shops: renderShops, Garage: renderGarage },
     tick() {
-      if (shownDay !== -1 && shownDay !== day()) {
-        shownDay = day();
-        if (isOpen() && document.querySelector('.sf-phone-apps [aria-current="page"]')?.textContent === 'Shops') render();
-      }
+      if (isOpen() && document.querySelector('.sf-phone-apps [aria-current="page"]')?.textContent === 'Shops' &&
+          shownSession !== session()) render();
       if (data.rental?.until <= day() && Object.hasOwn(SF_RENTALS, data.rental.id)) {
         const { id, until } = data.rental;
         const refund = cents(SF_RENTALS[id].deposit);

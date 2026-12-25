@@ -216,8 +216,8 @@ sfPhone.register(context => {
 });
 sfPhone.register(context => commerceApps(context, {
   spotFor: sfVenueSpot, indices: cityMarket.indices, addListing: cityMarket.addListing,
-  drive() {
-    if (!world.startSfDrive()) return false;
+  async drive() {
+    if (!await world.startSfDrive()) return false;
     gear = 0;
     driveStatus.textContent = 'Parked · Van Ness';
     driveControls.hidden = false;

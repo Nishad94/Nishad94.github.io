@@ -64,7 +64,7 @@ export function attachSfPhone({ getStory, onOpen, focusSpot, openStory }) {
   }
   const { wallet, recovered } = loadSfWallet(save?.wallet ?? oldWallet);
   if (badSave || recovered) notice.textContent = 'Local save could not be read. A fresh phone session is open.';
-  const data = { ...save?.data };
+  const data = recovered ? {} : { ...save?.data };
   let elapsed = Number.isSafeInteger(data.elapsed) && data.elapsed >= 0 ? data.elapsed : 0;
   let lastFrame;
   let lastUpdate;
@@ -154,17 +154,27 @@ export function attachSfPhone({ getStory, onOpen, focusSpot, openStory }) {
   function render() {
     const active = document.activeElement;
     const previous = content.contains(active) ? {
-      tag: active.tagName, name: active.getAttribute('aria-label') ?? active.textContent, scroll: content.scrollTop
+      tag: active.tagName, name: active.getAttribute('aria-label') ?? active.textContent,
+      field: active.getAttribute('data-phone-field'), scroll: content.scrollTop
     } : null;
+    const fields = new Map([...content.querySelectorAll('[data-phone-field]')].map(field =>
+      [field.dataset.phoneField, { value: field.value, open: field.closest('details')?.open }]));
     for (const child of nav.children) {
       if (child.textContent === page) child.setAttribute('aria-current', 'page');
       else child.removeAttribute('aria-current');
     }
     refresh = () => {};
     content.replaceChildren(el('h3', page), ...apps[page]());
+    for (const field of content.querySelectorAll('[data-phone-field]')) {
+      const savedField = fields.get(field.dataset.phoneField);
+      if (!savedField) continue;
+      field.value = savedField.value;
+      if (savedField.open) field.closest('details').open = true;
+    }
     if (previous) {
       const match = [...content.querySelectorAll(previous.tag)].find(node =>
-        (node.getAttribute('aria-label') ?? node.textContent) === previous.name);
+        previous.field ? node.dataset.phoneField === previous.field :
+          (node.getAttribute('aria-label') ?? node.textContent) === previous.name);
       (match ?? content).focus({ preventScroll: true });
       content.scrollTop = previous.scroll;
     }

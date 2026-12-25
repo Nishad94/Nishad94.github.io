@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { buySfAsset, openSfWallet } from '../fogsplit/sf-wallet.js';
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
@@ -9,12 +10,12 @@ test('SF City Phone settles local trades, explains moves and keeps progress', as
   await page.clock.setFixedTime(new Date('2026-07-18T16:23:00Z'));
   await page.addInitScript(() => {
     const now = performance.now.bind(performance);
-    let offset = 0;
-    document.addEventListener('advance-test-city-clock', () => { offset = 60_000; });
-    performance.now = () => now() + offset;
+    let fixed;
+    document.addEventListener('advance-test-city-clock', () => { fixed = now() + 60_000; });
+    performance.now = () => fixed ?? now();
   });
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.goto('/fogsplit/?tier=mobile-ios');
+  await page.goto('/fogsplit/?tier=mobile-ios', { waitUntil: 'domcontentloaded' });
   const phone = page.locator('#sf-phone-panel');
   const tab = name => phone.getByRole('button', { name, exact: true });
   const open = page.getByRole('button', { name: 'City Phone', exact: true });
@@ -58,7 +59,7 @@ test('SF City Phone settles local trades, explains moves and keeps progress', as
   await expect(encounter.getByText(/verify independently/)).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(open).toBeFocused();
-  await page.reload();
+  await page.reload({ waitUntil: 'domcontentloaded' });
   await open.click();
   await tab('Market').click();
   await expect(phone.getByText(/Fog City Index · 1 units · basis/)).toBeAttached();
@@ -68,4 +69,36 @@ test('SF City Phone settles local trades, explains moves and keeps progress', as
   await expect(open).toBeHidden();
   await expect(phone).toBeHidden();
   expect(errors).toEqual([]);
+});
+
+test('Phone Mode can load an owned car on demand, and corrupt wallets discard stale economy data', async ({ page }) => {
+  test.setTimeout(120_000);
+  const wallet = openSfWallet();
+  buySfAsset(wallet, 'test:car', { id: 'car', asset: 'plume-compact', quantity: 1, venue: 'van-ness' }, 20_000);
+  const storageKey = 'fogsplit-breakwater-v1';
+  await page.addInitScript(({ key, savedWallet }) => {
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ wallet: savedWallet, data: {} }));
+  }, { key: storageKey, savedWallet: JSON.stringify(wallet) });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/fogsplit/?tier=mobile-ios', { waitUntil: 'domcontentloaded' });
+  const phone = page.locator('#sf-phone-panel');
+  await page.getByRole('button', { name: 'City Phone', exact: true }).click();
+  await phone.getByRole('button', { name: 'Garage', exact: true }).click();
+  await phone.getByRole('button', { name: 'Drive a city loop' }).click();
+  const controls = page.getByRole('region', { name: 'Owned car controls' });
+  await expect(controls).toBeVisible({ timeout: 30_000 });
+  await controls.getByRole('button', { name: 'Accelerate' }).click();
+  await expect(controls.getByRole('status')).toHaveText('Cruise · gear 1');
+  await controls.getByRole('button', { name: 'Exit car' }).click();
+  await expect(controls).toBeHidden();
+
+  await page.addInitScript(key => localStorage.setItem(key, JSON.stringify({
+    wallet: '{', data: { market: { realNews: false }, investments: { 'tide-spool': { status: 'pending', investedDay: 0, stake: 300 } } }
+  })), storageKey);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: 'City Phone', exact: true }).click();
+  await expect(phone.getByRole('status')).toHaveText(/Local save could not be read/);
+  await expect(phone.getByText('600.00 FOG', { exact: true })).toBeVisible();
+  await phone.getByRole('button', { name: 'News', exact: true }).click();
+  await expect(phone.getByRole('checkbox', { name: 'Allow real-world news' })).toBeChecked();
 });

@@ -997,6 +997,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   // Load Real High-Detail GLB Assets from /sev1/assets/models/!
   const gltfLoader = new GLTFLoader();
   let carTemplate = null;
+  let carLoad;
   let ownedCar = null;
   let driveTime = 0;
   let driveSpeed = 0;
@@ -1016,7 +1017,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     const [x1, z1] = driveStops[(segment + 1) % driveStops.length];
     const x = x0 + (x1 - x0) * u, z = z0 + (z1 - z0) * u;
     ownedCar.position.set(x, getTerrainHeight('sf', x, z) + .02, z);
-    ownedCar.rotation.y = Math.atan2(x1 - x0, z1 - z0);
+    ownedCar.rotation.y = Math.atan2(x1 - x0, z1 - z0) + Math.PI / 2;
     if (driveSpeed > 0) focusWorldPoint({ x, z, dist: .9, bearing: [-.36, .93] });
   }
   let cypressTemplate = null;
@@ -1471,15 +1472,21 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     glbCafeGroup.visible = scaleLod.getLod('cafe') !== 'low';
   }
 
-  // Async load real licensed GLBs cleanly — skip 18-mesh GLB car download on tiers that use batched instanced cars
-  if (deviceProfile.maxHighDetailCars > 0) {
-    gltfLoader.load('/sev1/assets/models/car_hd.glb', g => {
-      carTemplate = g.scene;
-      normalizeModelScale(carTemplate, 0.082, deviceProfile.castVehicleShadows);
-      carTemplate.rotation.y = Math.PI / 2;
+  function loadSfCar() {
+    carLoad ??= gltfLoader.loadAsync('/sev1/assets/models/car_hd.glb').then(({ scene: model }) => {
+      carTemplate = model;
+      normalizeModelScale(model, 0.082, deviceProfile.castVehicleShadows);
+      model.rotation.y = Math.PI / 2;
       populateRealCars();
+      return model;
+    }, error => {
+      carLoad = undefined;
+      console.warn('FOGSPLIT could not load the vehicle model.', error);
+      return null;
     });
+    return carLoad;
   }
+  if (deviceProfile.maxHighDetailCars > 0) void loadSfCar();
   gltfLoader.load('/sev1/assets/models/tree_cypress.glb', g => {
     cypressTemplate = g.scene;
     normalizeModelScale(cypressTemplate, 0.62, deviceProfile.castPropShadows);
@@ -1891,6 +1898,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
 
   let sfLocals = null;
   let sfLandmarks = null;
+  let sfStorefronts = null;
   let puneScene = null;     // pune/world.js scene handle while the Pune map is active
   let lastRemotePlayers = { players: [], selfId: null, roomId: null };
   const pendingRemotePositions = new Map();
@@ -4006,6 +4014,8 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     sfLocals = null;
     sfLandmarks?.dispose();
     sfLandmarks = null;
+    sfStorefronts?.disposeTextures();
+    sfStorefronts = null;
     disposeGroup(mapGroup);
     puneHeightAt = null;
     restoreOrbitLimits = false;
@@ -4107,7 +4117,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     } else if (mapId === 'sf') {
       setRain(0);
       addSanFranciscoArchitecture(mapGroup);
-      addSfStorefronts(mapGroup, (x, z) => getTerrainHeight('sf', x, z));
+      sfStorefronts = addSfStorefronts(mapGroup, (x, z) => getTerrainHeight('sf', x, z));
       sfLandmarks = addSfLandmarks(mapGroup, (x, z) => getTerrainHeight('sf', x, z), {
         phone: deviceProfile.tier !== 'desktop-max'
       });
@@ -4948,10 +4958,18 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   return {
     render,
     resize,
-    startSfDrive() {
-      if (currentMapId !== 'sf' || !carTemplate || interiors.isActive()) return false;
+    async startSfDrive() {
+      if (currentMapId !== 'sf' || interiors.isActive()) return false;
+      const model = carTemplate ?? await loadSfCar();
+      if (currentMapId !== 'sf' || interiors.isActive()) return false;
       stopSfDrive();
-      ownedCar = carTemplate.clone(true);
+      if (model) ownedCar = model.clone(true);
+      else {
+        ownedCar = new THREE.Group();
+        for (const part of [medCarBodyMesh, medCarCabinMesh, medCarUnderMesh, medCarLightMesh]) {
+          ownedCar.add(new THREE.Mesh(part.geometry, part.material));
+        }
+      }
       scene.add(ownedCar);
       driveTime = 0;
       updateSfDrive(0);
@@ -5169,6 +5187,9 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       puneScene = null;
       pendingRemotePositions.clear();
       lastRemotePlayers = { players: [], selfId: null, roomId: null };
+      sfStorefronts?.disposeTextures();
+      sfStorefronts = null;
+      stopSfDrive();
       disposeGroup(mapGroup);
       disposeGroup(gridGroup);
       disposeGroup(evolutionGroup);

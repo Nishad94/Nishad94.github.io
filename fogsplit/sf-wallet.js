@@ -75,9 +75,12 @@ export function loadSfWallet(raw) {
   return verifySfWallet(data) ? { wallet: data, recovered: false } : { wallet: openSfWallet(), recovered: true };
 }
 
-export function postSfWallet(wallet, key, transfers, { add, remove, certify } = {}) {
+export function postSfWallet(wallet, key, transfers, { add, remove, certify, saleProceeds } = {}) {
   if (!identifier(key)) return { ok: false, error: 'Invalid transaction reference.' };
   if (Object.hasOwn(wallet.keys, key)) return { ok: true, duplicate: true };
+  if (saleProceeds !== undefined && (!remove || !integer(saleProceeds))) {
+    return { ok: false, error: 'Invalid net sale proceeds.' };
+  }
   const balances = { ...wallet.balances };
   const holdings = { ...wallet.holdings };
   for (const { from, to, amount } of transfers) {
@@ -115,7 +118,7 @@ export function postSfWallet(wallet, key, transfers, { add, remove, certify } = 
     holdings[certify] = { ...holdings[certify], certified: true };
   }
   const cashChange = balances.cash - wallet.balances.cash;
-  const receipt = { key, cashChange, ...(basis !== undefined && cashChange > 0 ? { gain: cashChange - basis } : {}) };
+  const receipt = { key, cashChange, ...(saleProceeds !== undefined ? { gain: saleProceeds - basis } : {}) };
   const next = { ...wallet, balances, holdings, keys: { ...wallet.keys, [key]: true },
     receipts: [receipt, ...wallet.receipts].slice(0, 50) };
   if (!verifySfWallet(next)) return { ok: false, error: 'Transaction could not be balanced.' };
@@ -156,7 +159,7 @@ export function buySfAsset(wallet, key, lot, price, fee = 0) {
 export function sellSfAsset(wallet, key, id, quantity, price, fee = 0) {
   return postSfWallet(wallet, key, [
     { from: 'maker', to: 'cash', amount: price }, { from: 'cash', to: 'sink', amount: fee }
-  ], { remove: { id, quantity } });
+  ], { remove: { id, quantity }, saleProceeds: price - fee });
 }
 
 export function simulateSfEconomy(profile, days = 30) {

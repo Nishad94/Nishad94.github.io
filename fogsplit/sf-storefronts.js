@@ -40,6 +40,7 @@ export function addSfStorefronts(parent, ground) {
       for (let x = y % 36 ? -32 : 0; x < w; x += 64) ctx.fillRect(x + 1, y + 1, 62, 15);
     }
   });
+  const textures = [masonry, relief];
   const facade = new THREE.MeshStandardMaterial({ map: masonry, bumpMap: relief, bumpScale: .003, roughness: .85 });
   const trim = new THREE.MeshStandardMaterial({ color: '#47675f', metalness: .38, roughness: .43 });
   const window = new THREE.MeshStandardMaterial({ color: '#b3a276', emissive: '#d3a060', emissiveIntensity: .35, metalness: .45, roughness: .24 });
@@ -72,8 +73,10 @@ export function addSfStorefronts(parent, ground) {
       ctx.fillText(venue.name, w / 2, h / 2, w - 32);
     });
     sign.colorSpace = THREE.SRGBColorSpace;
+    textures.push(sign);
     const lettering = new THREE.Mesh(new THREE.PlaneGeometry(.248, .049),
       new THREE.MeshBasicMaterial({ map: sign }));
     lettering.position.set(0, .151, .088); shop.add(lettering);
   }
+  return { disposeTextures: () => { for (const texture of textures) texture.dispose(); } };
 }

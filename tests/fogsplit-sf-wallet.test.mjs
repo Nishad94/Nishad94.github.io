@@ -50,6 +50,19 @@ test('wallet saves round trip, migrate and recover corrupt records', () => {
   }
 });
 
+test('swap gain tracks the outgoing net sale separately from cash spent on the replacement', () => {
+  const wallet = openSfWallet();
+  buySfAsset(wallet, 'buy:1', { id: 'coin', asset: 'coin', quantity: 1 }, 100);
+  const result = postSfWallet(wallet, 'swap:1', [
+    { from: 'maker', to: 'cash', amount: 150 },
+    { from: 'cash', to: 'maker', amount: 230 },
+    { from: 'cash', to: 'sink', amount: 5 }
+  ], { remove: { id: 'coin', quantity: 1 }, add: { id: 'bar', asset: 'bar', quantity: 1, cost: 230 }, saleProceeds: 145 });
+  assert.equal(result.receipt.cashChange, -85);
+  assert.equal(result.receipt.gain, 45);
+  assert.equal(verifySfWallet(wallet), true);
+});
+
 test('30-day profiles stay in target bands and round trips never print FOG', () => {
   for (const [profile, min, max] of [['casual', 100_000, 120_000], ['grinder', 220_000, 240_000], ['trader', 150_000, 165_000]]) {
     const wallet = simulateSfEconomy(profile);
