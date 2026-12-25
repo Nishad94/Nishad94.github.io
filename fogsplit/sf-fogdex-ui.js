@@ -38,10 +38,8 @@ export function mountSfFogdex({ body, heading, eyebrow, read, write, conditions,
     eyebrow.textContent = label;
     heading.textContent = title;
     body.replaceChildren();
-    if (!same) {
-      body.scrollTop = 0;
-      heading.focus();
-    }
+    if (!same) body.scrollTop = 0;
+    heading.focus({ preventScroll: true });
   }
 
   function home() {

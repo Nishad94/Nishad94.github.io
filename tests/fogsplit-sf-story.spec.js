@@ -32,6 +32,7 @@ test.describe('SF Fogdex', () => {
     await open();
     await button('Visit the Presidio').click();
     await button('Look for signs').click();
+    await expect(panel.getByRole('heading', { name: 'Presidio' })).toBeFocused();
     await button('Befriend Mist Mantle').click();
     await expect(panel.getByText('Active companion', { exact: true })).toBeVisible();
     await capture('fogdex-companion');
