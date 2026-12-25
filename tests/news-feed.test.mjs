@@ -116,6 +116,16 @@ test('clusters related coverage, deduplicates URLs and bounds the feed', async (
   assert.equal(fetchImpl.mock.callCount(), 4);
 });
 
+test('accepts GDELT window-end stamps ahead of the clock without future publish times', async (t) => {
+  const { env, fetchImpl } = fixture(t, [gkg('ELECTION', article('early'))]);
+  const early = batch - 7 * 60_000;
+  await refreshFeed(env, early, fetchImpl);
+  const state = await env.NEWS_FEED.get();
+  assert.equal(state.feed.events.length, 1);
+  assert.equal(state.feed.events[0].publishedAt, new Date(early).toISOString());
+  await assert.rejects(refreshFeed(env, batch - 20 * 60_000, fetchImpl), /not current/);
+});
+
 test('preserves last-good data on upstream errors and fails closed when stale', async (t) => {
   const { env, fetchImpl } = fixture(t, [gkg('ELECTION', article('election'))]);
   const request = new Request('https://worker.example.org/feed');

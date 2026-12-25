@@ -4,6 +4,8 @@ const KEY = 'feed-v1';
 const HOUR = 3_600_000;
 const RETENTION = 48 * HOUR;
 const MAX_AGE = 2 * HOUR;
+// GDELT stamps each batch with the end of its 15-minute window, so manifests run ahead of real time.
+const SKEW = 15 * 60_000;
 const ATTRIBUTION = { name: 'GDELT Project', url: 'https://www.gdeltproject.org/' };
 const ORIGINS = new Set(['https://nishad.ai', 'http://127.0.0.1:8000']);
 const RULES = [
@@ -95,7 +97,7 @@ async function makeFeed(gkg, exports, previous, now) {
 
   async function add(sourceUrl, stamp, themes, tone, regions, eventCode) {
     const time = dateFromStamp(stamp);
-    if (!Number.isFinite(time) || time > now || time < now - RETENTION) return;
+    if (!Number.isFinite(time) || time > now + SKEW || time < now - RETENTION) return;
     const key = storyKey(sourceUrl);
     if (seen.has(key)) return;
     const match = classify(themes, eventCode, Number.isFinite(tone) ? tone : 0);
@@ -116,7 +118,7 @@ async function makeFeed(gkg, exports, previous, now) {
       title: `${label} coverage`,
       summary: `GDELT tagged recent coverage about ${label.toLowerCase()}. Open the source for context.`,
       sourceUrl,
-      publishedAt: new Date(time).toISOString(),
+      publishedAt: new Date(Math.min(time, now)).toISOString(),
     });
   }
 
@@ -202,7 +204,7 @@ export async function refreshFeed(env, now = Date.now(), fetchImpl = fetch) {
   if (manifest.length > 2048) throw new Error('GDELT snapshot manifest exceeds the size limit');
   const { gkg, exports } = manifestFiles(manifest);
   const batch = dateFromStamp(gkg.stamp);
-  if (!Number.isFinite(batch) || batch > now || now - batch >= MAX_AGE) throw new Error('GDELT snapshot is not current');
+  if (!Number.isFinite(batch) || batch > now + SKEW || now - batch >= MAX_AGE) throw new Error('GDELT snapshot is not current');
   if (current && current.batch >= batch) return;
   const [themes, codes] = await Promise.all([
     zipPrefix(gkg, 512 * 1024, fetchImpl),
