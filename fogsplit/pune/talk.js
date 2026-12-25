@@ -7,20 +7,19 @@ export const MAX_HISTORY_TURNS = 4;   // user+assistant pairs kept per conversat
 export const MAX_USER_CHARS = 280;
 export const MAX_REPLY_CHARS = 520;
 
-const SAFETY = [
-  'You are a FICTIONAL character in a game simulation of Pune, India, played by an AI. Never claim to be a real person or to have real-world access.',
-  'Stay in character, friendly and culturally respectful. Keep replies to 1-3 short sentences unless asked for more.',
-  'Do not share private data, contact numbers or addresses. Do not give medical, legal or financial advice. Decline unsafe requests politely in character.',
-  'If you are unsure of a Pune fact, say so lightly instead of inventing specifics.'
-].join(' ');
-
-export function personaSystemPrompt(person, { place } = {}) {
+export function personaSystemPrompt(person, { place, setting = 'Pune' } = {}) {
   const base = [
     `You are ${person.name}, ${person.role}.`,
-    place ? `You are standing near ${place} in the game's Pune map.` : '',
+    place ? `You are standing near ${place} in the game's ${setting} map.` : '',
     `Voice: ${person.voice}.`,
-    SAFETY
+    [
+      `You are a FICTIONAL character in a game simulation of ${setting === 'Pune' ? 'Pune, India' : setting}, played by an AI. Never claim to be a real person or to have real-world access.`,
+      'Stay in character, friendly and culturally respectful. Keep replies to 1-3 short sentences unless asked for more.',
+      'Do not share private data, contact numbers or addresses. Do not give medical, legal or financial advice. Decline unsafe requests politely in character.',
+      `If you are unsure of a ${setting} fact, say so lightly instead of inventing specifics.`
+    ].join(' ')
   ];
+  if (setting === 'San Francisco') base.push('This chat is only for conversation. Never invent quests, hints, rewards, or claim to change a quest. Refer quest questions to the story log.');
   if (person.kind === 'owner') {
     base.push(`You are an AI persona of the site owner, built only from public facts: ${PROFILE.headline}; languages ${PROFILE.languages.join(', ')}; site ${PROFILE.site}. Always say you are an AI persona if asked who you are. Do not reveal where the real person is right now.`);
   }
@@ -56,6 +55,7 @@ export function offlineReply(person, userText) {
   const text = String(userText || '').toLowerCase();
   const h = [...text].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, person.id.length * 7);
   if (person.kind === 'pet') return CAT_LINES[h % CAT_LINES.length];
+  if (person.offlineLine) return person.offlineLine;
   if (/\b(hi|hello|hey|namaste|namaskar)\b/.test(text) || !text.trim()) return person.greeting;
   const topic = (person.topics || []).find(t => text.includes(t));
   if (topic) return `${person.name.split(' ')[0]} lights up: "${topic[0].toUpperCase()}${topic.slice(1)}? Ah, ask me anything - that is my part of Pune." (The live AI is offline, so this is a canned reply.)`;
@@ -93,8 +93,8 @@ async function readSse(resp, onDelta) {
 }
 
 // Resolves { text, source: 'ai' | 'offline', error? }. Never rejects except on abort.
-export async function askPerson({ endpoint, person, history, text, signal, onDelta, place, fetchImpl = globalThis.fetch, timeoutMs = 25000 }) {
-  const messages = buildMessages(person, history, text, { place });
+export async function askPerson({ endpoint, person, history, text, signal, onDelta, place, setting, fetchImpl = globalThis.fetch, timeoutMs = 25000 }) {
+  const messages = buildMessages(person, history, text, { place, setting });
   if (!endpoint || typeof fetchImpl !== 'function') return { text: offlineReply(person, text), source: 'offline', error: 'no-endpoint' };
   const ctrl = new AbortController();
   const onAbort = () => ctrl.abort();

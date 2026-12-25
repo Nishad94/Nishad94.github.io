@@ -14,6 +14,7 @@ import { createFogsplitWorld } from './world.js';
 import { renderRequestCode } from './render-pool.js';
 import { createSubway, currentSubwayStop, SUBWAY_STATIONS } from './subway.js';
 import { mountCarriage } from './carriage.js';
+import { attachSfStory } from './sf-story-ui.js';
 import {
   createJournalState,
   recordInteriorVisit,
@@ -149,6 +150,8 @@ const world = createFogsplitWorld({
   overlayLayer,
   audio,
   journal,
+  getSfStory: () => sfStory.getSceneStory(),
+  onSfTarget: id => sfStory.lookAt(id),
   onDiscoverOddity(oddity, info) {
     hideWhisper();
     renderJournal();
@@ -158,6 +161,7 @@ const world = createFogsplitWorld({
   },
   onEnterInterior(interior) {
     hideWhisper();
+    sfStory.close({ restoreFocus: false });
     journalPopover.hidden = true;
     journalBtn.setAttribute('aria-expanded', 'false');
     recordInteriorVisit(journal, interior.mapId, interior.id);
@@ -171,6 +175,7 @@ const world = createFogsplitWorld({
   }
 });
 
+const sfStory = attachSfStory({ focusTarget: spot => world.focusSfStory(spot), onOpen: hideWhisper });
 world.setReducedMotion(reducedMotion);
 document.getElementById('btn-motion').setAttribute('aria-pressed', String(reducedMotion));
 
@@ -250,7 +255,7 @@ function renderJournal() {
 }
 
 function scheduleAtmosphericWhisper(now) {
-  if (world.isInteriorActive() || !helpModal.hidden || !mpModal.hidden || !whisperBar.hidden) return;
+  if (world.isInteriorActive() || sfStory.isOpen() || !helpModal.hidden || !mpModal.hidden || !whisperBar.hidden) return;
   const interior = getInteriorForMap(selectedMapId);
   const visitedInterior = Boolean(interior && (journal.interiors?.[selectedMapId] || []).includes(interior.id));
   const nextOddity = pickNextNudge(journal, selectedMapId, whisperCursor++);
@@ -300,6 +305,7 @@ function initShift(mapId, seed) {
   lastCommissionRenderKey = '';
   running = true;
   hideWhisper();
+  sfStory.setAvailable(selectedMapId === 'sf');
   nextWhisperAt = performance.now() + 6500;
 
   document.getElementById('hud-map-name').textContent = MAPS[selectedMapId].shortName;
@@ -543,6 +549,7 @@ window.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     if (!journalPopover.hidden) { journalPopover.hidden = true; journalBtn.setAttribute('aria-expanded', 'false'); }
     else if (!helpModal.hidden) { helpModal.hidden = true; running = true; }
+    else if (sfStory.isOpen()) sfStory.close();
   }
 });
 

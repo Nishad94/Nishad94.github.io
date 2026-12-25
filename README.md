@@ -587,6 +587,15 @@ the Golden Gate Bridge interior), **New York City** (rainy skyline + weekday Q
 subway), **Stadium Arena** (in `⋯ More`), and **Pune** (`/fogsplit/#map=pune`,
 with the Shaniwar Wada interior and AI street locals).
 
+**San Francisco:** Open **SF Story** to meet Lark at the Ferry Building and
+investigate *The Missing Fog*. Follow up with locals whose routines shift
+throughout the game day, and check their rumours at Sutro Baths, Billionaires'
+Row in Pacific Heights, and Coit Tower. The new scenes are artistic
+approximations, not surveys of the real sites. Quests, friendship, evidence,
+keepsakes, and XP are saved in this browser and work offline once the game is
+loaded. Optional AI chat sends a message only when you select **Send** and
+cannot change story progress.
+
 Slide one finger to explore and pinch to zoom. Tap to slice. **Room · Save**
 opens party chat when a ping is sent or received. Rooms are shared by ID, not
 private; use no sensitive information. Messages are limited to 100 characters

@@ -98,6 +98,21 @@ vec3 rotX(vec3 p, float py, float a){ float c = cos(a), s = sin(a); float y = p.
   return { mat, uniforms };
 }
 
+export function createHumanMesh(capacity) {
+  const geo = buildHumanGeometry();
+  const attributes = {};
+  for (const key of ['aMotion', 'aSkin', 'aHair', 'aTop', 'aBottom', 'aAccent']) {
+    const attr = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3), 3);
+    attr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute(key, attr);
+    attributes[key] = attr;
+  }
+  const { mat, uniforms } = humanMaterial();
+  const mesh = new THREE.InstancedMesh(geo, mat, capacity);
+  mesh.frustumCulled = false;
+  return { mesh, uniforms, attributes };
+}
+
 function proceduralCat() {
   const g = new THREE.Group();
   const fur = new THREE.MeshStandardMaterial({ color: '#d9a066', roughness: 0.9 });
@@ -188,17 +203,10 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
   const group = new THREE.Group();
   group.name = 'pune-people';
 
-  const geo = buildHumanGeometry();
   const total = walkers.length;
   const maxRemote = MAX_REMOTE_PLAYERS;
   const capacity = total + maxRemote;
-  const mkAttr = (itemSize, usage = THREE.DynamicDrawUsage) => { const a = new THREE.InstancedBufferAttribute(new Float32Array(capacity * itemSize), itemSize); a.setUsage(usage); return a; };
-  const aMotion = mkAttr(3), aSkin = mkAttr(3), aHair = mkAttr(3), aTop = mkAttr(3), aBottom = mkAttr(3), aAccent = mkAttr(3);
-  Object.entries({ aMotion, aSkin, aHair, aTop, aBottom, aAccent }).forEach(([k, a]) => geo.setAttribute(k, a));
-  const { mat, uniforms } = humanMaterial();
-  const mesh = new THREE.InstancedMesh(geo, mat, capacity);
-  mesh.frustumCulled = false;
-  mesh.castShadow = false;
+  const { mesh, uniforms, attributes: { aMotion, aSkin, aHair, aTop, aBottom, aAccent } } = createHumanMesh(capacity);
   group.add(mesh);
 
   const col = new THREE.Color();
@@ -559,7 +567,7 @@ export function createPeople({ vectors, field, camera, dom, quality = 'medium', 
       for (const el of remoteChips.values()) el.remove();
       remoteChips.clear();
       remoteTracker.clear();
-      layer.remove(); geo.dispose(); mat.dispose(); ringGeo.dispose();
+      layer.remove(); mesh.geometry.dispose(); mesh.material.dispose(); mesh.dispose(); ringGeo.dispose();
       auraGeo.dispose(); auraTex?.dispose(); auraMat.dispose();
       selRing.material.dispose(); hoverRing.material.dispose();
       catHolder?.traverse(o => { o.geometry?.dispose?.(); const m = o.material; if (m) for (const mm of Array.isArray(m) ? m : [m]) { mm.map?.dispose?.(); mm.dispose?.(); } });

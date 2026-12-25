@@ -122,6 +122,7 @@ body.interior-active #evolve-drawer,
 body.interior-active #econ-drawer,
 body.interior-active #sentinel-drawer,
 body.interior-active #subway,
+body.interior-active #sf-story,
 body.interior-active #party-chat {
   opacity: 0;
   visibility: hidden;
@@ -136,6 +137,7 @@ body.interior-active #evolve-drawer *,
 body.interior-active #econ-drawer *,
 body.interior-active #sentinel-drawer *,
 body.interior-active #subway *,
+body.interior-active #sf-story *,
 body.interior-active #party-chat * {
   visibility: hidden;
   pointer-events: none;
