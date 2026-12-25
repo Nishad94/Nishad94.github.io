@@ -1,3 +1,40 @@
+# FOGSPLIT public news feed
+
+`news-feed-wrangler.toml` is a standalone Worker. It polls GDELT 2.0's
+raw GKG and Events exports every 15 minutes and writes one shared snapshot
+to Workers KV. GET `/feed` never fetches upstream or writes to KV. No player
+data, publisher text, or AI quota is used. The Worker publishes original
+neutral category descriptions with source links. Regions are inferred
+GDELT/FIPS country mentions, not verified impact areas; the timestamp is GDELT's
+observation time, not a publisher-supplied publication date. Severity and
+confidence are heuristic signals for the game's simulation, not factual ratings.
+
+The Worker samples bounded prefixes of uncompressed input per tick. Repeated
+source links and coverage with the same topic and primary region in a three-hour
+window do not generate new events. The feed retains up to 50 events for 48 hours,
+and serves the last good snapshot for up to two hours after its GDELT batch.
+Before the first successful refresh or after that freshness window, `/feed`
+returns `503` so the game can use its fictional deck.
+
+For an independently authorized release, first verify the account uses Workers
+Free and the neutral `nishad-ai` workers.dev subdomain. Use current Wrangler
+with automatic KV provisioning (the checked-in binding has no account ID).
+On Windows ARM64, use the isolated x64 Node/Wrangler runtime. Validate with
+`node --test tests/news-feed.test.mjs` and run a dry run before deploying:
+
+```powershell
+$config = 'worker\news-feed-wrangler.toml'
+wrangler deploy --config $config --dry-run
+wrangler deploy --config $config
+```
+
+Wrangler may write the account's namespace ID into the local config; leave that
+ID out of commits. After the first scheduled refresh, verify `/feed` with a
+`https://nishad.ai` Origin header and check for actual events and GDELT
+attribution before enabling the game endpoint. The schedule uses up to 96 KV
+writes per day; public traffic must remain within the account's shared free
+Workers and KV read limits.
+
 # Studio review dispatcher
 
 `studio-webhook-wrangler.toml` packages the signed receiver and the private

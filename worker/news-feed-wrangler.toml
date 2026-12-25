@@ -1,0 +1,12 @@
+name = "nishad-news-feed"
+main = "news-feed-worker.js"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["fetch_redirect_error"]
+workers_dev = true
+preview_urls = false
+
+[triggers]
+crons = ["7,22,37,52 * * * *"]
+
+[[kv_namespaces]]
+binding = "NEWS_FEED"
