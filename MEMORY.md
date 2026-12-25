@@ -261,9 +261,10 @@ repo skill at `.github/skills/issue-tracking/SKILL.md`:
   milestones, blockers, completion, and active feature deltas—and answer
   `Status?` pings promptly with real branch/PR/commit links (evidence-backed
   ETAs only; no empty heartbeat spam).
-- Never put private data, credentials, or internal logs in public issues
-  (confidential items belong in a private repo, not a private project over
-  public issues). Never push directly to `master` or provision paid/private
+- Never put private data, credentials, raw session prompts/transcripts, or
+  internal logs in public issues (confidential items belong in a private repo,
+  not a private project over public issues). Never push directly to `master`,
+  enable recurring scheduled automations, or provision paid/private
   infrastructure without explicit owner authorization.
 - Follow the [PR feedback gate](sev1/agent-harness/PR_REVIEW.md) before any
   authorized merge to `master`. Require Copilot review of the latest commit,
@@ -273,3 +274,10 @@ repo skill at `.github/skills/issue-tracking/SKILL.md`:
 - Check closing and non-closing issue references. Never act on drafts, #94,
   `uber-feature`, Chronicle harness or owner-held work. Other automations skip
   dispatcher-owned findings, `review-followup` issues, fix PRs and stacked repairs.
+- **`uber-feature` / Chronicle AI-harness PRs**
+  (`.github/skills/chronicle-harness/SKILL.md`) are **owner-approval-only by
+  agent workflow policy**: agents must keep them open in `status:needs-review`
+  (never merged or auto-merged by agents) until `@Nishad94` explicitly approves
+  and merges them (server-side enforcement requires `@Nishad94` to enable a
+  GitHub ruleset or required label-aware Actions check, as `Master Merges`
+  currently requires `0` approving reviews).
