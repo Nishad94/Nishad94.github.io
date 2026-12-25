@@ -5,11 +5,15 @@ This gate is necessary, not permission to push, merge or deploy. Never merge
 before Copilot reviews the latest commit and the inspected gate passes.
 
 **Stacked repair exception:** The shared CLI and Worker gate accept only
-`master` as the base. A dispatcher-owned Copilot child may be squashed into
-its verified parent branch, never directly into `master`, without a separate
-Pages build or Copilot review of the child. CI and Copilot review run on the
-new parent head after squash. The parent must still pass the full inspected
-gate before any authorized merge to `master`.
+`master` as the base. Only an authorized operator may squash a dispatcher-owned
+Copilot child into its verified parent branch, never directly into `master`.
+GitHub's merge API cannot guard both heads atomically. Recheck the parent
+and child SHAs, dispatch marker, complete feedback (including replies on
+resolved threads) and outstanding change requests before the manual squash.
+The child does not get a separate Pages build or automatic Copilot review.
+Both are required on the new parent head before resolving findings. The
+parent must still pass the full inspected gate before any authorized merge
+to `master`.
 
 ## Establish ownership first
 
@@ -17,7 +21,7 @@ gate before any authorized merge to `master`.
   harness work, or explicit owner holds. Leave these to the owner.
 - Inspect the PR title and body, all closing issues and all non-closing links.
   The gate supplements GitHub's closing references with `Relates to #N` and
-  repository issue URLs in the PR body, checking issue titles and labels.
+  repository issue URLs in the PR body, checking issue titles, bodies and labels.
   Hold for manual inspection on missing, ambiguous or incomplete provenance,
   or when more than 20 additional issue lookups would be required;
   check the original assignment separately for links not listed on the PR.
@@ -61,6 +65,10 @@ gate before any authorized merge to `master`.
 - **Security and correctness first:** preserve permissions, input validation,
   data privacy and error handling. Reproduce the affected behavior and add a
   focused regression case for a real defect. Keep tests and safeguards intact.
+  The dispatcher limits one-file automatic patches to tests. In a managed
+  repair, report each `Fixed FINDING_ID at HEAD_SHA` on its own line. For
+  application changes, also report `Regression FINDING_ID: TEST_PATH` per
+  finding and verify the named test was added or extended for that defect.
 - **Visual and gameplay changes:** compare the same scene, seed, camera and
   inputs before/after on desktop and a phone-sized viewport. Use the real
   renderer for graphics; check focus, HUD clipping, touch, movement and the

@@ -10,7 +10,7 @@ const managedLabel = /^(?:(?:status|priority|area|type):|(?:ops-tracking|studio|
 
 function thresholds(metrics, now) {
   const alerts = [];
-  if (metrics.heartbeat !== null && now - metrics.heartbeat > 15 * 60000) {
+  if (metrics.mode !== 'off' && metrics.heartbeat !== null && now - metrics.heartbeat > 15 * 60000) {
     alerts.push('Heartbeat is more than 15 minutes old.');
   }
   if (metrics.queue.dead > 0) alerts.push(`Dead-letter jobs: ${metrics.queue.dead}.`);
@@ -80,7 +80,8 @@ export async function runProbe({
     check('/readyz'),
     readMetrics(base, options).catch(() => null)
   ]);
-  const failed = !healthy || !ready || metrics?.heartbeat == null || metrics.heartbeat > now + 60000;
+  const failed = !healthy || !metrics || (metrics.mode !== 'off' &&
+    (!ready || metrics.heartbeat === null || metrics.heartbeat > now + 60000));
   await recordSample(failed);
   const alerts = metrics ? thresholds(metrics, now) : [];
   if (failed) {

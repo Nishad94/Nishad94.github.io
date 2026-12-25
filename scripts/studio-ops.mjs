@@ -44,6 +44,7 @@ export async function dispatcherJSON(origin, path, { token, fetchImpl = fetch, s
 export async function readMetrics(origin, { panel = false, ...options } = {}) {
   const data = await dispatcherJSON(origin, '/metrics', options);
   const metrics = {
+    mode: ['off', 'dry-run', 'on'].includes(data.mode) ? data.mode : null,
     heartbeat: epoch(data.heartbeat),
     queue: fields(data.queue, ['depth', 'oldestSeconds', 'dead']),
     quota: fields(data.quota, ['requests', 'reads', 'writes', 'neurons'], fraction),
@@ -61,7 +62,6 @@ export async function readMetrics(origin, { panel = false, ...options } = {}) {
     throw new Error('Invalid metrics.');
   }
   if (!panel) return metrics;
-  metrics.mode = ['off', 'dry-run', 'on'].includes(data.mode) ? data.mode : null;
   metrics.uptime = fields(data.uptime, ['day', 'week'], fraction);
   metrics.deliveries = fields(data.deliveries, ['received', 'accepted', 'rejected']);
   metrics.deliveries.successRate = fraction(data.deliveries?.successRate);
