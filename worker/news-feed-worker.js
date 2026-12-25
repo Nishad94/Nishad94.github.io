@@ -6,6 +6,7 @@ const RETENTION = 48 * HOUR;
 const MAX_AGE = 2 * HOUR;
 // GDELT stamps each batch with the end of its 15-minute window, so manifests run ahead of real time.
 const SKEW = 15 * 60_000;
+const HISTORY_LIMIT = 10_000;
 const ATTRIBUTION = { name: 'GDELT Project', url: 'https://www.gdeltproject.org/' };
 const ORIGINS = new Set(['https://nishad.ai', 'http://127.0.0.1:8000']);
 const RULES = [
@@ -46,9 +47,11 @@ function sourceLink(value) {
       !/\.[a-z]{2,63}$/i.test(url.hostname) || /\.(?:local|internal|localhost|onion|example|test|invalid)$/.test(url.hostname)) {
     return null;
   }
-  const identifiers = [...url.searchParams].filter(([key, value]) =>
-    /^(?:p|id|article|story)$/.test(key) && /^\d{1,16}$/.test(value));
-  url.search = new URLSearchParams(identifiers.sort()).toString();
+  // Keep article-routing parameters; drop tracking and anything that could carry credentials or identity.
+  const routing = [...url.searchParams].filter(([key, value]) =>
+    /^[a-z][\w-]{0,31}$/i.test(key) && /^[\w.~-]{1,64}$/.test(value) &&
+    !/^(?:utm_|mc_|_hs|fb|gc|gclid|dclid|msclk|yclid|igsh|ref|referrer|source|src|cmp|campaign|share|smid|s?cid|ito|ocid|amp|output|token|access|auth|session|sid|sig|key|api|email|e?mail|user|uid|login|pass|code|state|nonce)/i.test(key));
+  url.search = routing.length <= 4 ? new URLSearchParams(routing.sort(([a], [b]) => a.localeCompare(b))).toString() : '';
   url.hash = '';
   return url.href;
 }
@@ -82,9 +85,18 @@ function countries(values) {
   return [...new Set(values.filter((value) => /^[A-Z]{2}$/.test(value)))].slice(0, 4);
 }
 
-async function makeFeed(gkg, exports, previous, now) {
+const hashHex = async (text, bytes) => Array.from(
+  new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))).subarray(0, bytes),
+  (byte) => byte.toString(16).padStart(2, '0')).join('');
+
+async function makeFeed(gkg, exports, previous, history, now) {
   const events = previous.filter(({ publishedAt }) => Date.parse(publishedAt) >= now - RETENTION);
-  const seen = new Set(events.map(({ sourceUrl }) => storyKey(sourceUrl)));
+  // Hashed story keys (including coverage clustered away) so the same URL never resurfaces within retention.
+  const seen = new Map(Object.entries(history ?? {}).filter(([, time]) => time >= now - RETENTION));
+  for (const { sourceUrl, publishedAt } of events) {
+    const hash = await hashHex(storyKey(sourceUrl), 8);
+    if (!seen.has(hash)) seen.set(hash, Date.parse(publishedAt));
+  }
   const ids = new Set(events.map(({ id }) => id));
   const fingerprints = new Set();
   const coded = new Map();
@@ -98,19 +110,18 @@ async function makeFeed(gkg, exports, previous, now) {
   async function add(sourceUrl, stamp, themes, tone, regions, eventCode) {
     const time = dateFromStamp(stamp);
     if (!Number.isFinite(time) || time > now + SKEW || time < now - RETENTION) return;
-    const key = storyKey(sourceUrl);
+    const key = await hashHex(storyKey(sourceUrl), 8);
     if (seen.has(key)) return;
     const match = classify(themes, eventCode, Number.isFinite(tone) ? tone : 0);
     if (!match) return;
     const { category, label, severity, confidence, signal } = match;
     const fingerprint = regions.length
       ? `${category}:${signal}:${regions[0]}:${Math.floor(time / (3 * HOUR))}`
-      : key;
-    seen.add(key);
+      : storyKey(sourceUrl);
+    seen.set(key, Math.min(time, now));
     if (fingerprints.has(fingerprint)) return;
     fingerprints.add(fingerprint);
-    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint));
-    const id = `gdelt-${Array.from(new Uint8Array(bytes).subarray(0, 12), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+    const id = `gdelt-${await hashHex(fingerprint, 12)}`;
     if (ids.has(id)) return;
     ids.add(id);
     events.push({
@@ -135,7 +146,11 @@ async function makeFeed(gkg, exports, previous, now) {
     await add(sourceUrl, fields[59], [], Number(fields[34]), countries([fields[53], fields[37], fields[45]]), fields[26]);
   }
   events.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt) || b.severity - a.severity || a.id.localeCompare(b.id));
-  return { generatedAt: new Date(now).toISOString(), attribution: ATTRIBUTION, events: events.slice(0, 50) };
+  const kept = Object.fromEntries([...seen].sort((a, b) => b[1] - a[1]).slice(0, HISTORY_LIMIT));
+  return {
+    feed: { generatedAt: new Date(now).toISOString(), attribution: ATTRIBUTION, events: events.slice(0, 50) },
+    history: kept,
+  };
 }
 
 async function download(url, fetchImpl) {
@@ -210,8 +225,8 @@ export async function refreshFeed(env, now = Date.now(), fetchImpl = fetch) {
     zipPrefix(gkg, 512 * 1024, fetchImpl),
     zipPrefix(exports, 256 * 1024, fetchImpl),
   ]);
-  const feed = await makeFeed(themes, codes, current?.feed.events ?? [], now);
-  await env.NEWS_FEED.put(KEY, JSON.stringify({ batch, feed }));
+  const { feed, history } = await makeFeed(themes, codes, current?.feed.events ?? [], current?.history, now);
+  await env.NEWS_FEED.put(KEY, JSON.stringify({ batch, feed, history }));
 }
 
 export default {
@@ -227,8 +242,11 @@ export default {
     }
     try {
       const state = await env.NEWS_FEED.get(KEY, 'json');
-      if (state && Date.now() - state.batch < MAX_AGE) {
-        return Response.json(state.feed, { headers: { ...headers, 'Cache-Control': 'public, max-age=60' } });
+      const remaining = state ? Math.floor((state.batch + MAX_AGE - Date.now()) / 1000) : 0;
+      if (remaining > 0) {
+        return Response.json(state.feed, {
+          headers: { ...headers, 'Cache-Control': `public, max-age=${Math.min(60, remaining)}` },
+        });
       }
     } catch (error) {
       console.error('News feed KV read failed', error);

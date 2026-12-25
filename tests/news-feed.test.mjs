@@ -29,8 +29,8 @@ function compressed(text) {
   return Buffer.concat([header, bytes]);
 }
 
-function fixture(t, themes, codes = []) {
-  const archiveNames = [`${stamp}.gkg.csv.zip`, `${stamp}.export.CSV.zip`];
+function fixture(t, themes, codes = [], at = stamp) {
+  const archiveNames = [`${at}.gkg.csv.zip`, `${at}.export.CSV.zip`];
   const bodies = [compressed(themes.join('\n') + '\n'), compressed(codes.join('\n') + '\n')];
   const manifest = archiveNames.map((name, index) =>
     `${bodies[index].length} ${'a'.repeat(32)} http://data.gdeltproject.org/gdeltv2/${name}`).join('\n');
@@ -126,6 +126,32 @@ test('accepts GDELT window-end stamps ahead of the clock without future publish 
   await assert.rejects(refreshFeed(env, batch - 20 * 60_000, fetchImpl), /not current/);
 });
 
+test('keeps article-routing query parameters but drops tracking and sensitive ones', async (t) => {
+  const { env, fetchImpl } = fixture(t, [
+    gkg('ELECTION', article('read') + '?article_id=123&utm_source=feed', { country: '' }),
+    gkg('ELECTION', article('read') + '?article_id=456&token=secret', { country: '' }),
+    gkg('ELECTION', article('read') + '?story=abc-def&email=a.b', { country: '' }),
+  ]);
+  await refreshFeed(env, now, fetchImpl);
+  const urls = (await env.NEWS_FEED.get()).feed.events.map(({ sourceUrl }) => sourceUrl).sort();
+  assert.deepEqual(urls, [123, 456].map((id) => `${article('read')}?article_id=${id}`).concat(`${article('read')}?story=abc-def`));
+});
+
+test('remembers clustered-away coverage across refresh windows', async (t) => {
+  const first = fixture(t, [
+    gkg('NATURAL_DISASTER_FLOOD', article('river')),
+    gkg('NATURAL_DISASTER_FLOOD', article('more-flooding')),
+  ]);
+  await refreshFeed(first.env, now, first.fetchImpl);
+  const later = '20261225103000';
+  const second = fixture(t, [gkg('NATURAL_DISASTER_FLOOD', article('more-flooding'), { at: later })], [], later);
+  await second.env.NEWS_FEED.put('feed-v1', JSON.stringify(await first.env.NEWS_FEED.get()));
+  await refreshFeed(second.env, now + 3 * 60 * 60_000, second.fetchImpl);
+  const state = await second.env.NEWS_FEED.get();
+  assert.deepEqual(state.feed.events.map(({ sourceUrl }) => sourceUrl), [article('river')]);
+  assert.equal(Object.keys(state.history).length, 2);
+});
+
 test('preserves last-good data on upstream errors and fails closed when stale', async (t) => {
   const { env, fetchImpl } = fixture(t, [gkg('ELECTION', article('election'))]);
   const request = new Request('https://worker.example.org/feed');
@@ -135,7 +161,9 @@ test('preserves last-good data on upstream errors and fails closed when stale', 
   await refreshFeed(env, now, fetchImpl);
   await assert.rejects(refreshFeed(env, now, async () => new Response(null, { status: 429 })), /429/);
   assert.equal(env.NEWS_FEED.put.mock.callCount(), 1);
-  t.mock.method(Date, 'now', () => batch + 2 * 60 * 60_000);
+  const clock = t.mock.method(Date, 'now', () => batch + 2 * 60 * 60_000 - 30_000);
+  assert.equal((await worker.fetch(request, env)).headers.get('Cache-Control'), 'public, max-age=30');
+  clock.mock.mockImplementation(() => batch + 2 * 60 * 60_000);
   const stale = await worker.fetch(request, env);
   assert.equal(stale.status, 503);
   assert.equal(stale.headers.get('Cache-Control'), 'no-store');
