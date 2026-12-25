@@ -596,6 +596,16 @@ keepsakes, and XP are saved in this browser and work offline once the game is
 loaded. Optional AI chat sends a message only when you select **Send** and
 cannot change story progress.
 
+Open **City Phone** for the offline-first Breakwater economy. Wallet shows city
+credits and receipts, Quests links to the story and daily dispatch challenge,
+and Map points to neighborhood storefronts. Shops lets you inspect, haggle,
+buy, sell, and swap. Messages contains scam-awareness reports and startup
+due diligence. Garage covers vehicles, parking, rental deposits, and cosmetics.
+The Market trades only fictional assets in virtual credits, with no real
+money or cash-out. News explains quote moves, uses the public GDELT-based feed
+when available, and falls back to fictional stories when the feed is offline
+or players turn real-world news off. Progress stays in this browser.
+
 Open **Field Journal → Fogdex & city games** to scout habitats and befriend
 companions. Creature sightings depend on the district, time, weather, or street
 oddities you have logged. After finishing *The Missing Fog*, take an active
@@ -603,6 +613,7 @@ companion to Lark for the Ferry Signal Badge and a clue at Twin Peaks. The same
 menu offers Presidio golf, a timed waterfront ride, daily field surveys
 (midnight UTC), and simplified transit stops. Your scrapbook keeps sightings,
 companions, badge, and personal bests on this browser.
+Golf and waterfront ride rewards also appear in the City Phone Wallet.
 
 Slide one finger to explore and pinch to zoom. Tap to slice. **Room · Save**
 opens party chat when a ping is sent or received. Rooms are shared by ID, not
