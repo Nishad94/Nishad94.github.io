@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="./subway.css">
   <link rel="stylesheet" href="./pune/pune.css">
   <link rel="stylesheet" href="./calm-hud.css">
+  <link rel="stylesheet" href="./sf-story.css">
   <script type="importmap">
   {
     "imports": {
@@ -58,6 +59,21 @@
       </aside>
     </div>
   </header>
+
+  <aside class="sf-story" id="sf-story" aria-label="San Francisco story">
+    <button type="button" class="util-btn" id="btn-sf-story" aria-expanded="false" aria-controls="sf-story-panel" hidden>SF Story · Meet Lark</button>
+    <section class="sf-story-panel" id="sf-story-panel" aria-labelledby="sf-story-heading" hidden>
+      <div class="sf-story-head">
+        <div>
+          <p id="sf-story-eyebrow"></p>
+          <h2 id="sf-story-heading" tabindex="-1">San Francisco story log</h2>
+        </div>
+        <button type="button" class="econ-close" id="btn-close-sf-story" aria-label="Close story log">&times;</button>
+      </div>
+      <div id="sf-story-content" class="sf-story-content"></div>
+      <p class="sf-story-notice" id="sf-story-notice" role="status"></p>
+    </section>
+  </aside>
 
   <!-- Subtle Non-Blocking Atmospheric Nudge Whisper -->
   <div class="whisper-bar" id="whisper-bar" role="status" aria-live="polite" hidden>

@@ -26,6 +26,8 @@ import {
 import { detectDeviceProfile, createScaleLodManager } from './scale-lod.js';
 import { createOdditiesManager } from './oddities.js';
 import { createInteriorExplorer } from './interiors.js';
+import { createSfLocals } from './sf-locals.js';
+import { addSfLandmarks } from './sf-landmarks.js';
 import { CONTRAST_CONNECTORS, sampleGatewayFlyover, blendGatewayIntroPose, getFrontierWorldBounds } from './pune/connectors.js';
 
 const WORLD_SPAN = 14; // Generous real-scale peninsula span [-7..+7]
@@ -575,6 +577,15 @@ function createSfGroundMapTexture(mapId) {
     ctx.moveTo(420, 96);
     ctx.quadraticCurveTo(220, 120, 165, 38);
     ctx.stroke();
+
+    // The tide pools sit in a coastal headland, not on the city street grid.
+    const bluff = ctx.createRadialGradient(44, 384, 31, 46, 385, 92);
+    bluff.addColorStop(0, '#817964');
+    bluff.addColorStop(0.62, '#717760');
+    bluff.addColorStop(0.76, 'rgba(97, 112, 82, 0.95)');
+    bluff.addColorStop(1, 'rgba(97, 112, 82, 0)');
+    ctx.fillStyle = bluff;
+    ctx.fillRect(0, 278, 144, 214);
   } else if (mapId === 'nyc') {
     ctx.fillStyle = '#313a47';
     ctx.fillRect(0, 0, 1024, 1024);
@@ -738,7 +749,7 @@ function createBayWaterMaterial() {
   });
 }
 
-export function createFogsplitWorld({ container, overlayLayer, audio, journal, onDiscoverOddity, onEnterInterior, onExitInterior, onPlaqueRead, onSliceCell, onMergeParent, onHoverLeaf }) {
+export function createFogsplitWorld({ container, overlayLayer, audio, journal, onDiscoverOddity, onEnterInterior, onExitInterior, onPlaqueRead, onSliceCell, onMergeParent, onHoverLeaf, getSfStory, onSfTarget }) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color('#1c2a42');
   scene.fog = new THREE.FogExp2('#1f2f47', 0.0155);
@@ -825,6 +836,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     RIGHT: THREE.MOUSE.PAN
   };
 
+  let currentMapId = null;
   let cameraPreset = 'aerial'; // 'aerial' | 'skyline' | 'flyover'
   const camTargetGoal = new THREE.Vector3(0.2, 0.4, 0.0);
   const camPosGoal = new THREE.Vector3(11.5, 15.8, 12.8);
@@ -882,6 +894,12 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   }
   function applyCameraPreset(preset, instant = false) {
     stopGatewayTour();
+    if (currentMapId === 'sf') {
+      restoreOrbitLimits = false;
+      controls.minDistance = 2.1;
+      camera.near = 0.15;
+      camera.updateProjectionMatrix();
+    }
     manualView = false;
     cameraPreset = preset;
     if (preset === 'skyline') {
@@ -1848,7 +1866,8 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   const goldBatchPool = createLinePool('#f7c948', 0.98, false);
   const spilloverPool = createLinePool('#7ca2ca', 0.85, true);
 
-  let currentMapId = null;
+  let sfLocals = null;
+  let sfLandmarks = null;
   let puneScene = null;     // pune/world.js scene handle while the Pune map is active
   let lastRemotePlayers = { players: [], selfId: null, roomId: null };
   const pendingRemotePositions = new Map();
@@ -1864,11 +1883,11 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   odditiesGroup.name = 'fogsplit-oddities-root';
   scene.add(odditiesGroup);
 
-  function focusWorldPoint({ x, y, z, dist = 2.6, instant = false } = {}) {
+  function focusWorldPoint({ x, y, z, dist = 2.6, instant = false, bearing } = {}) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     stopGatewayTour();
     const d = Math.max(dist, controls.minDistance);
-    const dir = camera.position.clone().sub(controls.target);
+    const dir = bearing ? new THREE.Vector3(bearing[0], 0, bearing[1]) : camera.position.clone().sub(controls.target);
     dir.y = 0;
     if (dir.lengthSq() < 1e-6) dir.set(0.6, 0, 0.8);
     dir.normalize();
@@ -1910,7 +1929,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   });
 
   let savedOuterView = null;
-  const OUTER_CHROME_SELECTORS = '.hud-top, .hud-dock, #whisper-bar, #overlay-layer, #evolve-drawer, #econ-drawer, #sentinel-drawer, #subway, #party-chat';
+  const OUTER_CHROME_SELECTORS = '.hud-top, .hud-dock, #whisper-bar, #overlay-layer, #evolve-drawer, #econ-drawer, #sentinel-drawer, #subway, #party-chat, #sf-story';
   function setOuterChromeInert(flag) {
     if (typeof document === 'undefined') return;
     for (const el of document.querySelectorAll(OUTER_CHROME_SELECTORS)) {
@@ -2347,7 +2366,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   // --- REAL-LIFE SAN FRANCISCO CAFÉS, RESTAURANTS, TRATTORIAS & PUBS ---
   function addNeighborhoodCafesAndPubs(parent) {
     const venues = [
-      { gx: 825, gy: 300, awning: '#0d9488', wall: '#efe6d5', name: 'Embarcadero Roasters' },
+      { gx: 823, gy: 332, awning: '#0d9488', wall: '#efe6d5', name: 'Embarcadero Roasters' },
       { gx: 645, gy: 215, awning: '#dc2626', wall: '#f2e0c9', name: 'North Beach Trattoria' },
       { gx: 590, gy: 245, awning: '#15803d', wall: '#e8dfce', name: 'Caffe Columbus' },
       { gx: 540, gy: 350, awning: '#b45309', wall: '#dccbb3', name: 'Nob Hill Jazz Pub' },
@@ -2604,6 +2623,9 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       const w = 0.2 + rnd() * 0.14;
       const d = 0.22 + rnd() * 0.14;
       const h = 0.22 + rnd() * 0.22;
+      // Leave public approaches and sightlines clear around the two authored streetscapes.
+      if ((pos.x < -5.18 && Math.abs(pos.z + 1.75) < 1.22) ||
+          (Math.abs(pos.x + 2.8) < 1.05 && pos.z > -3.21 && pos.z < -1.98)) continue;
       dummy.position.set(pos.x, pos.y + h / 2, pos.z);
       dummy.scale.set(w, h, d);
       dummy.rotation.y = 0;
@@ -3957,6 +3979,10 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     // Pune's disposer walks mapGroup for texture maps, so it must run before disposeGroup() clears the group's children.
     puneScene?.dispose();
     puneScene = null;
+    sfLocals?.dispose();
+    sfLocals = null;
+    sfLandmarks?.dispose();
+    sfLandmarks = null;
     disposeGroup(mapGroup);
     puneHeightAt = null;
     restoreOrbitLimits = false;
@@ -4058,7 +4084,16 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     } else if (mapId === 'sf') {
       setRain(0);
       addSanFranciscoArchitecture(mapGroup);
+      sfLandmarks = addSfLandmarks(mapGroup, (x, z) => getTerrainHeight('sf', x, z), {
+        phone: deviceProfile.tier !== 'desktop-max'
+      });
       populateRealTreesAndLamps('sf');
+      if (getSfStory && onSfTarget) {
+        sfLocals = createSfLocals({
+          parent: mapGroup, overlay: overlayLayer, camera,
+          heightAt: (x, z) => getTerrainHeight('sf', x, z), onActivate: onSfTarget
+        });
+      }
     } else if (isNyc) {
       setRain(0.45);
       populateRealTreesAndLamps('nyc');
@@ -4113,7 +4148,8 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       return;
     }
     const labels = mapId === 'sf'
-      ? [...map.zones, { label: 'Golden Gate Bridge', x: 185, y: 12, portal: 'golden-gate-bridge' }, { label: 'Alcatraz', x: 640, y: 10 }, { label: 'Transamerica', x: 700, y: 225 }]
+      ? [...map.zones, { label: 'Golden Gate Bridge', x: 185, y: 12, portal: 'golden-gate-bridge' }, { label: 'Alcatraz', x: 640, y: 10 }, { label: 'Transamerica', x: 700, y: 225 },
+        { label: 'Sutro Baths', x: 58, y: 384 }, { label: "Billionaires' Row", x: 307, y: 318 }]
       : isNyc
         ? [
             { label: 'One WTC', x: 235, y: 815 },
@@ -4875,6 +4911,11 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
     while (popQueue.length && popQueue[0].expiresAt <= frameNowMs) popQueue.shift().el.remove();
 
     syncOverlayPills(state);
+    if (sfLocals) {
+      camera.updateMatrixWorld();
+      sfLocals.update(getSfStory(), timeSec, frameDt, camDist, reducedMotion);
+    }
+    sfLandmarks?.update(reducedMotion ? 0 : timeSec);
     renderer.info.reset();
     composer.render();
   }
@@ -4882,6 +4923,19 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   return {
     render,
     resize,
+    focusSfStory({ x, z, area }) {
+      if (currentMapId === null && latestSimState === null) buildMapGeometry('sf');
+      if (currentMapId !== 'sf' || interiors.isActive()) return;
+      const views = {
+        ferry: { bearing: [-0.84, 0.54], dist: 1.10 },
+        sutro: { bearing: [0.78, 0.62], dist: 1.58 },
+        ridge: { bearing: [0.13, 0.99], dist: 1.58 },
+        coit: { bearing: [-0.53, 0.85], dist: 1.18 }
+      };
+      controls.minDistance = 0.45;
+      restoreOrbitLimits = false;
+      focusWorldPoint({ x, z, ...views[area], instant: reducedMotion });
+    },
     // Loads (and caches) everything a map needs before the sim switches to it. Only Pune is asynchronous.
     async prepareMap(mapId, { signal, onTracker, quality } = {}) {
       if (mapId !== 'pune') return;
