@@ -4923,14 +4923,17 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   return {
     render,
     resize,
-    focusSfStory({ x, z, area }) {
+    focusSfStory({ x, z, area }, { continuous = false } = {}) {
       if (currentMapId === null && latestSimState === null) buildMapGeometry('sf');
-      if (currentMapId !== 'sf' || interiors.isActive()) return;
+      if (currentMapId !== 'sf' || interiors.isActive() || (continuous && reducedMotion)) return;
       const views = {
         ferry: { bearing: [-0.84, 0.54], dist: 1.10 },
         sutro: { bearing: [0.78, 0.62], dist: 1.58 },
         ridge: { bearing: [0.13, 0.99], dist: 1.58 },
-        coit: { bearing: [-0.53, 0.85], dist: 1.18 }
+        coit: { bearing: [-0.53, 0.85], dist: 1.18 },
+        presidio: { bearing: [0.5, 0.86], dist: 1.8 },
+        peaks: { bearing: [-0.71, 0.71], dist: 2.4 },
+        ride: { bearing: [-0.53, 0.85], dist: 1.65 }
       };
       controls.minDistance = 0.45;
       restoreOrbitLimits = false;

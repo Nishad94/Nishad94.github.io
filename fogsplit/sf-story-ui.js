@@ -1,11 +1,12 @@
 import { INFERENCE_CHAT_ENDPOINT } from '../deployment.js';
 import { askPerson, boundedHistory, MAX_USER_CHARS } from './pune/talk.js';
+import { mountSfFogdex } from './sf-fogdex-ui.js';
 import {
   advanceSfStory, createSfStory, getSfClock, getSfFriendship, getSfLocalStop, getSfQuestStep, getSfRumors,
   getSfStoryXp, isSfQuestComplete, SF_CLUES, SF_INTRO, SF_LOCALS, SF_QUESTS, SF_STORY_KEY
 } from './sf-story.js';
 
-export function attachSfStory({ focusTarget, onOpen }) {
+export function attachSfStory({ focusTarget, onOpen, getConditions }) {
   const launcher = document.getElementById('btn-sf-story');
   const panel = document.getElementById('sf-story-panel');
   const heading = document.getElementById('sf-story-heading');
@@ -20,6 +21,7 @@ export function attachSfStory({ focusTarget, onOpen }) {
   let request = null;
   let returnFocus;
   let lastPhase;
+  let viewingFogdex = false;
   let storage;
   try {
     storage = window.localStorage;
@@ -59,7 +61,7 @@ export function attachSfStory({ focusTarget, onOpen }) {
   };
   function refreshRoutine(now) {
     lastPhase = now.index;
-    if (!isOpen()) return;
+    if (!isOpen() || viewingFogdex) return;
     if (!target) eyebrow.textContent = `${now.phase} in San Francisco · ${getSfStoryXp(state)} XP`;
     for (const node of body.querySelectorAll('[data-routine]')) {
       node.textContent = `${getSfLocalStop(node.dataset.routine, now).activity} · ${node.dataset.friendship}`;
@@ -98,6 +100,7 @@ export function attachSfStory({ focusTarget, onOpen }) {
   function log() {
     if (!available) return;
     open();
+    leaveFogdex();
     target = null;
     outcome = null;
     render();
@@ -106,6 +109,7 @@ export function attachSfStory({ focusTarget, onOpen }) {
   function lookAt(id) {
     if (!available || !canOpen(id)) return;
     open();
+    leaveFogdex();
     target = id;
     outcome = null;
     const local = SF_LOCALS[id];
@@ -116,6 +120,7 @@ export function attachSfStory({ focusTarget, onOpen }) {
 
   function close({ restoreFocus = true } = {}) {
     if (!isOpen()) return;
+    leaveFogdex();
     request?.abort();
     request = null;
     panel.hidden = true;
@@ -149,6 +154,7 @@ export function attachSfStory({ focusTarget, onOpen }) {
     } else {
       body.append(text('p', 'Follow a local’s rumour or go back to free roam.'));
     }
+    body.append(button('Open Fogdex & city games', openFogdex));
     if (introDone()) {
       const locals = section(body, 'Around the city', 'sf-story-list');
       const rumours = getSfRumors(state);
@@ -316,10 +322,35 @@ export function attachSfStory({ focusTarget, onOpen }) {
     close();
   });
 
+  const fogdex = mountSfFogdex({
+    body, heading, eyebrow, read: () => ({ fogdex: state.fogdex, introDone: introDone() }),
+    write: next => { state = { ...state, fogdex: next }; save(); },
+    conditions: () => ({ phase: clock().phase, ...getConditions() }),
+    focusTarget, button, text, leave: log
+  });
+
+  function leaveFogdex() {
+    if (!viewingFogdex) return;
+    viewingFogdex = false;
+    fogdex.dispose();
+    panel.classList.remove('sf-fogdex-panel');
+  }
+
+  function openFogdex() {
+    if (!available) return;
+    open();
+    request?.abort();
+    request = null;
+    viewingFogdex = true;
+    panel.classList.add('sf-fogdex-panel');
+    fogdex.home();
+  }
+
   return {
     isOpen,
     lookAt,
     close,
+    openFogdex,
     setAvailable(flag) {
       available = flag;
       launcher.hidden = !flag;
