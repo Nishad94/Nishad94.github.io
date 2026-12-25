@@ -14,8 +14,8 @@ import python from 'highlight.js/lib/languages/python';
 import { PRIVATE_DASHBOARD_ORIGIN, ANALYTICS_ENDPOINT, PUBLIC_ACTIVITY_ENDPOINT } from '../deployment.js';
 import { collectAgentCatalog, collectSkillCatalog } from './studio-server.mjs';
 import { publishedRuns } from './studio-history.mjs';
-import { fetchBoardsSnapshot } from './studio-boards.mjs';
-import { assertDirectoryIsPrivate } from './privacy-guard.mjs';
+import { buildUnavailableSnapshot, fetchBoardsSnapshot } from './studio-boards.mjs';
+import { assertDirectoryIsPrivate, redactText, scanText } from './privacy-guard.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const origin = 'https://nishad.ai';
@@ -273,6 +273,163 @@ export async function writePages(files, output) {
   }
 }
 
+function isSerializedClean(value, options) {
+  return scanText(JSON.stringify(value) + '\n', 'studio/data/boards.json', options).length === 0;
+}
+
+function breakStringArrayCollision(items, options) {
+  if (!Array.isArray(items) || items.length < 2 || isSerializedClean(items, options)) return items;
+  const out = [];
+  for (const item of items) {
+    if (typeof item !== 'string') {
+      out.push(item);
+      continue;
+    }
+    const candidate = [...out, item];
+    out.push(isSerializedClean(candidate, options) ? item : '[redacted]');
+  }
+  return isSerializedClean(out, options) ? out : items.map(item => (typeof item === 'string' ? '[redacted]' : item));
+}
+
+function breakObjectArrayCollision(items, textKey, options) {
+  if (!Array.isArray(items) || items.length === 0 || isSerializedClean(items, options)) return items;
+  const out = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || typeof item[textKey] !== 'string') {
+      out.push(item);
+      continue;
+    }
+    const candidate = [...out, item];
+    out.push(isSerializedClean(candidate, options) ? item : { ...item, [textKey]: '[redacted]' });
+  }
+  return isSerializedClean(out, options)
+    ? out
+    : items.map(item => (item && typeof item === 'object' && typeof item[textKey] === 'string'
+      ? { ...item, [textKey]: '[redacted]' }
+      : item));
+}
+
+function ensureCleanBoardItem(item, options) {
+  if (!item || typeof item !== 'object' || isSerializedClean(item, options)) return item;
+  let current = {
+    ...item,
+    assignees: breakStringArrayCollision(item.assignees, options),
+    area_labels: breakStringArrayCollision(item.area_labels, options),
+    labels: breakObjectArrayCollision(item.labels, 'name', options),
+    linked_prs: breakObjectArrayCollision(item.linked_prs, 'title', options),
+    ...(Array.isArray(item.sub_issues)
+      ? { sub_issues: breakObjectArrayCollision(item.sub_issues, 'title', options) }
+      : {})
+  };
+  if (isSerializedClean(current, options)) return current;
+
+  const mutations = [
+    obj => ({ ...obj, eta: typeof obj.eta === 'string' ? '[redacted]' : obj.eta }),
+    obj => (obj.latest_update && typeof obj.latest_update === 'object'
+      ? { ...obj, latest_update: { ...obj.latest_update, summary: typeof obj.latest_update.summary === 'string' ? '[redacted]' : obj.latest_update.summary } }
+      : obj),
+    obj => (obj.latest_update && typeof obj.latest_update === 'object'
+      ? { ...obj, latest_update: { ...obj.latest_update, author: typeof obj.latest_update.author === 'string' ? '[redacted]' : obj.latest_update.author } }
+      : obj),
+    obj => ({ ...obj, assignees: Array.isArray(obj.assignees) ? obj.assignees.map(() => '[redacted]') : obj.assignees }),
+    obj => ({ ...obj, area_labels: Array.isArray(obj.area_labels) ? obj.area_labels.map(() => '[redacted]') : obj.area_labels }),
+    obj => ({ ...obj, labels: Array.isArray(obj.labels) ? obj.labels.map(label => (label && typeof label === 'object' ? { ...label, name: '[redacted]' } : '[redacted]')) : obj.labels }),
+    obj => ({ ...obj, linked_prs: Array.isArray(obj.linked_prs) ? obj.linked_prs.map(pr => (pr && typeof pr === 'object' ? { ...pr, title: '[redacted]' } : pr)) : obj.linked_prs }),
+    obj => (Array.isArray(obj.sub_issues)
+      ? { ...obj, sub_issues: obj.sub_issues.map(sub => (sub && typeof sub === 'object' ? { ...sub, title: '[redacted]' } : sub)) }
+      : obj),
+    obj => ({ ...obj, title: typeof obj.title === 'string' ? '[redacted]' : obj.title })
+  ];
+  for (const mutate of mutations) {
+    const next = mutate(current);
+    if (isSerializedClean(next, options)) return next;
+    current = next;
+  }
+  return current;
+}
+
+export function redactBoardsSnapshot(snapshot, options = {}) {
+  if (!snapshot || typeof snapshot !== 'object') return snapshot;
+  const clean = value => (typeof value === 'string' ? redactText(value, options) : value);
+  const cleanIssue = item => {
+    if (!item || typeof item !== 'object') return item;
+    return {
+      ...item,
+      title: clean(item.title),
+      eta: clean(item.eta),
+      labels: Array.isArray(item.labels)
+        ? item.labels.map(label => (label && typeof label === 'object' ? { ...label, name: clean(label.name) } : clean(label)))
+        : item.labels,
+      area_labels: Array.isArray(item.area_labels) ? item.area_labels.map(clean) : item.area_labels,
+      assignees: Array.isArray(item.assignees) ? item.assignees.map(clean) : item.assignees,
+      linked_prs: Array.isArray(item.linked_prs)
+        ? item.linked_prs.map(pr => (pr && typeof pr === 'object' ? { ...pr, title: clean(pr.title) } : pr))
+        : item.linked_prs,
+      latest_update: item.latest_update && typeof item.latest_update === 'object'
+        ? {
+            ...item.latest_update,
+            summary: clean(item.latest_update.summary),
+            author: clean(item.latest_update.author)
+          }
+        : item.latest_update,
+      ...(Array.isArray(item.sub_issues)
+        ? {
+            sub_issues: item.sub_issues.map(sub => (
+              sub && typeof sub === 'object' ? { ...sub, title: clean(sub.title) } : sub
+            ))
+          }
+        : {})
+    };
+  };
+
+  let result = {
+    ...snapshot,
+    notice: clean(snapshot.notice),
+    areas: Array.isArray(snapshot.areas) ? snapshot.areas.map(clean) : snapshot.areas,
+    epics: Array.isArray(snapshot.epics) ? snapshot.epics.map(cleanIssue) : snapshot.epics,
+    issues: Array.isArray(snapshot.issues) ? snapshot.issues.map(cleanIssue) : snapshot.issues
+  };
+
+  if (isSerializedClean(result, options)) return result;
+
+  // Handle cross-field collisions that only materialize after JSON.stringify()
+  // (for example, adjacent array elements like assignees: ['zyx', 'wvuts']).
+  result = {
+    ...result,
+    areas: breakStringArrayCollision(result.areas, options),
+    epics: Array.isArray(result.epics) ? result.epics.map(item => ensureCleanBoardItem(item, options)) : result.epics,
+    issues: Array.isArray(result.issues) ? result.issues.map(item => ensureCleanBoardItem(item, options)) : result.issues
+  };
+  if (isSerializedClean(result, options)) return result;
+
+  // Handle collisions spanning top-level siblings (e.g. notice/areas or across issues).
+  if (typeof result.notice === 'string') {
+    const withoutNotice = { ...result, notice: '[redacted]' };
+    if (isSerializedClean(withoutNotice, options)) return withoutNotice;
+    result = withoutNotice;
+  }
+  if (Array.isArray(result.areas) && result.areas.length) {
+    const withoutAreas = { ...result, areas: [] };
+    if (isSerializedClean(withoutAreas, options)) return withoutAreas;
+    result = withoutAreas;
+  }
+
+  // Last-resort schema-preserving fallback so third-party GitHub text can never
+  // break unrelated builds while repo-authored files still hard-fail.
+  return buildUnavailableSnapshot({
+    repo: typeof snapshot.repo === 'string' ? snapshot.repo : undefined,
+    reason: 'external issue text redacted by privacy guard',
+    generatedAt: typeof snapshot.generated_at === 'string' ? snapshot.generated_at : undefined
+  });
+}
+
+export function versionModuleReferences(source, version) {
+  return source.replace(
+    /((?:src=|href=|from\s+|import\s+|import\()['"](?:(?:\.{1,2}\/)+|\/)(?:[\w-]+\/)*[\w-]+\.(?:js|css))(?:\?v=[A-Za-z0-9_-]+)?(?=['"])/g,
+    `$1?v=${version}`
+  );
+}
+
 export async function buildSite() {
   if (ANALYTICS_ENDPOINT) {
     const endpoint = new URL(ANALYTICS_ENDPOINT);
@@ -329,18 +486,18 @@ export async function buildSite() {
   pages.set('studio/data/agents-catalog.json', JSON.stringify({ ...catalog, agents, count: agents.length }));
   const skillsCatalog = await collectSkillCatalog();
   pages.set('studio/data/skills-catalog.json', JSON.stringify(skillsCatalog) + '\n');
-  const boardsSnapshot = await fetchBoardsSnapshot();
+  const boardsSnapshot = redactBoardsSnapshot(await fetchBoardsSnapshot());
   pages.set('studio/data/boards.json', JSON.stringify(boardsSnapshot) + '\n');
   const { stdout } = await execFileAsync('git', ['log', '-1', '--format=%H%n%s']);
   const [head, subject] = stdout.trim().split(/\r?\n/);
+  const version = head.slice(0, 12);
   // A new entrypoint must not import a cached module from an older Pages release.
-  for (const directory of ['studio', 'studio/boards', 'fogsplit', 'fogsplit/pune']) {
-    for (const name of await readdir(join(output, directory))) {
-      if (!/\.(html|js)$/.test(name)) continue;
-      const file = join(output, directory, name);
+  for (const directory of ['.', 'assets', 'studio', 'studio/boards', 'fogsplit', 'fogsplit/pune']) {
+    for (const entry of await readdir(join(output, directory), { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.(html|js)$/.test(entry.name)) continue;
+      const file = join(output, directory, entry.name);
       const source = await readFile(file, 'utf8');
-      const versioned = source.replace(/((?:src=|href=|from\s+|import\()['"]\.{1,2}\/(?:[\w-]+\/)*[\w-]+\.(?:js|css))(?=['"])/g,
-        `$1?v=${head.slice(0, 12)}`);
+      const versioned = versionModuleReferences(source, version);
       if (versioned !== source) await writeFile(file, versioned);
     }
   }

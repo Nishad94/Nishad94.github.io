@@ -104,6 +104,81 @@ test('web intent uses ontology-selected evidence and then augments the local pro
   assert.match(enriched.systemPrompt, /do not produce any numeric estimate in this local phase/);
 });
 
+test('webIntentMessages preserves Nishad94 and nishad.ai while normalizing standalone first-name mentions and isolating general intent', () => {
+  const messages = webIntentMessages('Compare Nishad work with Nishad94 repos on nishad.ai and nishad://multiverse.', '', 'answer');
+  assert.match(messages[1].content, /Compare the subject work with Nishad94 repos on nishad\.ai and nishad:\/\/multiverse\./);
+  assert.doesNotMatch(messages[1].content, /the subject94|the subject\.ai|the subject:\/\//);
+  assert.match(messages[0].content, /For questions about the site owner, never set web_search=true to search for private identity details/);
+
+  // General-intent prompts stay strictly isolated from owner handles, domains, and owner-specific allowlists.
+  const generalMessages = webIntentMessages('Latest Apache Kafka news and Nishad swara notes', '', 'general');
+  assert.doesNotMatch(generalMessages[0].content, /Nishad94|nishad\.ai|site owner/i);
+  assert.match(generalMessages[1].content, /Nishad swara notes/);
+  assert.doesNotMatch(generalMessages[1].content, /the subject/);
+});
+
+test('applyWebIntent blocks owner-identity searches before dispatch while allowing independent public project queries', async () => {
+  const grounding = await createSiteKnowledge({ fetchImpl }).prepare('Question', async () => plan());
+  const blockedByUser = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"public profile lookup"}'),
+    "What is Nishad's last name?"
+  );
+  assert.equal(blockedByUser.web_search, false);
+  assert.equal(blockedByUser.web_query, '');
+  assert.doesNotMatch(blockedByUser.systemPrompt, /LOCAL KNOWLEDGE ONLY/);
+
+  const blockedByQuery = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"Nishad Twitter software engineer"}'),
+    'Tell me about his background'
+  );
+  assert.equal(blockedByQuery.web_search, false);
+  assert.equal(blockedByQuery.web_query, '');
+
+  const blockedByHandleQuery = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"Nishad94 Twitter software engineer India"}'),
+    'Find the person behind Nishad94'
+  );
+  assert.equal(blockedByHandleQuery.web_search, false);
+  assert.equal(blockedByHandleQuery.web_query, '');
+
+  const blockedByHistory = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"public profile lookup"}'),
+    'find that online',
+    { history: ["What is Nishad's last name?"] }
+  );
+  assert.equal(blockedByHistory.web_search, false);
+  assert.equal(blockedByHistory.web_query, '');
+
+  // An independent public-project query after an earlier sensitive turn must remain permitted.
+  const allowedAfterSensitiveTurn = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"github.com/Nishad94 public repositories"}'),
+    'List public repos for Nishad94 on GitHub',
+    { history: ["What is Nishad's last name?"] }
+  );
+  assert.equal(allowedAfterSensitiveTurn.web_search, true);
+  assert.equal(allowedAfterSensitiveTurn.web_query, 'github.com/Nishad94 public repositories');
+
+  const allowedPublic = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"github.com/Nishad94 public repositories"}'),
+    'What public repos has Nishad94 published?'
+  );
+  assert.equal(allowedPublic.web_search, true);
+  assert.equal(allowedPublic.web_query, 'github.com/Nishad94 public repositories');
+
+  const allowedDeveloperDocs = applyWebIntent(
+    grounding,
+    parseWebIntent('{"web_search":true,"web_query":"site:github.com/Nishad94/Nishad94.github.io developer docs"}'),
+    'Check site developer docs'
+  );
+  assert.equal(allowedDeveloperDocs.web_search, true);
+});
+
 test('buildless pages explicitly disclose an unavailable article index; malformed sources fail', async () => {
   const bare = await createSiteKnowledge({ fetchImpl: async () => new Response('', { status: 404 }) })
     .prepare('Question', async () => plan());

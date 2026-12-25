@@ -325,6 +325,13 @@ Cloudflare and is sent to Exa; browser cookies, gateway credentials, conversatio
 history and the complete ontology are not sent to Exa. Search remains disabled
 when either configuration value is absent.
 
+Owner-identity lookups are blocked locally across recent intent scopes, including
+referential follow-ups; an independent public-project question starts a new topic.
+Answer and web-intent prompts still receive only their own scope's history.
+Search results are privacy-filtered before synthesis and rendering, including
+owner contact/profile fields and identifying URL text; public repository
+documentation and unrelated official documentation remain eligible.
+
 The launchd-managed llama.cpp process keeps Qwen loaded between requests. This
 avoids per-request model startup; it does not eliminate prompt evaluation or
 generation time. Availability still depends on memory, power, connectivity and
@@ -394,13 +401,16 @@ When hosted mode is active, a neon badge appears in the terminal's title bar:
 
 ## Privacy / anonymity
 
-This site is built in public under a **first name only**. The repository and the
-published site deliberately omit a surname, social-profile links, email addresses,
-school and most employer names, exact dates and city-level locations; career facts
-are kept coarse (durations and country). `npm run build` runs
-`scripts/privacy-guard.mjs`, a hashed-token scan of `_site/` that fails the build if
-the surname, LinkedIn profile links, or consumer/corporate email addresses reach
-the published output. Contact is via the
+The current site profile is built in public under a **first name only**. The
+current tracked files and published site deliberately omit a surname,
+social-profile links, email addresses, school and most employer names, exact
+dates and city-level locations; career facts are kept coarse (durations and
+country). This applies to the current site profile and ongoing commits — prior
+git history and historical PR diffs were not rewritten. `npm run build` runs
+`scripts/privacy-guard.mjs`, a hashed-token and decoded-text scan of `_site/`
+that fails the build if the surname, LinkedIn profile links, or non-exempt email
+addresses reach the published output (externally sourced `studio/data/boards.json`
+issue snapshots are redacted before writing). Contact is via the
 [public GitHub issue tracker](https://github.com/Nishad94/Nishad94.github.io/issues).
 
 ## Spotify POC: setup and policy prerequisite
