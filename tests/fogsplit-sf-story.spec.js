@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/test';
 import { INFERENCE_CHAT_ENDPOINT } from '../deployment.js';
 import { SF_STORY_KEY } from '../fogsplit/sf-story.js';
 
+test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
 test('FOGSPLIT SF story: investigate the fog offline, meet locals, and keep earned rewards', async ({ page }) => {
   test.setTimeout(120_000);
   const pageErrors = [];
@@ -12,7 +14,7 @@ test('FOGSPLIT SF story: investigate the fog offline, meet locals, and keep earn
     return route.fulfill({ status: 503, headers: { 'access-control-allow-origin': '*' } });
   });
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.goto('/fogsplit/');
+  await page.goto('/fogsplit/?tier=mobile-ios');
   const panel = page.locator('#sf-story-panel');
   const button = name => panel.getByRole('button', { name, exact: true });
   await page.getByRole('button', { name: 'SF Story · Meet Lark', exact: true }).click({ timeout: 60_000 });
@@ -27,7 +29,7 @@ test('FOGSPLIT SF story: investigate the fog offline, meet locals, and keep earn
   await expect(panel.getByText(/fog report came from up on the hills/)).toBeVisible();
   await button('Find Lark').click();
   await button('Out on the bay').click();
-  await expect(panel.getByText(/doesn’t match the tide board/)).toBeVisible();
+  await expect(panel.getByText(/doesn’t match the ferry tide board/)).toBeVisible();
   await button('Up on the hills').click();
   await expect(panel.getByText('+30 XP · Ferry dispatch stamp')).toBeVisible();
   await button('Meet more locals').click();
