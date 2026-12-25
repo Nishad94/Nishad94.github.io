@@ -7,6 +7,7 @@ const MAX_AGE = 2 * HOUR;
 // GDELT stamps each batch with the end of its 15-minute window, so manifests run ahead of real time.
 const SKEW = 15 * 60_000;
 const HISTORY_LIMIT = 10_000;
+const CLUSTER_WINDOW = 3 * HOUR;
 const ATTRIBUTION = { name: 'GDELT Project', url: 'https://www.gdeltproject.org/' };
 const ORIGINS = new Set(['https://nishad.ai', 'http://127.0.0.1:8000']);
 const RULES = [
@@ -89,7 +90,7 @@ const hashHex = async (text, bytes) => Array.from(
   new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))).subarray(0, bytes),
   (byte) => byte.toString(16).padStart(2, '0')).join('');
 
-async function makeFeed(gkg, exports, previous, history, now) {
+async function makeFeed(gkg, exports, previous, history, clusterHistory, now) {
   const events = previous.filter(({ publishedAt }) => Date.parse(publishedAt) >= now - RETENTION);
   // Hashed story keys (including coverage clustered away) so the same URL never resurfaces within retention.
   const seen = new Map(Object.entries(history ?? {}).filter(([, time]) => time >= now - RETENTION));
@@ -98,7 +99,8 @@ async function makeFeed(gkg, exports, previous, history, now) {
     if (!seen.has(hash)) seen.set(hash, Date.parse(publishedAt));
   }
   const ids = new Set(events.map(({ id }) => id));
-  const fingerprints = new Set();
+  // Last emitted time per category/signal/primary-region; related coverage within a rolling window is suppressed.
+  const clusters = new Map(Object.entries(clusterHistory ?? {}).filter(([, time]) => time >= now - CLUSTER_WINDOW - SKEW));
   const coded = new Map();
   for (const row of exports.split('\n')) {
     const fields = row.trimEnd().split('\t');
@@ -115,13 +117,15 @@ async function makeFeed(gkg, exports, previous, history, now) {
     const match = classify(themes, eventCode, Number.isFinite(tone) ? tone : 0);
     if (!match) return;
     const { category, label, severity, confidence, signal } = match;
-    const fingerprint = regions.length
-      ? `${category}:${signal}:${regions[0]}:${Math.floor(time / (3 * HOUR))}`
-      : storyKey(sourceUrl);
-    seen.set(key, Math.min(time, now));
-    if (fingerprints.has(fingerprint)) return;
-    fingerprints.add(fingerprint);
-    const id = `gdelt-${await hashHex(fingerprint, 12)}`;
+    const at = Math.min(time, now);
+    seen.set(key, at);
+    if (regions.length) {
+      const cluster = `${category}:${signal}:${regions[0]}`;
+      const last = clusters.get(cluster);
+      if (last !== undefined && Math.abs(at - last) < CLUSTER_WINDOW) return;
+      clusters.set(cluster, at);
+    }
+    const id = `gdelt-${await hashHex(storyKey(sourceUrl), 12)}`;
     if (ids.has(id)) return;
     ids.add(id);
     events.push({
@@ -129,7 +133,7 @@ async function makeFeed(gkg, exports, previous, history, now) {
       title: `${label} coverage`,
       summary: `GDELT tagged recent coverage about ${label.toLowerCase()}. Open the source for context.`,
       sourceUrl,
-      publishedAt: new Date(Math.min(time, now)).toISOString(),
+      publishedAt: new Date(at).toISOString(),
     });
   }
 
@@ -150,6 +154,7 @@ async function makeFeed(gkg, exports, previous, history, now) {
   return {
     feed: { generatedAt: new Date(now).toISOString(), attribution: ATTRIBUTION, events: events.slice(0, 50) },
     history: kept,
+    clusters: Object.fromEntries(clusters),
   };
 }
 
@@ -225,8 +230,12 @@ export async function refreshFeed(env, now = Date.now(), fetchImpl = fetch) {
     zipPrefix(gkg, 512 * 1024, fetchImpl),
     zipPrefix(exports, 256 * 1024, fetchImpl),
   ]);
-  const { feed, history } = await makeFeed(themes, codes, current?.feed.events ?? [], current?.history, now);
-  await env.NEWS_FEED.put(KEY, JSON.stringify({ batch, feed, history }));
+  const { feed, history, clusters } = await makeFeed(
+    themes, codes, current?.feed.events ?? [], current?.history, current?.clusters, now);
+  // KV has no compare-and-swap; re-check so a slow run never replaces a newer snapshot.
+  const latest = await env.NEWS_FEED.get(KEY, 'json');
+  if (latest && latest.batch >= batch) return;
+  await env.NEWS_FEED.put(KEY, JSON.stringify({ batch, feed, history, clusters }));
 }
 
 export default {

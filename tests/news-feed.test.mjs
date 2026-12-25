@@ -7,6 +7,7 @@ const stamp = '20261225073000';
 const batch = Date.parse('2026-12-25T07:30:00Z');
 const now = batch + 5 * 60_000;
 const article = (slug, host = 'news.example.org') => `https://${host}/${slug}`;
+const dateFromStampTest = (s) => Date.parse(`${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}T${s.slice(8, 10)}:${s.slice(10, 12)}:${s.slice(12)}Z`);
 
 function gkg(theme, url, { tone = -4, country = 'US', type = '1', at = stamp } = {}) {
   const row = Array(27).fill('');
@@ -150,6 +151,30 @@ test('remembers clustered-away coverage across refresh windows', async (t) => {
   const state = await second.env.NEWS_FEED.get();
   assert.deepEqual(state.feed.events.map(({ sourceUrl }) => sourceUrl), [article('river')]);
   assert.equal(Object.keys(state.history).length, 2);
+});
+
+test('clusters related coverage in a rolling window across bucket boundaries', async (t) => {
+  let state = null;
+  const run = async (at, slug) => {
+    const f = fixture(t, [gkg('NATURAL_DISASTER_FLOOD', article(slug), { at })], [], at);
+    if (state) await f.env.NEWS_FEED.put('feed-v1', JSON.stringify(state));
+    await refreshFeed(f.env, dateFromStampTest(at) + 5 * 60_000, f.fetchImpl);
+    state = await f.env.NEWS_FEED.get();
+  };
+  await run(stamp, 'river');
+  await run('20261225091500', 'downstream');
+  assert.deepEqual(state.feed.events.map(({ sourceUrl }) => sourceUrl), [article('river')]);
+  await run('20261225104500', 'next-day');
+  assert.deepEqual(state.feed.events.map(({ sourceUrl }) => sourceUrl), [article('next-day'), article('river')]);
+});
+
+test('never overwrites a newer snapshot written by a concurrent refresh', async (t) => {
+  const { env, fetchImpl } = fixture(t, [gkg('ELECTION', article('election'))]);
+  const newer = { batch: batch + 15 * 60_000, feed: { events: [] } };
+  let reads = 0;
+  env.NEWS_FEED.get = async () => (reads++ ? newer : null);
+  await refreshFeed(env, now, fetchImpl);
+  assert.equal(env.NEWS_FEED.put.mock.callCount(), 0);
 });
 
 test('preserves last-good data on upstream errors and fails closed when stale', async (t) => {
