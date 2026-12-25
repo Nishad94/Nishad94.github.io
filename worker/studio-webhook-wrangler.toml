@@ -1,7 +1,7 @@
 name = "nishad-studio-webhook"
 main = "review-entry.js"
 compatibility_date = "2026-10-01"
-compatibility_flags = ["nodejs_compat"]
+compatibility_flags = ["nodejs_compat", "fetch_redirect_error"]
 workers_dev = true
 preview_urls = false
 
