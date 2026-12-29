@@ -459,6 +459,33 @@ test('collector rate limits each client IP in memory', async t => {
   assert.equal((await worker.fetch(post(batch(), { ip, query: '?dry=1' }), env)).status, 200, 'the window resets');
 });
 
+test('tier probe answers only the consent tier, from request.cf, without writing', async t => {
+  useClock(t);
+  const env = makeEnv();
+  const probe = (country, origin = SITE, ip = nextIp(), method = 'GET') => {
+    const headers = { 'CF-Connecting-IP': ip };
+    if (origin) headers.Origin = origin;
+    return worker.fetch(withCf(new Request('https://nishad-insights.example/v1/tier', { method, headers }), country), env);
+  };
+  const us = await probe('US');
+  assert.equal(us.status, 200);
+  assert.equal(us.headers.get('Access-Control-Allow-Origin'), SITE);
+  assert.equal(us.headers.get('Cache-Control'), 'no-store');
+  assert.deepEqual(await ok(us), { tier: 'default' });
+  assert.deepEqual(await ok(await probe('DE')), { tier: 'required' });
+  assert.deepEqual(await ok(await probe('GB')), { tier: 'required' });
+  assert.deepEqual(await ok(await probe(null)), { tier: 'required' }, 'unknown countries require consent');
+  assert.equal((await probe('US', null)).status, 403);
+  assert.equal((await probe('US', 'https://evil.example')).status, 403);
+  assert.equal((await probe('US', SITE, nextIp(), 'POST')).status, 405);
+  const ip = nextIp();
+  for (let i = 0; i < 60; i++) assert.equal((await probe('US', SITE, ip)).status, 200);
+  const limited = await probe('US', SITE, ip);
+  assert.equal(limited.status, 429);
+  assert.ok(Number(limited.headers.get('Retry-After')) >= 1);
+  assert.equal(env.EVENTS.points.length, 0);
+});
+
 test('unknown paths return 404 JSON', async t => {
   useClock(t);
   const response = await worker.fetch(get('/v1/unknown'), makeEnv());
@@ -520,9 +547,67 @@ test('public totals fail closed with 503 and never invent counts', async t => {
     assert.equal(response.headers.get('Cache-Control'), 'no-store');
     assert.deepEqual(await ok(response), { error: failure.error });
   }
+  t.mock.timers.tick(31_000);
   const missing = await worker.fetch(get('/v1/public'), makeEnv({ CF_ACCOUNT_ID: 'not-an-account' }));
   assert.equal(missing.status, 503);
   assert.deepEqual(await ok(missing), { error: 'not_configured' });
+});
+
+test('public totals are rate limited per client IP, including cached answers', async t => {
+  const now = useClock(t);
+  const calls = mockSql(t, { today: isoDay(now) });
+  const env = makeEnv();
+  const ip = nextIp();
+  for (let i = 0; i < 60; i++) assert.equal((await worker.fetch(get('/v1/public', { ip, token: '' }), env)).status, 200);
+  const limited = await worker.fetch(get('/v1/public', { ip, token: '' }), env);
+  assert.equal(limited.status, 429);
+  assert.ok(Number(limited.headers.get('Retry-After')) >= 1);
+  assert.equal(limited.headers.get('Access-Control-Allow-Origin'), SITE);
+  assert.equal(calls.length, 2, 'one refresh served all 60 answers');
+});
+
+test('a public totals failure is answered from memory for 30 seconds', async t => {
+  useClock(t);
+  const calls = mockSql(t, { status: 500 });
+  const env = makeEnv();
+  assert.equal((await worker.fetch(get('/v1/public'), env)).status, 503);
+  const queried = calls.length;
+  assert.ok(queried > 0);
+  const repeat = await worker.fetch(get('/v1/public'), env);
+  assert.equal(repeat.status, 503);
+  assert.deepEqual(await ok(repeat), { error: 'query_failed' });
+  assert.equal(calls.length, queried, 'no new SQL query while the failure is fresh');
+  t.mock.timers.tick(31_000);
+  assert.equal((await worker.fetch(get('/v1/public'), env)).status, 503);
+  assert.ok(calls.length > queried, 'retried after 30 seconds');
+});
+
+test('public totals are shared across isolates through caches.default', async t => {
+  const now = useClock(t);
+  const stored = new Map();
+  const puts = [];
+  globalThis.caches = {
+    default: {
+      async match(request) { const hit = stored.get(request.url); return hit ? hit.clone() : undefined; },
+      async put(request, response) { puts.push({ url: request.url, cacheControl: response.headers.get('Cache-Control') }); stored.set(request.url, response.clone()); }
+    }
+  };
+  t.after(() => { delete globalThis.caches; });
+  const calls = mockSql(t, { today: isoDay(now) });
+  const first = await worker.fetch(get('/v1/public', { token: '' }), makeEnv());
+  assert.equal(first.status, 200);
+  const body = await ok(first);
+  assert.equal(calls.length, 2);
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].cacheControl, 'public, max-age=300');
+  assert.equal(new URL(puts[0].url).pathname, '/v1/public');
+  // Another isolate (the in-memory copy has expired here) answers from the shared cache.
+  t.mock.timers.tick(5 * 60_000 + 1);
+  const shared = await worker.fetch(get('/v1/public', { origin: 'http://127.0.0.1:8000', token: '' }), makeEnv());
+  assert.equal(shared.status, 200);
+  assert.equal(shared.headers.get('Access-Control-Allow-Origin'), 'http://127.0.0.1:8000', 'CORS is set per request, never cached');
+  assert.deepEqual(await ok(shared), body);
+  assert.equal(calls.length, 2, 'no SQL query for a shared-cache hit');
 });
 
 // ---------- GET /v1/report ----------

@@ -408,6 +408,8 @@ Pages. The rules (issue #121):
   Global Privacy Control or Do Not Track means nothing is sent. In consent-required
   countries (and unknown countries) visits are counted with no visitor ID and
   nothing is written to storage until the visitor accepts the one-time prompt.
+  A first visit with no stored ID asks the no-write `GET /v1/tier` before any
+  visitor ID leaves the device; until it answers (or if it fails) batches carry no ID.
   The Worker enforces this too: it drops `vid` unless the tier is default or
   consent is `granted`. A legacy `nishad_metrics_consent = 'no'` is honoured as off.
 - **Identifiers** are random (90-day visitor ID, 30-minute session ID), cleared by

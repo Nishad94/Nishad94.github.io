@@ -14,6 +14,8 @@ const insightsKeys = page => page.evaluate(() => Object.keys(localStorage).filte
 
 async function site(page, baseURL, { tier = 'default', init = null, initArg = null } = {}) {
   const batches = [];
+  const probes = [];
+  batches.probes = probes;
   // Deterministic transport: beacons fall back to keepalive fetch, which routes can observe.
   await page.addInitScript(() => { Navigator.prototype.sendBeacon = () => false; });
   if (init) await page.addInitScript(init, initArg);
@@ -23,6 +25,13 @@ async function site(page, baseURL, { tier = 'default', init = null, initArg = nu
     if (url.origin === 'https://nishad.ai') {
       if (url.pathname === '/deployment.js') return route.fulfill({ contentType: 'text/javascript', body: DEPLOYMENT });
       return route.fulfill({ response: await route.fetch({ url: baseURL + url.pathname + url.search }) });
+    }
+    if (url.origin === ENDPOINT && url.pathname === '/v1/tier' && request.method() === 'GET') {
+      probes.push(url.href);
+      return route.fulfill({
+        headers: { 'Access-Control-Allow-Origin': 'https://nishad.ai', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tier })
+      });
     }
     if (url.origin === ENDPOINT && url.pathname === '/v1/e' && request.method() === 'POST') {
       batches.push({ body: JSON.parse(request.postData()), headers: request.headers(), url: url.href });
@@ -48,6 +57,7 @@ test('homepage counts by default, records sections and command names only, and T
   expect(first.body.vid).toMatch(/^[a-f0-9]{32}$/);
   expect(first.body.ctx).toMatchObject({ page: '/', source: 'instagram', consent: 'default', owner: false, new: true });
   expect(first.body.events[0]).toEqual({ n: 'page_view', sec: 'home' });
+  expect(batches.probes).toEqual([`${ENDPOINT}/v1/tier`]);
   await expect(page).toHaveURL('https://nishad.ai/');
   await expect.poll(() => insightsKeys(page)).toEqual(['nishad_insights_session', 'nishad_insights_visitor']);
 
@@ -89,6 +99,8 @@ test('consent-required visitors are counted without an ID until they allow one',
   expect(await insightsKeys(page)).toEqual([]);
   await page.locator('.tab[data-view="story"]').click();
   await expect.poll(() => batches.length).toBe(2);
+  expect(batches[0].body.vid).toBeUndefined();
+  expect(batches[0].body.ctx).toMatchObject({ new: false, consent: 'default' });
   expect(batches[1].body.vid).toBeUndefined();
   expect(batches[1].body.ctx).toMatchObject({ new: false, consent: 'default' });
   expect(batches[1].body.sid).toBe(batches[0].body.sid);

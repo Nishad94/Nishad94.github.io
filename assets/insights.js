@@ -9,6 +9,8 @@
 //                                  furthest funnel step from a restored save, silently
 //   gameMilestone(game, id)       -> boolean  funnel step or feature id (deduped per game session)
 //   endGame(game, reason='quit')  -> boolean  game_end with the furthest funnel step reached
+//                                  (false if that play already ended; a page entering the
+//                                  back/forward cache keeps its game running)
 //   markActive()                  -> void     counts as user activity (e.g. game input)
 //   trackTerminalCommand(cmd)     -> boolean  allowlisted command name or 'ai_prompt'
 //   watchReadDepth(element)       -> void     blog read depth 25/50/75/100
@@ -24,6 +26,10 @@ import { INSIGHTS_ENDPOINT } from '../deployment.js';
 const GLOBAL_KEY = Symbol.for('nishad.insights.tracker.v1');
 const ID_PATTERN = /^[a-f0-9]{32}$/;
 const PUBLIC_EVENTS = new Set(['section_view', 'read_depth', 'cta', 'terminal_cmd', 'game_start', 'game_milestone', 'game_end']);
+// Leaving the page (or entering the back/forward cache) sends immediately, even while
+// the consent tier is still unknown; those batches carry no visitor ID.
+const LEAVING = new Set(['hidden', 'pagehide', 'frozen']);
+export const TIER_PROBE_TIMEOUT_MS = 4000;
 
 // Engaged time: the tab is visible and the user was active within the window.
 export class EngagementClock {
@@ -199,7 +205,8 @@ export function createTracker(env = {}) {
     section: null, explicitSection: false, queue: [], pageViewPending: false,
     clock: null, game: null, lastGame: null, sentMilestones: new Set(),
     maxDepth: 0, readTargets: [], readSent: new Set(), lastExit: '', lastActivity: 0, lastMeasure: 0,
-    lastSessionWrite: 0, interval: null, firstFlushTimer: null, firstFlushDone: false
+    lastSessionWrite: 0, interval: null, firstFlushTimer: null, firstFlushDone: false,
+    probe: 'idle', probeTimer: null, held: false, anonSent: false
   };
 
   const visible = () => !doc || doc.visibilityState !== 'hidden';
@@ -290,13 +297,14 @@ export function createTracker(env = {}) {
     const engaged = Math.min(LIMITS.maxEngageSeconds, s.clock.take(t));
     if (engaged >= 1) s.queue.push({ n: 'engage', sec: s.section, s: engaged });
     if (s.game) {
+      // A page entering the back/forward cache ('frozen') may be restored, so its game keeps running.
       if (reason === 'pagehide') endActiveGame('quit', t);
       else {
         const played = Math.min(LIMITS.maxEngageSeconds, s.game.clock.take(t));
         if (played >= 1) s.queue.push({ n: 'game_heartbeat', item: s.game.id, s: played });
       }
     }
-    if (reason === 'hidden' || reason === 'pagehide') {
+    if (LEAVING.has(reason)) {
       const exit = exitEvent(t);
       if (exit) s.queue.push(exit);
     }
@@ -314,20 +322,70 @@ export function createTracker(env = {}) {
     });
   }
 
-  function handleResponse(data) {
-    if (!data || !TIERS.includes(data.tier) || !sending()) return;
-    const changed = s.tier !== data.tier;
-    s.tier = data.tier;
-    if (s.tier === 'required' && s.choice !== 'on') {
+  // A new visitor ID for the default tier. If this page load already sent batches
+  // without an ID (keyed by the session ID), reuse that key so the visit counts once.
+  function mintVisitor() {
+    s.vid = s.anonSent ? s.sid : newId(crypto);
+    s.visitorNew = true;
+  }
+
+  function adoptStoredVisitor() {
+    const stored = validVisitor(readJson(storage, STORAGE_KEYS.visitor), now());
+    if (!stored) return false;
+    s.vid = stored.id;
+    s.visitorStored = true;
+    s.visitorNew = stored.firstSession === s.sid;
+    return true;
+  }
+
+  function applyTier(tier) {
+    const changed = s.tier !== tier;
+    s.tier = tier;
+    if (tier === 'required' && s.choice !== 'on') {
       // Counted without any visitor identifier until the visitor allows one.
       s.vid = '';
       s.visitorNew = false;
+    } else if (tier === 'default' && s.choice === '' && !s.vid) {
+      mintVisitor();
     }
-    if ((s.tier === 'default' && s.choice === '') || s.choice === 'on') {
+    if ((tier === 'default' && s.choice === '') || s.choice === 'on') {
       persistVisitor();
       persistSession(true);
     }
     if (changed) notify();
+  }
+
+  function handleResponse(data) {
+    if (!data || !TIERS.includes(data.tier) || !sending()) return;
+    applyTier(data.tier);
+  }
+
+  // No stored visitor and no choice yet: ask the Worker for the consent tier (a no-write
+  // GET) before any visitor ID leaves the device. Until it answers, ordinary flushes wait.
+  function probeTier() {
+    if (s.probe !== 'idle' || !fetchImpl) return;
+    s.probe = 'pending';
+    s.probeTimer = timers.set(() => settleProbe(null), TIER_PROBE_TIMEOUT_MS);
+    try {
+      fetchImpl(`${endpoint}/v1/tier`, {
+        method: 'GET', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store'
+      }).then(response => response.ok ? response.json() : null)
+        .then(data => settleProbe(data?.tier))
+        .catch(() => settleProbe(null));
+    } catch {
+      settleProbe(null);
+    }
+  }
+
+  function settleProbe(tier) {
+    if (s.probe !== 'pending') return;
+    s.probe = 'done';
+    if (s.probeTimer !== null) { timers.clear(s.probeTimer); s.probeTimer = null; }
+    if (TIERS.includes(tier) && sending()) applyTier(tier);
+    if (s.held) {
+      s.held = false;
+      flush('tier');
+    }
   }
 
   function transmit(events, useBeacon) {
@@ -347,14 +405,17 @@ export function createTracker(env = {}) {
 
   function flush(reason = 'manual') {
     if (!sending()) { s.queue = []; return; }
+    if (s.probe === 'pending' && !LEAVING.has(reason)) { s.held = true; return; }
+    s.held = false;
     collect(reason);
     if (!s.queue.length) return;
     resolvePageView();
     const events = s.queue.map(normalizeEvent).filter(Boolean);
     s.queue = [];
     s.firstFlushDone = true;
+    if (!s.vid && s.choice === '') s.anonSent = true;
     persistSession();
-    const useBeacon = reason === 'hidden' || reason === 'pagehide';
+    const useBeacon = LEAVING.has(reason);
     for (let i = 0; i < events.length; i += LIMITS.maxEvents) transmit(events.slice(i, i + LIMITS.maxEvents), useBeacon);
   }
 
@@ -438,6 +499,8 @@ export function createTracker(env = {}) {
   function endGame(game, reason = 'quit') {
     if (!isGame(game) || !GAME_END_REASONS.includes(reason)) return false;
     if (s.game?.id === game) return endActiveGame(reason);
+    // That play already ended (e.g. quit on pagehide, or a repeated end call): count it once.
+    if (s.lastGame?.id === game) return false;
     return queue({ n: 'game_end', item: game, detail: reason, last: '', s: 0 });
   }
 
@@ -494,24 +557,17 @@ export function createTracker(env = {}) {
     if (element && typeof element.getBoundingClientRect === 'function' && !s.readTargets.includes(element)) s.readTargets.push(element);
   }
 
-  function setChoice(choice) {
-    if (!['on', 'anon', 'off'].includes(choice)) return getState();
+  // Shared by setChoice and choices made in another tab (which already updated storage).
+  function applyChoice(choice) {
     const wasSending = sending();
-    try {
-      storage?.setItem(STORAGE_KEYS.choice, choice);
-      storage?.removeItem(STORAGE_KEYS.legacyConsent);
-    } catch { /* Preference applies to this page only. */ }
     s.choice = choice;
-    if (choice === 'off') {
-      s.queue = [];
-      s.vid = '';
-      clearIdentity();
-    } else if (choice === 'anon') {
+    if (choice === 'off' || choice === 'anon') {
+      if (choice === 'off') s.queue = [];
       s.vid = '';
       s.visitorNew = false;
       clearIdentity();
-    } else if (s.vid || s.sid) {
-      if (!s.vid) { s.vid = newId(crypto); s.visitorNew = true; }
+    } else if (choice === 'on' && (s.vid || s.sid)) {
+      if (!s.vid && !adoptStoredVisitor()) { s.vid = newId(crypto); s.visitorNew = true; }
       persistVisitor();
       persistSession(true);
     }
@@ -524,19 +580,22 @@ export function createTracker(env = {}) {
       flush('choice');
     }
     notify();
+  }
+
+  function setChoice(choice) {
+    if (!['on', 'anon', 'off'].includes(choice)) return getState();
+    try {
+      storage?.setItem(STORAGE_KEYS.choice, choice);
+      storage?.removeItem(STORAGE_KEYS.legacyConsent);
+    } catch { /* Preference applies to this page only. */ }
+    applyChoice(choice);
     return getState();
   }
 
   function startIdentity(t, params) {
     const stored = s.choice === 'anon' ? null : validVisitor(readJson(storage, STORAGE_KEYS.visitor), t);
     const session = stored || s.choice === 'on' ? validSession(readJson(storage, STORAGE_KEYS.session), t) : null;
-    if (stored) {
-      s.vid = stored.id;
-      s.visitorStored = true;
-    } else {
-      if (readJson(storage, STORAGE_KEYS.visitor)) remove(storage, STORAGE_KEYS.visitor);
-      if (s.choice !== 'anon') { s.vid = newId(crypto); s.visitorNew = true; }
-    }
+    if (!stored && readJson(storage, STORAGE_KEYS.visitor)) remove(storage, STORAGE_KEYS.visitor);
     if (session) {
       s.sid = session.id;
       s.source = SOURCES.includes(session.source) ? session.source : 'direct';
@@ -548,7 +607,23 @@ export function createTracker(env = {}) {
       s.source = attributed.source;
       s.ref = attributed.ref;
     }
-    if (stored && stored.firstSession === s.sid) s.visitorNew = true;
+    s.vid = '';
+    s.visitorNew = false;
+    s.anonSent = false;
+    if (stored) {
+      // Stored only after a confirmed default tier or an explicit 'on'.
+      s.vid = stored.id;
+      s.visitorStored = true;
+      s.visitorNew = stored.firstSession === s.sid;
+    } else if (s.choice === 'on') {
+      s.vid = newId(crypto);
+      s.visitorNew = true;
+    } else if (s.choice === '' && s.tier === 'default') {
+      mintVisitor();
+      persistVisitor();
+    } else if (s.choice === '' && !s.tier) {
+      probeTier();
+    }
     if (s.visitorStored) persistSession(true);
     if (s.choice === 'on') { persistVisitor(); persistSession(true); }
   }
@@ -599,7 +674,24 @@ export function createTracker(env = {}) {
         s.game?.clock.setVisible(!hidden, at);
         if (hidden) { measureDepth(true); flush('hidden'); }
       });
-      win.addEventListener('pagehide', () => { measureDepth(true); flush('pagehide'); });
+      win.addEventListener('pagehide', event => {
+        measureDepth(true);
+        if (event?.persisted) {
+          // Entering the back/forward cache: report progress, pause the clocks, keep the game.
+          const at = now();
+          s.clock?.setVisible(false, at);
+          s.game?.clock.setVisible(false, at);
+          flush('frozen');
+        } else flush('pagehide');
+      });
+      win.addEventListener('pageshow', event => {
+        if (!event?.persisted) return;
+        const at = now();
+        s.clock?.setVisible(visible(), at);
+        s.game?.clock.setVisible(visible(), at);
+        s.lastExit = '';
+        activity();
+      });
       doc.addEventListener('click', event => {
         const target = event.target?.closest?.('[data-insights-cta]');
         const id = target?.getAttribute('data-insights-cta');
@@ -608,11 +700,7 @@ export function createTracker(env = {}) {
       win.addEventListener('storage', event => {
         if (event.key !== STORAGE_KEYS.choice) return;
         const choice = readChoice(storage);
-        if (choice !== s.choice) {
-          s.choice = choice;
-          if (choice === 'off' || choice === 'anon') { s.queue = []; s.vid = ''; }
-          notify();
-        }
+        if (choice !== s.choice) applyChoice(choice);
       });
       const first = () => {
         if (s.firstFlushTimer !== null) { timers.clear(s.firstFlushTimer); s.firstFlushTimer = null; }
