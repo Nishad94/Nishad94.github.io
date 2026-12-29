@@ -8,6 +8,8 @@ import worker from '../worker/insights-worker.js';
 import { EVENT_SCHEMA, GAMES, LIMITS, PUBLIC_SCHEMA, REPORT_SCHEMA } from '../assets/insights-catalog.js';
 import { RANGES, syntheticPublic, syntheticReport } from './insights-fixture.mjs';
 
+const FOGSPLIT_FIRST = GAMES.fogsplit.funnel[0];
+
 const ACCOUNT = '0123456789abcdef0123456789abcdef';
 const READ_TOKEN = 'synthetic-read-token';
 const OWNER_TOKEN = 'synthetic-owner-token';
@@ -114,7 +116,7 @@ const ROWS = {
     { k1: 'retired-game', n_starts: '9', n_sessions: '9', n_resumed: '0', n_played: '0', n_play: 0 }
   ],
   exits: [
-    { k1: '/fogsplit/', k2: 'game', k3: 'fogsplit', k4: 'started', n_visits: '3' },
+    { k1: '/fogsplit/', k2: 'game', k3: 'fogsplit', k4: FOGSPLIT_FIRST, n_visits: '3' },
     { k1: '/', k2: 'home', k3: '', k4: '', n_visits: '5' }
   ],
   page: [
@@ -140,10 +142,10 @@ const ROWS = {
     { k1: 'fogsplit', k2: 'sf', n_events: '3', n_visits: '3', n_seconds: 0 },
     { k1: 'fogsplit', k2: 'pune', n_events: '2', n_visits: '2', n_seconds: 0 }
   ],
-  milestone: [{ k1: 'fogsplit', k2: 'started', n_events: '5', n_visits: '4', n_seconds: 0 }],
+  milestone: [{ k1: 'fogsplit', k2: FOGSPLIT_FIRST, n_events: '5', n_visits: '4', n_seconds: 0 }],
   gameEnd: [
-    { k1: 'fogsplit', k2: 'complete', k3: 'started', n_events: '2', n_visits: '2', n_seconds: 0 },
-    { k1: 'fogsplit', k2: 'quit', k3: 'started', n_events: '1', n_visits: '1', n_seconds: 0 }
+    { k1: 'fogsplit', k2: 'complete', k3: FOGSPLIT_FIRST, n_events: '2', n_visits: '2', n_seconds: 0 },
+    { k1: 'fogsplit', k2: 'quit', k3: FOGSPLIT_FIRST, n_events: '1', n_visits: '1', n_seconds: 0 }
   ],
   readDepth: [
     { k1: '/blog/synthetic-post/', k2: '25', n_events: '2', n_visits: '2', n_seconds: 0 },
@@ -269,10 +271,10 @@ test('collector writes one data point per accepted event with the documented lay
     { n: 'cta', item: 'nav-blog' },
     { n: 'terminal_cmd', item: 'help' },
     { n: 'game_start', item: 'fogsplit', detail: 'sf', r: true },
-    { n: 'game_milestone', item: 'fogsplit', detail: 'started' },
+    { n: 'game_milestone', item: 'fogsplit', detail: FOGSPLIT_FIRST },
     { n: 'game_heartbeat', item: 'fogsplit', s: 30 },
-    { n: 'game_end', item: 'fogsplit', detail: 'quit', last: 'started', s: 95 },
-    { n: 'exit', sec: 'game', s: 120, d: 60, item: 'fogsplit', last: 'started' },
+    { n: 'game_end', item: 'fogsplit', detail: 'quit', last: FOGSPLIT_FIRST, s: 95 },
+    { n: 'exit', sec: 'game', s: 120, d: 60, item: 'fogsplit', last: FOGSPLIT_FIRST },
     { n: 'not_an_event' }
   ];
   const response = await worker.fetch(post(batch({ source: 'github', ref: 'github.com' }, events)), env);
@@ -292,10 +294,10 @@ test('collector writes one data point per accepted event with the documented lay
     { indexes: [VID], blobs: row('cta', '', 'nav-blog', '', ''), doubles: [0, 0, 1, 1, 0, 0] },
     { indexes: [VID], blobs: row('terminal_cmd', '', 'help', '', ''), doubles: [0, 0, 1, 1, 0, 0] },
     { indexes: [VID], blobs: row('game_start', '', 'fogsplit', 'sf', ''), doubles: [0, 0, 1, 1, 0, 1] },
-    { indexes: [VID], blobs: row('game_milestone', '', 'fogsplit', 'started', ''), doubles: [0, 0, 1, 1, 0, 0] },
+    { indexes: [VID], blobs: row('game_milestone', '', 'fogsplit', FOGSPLIT_FIRST, ''), doubles: [0, 0, 1, 1, 0, 0] },
     { indexes: [VID], blobs: row('game_heartbeat', '', 'fogsplit', '', ''), doubles: [30, 0, 1, 1, 0, 0] },
-    { indexes: [VID], blobs: row('game_end', '', 'fogsplit', 'quit', 'started'), doubles: [95, 0, 1, 1, 0, 0] },
-    { indexes: [VID], blobs: row('exit', 'game', 'fogsplit', '', 'started'), doubles: [120, 60, 1, 1, 0, 0] }
+    { indexes: [VID], blobs: row('game_end', '', 'fogsplit', 'quit', FOGSPLIT_FIRST), doubles: [95, 0, 1, 1, 0, 0] },
+    { indexes: [VID], blobs: row('exit', 'game', 'fogsplit', '', FOGSPLIT_FIRST), doubles: [120, 60, 1, 1, 0, 0] }
   ]);
   for (const point of env.EVENTS.points) {
     assert.equal(point.blobs.length, 16);
@@ -590,15 +592,15 @@ test('live reports match the fixture shape for every live range and exclude owne
   }]);
   assert.deepEqual(body.exits, [
     { page: '/', section: 'home', item: '', last: '', sessions: 5 },
-    { page: '/fogsplit/', section: 'game', item: 'fogsplit', last: 'started', sessions: 3 }
+    { page: '/fogsplit/', section: 'game', item: 'fogsplit', last: FOGSPLIT_FIRST, sessions: 3 }
   ]);
   assert.deepEqual(body.games.map(game => game.game), Object.keys(GAMES), 'one entry per catalog game, unknown games ignored');
   assert.deepEqual(body.games[0], {
     game: 'fogsplit', starts: 5, sessions: 4, resumed: 1,
     modes: [{ mode: 'sf', starts: 3 }, { mode: 'pune', starts: 2 }],
     completions: 2, completion_rate: 0.4, median_seconds: 95.5, avg_seconds: 120, played_sessions: 3,
-    funnel: GAMES.fogsplit.funnel.map(step => ({ step, sessions: step === 'started' ? 4 : 0 })),
-    features: [], quits: [{ last: 'started', count: 1 }],
+    funnel: GAMES.fogsplit.funnel.map(step => ({ step, sessions: step === FOGSPLIT_FIRST ? 4 : 0 })),
+    features: [], quits: [{ last: FOGSPLIT_FIRST, count: 1 }],
     ends: [{ reason: 'complete', count: 2 }, { reason: 'quit', count: 1 }]
   });
   const empty = syntheticReport('7d', { empty: true }).games;
@@ -723,7 +725,7 @@ test('cron upserts four UTC days of aggregates into D1 without deleting or copyi
   assert.deepEqual(dims.find(row => row.day === '2026-12-28' && row.dim === 'game_play' && row.k1 === 'fogsplit'),
     { day: '2026-12-28', dim: 'game_play', k1: 'fogsplit', k2: '', k3: '', events: 0, visits: 3, seconds: 360 });
   assert.deepEqual(dims.find(row => row.day === '2026-12-28' && row.dim === 'exit' && row.k1 === '/fogsplit/'),
-    { day: '2026-12-28', dim: 'exit', k1: '/fogsplit/', k2: 'game', k3: 'fogsplit|started', events: 0, visits: 3, seconds: 0 });
+    { day: '2026-12-28', dim: 'exit', k1: '/fogsplit/', k2: 'game', k3: `fogsplit|${FOGSPLIT_FIRST}`, events: 0, visits: 3, seconds: 0 });
   const stored = JSON.stringify([totals, dims, statements.map(({ params }) => params)]);
   assert.doesNotMatch(stored, /[a-f0-9]{32}/, 'no session or visitor ids are copied into D1');
 
