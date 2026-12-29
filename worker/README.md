@@ -162,7 +162,8 @@ laptop inference or Studio Workers.
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/e` | `nishad.events.v1` batches (`text/plain` JSON or `sendBeacon`) from `https://nishad.ai`. Returns `{ ok, tier, accepted, dropped }`; `?dry=1` (and every request from `http://127.0.0.1:8000`) validates without writing. |
-| `GET /v1/public` | Headline totals for the Activity tab (`nishad.insights-public.v1`), 5-minute cache. |
+| `GET /v1/tier` | `{ tier }` only, from `request.cf.country`; no write. The tracker asks before it creates a new visitor ID. Allowed origins only, rate limited. |
+| `GET /v1/public` | Headline totals for the Activity tab (`nishad.insights-public.v1`), rate limited per IP, 5-minute cache shared across isolates (`caches.default`); failures are answered from memory for 30 seconds. |
 | `GET /v1/report?range=1d\|7d\|30d\|90d\|all` | Owner-only aggregates (`nishad.insights-report.v1`), `Authorization: Bearer <INSIGHTS_OWNER_TOKEN>`. |
 | cron `30 0 * * *` | Recomputes the previous four UTC days and upserts daily aggregates (no IDs) into D1. |
 
@@ -209,9 +210,10 @@ Then set `CF_ACCOUNT_ID` (if not already set) and verify:
 1. `OPTIONS /v1/e` with `Origin: https://nishad.ai` returns 204, and a foreign
    origin returns 403.
 2. `POST /v1/e?dry=1` with a synthetic batch returns `dry: true` and the tier.
-3. `GET /v1/public` returns `nishad.insights-public.v1` (zeros before traffic).
-4. `GET /v1/report?range=7d` returns 401 without the key and the report with it.
-5. After the next 00:30 UTC run, `/v1/report?range=all` shows `all_time.days > 0`.
+3. `GET /v1/tier` with `Origin: https://nishad.ai` returns `{ "tier": ... }`.
+4. `GET /v1/public` returns `nishad.insights-public.v1` (zeros before traffic).
+5. `GET /v1/report?range=7d` returns 401 without the key and the report with it.
+6. After the next 00:30 UTC run, `/v1/report?range=all` shows `all_time.days > 0`.
 
 The site starts sending once `INSIGHTS_ENDPOINT` in `deployment.js` is live on
 Pages; check it with a cache-busting fetch (`https://nishad.ai/?v=<sha>`).

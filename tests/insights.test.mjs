@@ -7,7 +7,8 @@ import {
   referrerDomain, sourceFromReferrer, validateBatch
 } from '../assets/insights-catalog.js';
 import {
-  EngagementClock, attributionSource, createTracker, detectDevice, detectInApp, readChoice, stripCampaignParams
+  EngagementClock, TIER_PROBE_TIMEOUT_MS, attributionSource, createTracker, detectDevice, detectInApp, readChoice,
+  stripCampaignParams
 } from '../assets/insights.js';
 
 // Milestone ids always come from the catalog (placeholder or real funnels of 3+ steps).
@@ -128,12 +129,13 @@ function storageMap(initial = {}) {
   };
 }
 
-function harness({ origin = 'https://nishad.ai', path = '/', search = '', referrer = '', ua = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) Mobile', nav = {}, storage = storageMap(), tier = 'default' } = {}) {
+function harness({ origin = 'https://nishad.ai', path = '/', search = '', referrer = '', ua = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) Mobile', nav = {}, storage = storageMap(), tier = 'default', probe = 'ok' } = {}) {
   const listeners = { window: {}, document: {} };
   const add = bag => (type, fn) => { (bag[type] ||= []).push(fn); };
   let time = 1_000_000;
   const timeouts = [];
   const sent = [];
+  const probes = [];
   const win = {
     addEventListener: add(listeners.window), scrollY: 0, innerHeight: 800,
     history: { state: null, replaced: null, replaceState(state, title, url) { this.replaced = url; } }
@@ -148,18 +150,30 @@ function harness({ origin = 'https://nishad.ai', path = '/', search = '', referr
     location: { href: origin + path + search, origin, pathname: path }, storage, crypto: webcrypto,
     now: () => time, endpoint: 'https://insights.example/',
     fetch: async (url, init) => {
+      if (url.endsWith('/v1/tier')) {
+        probes.push({ url, init });
+        if (probe === 'fail') throw new TypeError('offline');
+        if (probe === 'hang') return new Promise(() => {});
+        return { ok: true, json: async () => ({ tier: response.tier }) };
+      }
       sent.push({ url, via: 'fetch', body: JSON.parse(init.body), init });
       return { ok: true, json: async () => ({ ok: true, tier: response.tier }) };
     },
     sendBeacon: (url, data) => { sent.push({ url, via: 'beacon', body: JSON.parse(data) }); return true; },
-    setTimeout: fn => { timeouts.push(fn); return timeouts.length; }, clearTimeout() {},
+    setTimeout: (fn, ms) => { timeouts.push({ fn, ms }); return timeouts.length; }, clearTimeout() {},
     setInterval: () => 1, clearInterval() {}
   });
-  const fire = (target, type) => (listeners[target][type] || []).forEach(fn => fn({}));
+  const fire = (target, type, event = {}) => (listeners[target][type] || []).forEach(fn => fn(event));
+  const run = probeTimers => {
+    const due = timeouts.filter(timer => (timer.ms === TIER_PROBE_TIMEOUT_MS) === probeTimers);
+    for (const timer of due) timeouts.splice(timeouts.indexOf(timer), 1);
+    due.forEach(timer => timer.fn());
+  };
   return {
-    tracker, sent, storage, win, doc, response,
+    tracker, sent, probes, storage, win, doc, response,
     advance(ms) { time += ms; },
-    load() { timeouts.splice(0).forEach(fn => fn()); },
+    load() { run(false); },
+    expireProbe() { run(true); },
     fire,
     hide() { doc.visibilityState = 'hidden'; fire('document', 'visibilitychange'); },
     show() { doc.visibilityState = 'visible'; fire('document', 'visibilitychange'); },
@@ -167,13 +181,18 @@ function harness({ origin = 'https://nishad.ai', path = '/', search = '', referr
   };
 }
 
-test('default tier sends one page load batch, then stores a random 90-day visitor ID', async () => {
+test('default tier asks for the tier first, then sends one page load batch with a new 90-day visitor ID', async () => {
   const h = harness({ search: '?ref=ig&utm_campaign=launch&keep=1', referrer: 'https://t.co/abc' });
   h.tracker.init();
   assert.equal(h.win.history.replaced, '/?keep=1');
   assert.equal(h.storage.data.size, 0, 'nothing stored before the tier is known');
+  assert.deepEqual(h.probes.map(probe => probe.url), ['https://insights.example/v1/tier']);
+  assert.equal(h.probes[0].init.method, 'GET');
+  assert.equal(h.probes[0].init.credentials, 'omit');
   h.tracker.setSection('music');
   h.load();
+  assert.equal(h.sent.length, 0, 'the first batch waits for the tier');
+  await h.settle();
   assert.equal(h.sent.length, 1);
   const [{ url, body, init }] = h.sent;
   assert.equal(url, 'https://insights.example/v1/e');
@@ -186,6 +205,7 @@ test('default tier sends one page load batch, then stores a random 90-day visito
   assert.deepEqual(body.events, [{ n: 'page_view', sec: 'music' }]);
   assert.equal(validateBatch(body).ok, true);
   await h.settle();
+  assert.equal(h.probes.length, 1);
   const visitor = JSON.parse(h.storage.getItem(STORAGE_KEYS.visitor));
   assert.equal(visitor.id, body.vid);
   assert.equal(JSON.parse(h.storage.getItem(STORAGE_KEYS.session)).id, body.sid);
@@ -199,6 +219,8 @@ test('consent-required tier stores nothing and prompts; Allow stores the ID, No 
   h.tracker.init();
   h.load();
   await h.settle();
+  assert.equal(h.sent[0].body.vid, undefined, 'no visitor ID leaves the device for the consent-required tier');
+  assert.equal(h.sent[0].body.ctx.new, false);
   assert.equal(h.storage.data.size, 0);
   assert.equal(h.tracker.getState().prompt, true);
   h.advance(5000);
@@ -269,16 +291,17 @@ test('Turn off, GPC, DNT and an earlier decline send nothing', async () => {
   assert.equal(readChoice(storageMap({ [STORAGE_KEYS.legacyConsent]: 'yes' })), '');
 });
 
-test('only the production origin sends live; the preview origin sends dry runs; others send nothing', () => {
+test('only the production origin sends live; the preview origin sends dry runs; others send nothing', async () => {
   const preview = harness({ origin: 'http://127.0.0.1:8000' });
   preview.tracker.init();
   preview.load();
+  await preview.settle();
   assert.equal(preview.sent[0].url, 'https://insights.example/v1/e?dry=1');
   for (const origin of ['http://127.0.0.1:18765', 'https://evil.example']) {
     const other = harness({ origin });
     other.tracker.init();
     other.load();
-    assert.equal(other.sent.length, 0);
+    assert.equal(other.sent.length + other.probes.length, 0);
   }
   const untracked = harness({ path: '/insights/' });
   untracked.tracker.init();
@@ -348,6 +371,136 @@ test('game helpers report mode, resume, play time and the furthest funnel step a
   assert.equal(exit.item, 'fogsplit');
   assert.equal(exit.last, FOG.funnel[2]);
   for (const sent of h.sent) assert.equal(validateBatch(sent.body).dropped, 0);
+});
+
+test('an unknown tier never sends a visitor ID: failed probe, timeout or leaving first', async () => {
+  const failed = harness({ probe: 'fail' });
+  failed.tracker.init();
+  failed.load();
+  await failed.settle();
+  const first = failed.sent[0].body;
+  assert.equal(first.vid, undefined);
+  assert.equal(first.ctx.new, false);
+  // The batch response reveals the default tier; the visitor ID reuses the session key already
+  // sent (index1), so this page load still counts as one visitor and one new visitor.
+  const visitor = JSON.parse(failed.storage.getItem(STORAGE_KEYS.visitor));
+  assert.equal(visitor.id, first.sid);
+  failed.tracker.track('cta', { id: 'nav-game' });
+  failed.tracker.flush();
+  assert.equal(failed.sent.at(-1).body.vid, first.sid);
+  assert.equal(failed.sent.at(-1).body.ctx.new, true);
+
+  const leaving = harness({ probe: 'hang' });
+  leaving.tracker.init();
+  leaving.load();
+  leaving.tracker.track('cta', { id: 'nav-blog' });
+  leaving.tracker.flush('interval');
+  assert.equal(leaving.sent.length, 0, 'ordinary flushes wait for the tier');
+  leaving.hide();
+  assert.equal(leaving.sent.length, 1);
+  assert.equal(leaving.sent[0].via, 'beacon');
+  assert.equal(leaving.sent[0].body.vid, undefined);
+  assert.equal(leaving.sent[0].body.ctx.new, false);
+  assert.deepEqual(leaving.sent[0].body.events.map(event => event.n), ['page_view', 'cta', 'exit']);
+  assert.equal(leaving.storage.data.size, 0);
+
+  const slow = harness({ probe: 'hang', tier: 'required' });
+  slow.tracker.init();
+  slow.load();
+  assert.equal(slow.sent.length, 0);
+  slow.expireProbe();
+  assert.equal(slow.sent.length, 1, 'a probe timeout sends without an ID');
+  assert.equal(slow.sent[0].body.vid, undefined);
+  assert.equal(slow.sent[0].body.ctx.new, false);
+  await slow.settle();
+  assert.equal(slow.storage.data.size, 0, 'the required tier from the response still stores nothing');
+});
+
+test('returning visitors reuse their stored ID without asking for the tier again', async () => {
+  const first = harness();
+  first.tracker.init();
+  first.load();
+  await first.settle();
+  const stored = JSON.parse(first.storage.getItem(STORAGE_KEYS.visitor));
+  const back = harness({ storage: first.storage });
+  back.tracker.init();
+  back.load();
+  assert.equal(back.probes.length, 0);
+  assert.equal(back.sent.length, 1, 'no wait when a visitor ID is already stored');
+  assert.equal(back.sent[0].body.vid, stored.id);
+  assert.equal(back.sent[0].body.sid, first.sent[0].body.sid, 'same session within 30 minutes');
+  assert.equal(back.sent[0].body.ctx.new, true, 'still the first session of a new visitor');
+});
+
+test('a choice made in another tab applies here without rewriting storage', async () => {
+  const storage = storageMap({ [STORAGE_KEYS.choice]: 'off' });
+  const h = harness({ storage });
+  h.tracker.init();
+  h.load();
+  assert.equal(h.sent.length, 0);
+  storage.setItem(STORAGE_KEYS.choice, 'anon');
+  h.fire('window', 'storage', { key: STORAGE_KEYS.choice });
+  assert.equal(h.sent.length, 1);
+  const body = h.sent[0].body;
+  assert.match(body.sid, /^[a-f0-9]{32}$/, 'a tab loaded while off starts a session instead of sending an empty one');
+  assert.equal(body.vid, undefined);
+  assert.equal(body.ctx.consent, 'anon');
+  assert.deepEqual(body.events, [{ n: 'page_view', sec: 'home' }]);
+  assert.equal(validateBatch(body).ok, true);
+  assert.deepEqual([...storage.data.keys()], [STORAGE_KEYS.choice]);
+
+  const other = harness({ storage: storageMap() });
+  other.tracker.init();
+  other.load();
+  await other.settle();
+  assert.ok(other.storage.getItem(STORAGE_KEYS.visitor));
+  other.storage.setItem(STORAGE_KEYS.choice, 'anon');
+  other.storage.removeItem(STORAGE_KEYS.visitor);
+  other.storage.removeItem(STORAGE_KEYS.session);
+  other.fire('window', 'storage', { key: STORAGE_KEYS.choice });
+  other.advance(20000);
+  other.tracker.markActive();
+  other.tracker.track('cta', { id: 'nav-game' });
+  other.tracker.flush();
+  assert.equal(other.sent.at(-1).body.vid, undefined);
+  assert.equal(other.sent.at(-1).body.ctx.consent, 'anon');
+  assert.deepEqual([...other.storage.data.keys()], [STORAGE_KEYS.choice], 'cleared keys are not written back');
+
+  other.storage.setItem(STORAGE_KEYS.choice, 'off');
+  other.fire('window', 'storage', { key: STORAGE_KEYS.choice });
+  const before = other.sent.length;
+  other.tracker.track('cta', { id: 'nav-blog' });
+  other.hide();
+  assert.equal(other.sent.length, before);
+  assert.equal(other.tracker.getState().status, 'off');
+});
+
+test('the back/forward cache keeps a game running and each play ends once', async () => {
+  const h = harness({ path: '/fogsplit/' });
+  h.tracker.init();
+  h.load();
+  await h.settle();
+  h.tracker.startGame('fogsplit', { mode: 'sf' });
+  h.tracker.gameMilestone('fogsplit', FOG.funnel[1]);
+  h.advance(10000);
+  h.tracker.markActive();
+  h.fire('window', 'pagehide', { persisted: true });
+  const frozen = h.sent.at(-1);
+  assert.equal(frozen.via, 'beacon');
+  assert.equal(frozen.body.events.some(event => event.n === 'game_end'), false);
+  assert.deepEqual(frozen.body.events.find(event => event.n === 'game_heartbeat'), { n: 'game_heartbeat', item: 'fogsplit', s: 10 });
+  assert.equal(frozen.body.events.find(event => event.n === 'exit').last, FOG.funnel[1]);
+  assert.equal(h.tracker._state.game.id, 'fogsplit');
+  h.advance(600000);
+  h.fire('window', 'pageshow', { persisted: true });
+  h.advance(5000);
+  h.tracker.markActive();
+  assert.equal(h.tracker.endGame('fogsplit', 'complete'), true);
+  assert.equal(h.tracker.endGame('fogsplit', 'complete'), false, 'a repeated end is ignored');
+  h.fire('window', 'pagehide', {});
+  const ends = h.sent.flatMap(sent => sent.body.events).filter(event => event.n === 'game_end');
+  assert.deepEqual(ends, [{ n: 'game_end', item: 'fogsplit', detail: 'complete', last: FOG.funnel[1], s: 5 }],
+    'time in the cache is not play time, and the restored play is not also a quit');
 });
 
 test('owner exclusion flag and read depth travel with events', async () => {

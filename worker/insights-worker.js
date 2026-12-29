@@ -1,7 +1,8 @@
 // nishad-insights: first-party Insights collector and owner reports for nishad.ai.
 //
 //   POST /v1/e       nishad.events.v1 batches (text/plain JSON or sendBeacon) -> Analytics Engine
-//   GET  /v1/public  headline totals for the public Activity tab (5-minute cache)
+//   GET  /v1/tier    consent tier only, no write (asked before a new visitor ID is created)
+//   GET  /v1/public  headline totals for the public Activity tab (5-minute shared cache)
 //   GET  /v1/report  owner-only aggregates (Authorization: Bearer INSIGHTS_OWNER_TOKEN)
 //   cron 30 0 * * *  per-day rollups of the previous 4 UTC days into D1 (worker/insights.sql)
 //
@@ -41,6 +42,7 @@ const RATE_LIMIT = 60;
 const RATE_WINDOW_MS = 60_000;
 const RATE_TRACKED_MAX = 5_000;
 const PUBLIC_TTL_MS = 300_000;
+const PUBLIC_FAILURE_TTL_MS = 30_000;
 const REPORT_TTL_MS = 60_000;
 const LIST_CAP = 50;
 const ROLLUP_DAYS = 4;
@@ -687,6 +689,7 @@ async function report(request, env, url) {
 // ---------- Public headline totals ----------
 
 let publicCache = null;
+let publicFailure = null;
 
 async function buildPublic(env, now) {
   const today = isoDay(now);
@@ -723,17 +726,68 @@ async function publicTotals(request, env) {
     return origin ? preflight(headers, 'GET, OPTIONS', '') : respond({ error: 'forbidden_origin' }, 403);
   }
   if (request.method !== 'GET') return respond({ error: 'method_not_allowed' }, 405, { ...headers, Allow: 'GET, OPTIONS' });
-  const cacheable = { ...headers, 'Cache-Control': 'public, max-age=300' };
   const now = Date.now();
+  const retry = rateLimited('p:', request.headers.get('CF-Connecting-IP'), now);
+  if (retry) return respond({ error: 'rate_limited' }, 429, { ...headers, 'Retry-After': String(retry) });
+  const cacheable = { ...headers, 'Cache-Control': 'public, max-age=300' };
   if (publicCache && now - publicCache.at >= 0 && now - publicCache.at < PUBLIC_TTL_MS) return respond(publicCache.body, 200, cacheable);
+  // A recent failure is answered from memory so a retry loop cannot drain the shared SQL quota.
+  if (publicFailure && now - publicFailure.at >= 0 && now - publicFailure.at < PUBLIC_FAILURE_TTL_MS) {
+    return respond({ error: publicFailure.code }, publicFailure.status, headers);
+  }
+  const key = publicCacheKey(request);
+  const shared = await sharedCache();
+  if (shared) {
+    try {
+      const hit = await shared.match(key);
+      if (hit && hit.ok) {
+        const body = await hit.json();
+        publicCache = { at: now, body };
+        return respond(body, 200, cacheable);
+      }
+    } catch { /* Fall through to a fresh query. */ }
+  }
   if (!sqlConfigured(env)) return respond({ error: 'not_configured' }, 503, headers);
   try {
     const body = await buildPublic(env, now);
     publicCache = { at: now, body };
+    publicFailure = null;
+    if (shared) {
+      try {
+        await shared.put(key, respond(body, 200, { 'Cache-Control': `public, max-age=${PUBLIC_TTL_MS / 1000}` }));
+      } catch { /* The in-memory copy still serves this isolate. */ }
+    }
     return respond(body, 200, cacheable);
   } catch (error) {
-    return failure(error, headers);
+    const failed = failure(error, headers);
+    publicFailure = { at: now, status: failed.status, code: error instanceof HttpError ? error.code : 'unavailable' };
+    return failed;
   }
+}
+
+// Shared across isolates in a data center (caches.default); absent in tests and previews.
+async function sharedCache() {
+  try {
+    return globalThis.caches?.default || null;
+  } catch {
+    return null;
+  }
+}
+
+const publicCacheKey = request => new Request(new URL(`/v1/public?schema=${PUBLIC_SCHEMA}`, request.url).href, { method: 'GET' });
+
+// ---------- GET /v1/tier ----------
+
+// Lets the tracker learn the consent tier before it creates a visitor ID. Nothing is written.
+function tierProbe(request) {
+  const origin = request.headers.get('Origin');
+  if (!ALLOWED_ORIGINS.includes(origin)) return respond({ error: 'forbidden_origin' }, 403);
+  const headers = cors(origin);
+  if (request.method === 'OPTIONS') return preflight(headers, 'GET, OPTIONS', '');
+  if (request.method !== 'GET') return respond({ error: 'method_not_allowed' }, 405, { ...headers, Allow: 'GET, OPTIONS' });
+  const retry = rateLimited('t:', request.headers.get('CF-Connecting-IP'), Date.now());
+  if (retry) return respond({ error: 'rate_limited' }, 429, { ...headers, 'Retry-After': String(retry) });
+  return respond({ tier: consentTier(request.cf?.country) }, 200, headers);
 }
 
 export default {
@@ -741,6 +795,7 @@ export default {
     const url = new URL(request.url);
     switch (url.pathname) {
       case '/v1/e': return collect(request, env, url);
+      case '/v1/tier': return tierProbe(request);
       case '/v1/public': return publicTotals(request, env);
       case '/v1/report': return report(request, env, url);
       default: return respond({ error: 'not_found' }, 404);
