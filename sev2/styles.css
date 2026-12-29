@@ -563,3 +563,7 @@ html, body {
   .ide-grid, .chaos-grid, .metrics-strip, .br-pillars, .wing-grid { grid-template-columns: 1fr; }
   .minimap-panel { display: none; }
 }
+
+/* Once the briefing closes, keep the Insights analytics pill (/assets/insights-consent.js) clear of the objective dock and wing toasts. */
+@media (max-width: 1340px) { :root:has(#briefing-overlay[hidden]) { --insights-pill-bottom: 184px; } }
+@media (max-width: 960px) { :root:has(#briefing-overlay[hidden]) { --insights-pill-bottom: max(262px, calc(env(safe-area-inset-bottom) + 256px)); } }

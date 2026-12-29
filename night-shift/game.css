@@ -7,3 +7,4 @@ dialog{width:min(510px,calc(100% - 28px));max-height:82dvh;overflow:auto;backgro
 @media(pointer:coarse){#pad{display:grid}#action{left:auto;transform:none;right:14px;max-width:50%}#controls{display:none}}
 @media(max-width:720px){header{gap:8px;padding:10px}.loc,footer span:last-child{display:none}.tools button{padding:7px 9px}.intro{max-width:320px}#cover{background:linear-gradient(90deg,#07151cea,#07151c9c 72%,#07151c44)}#hud{top:62px}footer{min-height:12px}.intro h1{font-size:5.8rem}}
 @media(max-height:570px){.intro h1{font-size:3.8rem}.intro h1 br{display:none}.intro p{margin:4px 0 8px}.intro h2{margin:5px 0}.intro small{margin-top:4px}#hud{top:62px}}
+/* Keep the Insights analytics pill above the footer and the touch pad. */:root{--insights-pill-bottom:46px}@media(pointer:coarse){:root{--insights-pill-bottom:140px}}

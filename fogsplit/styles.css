@@ -1434,3 +1434,7 @@ body.benchmarking .viewport { pointer-events: none; }
 .sentinel-stage-body { color: var(--text-soft); line-height: 1.32; }
 
 
+
+/* Keep the Insights analytics pill (/assets/insights-consent.js) above the bottom HUD dock. */
+:root { --insights-pill-bottom: calc(max(12px, env(safe-area-inset-bottom)) + 56px); }
+@media (max-width: 640px) { :root { --insights-pill-bottom: calc(max(12px, env(safe-area-inset-bottom)) + 112px); } }
