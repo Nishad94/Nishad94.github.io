@@ -1,0 +1,669 @@
+// Insights tracker core (nishad.events.v1). Dependency-free and shared by the
+// homepage, blog, Studio and games. Never import homepage-only modules here.
+//
+// Public API (stable; the games PR builds on it):
+//   track(name, props)            -> boolean  queue an allowlisted event
+//   setSection(section)           -> void     current section; emits section_view on change
+//   startGame(game, { mode, resumed, reached }) -> boolean  game_start (mode + resumed flag);
+//                                  play time accrues as heartbeats; `reached` seeds the
+//                                  furthest funnel step from a restored save, silently
+//   gameMilestone(game, id)       -> boolean  funnel step or feature id (deduped per game session)
+//   endGame(game, reason='quit')  -> boolean  game_end with the furthest funnel step reached
+//   markActive()                  -> void     counts as user activity (e.g. game input)
+//   trackTerminalCommand(cmd)     -> boolean  allowlisted command name or 'ai_prompt'
+//   watchReadDepth(element)       -> void     blog read depth 25/50/75/100
+//   flush(reason)                 -> void     send queued events now
+//   init(), getInsightsState(), setChoice('on'|'anon'|'off'), onInsightsChange(fn)
+import {
+  CTAS, EVENT_SCHEMA, GAMES, GAME_END_REASONS, IN_APP, LIMITS, PREVIEW_ORIGIN, PRODUCTION_ORIGIN,
+  READ_DEPTHS, REF_PARAM_SOURCES, SECTIONS, SOURCES, STORAGE_KEYS, TERMINAL_COMMANDS, TIERS,
+  isGame, isFunnelStep, isMilestone, isMode, funnelIndex, normalizeEvent, normalizePath, pageInfo, referrerDomain, sourceFromReferrer
+} from './insights-catalog.js';
+import { INSIGHTS_ENDPOINT } from '../deployment.js';
+
+const GLOBAL_KEY = Symbol.for('nishad.insights.tracker.v1');
+const ID_PATTERN = /^[a-f0-9]{32}$/;
+const PUBLIC_EVENTS = new Set(['section_view', 'read_depth', 'cta', 'terminal_cmd', 'game_start', 'game_milestone', 'game_end']);
+
+// Engaged time: the tab is visible and the user was active within the window.
+export class EngagementClock {
+  constructor(now, { visible = true, activeWindowMs = LIMITS.activeWindowMs } = {}) {
+    this.window = activeWindowMs;
+    this.visible = visible;
+    this.lastActive = now;
+    this.lastTick = now;
+    this.pendingMs = 0;
+    this.totalMs = 0;
+  }
+
+  tick(now) {
+    if (now <= this.lastTick) return;
+    if (this.visible) {
+      const end = Math.min(now, this.lastActive + this.window);
+      if (end > this.lastTick) {
+        this.pendingMs += end - this.lastTick;
+        this.totalMs += end - this.lastTick;
+      }
+    }
+    this.lastTick = now;
+  }
+
+  activity(now) {
+    this.tick(now);
+    this.lastActive = Math.max(this.lastActive, now);
+  }
+
+  setVisible(visible, now) {
+    this.tick(now);
+    this.visible = visible;
+    if (visible) this.lastActive = Math.max(this.lastActive, now);
+  }
+
+  // Whole seconds accrued since the last take; the remainder carries over.
+  take(now) {
+    this.tick(now);
+    const seconds = Math.floor(this.pendingMs / 1000);
+    this.pendingMs -= seconds * 1000;
+    return seconds;
+  }
+
+  totalSeconds(now) {
+    this.tick(now);
+    return Math.floor(this.totalMs / 1000);
+  }
+}
+
+export function detectDevice(nav = {}) {
+  const ua = String(nav.userAgent || '');
+  const touch = Number(nav.maxTouchPoints) || 0;
+  const uad = nav.userAgentData && typeof nav.userAgentData === 'object' ? nav.userAgentData : null;
+  const platform = typeof uad?.platform === 'string' ? uad.platform.toLowerCase().replace(/\s+/g, '') : '';
+  let os = 'other';
+  if (/iphone|ipod/i.test(ua)) os = 'ios';
+  else if (/ipad/i.test(ua) || (/macintosh/i.test(ua) && touch > 1)) os = 'ipados';
+  else if (platform === 'android' || /android/i.test(ua)) os = 'android';
+  else if (platform === 'chromeos' || /\bcros\b/i.test(ua)) os = 'chromeos';
+  else if (platform === 'windows' || /windows/i.test(ua)) os = 'windows';
+  else if (platform === 'macos' || /macintosh|mac os x/i.test(ua)) os = 'macos';
+  else if (platform === 'linux' || /linux/i.test(ua)) os = 'linux';
+  let device = 'desktop';
+  if (os === 'ios') device = 'phone';
+  else if (os === 'ipados') device = 'tablet';
+  else if (os === 'android') {
+    device = platform === 'android' && typeof uad.mobile === 'boolean'
+      ? (uad.mobile ? 'phone' : 'tablet')
+      : (/mobile/i.test(ua) ? 'phone' : 'tablet');
+  } else if (uad?.mobile === true) device = 'phone';
+  return { device, os };
+}
+
+export function detectInApp(userAgent) {
+  const ua = String(userAgent || '');
+  if (/Instagram/i.test(ua)) return 'instagram';
+  if (/FBAN|FBAV|FB_IAB|FBIOS|FB4A/i.test(ua)) return 'facebook';
+  if (/LinkedInApp/i.test(ua)) return 'linkedin';
+  if (/TwitterAndroid|Snapchat|musical_ly|BytedanceWebview|TikTok|Pinterest|Line\/\d|GSA\/\d|; wv\)/i.test(ua)) return 'other';
+  return 'none';
+}
+
+// Order: allowlisted ?ref= / utm_source, referrer host mapping, in-app marker, direct.
+export function attributionSource({ refParam = '', referrer = '', inapp = 'none' } = {}) {
+  const ref = referrerDomain(referrer);
+  const param = String(refParam || '').trim().toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(REF_PARAM_SOURCES, param)) return { source: REF_PARAM_SOURCES[param], ref };
+  if (ref) return { source: sourceFromReferrer(ref), ref };
+  if (['instagram', 'facebook', 'linkedin'].includes(inapp)) return { source: inapp, ref };
+  return { source: 'direct', ref };
+}
+
+// Removes ref and utm_* parameters; returns the cleaned relative URL or null if unchanged.
+export function stripCampaignParams(href) {
+  let url;
+  try { url = new URL(href); } catch { return null; }
+  const keys = [...url.searchParams.keys()].filter(key => key === 'ref' || key.toLowerCase().startsWith('utm_'));
+  if (!keys.length) return null;
+  for (const key of new Set(keys)) url.searchParams.delete(key);
+  return url.pathname + url.search + url.hash;
+}
+
+export function privacySignal(nav = {}) {
+  return nav.globalPrivacyControl === true || nav.doNotTrack === '1' || nav.doNotTrack === 'yes';
+}
+
+export function readChoice(storage) {
+  try {
+    const value = storage?.getItem(STORAGE_KEYS.choice);
+    if (['on', 'anon', 'off'].includes(value)) return value;
+    const legacy = storage?.getItem(STORAGE_KEYS.legacyConsent);
+    if (legacy === 'no') return 'off';
+  } catch { /* Storage unavailable: default choice, nothing stored. */ }
+  return '';
+}
+
+export function newId(crypto) {
+  return [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('');
+}
+
+function readJson(storage, key) {
+  try {
+    const raw = storage?.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeJson(storage, key, value) {
+  try { storage?.setItem(key, JSON.stringify(value)); return true; } catch { return false; }
+}
+
+function remove(storage, ...keys) {
+  for (const key of keys) {
+    try { storage?.removeItem(key); } catch { /* Nothing else to clear. */ }
+  }
+}
+
+export function validVisitor(record, now) {
+  return !!record && ID_PATTERN.test(record.id) && Number.isFinite(record.created) &&
+    record.created <= now && now - record.created < LIMITS.visitorLifetimeMs ? record : null;
+}
+
+export function validSession(record, now) {
+  return !!record && ID_PATTERN.test(record.id) && Number.isFinite(record.last) && record.last <= now &&
+    now - record.last < LIMITS.sessionTimeoutMs ? record : null;
+}
+
+export function createTracker(env = {}) {
+  const win = env.window || null;
+  const doc = env.document || null;
+  const nav = env.navigator || {};
+  const loc = env.location || { href: '', origin: '', pathname: '' };
+  const storage = env.storage === undefined ? null : env.storage;
+  const crypto = env.crypto;
+  const now = env.now || (() => Date.now());
+  const endpoint = typeof env.endpoint === 'string' ? env.endpoint.replace(/\/+$/, '') : '';
+  const fetchImpl = env.fetch || null;
+  const beacon = env.sendBeacon || null;
+  const timers = {
+    set: env.setTimeout || ((fn, ms) => setTimeout(fn, ms)),
+    clear: env.clearTimeout || (id => clearTimeout(id)),
+    every: env.setInterval || ((fn, ms) => setInterval(fn, ms)),
+    stop: env.clearInterval || (id => clearInterval(id))
+  };
+
+  const listeners = new Set();
+  const s = {
+    started: false, info: null, mode: 'none', choice: '', blocked: false, tier: null,
+    sid: '', vid: '', visitorNew: false, visitorStored: false, sessionStored: false,
+    source: 'direct', ref: '', device: 'desktop', os: 'other', inapp: 'none',
+    section: null, explicitSection: false, queue: [], pageViewPending: false,
+    clock: null, game: null, lastGame: null, sentMilestones: new Set(),
+    maxDepth: 0, readTargets: [], readSent: new Set(), lastExit: '', lastActivity: 0, lastMeasure: 0,
+    lastSessionWrite: 0, interval: null, firstFlushTimer: null, firstFlushDone: false
+  };
+
+  const visible = () => !doc || doc.visibilityState !== 'hidden';
+  const sending = () => s.started && !!s.info && s.mode !== 'none' && !s.blocked && s.choice !== 'off';
+  const owner = () => { try { return storage?.getItem(STORAGE_KEYS.owner) === '1'; } catch { return false; } };
+  // Consent-required visitors get nothing written to storage until they choose 'on'.
+  const storageHeld = () => s.tier === 'required' && s.choice !== 'on';
+
+  function status() {
+    if (!endpoint) return 'disabled';
+    if (s.blocked) return 'blocked';
+    if (s.choice === 'off') return 'off';
+    return 'on';
+  }
+
+  function getState() {
+    return {
+      status: status(), choice: s.choice, tier: s.tier, mode: s.mode, page: s.info?.page || '',
+      identified: !!s.vid && s.choice !== 'anon',
+      prompt: status() === 'on' && s.tier === 'required' && s.choice === ''
+    };
+  }
+
+  function notify() {
+    const state = getState();
+    for (const listener of listeners) {
+      try { listener(state); } catch { /* A broken listener must not stop tracking. */ }
+    }
+  }
+
+  function persistVisitor() {
+    if (!s.vid || s.choice === 'anon' || s.visitorStored || storageHeld()) return;
+    if (writeJson(storage, STORAGE_KEYS.visitor, { id: s.vid, created: now(), firstSession: s.sid })) s.visitorStored = true;
+  }
+
+  function persistSession(force = false) {
+    if (!s.visitorStored || !s.sid || storageHeld()) return;
+    const t = now();
+    if (!force && t - s.lastSessionWrite < 15000) return;
+    const existing = readJson(storage, STORAGE_KEYS.session);
+    const start = existing?.id === s.sid && Number.isFinite(existing.start) ? existing.start : t;
+    if (writeJson(storage, STORAGE_KEYS.session, { id: s.sid, start, last: t, source: s.source, ref: s.ref })) {
+      s.sessionStored = true;
+      s.lastSessionWrite = t;
+    }
+  }
+
+  function clearIdentity() {
+    remove(storage, STORAGE_KEYS.visitor, STORAGE_KEYS.session, STORAGE_KEYS.legacyVisitor);
+    s.visitorStored = false;
+    s.sessionStored = false;
+  }
+
+  function queue(event) {
+    if (!sending()) return false;
+    const normalized = event.n === 'page_view' ? event : normalizeEvent(event);
+    if (!normalized) return false;
+    s.queue.push(normalized);
+    if (s.queue.length >= LIMITS.maxQueuedEvents) flush('overflow');
+    return true;
+  }
+
+  function pageView() {
+    s.pageViewPending = true;
+    s.queue.push({ n: 'page_view', sec: null });
+  }
+
+  function resolvePageView() {
+    if (!s.pageViewPending) return;
+    for (const event of s.queue) if (event.n === 'page_view' && !event.sec) event.sec = s.section;
+    s.pageViewPending = false;
+  }
+
+  function exitEvent(t) {
+    const game = s.game || s.lastGame;
+    const event = {
+      n: 'exit', sec: s.section, s: Math.min(LIMITS.maxExitSeconds, s.clock.totalSeconds(t)),
+      d: Math.max(0, Math.min(100, s.maxDepth)), item: game?.id || '', last: game?.last || ''
+    };
+    const signature = JSON.stringify(event);
+    if (signature === s.lastExit) return null;
+    s.lastExit = signature;
+    return event;
+  }
+
+  function collect(reason) {
+    const t = now();
+    const engaged = Math.min(LIMITS.maxEngageSeconds, s.clock.take(t));
+    if (engaged >= 1) s.queue.push({ n: 'engage', sec: s.section, s: engaged });
+    if (s.game) {
+      if (reason === 'pagehide') endActiveGame('quit', t);
+      else {
+        const played = Math.min(LIMITS.maxEngageSeconds, s.game.clock.take(t));
+        if (played >= 1) s.queue.push({ n: 'game_heartbeat', item: s.game.id, s: played });
+      }
+    }
+    if (reason === 'hidden' || reason === 'pagehide') {
+      const exit = exitEvent(t);
+      if (exit) s.queue.push(exit);
+    }
+  }
+
+  function body(events) {
+    const consent = s.choice === 'on' ? 'granted' : s.choice === 'anon' ? 'anon' : 'default';
+    return JSON.stringify({
+      v: EVENT_SCHEMA, sid: s.sid, ...(s.vid && s.choice !== 'anon' ? { vid: s.vid } : {}),
+      ctx: {
+        page: s.info.page, device: s.device, os: s.os, inapp: s.inapp, source: s.source, ref: s.ref,
+        new: s.visitorNew && s.choice !== 'anon', owner: owner(), consent
+      },
+      events
+    });
+  }
+
+  function handleResponse(data) {
+    if (!data || !TIERS.includes(data.tier) || !sending()) return;
+    const changed = s.tier !== data.tier;
+    s.tier = data.tier;
+    if ((s.tier === 'default' && s.choice === '') || s.choice === 'on') {
+      persistVisitor();
+      persistSession(true);
+    }
+    if (changed) notify();
+  }
+
+  function transmit(events, useBeacon) {
+    const url = `${endpoint}/v1/e${s.mode === 'dry' ? '?dry=1' : ''}`;
+    const payload = body(events);
+    if (useBeacon && beacon) {
+      try { if (beacon(url, payload)) return; } catch { /* Fall back to fetch. */ }
+    }
+    if (!fetchImpl) return;
+    try {
+      fetchImpl(url, {
+        method: 'POST', body: payload, keepalive: true, credentials: 'omit',
+        referrerPolicy: 'no-referrer', cache: 'no-store'
+      }).then(response => response.ok ? response.json() : null).then(handleResponse).catch(() => {});
+    } catch { /* Blocked by an extension or offline: the site keeps working. */ }
+  }
+
+  function flush(reason = 'manual') {
+    if (!sending()) { s.queue = []; return; }
+    collect(reason);
+    if (!s.queue.length) return;
+    resolvePageView();
+    const events = s.queue.map(normalizeEvent).filter(Boolean);
+    s.queue = [];
+    s.firstFlushDone = true;
+    persistSession();
+    const useBeacon = reason === 'hidden' || reason === 'pagehide';
+    for (let i = 0; i < events.length; i += LIMITS.maxEvents) transmit(events.slice(i, i + LIMITS.maxEvents), useBeacon);
+  }
+
+  function activity() {
+    if (!s.started || !s.clock) return;
+    const t = now();
+    if (s.lastActivity && t - s.lastActivity > LIMITS.sessionTimeoutMs && sending()) rotateSession(t);
+    s.lastActivity = t;
+    s.clock.activity(t);
+    s.game?.clock.activity(t);
+    if (s.sessionStored) persistSession();
+  }
+
+  function rotateSession(t) {
+    flush('timeout');
+    s.sid = newId(crypto);
+    s.source = 'direct';
+    s.ref = '';
+    s.visitorNew = false;
+    s.lastExit = '';
+    s.clock = new EngagementClock(t, { visible: visible() });
+    pageView();
+    if (s.visitorStored) persistSession(true);
+  }
+
+  function setSection(section) {
+    if (!SECTIONS.includes(section) || !s.info) return;
+    if (!s.explicitSection && !s.firstFlushDone) {
+      s.section = section;
+      s.explicitSection = true;
+      return;
+    }
+    s.explicitSection = true;
+    if (section === s.section) return;
+    resolvePageView();
+    if (sending()) {
+      const engaged = Math.min(LIMITS.maxEngageSeconds, s.clock.take(now()));
+      if (engaged >= 1) s.queue.push({ n: 'engage', sec: s.section, s: engaged });
+    }
+    s.section = section;
+    if (queue({ n: 'section_view', sec: section })) flush('section');
+  }
+
+  function endActiveGame(reason, t = now()) {
+    const game = s.game;
+    if (!game) return false;
+    const played = Math.min(LIMITS.maxEngageSeconds, game.clock.take(t));
+    s.game = null;
+    s.lastGame = { id: game.id, last: game.last };
+    return queue({ n: 'game_end', item: game.id, detail: reason, last: game.last, s: played });
+  }
+
+  // options: { mode = 'default', resumed = false, reached = '' }. `reached` seeds the
+  // furthest funnel step from restored progress without emitting anything.
+  function startGame(game, options = {}) {
+    if (!isGame(game)) return false;
+    const opts = options && typeof options === 'object' ? options : {};
+    const mode = opts.mode === undefined ? 'default' : opts.mode;
+    if (!isMode(game, mode)) return false;
+    if (s.game) endActiveGame(s.game.id === game ? 'restart' : 'quit');
+    const t = now();
+    s.game = {
+      id: game, last: isFunnelStep(game, opts.reached) ? opts.reached : '',
+      clock: new EngagementClock(t, { visible: visible() })
+    };
+    s.sentMilestones = new Set([...s.sentMilestones].filter(key => !key.startsWith(game + ':')));
+    return queue({ n: 'game_start', item: game, detail: mode, r: opts.resumed === true });
+  }
+
+  // Funnel steps or feature ids, deduplicated per game session. Only a funnel
+  // step further than the current one advances the drop-off point (`last`).
+  function gameMilestone(game, milestone) {
+    if (!isMilestone(game, milestone)) return false;
+    if (s.game?.id === game && funnelIndex(game, milestone) > funnelIndex(game, s.game.last)) s.game.last = milestone;
+    const key = `${game}:${milestone}`;
+    if (s.sentMilestones.has(key)) return false;
+    s.sentMilestones.add(key);
+    return queue({ n: 'game_milestone', item: game, detail: milestone });
+  }
+
+  function endGame(game, reason = 'quit') {
+    if (!isGame(game) || !GAME_END_REASONS.includes(reason)) return false;
+    if (s.game?.id === game) return endActiveGame(reason);
+    return queue({ n: 'game_end', item: game, detail: reason, last: '', s: 0 });
+  }
+
+  function trackTerminalCommand(command) {
+    const name = typeof command === 'string' ? command.trim().toLowerCase() : '';
+    return queue({ n: 'terminal_cmd', item: TERMINAL_COMMANDS.includes(name) ? name : 'ai_prompt' });
+  }
+
+  function track(name, props = {}) {
+    if (!PUBLIC_EVENTS.has(name) || !props || typeof props !== 'object') return false;
+    switch (name) {
+      case 'section_view':
+        if (!SECTIONS.includes(props.section)) return false;
+        setSection(props.section);
+        return true;
+      case 'read_depth':
+        return READ_DEPTHS.includes(props.depth) && queue({ n: 'read_depth', d: props.depth });
+      case 'cta':
+        return typeof props.id === 'string' && Object.prototype.hasOwnProperty.call(CTAS, props.id) && queue({ n: 'cta', item: props.id });
+      case 'terminal_cmd':
+        return trackTerminalCommand(props.command);
+      case 'game_start':
+        return startGame(props.game, { mode: props.mode, resumed: props.resumed, reached: props.reached });
+      case 'game_milestone':
+        return gameMilestone(props.game, props.milestone);
+      case 'game_end':
+        return endGame(props.game, props.reason);
+      default:
+        return false;
+    }
+  }
+
+  function measureDepth(force = false) {
+    if (!win || !doc?.documentElement) return;
+    const t = now();
+    if (!force && t - s.lastMeasure < 250) return;
+    s.lastMeasure = t;
+    const height = Math.max(doc.documentElement.scrollHeight || 0, doc.body?.scrollHeight || 0);
+    if (height > 0) s.maxDepth = Math.max(s.maxDepth, Math.min(100, Math.round(100 * ((win.scrollY || 0) + (win.innerHeight || 0)) / height)));
+    for (const element of s.readTargets) {
+      const rect = element.getBoundingClientRect?.();
+      if (!rect || rect.height <= 0) continue;
+      const progress = 100 * ((win.innerHeight || 0) - rect.top) / rect.height;
+      for (const depth of READ_DEPTHS) {
+        if (progress >= depth && !s.readSent.has(depth)) {
+          s.readSent.add(depth);
+          queue({ n: 'read_depth', d: depth });
+        }
+      }
+    }
+  }
+
+  function watchReadDepth(element) {
+    if (element && typeof element.getBoundingClientRect === 'function' && !s.readTargets.includes(element)) s.readTargets.push(element);
+  }
+
+  function setChoice(choice) {
+    if (!['on', 'anon', 'off'].includes(choice)) return getState();
+    const wasSending = sending();
+    try {
+      storage?.setItem(STORAGE_KEYS.choice, choice);
+      storage?.removeItem(STORAGE_KEYS.legacyConsent);
+    } catch { /* Preference applies to this page only. */ }
+    s.choice = choice;
+    if (choice === 'off') {
+      s.queue = [];
+      s.vid = '';
+      clearIdentity();
+    } else if (choice === 'anon') {
+      s.vid = '';
+      s.visitorNew = false;
+      clearIdentity();
+    } else if (s.vid || s.sid) {
+      if (!s.vid) { s.vid = newId(crypto); s.visitorNew = true; }
+      persistVisitor();
+      persistSession(true);
+    }
+    if (choice !== 'off' && !wasSending && sending()) {
+      const t = now();
+      if (!s.sid) startIdentity(t, { ref: '' });
+      s.clock = new EngagementClock(t, { visible: visible() });
+      s.lastExit = '';
+      pageView();
+      flush('choice');
+    }
+    notify();
+    return getState();
+  }
+
+  function startIdentity(t, params) {
+    const stored = s.choice === 'anon' ? null : validVisitor(readJson(storage, STORAGE_KEYS.visitor), t);
+    const session = stored || s.choice === 'on' ? validSession(readJson(storage, STORAGE_KEYS.session), t) : null;
+    if (stored) {
+      s.vid = stored.id;
+      s.visitorStored = true;
+    } else {
+      if (readJson(storage, STORAGE_KEYS.visitor)) remove(storage, STORAGE_KEYS.visitor);
+      if (s.choice !== 'anon') { s.vid = newId(crypto); s.visitorNew = true; }
+    }
+    if (session) {
+      s.sid = session.id;
+      s.source = SOURCES.includes(session.source) ? session.source : 'direct';
+      s.ref = typeof session.ref === 'string' ? referrerDomain('https://' + session.ref + '/') : '';
+      s.sessionStored = true;
+    } else {
+      s.sid = newId(crypto);
+      const attributed = attributionSource({ refParam: params.ref, referrer: doc?.referrer || '', inapp: s.inapp });
+      s.source = attributed.source;
+      s.ref = attributed.ref;
+    }
+    if (stored && stored.firstSession === s.sid) s.visitorNew = true;
+    if (s.visitorStored) persistSession(true);
+    if (s.choice === 'on') { persistVisitor(); persistSession(true); }
+  }
+
+  function init() {
+    if (s.started) return getState();
+    s.started = true;
+    const t = now();
+    const params = {};
+    try {
+      const url = new URL(loc.href);
+      params.ref = url.searchParams.get('ref') || url.searchParams.get('utm_source') || '';
+      const cleaned = stripCampaignParams(loc.href);
+      if (cleaned && win?.history?.replaceState) win.history.replaceState(win.history.state, '', cleaned);
+    } catch { params.ref = ''; }
+    s.info = pageInfo(normalizePath(loc.pathname));
+    s.mode = !endpoint || !s.info ? 'none' : loc.origin === PRODUCTION_ORIGIN ? 'live' : loc.origin === PREVIEW_ORIGIN ? 'dry' : 'none';
+    s.choice = readChoice(storage);
+    s.blocked = privacySignal(nav);
+    if (!crypto?.getRandomValues) s.mode = 'none';
+    remove(storage, STORAGE_KEYS.legacyVisitor);
+    if (s.blocked || s.choice === 'off') clearIdentity();
+    Object.assign(s, detectDevice(nav));
+    s.inapp = detectInApp(nav.userAgent);
+    if (!IN_APP.includes(s.inapp)) s.inapp = 'none';
+    s.section = s.info?.section || null;
+    s.clock = new EngagementClock(t, { visible: visible() });
+    s.lastActivity = t;
+    if (sending()) {
+      startIdentity(t, params);
+      pageView();
+    }
+    if (win && doc) {
+      const onActivity = () => activity();
+      for (const type of ['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll']) {
+        win.addEventListener(type, onActivity, { capture: true, passive: true });
+      }
+      let lastMove = 0;
+      win.addEventListener('pointermove', () => {
+        const moved = now();
+        if (moved - lastMove > 1000) { lastMove = moved; activity(); }
+      }, { capture: true, passive: true });
+      win.addEventListener('scroll', () => measureDepth(), { passive: true });
+      doc.addEventListener('visibilitychange', () => {
+        const hidden = doc.visibilityState === 'hidden';
+        const at = now();
+        s.clock?.setVisible(!hidden, at);
+        s.game?.clock.setVisible(!hidden, at);
+        if (hidden) { measureDepth(true); flush('hidden'); }
+      });
+      win.addEventListener('pagehide', () => { measureDepth(true); flush('pagehide'); });
+      doc.addEventListener('click', event => {
+        const target = event.target?.closest?.('[data-insights-cta]');
+        const id = target?.getAttribute('data-insights-cta');
+        if (id) track('cta', { id });
+      }, { capture: true });
+      win.addEventListener('storage', event => {
+        if (event.key !== STORAGE_KEYS.choice) return;
+        const choice = readChoice(storage);
+        if (choice !== s.choice) {
+          s.choice = choice;
+          if (choice === 'off' || choice === 'anon') { s.queue = []; s.vid = ''; }
+          notify();
+        }
+      });
+      const first = () => {
+        if (s.firstFlushTimer !== null) { timers.clear(s.firstFlushTimer); s.firstFlushTimer = null; }
+        if (!s.firstFlushDone) { measureDepth(true); flush('load'); }
+      };
+      if (doc.readyState === 'complete') s.firstFlushTimer = timers.set(first, 0);
+      else {
+        win.addEventListener('load', first, { once: true });
+        s.firstFlushTimer = timers.set(first, 3000);
+      }
+      s.interval = timers.every(() => flush('interval'), LIMITS.flushIntervalMs);
+    }
+    notify();
+    return getState();
+  }
+
+  return {
+    init, track, setSection, startGame, gameMilestone, endGame, trackTerminalCommand, watchReadDepth,
+    flush, setChoice, getState,
+    markActive: activity,
+    onChange(listener) {
+      if (typeof listener !== 'function') return () => {};
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    _state: s
+  };
+}
+
+function browserTracker() {
+  const existing = globalThis[GLOBAL_KEY];
+  if (existing) return existing;
+  let storage = null;
+  try { storage = globalThis.localStorage || null; } catch { storage = null; }
+  const tracker = createTracker(typeof window === 'undefined' ? { endpoint: '' } : {
+    window, document, navigator, location, storage, crypto: globalThis.crypto,
+    endpoint: INSIGHTS_ENDPOINT,
+    fetch: typeof fetch === 'function' ? (...args) => fetch(...args) : null,
+    sendBeacon: typeof navigator.sendBeacon === 'function' ? (url, data) => navigator.sendBeacon(url, data) : null
+  });
+  globalThis[GLOBAL_KEY] = tracker;
+  return tracker;
+}
+
+// Every module copy (e.g. ?v= cache-busted URLs) shares one tracker per page.
+export const init = () => browserTracker().init();
+export const track = (name, props) => browserTracker().track(name, props);
+export const setSection = section => browserTracker().setSection(section);
+export const startGame = (game, options) => browserTracker().startGame(game, options);
+export const gameMilestone = (game, milestone) => browserTracker().gameMilestone(game, milestone);
+export const endGame = (game, reason) => browserTracker().endGame(game, reason);
+export const markActive = () => browserTracker().markActive();
+export const trackTerminalCommand = command => browserTracker().trackTerminalCommand(command);
+export const watchReadDepth = element => browserTracker().watchReadDepth(element);
+export const flush = reason => browserTracker().flush(reason);
+export const getInsightsState = () => browserTracker().getState();
+export const setChoice = choice => browserTracker().setChoice(choice);
+export const onInsightsChange = listener => browserTracker().onChange(listener);
+export const GAME_IDS = Object.freeze(Object.keys(GAMES));
