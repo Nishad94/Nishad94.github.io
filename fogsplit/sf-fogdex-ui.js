@@ -3,6 +3,7 @@ import { renderSfCreatureArt } from './sf-creature-art.js';
 import { SF_MAX_HP, SF_MOVES, SF_TYPE_HELP, createSfBattle, advanceSfBattle } from './sf-battle.js';
 import { renderSfGolf } from './sf-golf.js';
 import { renderSfCycling } from './sf-cycling.js';
+import { gameMilestone } from '../assets/game-bridge.js';
 
 const dayNow = () => Math.floor(Date.now() / 86_400_000);
 const challengeNames = { golf: 'Presidio Short Course', cycling: 'Embarcadero Ride' };
@@ -92,7 +93,10 @@ export function mountSfFogdex({ body, heading, eyebrow, read, write, conditions,
       report.setAttribute('role', 'status');
       if (idFound) report.append(creatureCard(idFound, () => habitat(id, true)));
       else report.append(text('p', `No tracks right now. ${clue ?? ''}`));
-      if (!wasDone && state().surveyDay === day) report.append(text('strong', 'Daily survey logged.'));
+      if (!wasDone && state().surveyDay === day) {
+        report.append(text('strong', 'Daily survey logged.'));
+        gameMilestone('fogsplit', 'daily-survey');
+      }
       body.append(report);
       if (!idFound) scanButton.focus();
     } else {
@@ -162,7 +166,7 @@ export function mountSfFogdex({ body, heading, eyebrow, read, write, conditions,
       ? 'Lark: “My Tide partner can pick up the signal. Show me how you and your companion work together.”'
       : 'Complete The Missing Fog and befriend a companion to unlock the match.'));
     if (read().introDone && data.active) body.append(button(data.badge ? 'Start a friendly rematch' : 'Start friendly match', () =>
-      battle(createSfBattle(SF_CREATURES[state().active].type, 'Tide')), true));
+      { gameMilestone('fogsplit', 'battle-started'); battle(createSfBattle(SF_CREATURES[state().active].type, 'Tide')); }, true));
     body.append(back());
   }
 
@@ -244,6 +248,7 @@ export function mountSfFogdex({ body, heading, eyebrow, read, write, conditions,
     const render = id === 'golf' ? renderSfGolf : renderSfCycling;
     cleanup = render(play, {
       onFinish, button, text, focusTarget,
+      onStart: () => gameMilestone('fogsplit', `${id}-started`),
       followTarget: spot => focusTarget(spot, { continuous: true })
     });
   }

@@ -26,6 +26,8 @@ import {
 } from './sim.js?v=44';
 import { createCampusWorld } from './world.js?v=44';
 import { createSoundEngine } from './audio.js?v=44';
+import { startGame, gameMilestone, endGame, reportMilestones, keepActiveWhile, furthestStep } from '../assets/game-bridge.js?v=44';
+import { sev1Funnel, sev1Milestones } from './milestones.js?v=44';
 
 const SAVE_KEY = 'nishad_monsoon_lake_v1';
 
@@ -167,6 +169,47 @@ function availablePoints() {
 
 // Auto-save is intentionally disabled so every refresh starts fresh; use saveGameManually() from ≡ Menu.
 function persistState() {}
+
+// Insights: allowlisted ids and counts only. Questions, replies and notes never leave the game.
+const insights = { started: false, restoring: false, completed: false, seen: new Set() };
+const sev1Feature = (id) => { if (insights.started) gameMilestone('sev1', id); };
+
+function trackSev1Progress() {
+  if (!insights.started || insights.restoring) return;
+  try {
+    reportMilestones('sev1', insights.seen, sev1Milestones(MISSIONS, game));
+    if (!insights.completed && game.completedMissions.has(MISSIONS[MISSIONS.length - 1].id)) {
+      insights.completed = true;
+      endGame('sev1', 'complete');
+    }
+  } catch (_) { /* Insights never interrupt play. */ }
+}
+
+// Starting again (e.g. from a loaded save) ends the previous run as a restart; `reached` seeds the drop-off point.
+function beginSev1Run(resumed) {
+  insights.started = true;
+  startGame('sev1', { mode: 'default', resumed, reached: furthestStep(sev1Funnel(MISSIONS), insights.seen) });
+}
+
+// The arrival card starts the run whether the player drives in or skips it.
+function beginSev1Arrival() {
+  if (insights.started) return;
+  beginSev1Run(false);
+  if (game.personaId !== 'engineer') sev1Feature('persona-changed');
+  // Cutscenes play without input; sample them as activity on a slow timer while visible.
+  keepActiveWhile(() => Boolean(activeCutscene) && !cutsceneOverlay.hidden);
+}
+
+// A loaded save seeds progress silently: only achievements made after loading are reported.
+function restoreSev1Game() {
+  insights.restoring = true;
+  try {
+    return loadGameManually();
+  } finally {
+    insights.restoring = false;
+    try { insights.seen = new Set(sev1Milestones(MISSIONS, game)); } catch (_) {}
+  }
+}
 
 function saveGameManually() {
   try {
@@ -522,6 +565,7 @@ world.setFamilyFriendly?.(game.familyFriendly);
 if (game.powerUps.has('chai_sprint')) world.setSpeedMultiplier?.(1.4);
 
 function updateHud() {
+  trackSev1Progress();
   const m = currentMission();
   const guidance = getMissionGuidance({
     missionId: game.missionId,
@@ -768,6 +812,7 @@ function playCutscene(cutsceneId, onComplete) {
 
 csSkip.addEventListener('click', () => {
   audio.unlock();
+  if (activeCutscene) sev1Feature('cutscene-skipped');
   activeCutscene?.finish();
 });
 
@@ -881,6 +926,7 @@ function updateGoalDistance() {
 
 btnGoalHint?.addEventListener('click', () => {
   audio.unlock();
+  sev1Feature('hint-used');
   audio.playUiClick();
   const target = getTargetEntityCoords(latestGuidance?.targetEntityId);
   const hint = target
@@ -893,6 +939,7 @@ btnGoalHint?.addEventListener('click', () => {
 
 btnGoalGuide?.addEventListener('click', () => {
   audio.unlock();
+  sev1Feature('guide-used');
   audio.playUiClick();
   const target = getTargetEntityCoords(latestGuidance?.targetEntityId);
   if (!target) return;
@@ -1200,6 +1247,7 @@ function openCastModal(person) {
     modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
     modalSheet.querySelector('#btn-replay-voice').addEventListener('click', () => {
       audio.unlock();
+      sev1Feature('voice-replay');
       audio.speakNpcLine?.(person.id, currentReply);
     });
 
@@ -1252,6 +1300,7 @@ function openCastModal(person) {
       e.preventDefault();
       const question = aiInput.value.trim();
       if (question.length < 2) return;
+      sev1Feature('npc-chat');
       aiInput.disabled = true;
       aiSubmit.disabled = true;
       aiSubmit.textContent = 'Thinking…';
@@ -1620,6 +1669,7 @@ function openStationModal(station) {
 
     // Interactive custom Packing Table architecture builder for Mission 3
     modalSheet.querySelector('#btn-run-custom-arch')?.addEventListener('click', () => {
+      sev1Feature('custom-arch-run');
       const config = {};
       for (const key of Object.keys(ARCHITECTURE_OPTIONS)) {
         const sel = modalSheet.querySelector(`#arch-${key}`);
@@ -1693,6 +1743,7 @@ function renderPackingTableControls() {
 
 // 3. Pocket Notebook (Claim · Evidence · Remaining Doubt + Discarded Timeline Log!)
 function openNotebookModal() {
+  sev1Feature('notebook-opened');
   openModal(() => {
     const entries = [...game.notebook].map(id => NOTEBOOK_ENTRIES[id]).filter(Boolean);
     modalSheet.innerHTML = `
@@ -1812,6 +1863,7 @@ function openMenuModal() {
       audio.playUiClick();
       const savedOk = saveGameManually();
       if (savedOk) {
+        sev1Feature('save-game');
         showToast('💾 Progress saved! Use “Load Saved Game” in Menu anytime.');
         openMenuModal();
       } else {
@@ -1821,13 +1873,16 @@ function openMenuModal() {
     modalSheet.querySelector('#menu-load-game').addEventListener('click', () => {
       audio.unlock();
       audio.playUiClick();
-      if (loadGameManually()) {
+      if (restoreSev1Game()) {
+        beginSev1Run(true);
+        sev1Feature('save-loaded');
         closeModal();
         showToast(`📂 Loaded saved game — ${currentMission().title} (${getCurrentMiniLevelLabel()})!`);
       }
     });
     modalSheet.querySelector('#menu-persona').addEventListener('change', (e) => {
       game.personaId = e.target.value;
+      sev1Feature('persona-changed');
       if (csPersona) csPersona.value = game.personaId;
       updateHud();
       persistState();
@@ -1838,6 +1893,7 @@ function openMenuModal() {
       btn.addEventListener('click', () => {
         const z = ZONES[btn.dataset.jump];
         if (!z) return;
+        sev1Feature('fast-travel');
         world.teleportNear(z.position.x, z.position.z);
         closeModal();
         showToast(`Walked to ${z.name}`);
@@ -1846,6 +1902,7 @@ function openMenuModal() {
     modalSheet.querySelectorAll('[data-select-mission]').forEach((btn) => {
       btn.addEventListener('click', () => {
         game.missionId = btn.dataset.selectMission;
+        sev1Feature('chapter-jump');
         if (game.missionId === 'm3_offline_stage') {
           game.mood = 'golden';
           world.setMood('golden');
@@ -1861,9 +1918,11 @@ function openMenuModal() {
         || ((window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth <= 820) ? 'phone' : 'desktop');
       const next = cur === 'phone' ? 'desktop' : 'phone';
       try { localStorage.setItem('nishad_sev1_gfx_mode', next); } catch (_) {}
+      sev1Feature('phone-mode-toggled');
       window.location.reload();
     });
     modalSheet.querySelector('#menu-voices').addEventListener('click', () => {
+      sev1Feature('voices-toggled');
       audio.setVoiceEnabled?.(!audio.isVoiceEnabled?.());
       openMenuModal();
     });
@@ -1885,11 +1944,15 @@ function openMenuModal() {
       persistState();
       openMenuModal();
     });
-    modalSheet.querySelector('#menu-replay-intro').addEventListener('click', () => playCutscene('opening_drive'));
+    modalSheet.querySelector('#menu-replay-intro').addEventListener('click', () => {
+      sev1Feature('intro-replayed');
+      playCutscene('opening_drive');
+    });
     modalSheet.querySelector('#menu-notebook').addEventListener('click', openNotebookModal);
     modalSheet.querySelector('#menu-powerups').addEventListener('click', openPowerUpsModal);
     modalSheet.querySelector('#menu-debrief').addEventListener('click', openDebriefModal);
     modalSheet.querySelector('#menu-reset').addEventListener('click', () => {
+      endGame('sev1', 'restart');
       window.location.reload();
     });
   });
@@ -1897,6 +1960,7 @@ function openMenuModal() {
 
 // 5. Power-Ups & Scoreboard Modal
 function openPowerUpsModal() {
+  sev1Feature('powerups-opened');
   openModal(() => {
     const pts = availablePoints();
     modalSheet.innerHTML = `
@@ -1947,6 +2011,7 @@ function openPowerUpsModal() {
 
 // 6. Systems Codex Modal
 function openCodexModal() {
+  sev1Feature('codex-opened');
   openModal(() => {
     modalSheet.innerHTML = `
       <div class="sheet-head">
@@ -2041,6 +2106,7 @@ btnOpenMenu.addEventListener('click', () => { audio.unlock(); audio.playUiClick(
 btnToggleAudio.addEventListener('click', () => {
   audio.unlock();
   audio.toggleMute();
+  if (audio.isMuted()) sev1Feature('audio-muted');
   updateHud();
 });
 
@@ -2071,6 +2137,7 @@ if (!game.seenCutscenes.has('opening_drive')) {
       hudTop.hidden = false;
       game.seenCutscenes.add('opening_drive');
       game.started = true;
+      beginSev1Arrival();
       world.setPaused(false);
       updateHud();
       persistState();
@@ -2083,6 +2150,7 @@ if (!game.seenCutscenes.has('opening_drive')) {
   const firstKabir = cs.beats?.[0]?.lines?.find(l => l.speaker === 'kabir');
   if (firstKabir) audio.prefetchNpcLines?.([{ specialistId: 'kabir', text: firstKabir.text }]);
   csActions.querySelector('#cs-start-sound').addEventListener('click', () => {
+    beginSev1Arrival();
     audio.unlock();
     audio.setPerformanceMix?.('radio');
     audio.playGuitarStinger?.();

@@ -58,7 +58,7 @@ export function advanceSfCycling(state, elapsedMs, { pedal = false, brake = fals
   return next;
 }
 
-export function renderSfCycling(container, { onFinish, button, text, focusTarget, followTarget }) {
+export function renderSfCycling(container, { onFinish, onStart, button, text, focusTarget, followTarget }) {
   const doc = container.ownerDocument;
   const win = doc.defaultView;
   const root = text('section', '', 'sf-story-objective');
@@ -170,6 +170,7 @@ export function renderSfCycling(container, { onFinish, button, text, focusTarget
 
   function startRide() {
     if (disposed || state?.status === 'riding') return;
+    try { onStart?.(); } catch { /* Optional hook; the ride always starts. */ }
     clearHeld();
     startedAt = win.performance.now();
     lastFollow = 0;

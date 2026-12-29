@@ -330,7 +330,7 @@ export async function buildSite() {
   const { stdout } = await execFileAsync('git', ['log', '-1', '--format=%H%n%s']);
   const [head, subject] = stdout.trim().split(/\r?\n/);
   // A new entrypoint must not import a cached module from an older Pages release.
-  for (const directory of ['studio', 'studio/boards', 'fogsplit', 'fogsplit/pune']) {
+  for (const directory of ['studio', 'studio/boards', 'fogsplit', 'fogsplit/pune', 'night-shift']) {
     for (const name of await readdir(join(output, directory))) {
       if (!/\.(html|js)$/.test(name)) continue;
       const file = join(output, directory, name);
@@ -352,8 +352,8 @@ export async function buildSite() {
       filter: source => !source.endsWith('.md')
     });
     const coreFiles = gameDir === 'sev1'
-      ? ['index.html', 'styles.css', 'app.js', 'world.js', 'audio.js', 'scenario.js', 'sim.js']
-      : ['index.html', 'styles.css', 'app.js', 'world.js', 'audio.js', 'curriculum.js', 'py-runner.js', 'py-editor.js'];
+      ? ['index.html', 'styles.css', 'app.js', 'world.js', 'audio.js', 'scenario.js', 'sim.js', 'milestones.js', '../assets/game-bridge.js']
+      : ['index.html', 'styles.css', 'app.js', 'world.js', 'audio.js', 'curriculum.js', 'py-runner.js', 'py-editor.js', 'milestones.js', '../assets/game-bridge.js'];
     const gameHash = createHash('sha256');
     for (const name of coreFiles) {
       gameHash.update(await readFile(join(output, gameDir, name)));

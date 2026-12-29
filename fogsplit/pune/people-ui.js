@@ -3,6 +3,7 @@ import { INFERENCE_CHAT_ENDPOINT } from '../../deployment.js';
 import { askPerson } from './talk.js';
 import { LANDMARKS, worldOf } from './landmarks.js';
 import { isHumanWalker } from './remote-players.js';
+import { gameMilestone } from '../milestones.js';
 
 export const BADGE = {
   agent: ['AI agent', 'Fictional character played by AI'],
@@ -84,6 +85,7 @@ export function attachPeopleUi({ people, endpoint = INFERENCE_CHAT_ENDPOINT, ask
   async function send(text) {
     text = text.trim();
     if (!text || !current || isHumanWalker(current)) return;
+    gameMilestone('fogsplit', 'locals-talk');
     const person = current.person;
     bubble('user', text);
     const hist = histories.get(person.id) || [];

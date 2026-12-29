@@ -15,6 +15,8 @@ import { renderRequestCode } from './render-pool.js';
 import { createSubway, currentSubwayStop, SUBWAY_STATIONS } from './subway.js';
 import { mountCarriage } from './carriage.js';
 import { attachSfStory } from './sf-story-ui.js';
+import { startGame, reportMilestones, furthestStep, keepActiveWhile } from '../assets/game-bridge.js';
+import { FOGSPLIT_FUNNEL, fogsplitMode, isResumedSfStory, sfStoryMilestones, fogdexRewardFeature } from './milestones.js';
 import {
   createJournalState,
   recordInteriorVisit,
@@ -156,6 +158,7 @@ const world = createFogsplitWorld({
     hideWhisper();
     renderJournal();
     if (info?.isNew) {
+      fogMilestone('first-oddity');
       showCaption(`${oddity.icon} Logged in Field Journal · ${info.found}/${info.total}`);
     }
   },
@@ -165,6 +168,7 @@ const world = createFogsplitWorld({
     journalPopover.hidden = true;
     journalBtn.setAttribute('aria-expanded', 'false');
     recordInteriorVisit(journal, interior.mapId, interior.id);
+    fogMilestone(`interior-${interior.id}`);
     renderJournal();
   },
   onExitInterior() {
@@ -180,7 +184,10 @@ const sfStory = attachSfStory({
     if (world.isInteriorActive()) world.exitInterior();
     world.focusSfStory(spot, { continuous });
   },
-  onOpen: hideWhisper,
+  onOpen: () => {
+    hideWhisper();
+    fogMilestone('story-opened');
+  },
   getConditions: () => ({
     weather: cityEvo.rain > 0.01 ? 'rain' : 'dry',
     oddities: getMapJournalSummary(journal, 'sf').items.filter(item => item.discovered).map(item => item.id)
@@ -188,6 +195,54 @@ const sfStory = attachSfStory({
 });
 world.setReducedMotion(reducedMotion);
 document.getElementById('btn-motion').setAttribute('aria-pressed', String(reducedMotion));
+
+// Insights: allowlisted ids only. Chat, room ids, names, prompts and positions never leave the game.
+const insights = { started: false, pendingMap: null, city: null, seen: new Set(), early: [] };
+
+function fogMilestone(id) {
+  if (!id) return;
+  if (!insights.started) {
+    if (!insights.early.includes(id)) insights.early.push(id);
+    return;
+  }
+  reportMilestones('fogsplit', insights.seen, [id]);
+}
+
+function trackSfStory() {
+  try {
+    for (const id of sfStoryMilestones(sfStory.getProgress())) fogMilestone(id);
+  } catch { /* Insights never interrupt play. */ }
+}
+
+// The run starts in the first city that actually loads; later switches are city-* features.
+function trackCity(mapId) {
+  try {
+    if (insights.pendingMap && mapId !== insights.pendingMap) return;
+    insights.pendingMap = null;
+    if (!insights.started) {
+      const story = sfStory.getProgress();
+      for (const id of sfStoryMilestones(story)) insights.seen.add(id);
+      insights.started = true;
+      startGame('fogsplit', {
+        mode: fogsplitMode(mapId), resumed: isResumedSfStory(story), reached: furthestStep(FOGSPLIT_FUNNEL, insights.seen)
+      });
+      for (const id of insights.early.splice(0)) fogMilestone(id);
+    } else if (mapId !== insights.city) {
+      fogMilestone(`city-${mapId}`);
+    }
+    insights.city = mapId;
+  } catch { /* Insights never interrupt play. */ }
+}
+
+for (const type of ['pointerdown', 'wheel']) {
+  viewportEl.addEventListener(type, () => fogMilestone('first-interaction'), { once: true, passive: true, capture: true });
+}
+window.addEventListener('fogsplit:story', trackSfStory);
+window.addEventListener('fogsplit:reward', event => {
+  trackSfStory();
+  fogMilestone(fogdexRewardFeature(event.detail));
+});
+keepActiveWhile(() => world.getGatewayFlyoverState?.()?.active === true);
 
 function getMaxDepthForViewport() {
   return window.innerWidth < 768 ? 3 : 4;
@@ -197,7 +252,11 @@ const subwayPanel = document.getElementById('subway');
 const subwayButton = document.getElementById('btn-subway');
 const subway = createSubway({
   panel: subwayPanel, button: subwayButton, getLedger: () => ledger,
-  getState: () => simState, onFare: () => renderEconomyDesk()
+  getState: () => simState,
+  onFare: receipt => {
+    renderEconomyDesk();
+    if (receipt?.actor === 'human') fogMilestone('subway-ride');
+  }
 });
 const carriage = mountCarriage(document.getElementById('subway-passengers'), () => ledger.market.stocks);
 
@@ -331,6 +390,7 @@ function initShift(mapId, seed) {
   }
   renderJournal();
   updateHud();
+  trackCity(selectedMapId);
 }
 
 // Maps whose data is downloaded on demand (Pune). Everything else initialises synchronously.
@@ -408,6 +468,7 @@ async function flyGatewaySafe(connectorId, opts) {
   world.ensureMapBuilt('pune');
   const res = world.flyGateway(connectorId, opts);
   if (res?.ok) {
+    fogMilestone('gateway-tour');
     showCaption(res.reducedMotion
       ? `🌄 ${res.name} (Reduced Motion Overlook)`
       : `🌄 Gateway Flyover: ${res.name} (Drag to orbit)`);
@@ -550,6 +611,7 @@ window.addEventListener('keydown', e => {
   if (e.code === 'KeyV' && !world.isInteriorActive()) {
     e.preventDefault();
     const mode = world.toggleCameraView();
+    fogMilestone('camera-view');
     const btn = document.getElementById('btn-camera');
     const labels = { aerial: 'Skyline (V)', skyline: 'Flyover (V)', flyover: 'Aerial (V)' };
     if (btn) btn.textContent = labels[mode] || 'Skyline (V)';
@@ -590,7 +652,10 @@ journalBtn.addEventListener('click', e => {
   const open = journalPopover.hidden;
   journalPopover.hidden = !open;
   journalBtn.setAttribute('aria-expanded', String(open));
-  if (open) renderJournal();
+  if (open) {
+    renderJournal();
+    fogMilestone('journal-opened');
+  }
 });
 document.getElementById('btn-close-journal').addEventListener('click', () => {
   journalPopover.hidden = true;
@@ -1029,6 +1094,7 @@ async function joinRoom() {
   const room = mpRoomInput?.value || 'nyc-prime';
   const joined = await mp.join(room);
   if (!joined) return;
+  fogMilestone('multiplayer-joined');
   mpRoomInput.value = joined;
   window.history.replaceState(null, '', `#room=${joined}&map=${selectedMapId}`);
   showCaption(`Joined #${joined}`);
@@ -1249,6 +1315,7 @@ document.getElementById('sentinel-admin-view').addEventListener('click', e => {
 
 document.getElementById('btn-camera').addEventListener('click', e => {
   const mode = world.toggleCameraView();
+  fogMilestone('camera-view');
   const labels = { aerial: 'Skyline (V)', skyline: 'Flyover (V)', flyover: 'Aerial (V)' };
   e.currentTarget.textContent = labels[mode] || 'Skyline (V)';
   const msg = mode === 'flyover' ? 'Helicopter Flyover' : mode === 'skyline' ? 'Golden-Hour Skyline (Drag to orbit)' : 'Aerial City View';
@@ -1321,15 +1388,20 @@ window.__FOGSPLIT__ = {
 if (selectedMapId === 'pune' && !world.isMapReady('pune')) {
   const wantedMap = selectedMapId;
   selectedMapId = 'sf';
+  insights.pendingMap = wantedMap;
   initShift('sf', activeSeed);
-  loadThenInit(wantedMap, activeSeed);
+  loadThenInit(wantedMap, activeSeed).then(ok => {
+    if (ok) return;
+    insights.pendingMap = null;
+    trackCity(selectedMapId);
+  });
 } else {
   initShift(selectedMapId, activeSeed);
 }
 renderEvolutionDrawer();
 sentinel.verify();
 if (initialHashRoom) {
-  mp.join(initialHashRoom);
+  mp.join(initialHashRoom).then(joined => { if (joined) fogMilestone('multiplayer-joined'); });
 }
 
 let lastFrameAt = performance.now();
