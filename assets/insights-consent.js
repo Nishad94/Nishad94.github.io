@@ -100,12 +100,14 @@ export function mountInsightsControls(doc = document) {
   function render(current) {
     if (current.status === 'disabled') {
       status.textContent = '';
+      status.hidden = true;
       toggle.hidden = true;
       if (compact) control.hidden = true;
       closePrompt();
       return;
     }
     control.hidden = false;
+    status.hidden = false;
     status.textContent = statusText(current);
     toggle.hidden = current.status === 'blocked';
     toggle.textContent = current.status === 'off' ? 'Turn on' : 'Turn off';

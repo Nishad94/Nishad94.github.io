@@ -209,7 +209,7 @@ export function createTracker(env = {}) {
   const storageHeld = () => s.tier === 'required' && s.choice !== 'on';
 
   function status() {
-    if (!endpoint) return 'disabled';
+    if (!endpoint || (s.started && s.mode === 'none')) return 'disabled';
     if (s.blocked) return 'blocked';
     if (s.choice === 'off') return 'off';
     return 'on';
@@ -318,6 +318,11 @@ export function createTracker(env = {}) {
     if (!data || !TIERS.includes(data.tier) || !sending()) return;
     const changed = s.tier !== data.tier;
     s.tier = data.tier;
+    if (s.tier === 'required' && s.choice !== 'on') {
+      // Counted without any visitor identifier until the visitor allows one.
+      s.vid = '';
+      s.visitorNew = false;
+    }
     if ((s.tier === 'default' && s.choice === '') || s.choice === 'on') {
       persistVisitor();
       persistSession(true);

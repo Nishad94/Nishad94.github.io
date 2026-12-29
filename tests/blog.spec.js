@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import MarkdownIt from 'markdown-it';
 import { parsePost } from '../scripts/build-site.mjs';
 import { code } from './blog-fixture.mjs';
+import { INSIGHTS_ENDPOINT } from '../deployment.js';
 
 const slug = 'privacy-first-openclaw-image-stream';
 test.beforeEach(async ({ page }) => {
@@ -132,20 +133,19 @@ test('homepage activity renders build-time commits without calling the GitHub AP
       url: `https://github.com/Nishad94/Nishad94.github.io/commit/${sha}`
     }]
   } }));
-  await page.route('https://nishad-ai-proxy.nishad-ai.workers.dev/activity', route => route.fulfill({ json: {
-    schema: 'nishad.visitor-activity.v1',
+  await page.route(`${INSIGHTS_ENDPOINT}/v1/public`, route => route.fulfill({ json: {
+    schema: 'nishad.insights-public.v1',
     generated_at: new Date().toISOString(),
-    retention_days: 90,
-    today: { day: today, views: 7, visitors: 5 },
-    views_30d: 42,
-    visitor_days_30d: 31,
-    daily: [{ day: today, views: 7, visitors: 5 }]
+    today: { day: today, pageviews: 7, visitors: 5 },
+    last_30d: { pageviews: 42, visitors: 31, visits: 36 },
+    daily: [{ day: today, pageviews: 7, visitors: 5 }]
   } }));
   await page.goto('/#activity');
   await expect(page.locator('[data-view="activity"].view')).toBeVisible();
   await expect(page.locator('.tab[data-view="activity"]')).toHaveAttribute('aria-current', 'page');
   await expect(page.locator('#visitor-today-views')).toHaveText('7');
   await expect(page.locator('#visitor-month-views')).toHaveText('42');
+  await expect(page.locator('#visitor-month-days')).toHaveText('31');
   await expect(page.locator('#visitor-days .visitor-day')).toHaveCount(30);
   await expect(page.locator('#activity-summary')).toContainText('3 commits across 1 active days');
   expect(await page.locator('#activity-grid .activity-day').count()).toBeGreaterThanOrEqual(365);

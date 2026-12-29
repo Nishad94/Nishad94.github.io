@@ -11,7 +11,7 @@ import javascript from 'highlight.js/lib/languages/javascript';
 import typescript from 'highlight.js/lib/languages/typescript';
 import json from 'highlight.js/lib/languages/json';
 import python from 'highlight.js/lib/languages/python';
-import { PRIVATE_DASHBOARD_ORIGIN, ANALYTICS_ENDPOINT, PUBLIC_ACTIVITY_ENDPOINT } from '../deployment.js';
+import { ANALYTICS_ENDPOINT, INSIGHTS_ENDPOINT } from '../deployment.js';
 import { collectAgentCatalog, collectSkillCatalog } from './studio-server.mjs';
 import { publishedRuns } from './studio-history.mjs';
 import { fetchBoardsSnapshot } from './studio-boards.mjs';
@@ -224,7 +224,7 @@ export function renderBlog(allPosts) {
     })
   }) + '\n');
   files.set('analytics-pages.json', JSON.stringify(publicPageCatalog(posts)) + '\n');
-  files.set('dashboard_metrics/index.html', renderMetricsEntry(PRIVATE_DASHBOARD_ORIGIN));
+  files.set('dashboard_metrics/index.html', renderMetricsEntry());
   const listing = posts.length
     ? `<ol class="post-list">${posts.map(post => `<li><article>\n${date(post)}<h2><a href="/blog/${post.slug}/">${escape(post.title)}</a></h2>\n<p>${escape(post.description)}</p>${tags(post)}\n</article></li>`).join('\n')}</ol>`
     : '<section class="empty-state" aria-labelledby="empty-title"><h2 id="empty-title">No posts published yet</h2><p>This is the home for Nishad\'s technical writing. Check back for the first article.</p></section>';
@@ -251,19 +251,16 @@ export function renderBlog(allPosts) {
 export function publicPageCatalog(posts) {
   return Object.fromEntries([
     ['/', 'Home'], ['/blog/', 'Technical blog'],
+    ['/fogsplit/', 'FOGSPLIT'], ['/sev1/', 'SEV-1'], ['/sev2/', 'SEV-2'], ['/night-shift/', 'Night Shift'],
+    ['/studio/', 'Game AI Studio'],
     ...posts.filter(post => !post.draft).map(post => [`/blog/${post.slug}/`, post.title])
   ]);
 }
 
-export function renderMetricsEntry(privateOrigin) {
-  if (privateOrigin) {
-    const url = new URL(privateOrigin);
-    if (url.protocol !== 'https:' || url.origin !== privateOrigin || url.username || url.password) {
-      throw new Error('Private dashboard must be a bare HTTPS origin');
-    }
-  }
-  const target = privateOrigin ? `${privateOrigin}/dashboard_metrics` : '';
-  return `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">\n<title>Private website metrics</title>\n${target ? `<meta http-equiv="refresh" content="0;url=${escape(target)}">` : ''}\n</head><body><h1>Private website metrics</h1>\n${target ? `<p>Continue to the <a href="${escape(target)}" rel="noreferrer">sign-in-protected dashboard</a>.</p>` : '<p>The private dashboard is not configured yet. No analytics results are published here.</p>'}\n<p><a href="/">Back to nishad.ai</a></p></body></html>\n`;
+// The owner-only Insights dashboard lives at /insights/; this alias is a constant
+// same-site redirect and never a report.
+export function renderMetricsEntry() {
+  return `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">\n<title>Private website metrics</title>\n<meta http-equiv="refresh" content="0;url=/insights/">\n</head><body><h1>Private website metrics</h1>\n<p>Continue to the <a href="/insights/">owner-only Insights dashboard</a>.</p>\n<p><a href="/">Back to nishad.ai</a></p></body></html>\n`;
 }
 
 export async function writePages(files, output) {
@@ -279,10 +276,9 @@ export async function buildSite() {
     if (endpoint.protocol !== 'https:' || endpoint.pathname !== '/collect' || endpoint.search ||
         endpoint.hash || endpoint.username || endpoint.password) throw new Error('Invalid public analytics endpoint');
   }
-  if (PUBLIC_ACTIVITY_ENDPOINT) {
-    const endpoint = new URL(PUBLIC_ACTIVITY_ENDPOINT);
-    if (endpoint.protocol !== 'https:' || endpoint.pathname !== '/activity' || endpoint.search ||
-        endpoint.hash || endpoint.username || endpoint.password) throw new Error('Invalid public activity endpoint');
+  if (INSIGHTS_ENDPOINT) {
+    const endpoint = new URL(INSIGHTS_ENDPOINT);
+    if (endpoint.protocol !== 'https:' || endpoint.origin !== INSIGHTS_ENDPOINT) throw new Error('Insights endpoint must be a bare HTTPS origin');
   }
   const posts = await loadPosts(join(root, 'posts'));
   const pages = renderBlog(posts);
@@ -291,7 +287,7 @@ export async function buildSite() {
   for (const [index, [filename, title, description]] of [
     ['index.html', 'Homepage: story, lore and public features', 'Public career story, fictional lore, navigation, terminal commands and website features.'],
     ['spotify-privacy.html', 'Spotify privacy and consent', 'Published Spotify consent, storage, data flow and experimental policy limitations.'],
-    ['analytics-privacy.html', 'Analytics privacy policy', 'Published analytics consent and privacy boundaries, not visitor data.']
+    ['analytics-privacy.html', 'Analytics privacy policy', 'Published analytics behaviour, choices and privacy boundaries, not visitor data.']
   ].entries()) {
     const html = await readFile(join(root, filename), 'utf8');
     const visible = html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
@@ -313,7 +309,7 @@ export async function buildSite() {
   await mkdir(output, { recursive: true });
   for (const path of ['index.html', 'ontology.js', 'spotify.js', 'spotify-ui.js', 'report-client.js',
     'spotify-callback.html', 'spotify-privacy.html', 'pipeline-smoke.html', 'assets', 'night-shift', 'CNAME', '.nojekyll',
-    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'metrics', 'shell', 'fogsplit']) {
+    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'metrics', 'shell', 'fogsplit', 'insights']) {
     await cp(join(root, path), join(output, path), { recursive: true });
   }
   // Only the playground ships to Pages. Never copy a local Studio data directory.

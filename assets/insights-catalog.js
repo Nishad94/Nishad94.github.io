@@ -44,14 +44,15 @@ export const EVENTS = Object.freeze([
   'game_start', 'game_milestone', 'game_heartbeat', 'game_end', 'exit'
 ]);
 
-export const HOME_SECTIONS = Object.freeze(['home', 'story', 'lore', 'music', 'work', 'activity', 'shell']);
+export const HOME_SECTIONS = Object.freeze(['home', 'story', 'lore', 'music', 'work', 'activity', 'shell', 'control']);
 export const SECTIONS = Object.freeze([...HOME_SECTIONS, 'blog', 'article', 'game', 'studio']);
 
 // Games. Ids are lowercase kebab-case and never renamed or reordered after they
 // ship. `funnel` is ordered (furthest step reached = drop-off point), `features`
 // are unordered "loved feature" ids, `modes` are allowlisted game_start modes
-// ('default' is always accepted). The games PR fills in funnel/feature ids.
-const defineGame = (label, page, modes, funnel = ['started'], features = []) => Object.freeze({
+// ('default' is always accepted). Placeholder funnels are replaced by each game's real
+// steps; code and tests must read ids from here, never hard-code them.
+const defineGame = (label, page, modes, funnel = ['started', 'progressed', 'finished'], features = []) => Object.freeze({
   label, page, modes: Object.freeze(modes), funnel: Object.freeze(funnel), features: Object.freeze(features)
 });
 export const GAMES = Object.freeze({

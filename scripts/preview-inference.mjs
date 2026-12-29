@@ -87,7 +87,7 @@ export function createPreviewServer({
       if (path === '/deployment.js') {
         // Override only this local HTTP response; no public configuration is edited.
         const config = {
-          PRIVATE_DASHBOARD_ORIGIN: '', ANALYTICS_ENDPOINT: '', ADSENSE_CLIENT: '', ADSENSE_SLOT: '',
+          PRIVATE_DASHBOARD_ORIGIN: '', ANALYTICS_ENDPOINT: '', INSIGHTS_ENDPOINT: '', ADSENSE_CLIENT: '', ADSENSE_SLOT: '',
           INFERENCE_CHAT_ENDPOINT: origin + '/__local/chat',
           INFERENCE_METRICS_ENDPOINT: origin + '/__local/metrics'
         };

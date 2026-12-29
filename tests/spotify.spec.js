@@ -508,7 +508,7 @@ test('builder mode shortcut, proof callouts and palette form a fast high-intent 
   await expect(page.locator('.writing-card.featured')).toHaveAttribute('href', '/blog/adding-live-web-search-to-nishad-ai/');
   await expect(page.getByRole('heading', { name: 'proof of work / live architecture' })).toBeVisible();
   await expect(page.locator('#architecture')).toContainText('Qwen via llama.cpp on Mac');
-  await expect(page.locator('#architecture')).toContainText('Go + PostgreSQL');
+  await expect(page.locator('#architecture')).toContainText('Cloudflare Worker + D1');
   await expect(page.locator('#architecture .blog-cta')).toContainText('Read the technical build log');
   await expect(page.locator('.proof-link')).toHaveCount(3);
   await expect(page.locator('.proof-link').nth(0)).toHaveAttribute('href', '/blog/inside-nishad-ai-terminal/');

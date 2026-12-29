@@ -1,11 +1,17 @@
 # Private metrics dashboard
 
+> **Status: inactive.** Site analytics moved to the `nishad-insights` Cloudflare
+> Worker and the owner-only `/insights/` page (see `AGENTS.md` and issue #121).
+> `PRIVATE_DASHBOARD_ORIGIN` and `ANALYTICS_ENDPOINT` in `deployment.js` are
+> empty, and `/dashboard_metrics` now redirects to `/insights/`. This module and
+> its tests are kept for reference and must keep passing; do not redeploy it
+> without owner authorization.
+
 A separate Go reporting service and PostgreSQL pageview collector. GitHub Pages
 remains static. There is **no file browser, device connector, OpenClaw access,
 session replay, AI processing or third-party analytics plugin**.
 
-Canonical owner URL: **https://private.nishad.ai/dashboard_metrics**.
-The public **https://nishad.ai/dashboard_metrics** alias only redirects there.
+Former owner URL (inactive): **https://private.nishad.ai/dashboard_metrics**.
 
 ## Validation
 

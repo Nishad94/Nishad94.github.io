@@ -1,0 +1,752 @@
+// nishad-insights: first-party Insights collector and owner reports for nishad.ai.
+//
+//   POST /v1/e       nishad.events.v1 batches (text/plain JSON or sendBeacon) -> Analytics Engine
+//   GET  /v1/public  headline totals for the public Activity tab (5-minute cache)
+//   GET  /v1/report  owner-only aggregates (Authorization: Bearer INSIGHTS_OWNER_TOKEN)
+//   cron 30 0 * * *  per-day rollups of the previous 4 UTC days into D1 (worker/insights.sql)
+//
+// Analytics Engine layout (dataset nishad_site_events, one data point per accepted event).
+// Report and rollup queries depend on it: append new columns, never repurpose existing ones.
+//   index1  vid when kept, otherwise sid (sampling key)
+//   blob1   event name                     blob9   device
+//   blob2   page path                      blob10  os family
+//   blob3   section ('' when absent)       blob11  in-app browser
+//   blob4   item: cta id, terminal command or game id
+//   blob5   detail: milestone id, game_end reason, game mode or read depth ('25'..'100')
+//   blob6   session id                     blob12  source
+//   blob7   visitor id ('' when blanked)   blob13  referrer domain
+//   blob8   last funnel step (game_end, exit)
+//   blob14  country (request.cf.country when ISO-like or T1, otherwise XX)
+//   blob15  consent tier ('default' or 'required')
+//   blob16  layout version 'v1' (every query filters on it)
+//   double1 seconds (engage, game_heartbeat, game_end, exit)
+//   double2 depth (read_depth, exit)
+//   double3 new visitor 0/1 (0 when the visitor id is blanked)
+//   double4 identified 0/1 (visitor id kept)
+//   double5 owner 0/1 (every report and public query filters double5 = 0)
+//   double6 resumed 0/1 (game_start)
+// IP addresses and user agents are never written, logged or stored; CF-Connecting-IP only
+// keys the in-memory rate limit. Reports return aggregates only: no raw events, ids or sessions.
+import {
+  ALLOWED_ORIGINS, BLOG_POST_PATTERN, PREVIEW_ORIGIN, DEVICES, EVENTS, GAMES, GAME_END_REASONS, LIMITS, OS_FAMILIES,
+  PUBLIC_SCHEMA, READ_DEPTHS, REPORT_SCHEMA, consentTier, isFeature, validateBatch
+} from '../assets/insights-catalog.js';
+
+const DATASET = 'nishad_site_events';
+const LAYOUT = 'v1';
+const RANGE_DAYS = Object.freeze({ '1d': 1, '7d': 7, '30d': 30, '90d': 90, all: 0 });
+const DAY_MS = 86_400_000;
+const MAX_POINTS = 250;
+const RATE_LIMIT = 60;
+const RATE_WINDOW_MS = 60_000;
+const RATE_TRACKED_MAX = 5_000;
+const PUBLIC_TTL_MS = 300_000;
+const REPORT_TTL_MS = 60_000;
+const LIST_CAP = 50;
+const ROLLUP_DAYS = 4;
+const TAIL_MAX_DAYS = 90;
+const RANGE_ROWS = 200;
+const DAY_ROWS = 10_000;
+const DIM_CHUNK = 400;
+const BOT_UA = /(?<!cu)bot|crawl|spider|slurp|headless|lighthouse|facebookexternalhit|embedly|curl\/|wget|python-requests|python-urllib|go-http-client|node-fetch|axios|okhttp|libwww|httpclient|scrapy|phantomjs|selenium|puppeteer|pingdom|uptimerobot|ahrefs|semrush|bytespider/i;
+
+// SQL literals only ever come from the catalog or this file, never from requests.
+function sqlString(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_.-]*$/.test(value)) throw new Error('unsafe SQL literal');
+  return `'${value}'`;
+}
+function fromCatalog(list, id) {
+  if (!list.includes(id)) throw new Error(`insights catalog is missing ${id}`);
+  return id;
+}
+const N = Object.freeze(Object.fromEntries([
+  'page_view', 'section_view', 'engage', 'read_depth', 'cta', 'terminal_cmd',
+  'game_start', 'game_milestone', 'game_heartbeat', 'game_end', 'exit'
+].map(name => [name, fromCatalog(EVENTS, name)])));
+const Q = Object.freeze(Object.fromEntries(Object.entries(N).map(([key, name]) => [key, sqlString(name)])));
+const ACTIVE = [Q.section_view, Q.cta, Q.terminal_cmd, Q.game_start, Q.read_depth].join(', ');
+const SECONDS_EVENTS = new Set([N.engage, N.game_heartbeat, N.game_end, N.exit]);
+const DEPTH_EVENTS = new Set([N.read_depth, N.exit]);
+const COMPLETE = fromCatalog(GAME_END_REASONS, 'complete');
+const QUIT_REASONS = new Set(['quit', 'fail'].map(reason => fromCatalog(GAME_END_REASONS, reason)));
+const PHONE = fromCatalog(DEVICES, 'phone');
+const IOS = fromCatalog(OS_FAMILIES, 'ios');
+const ANDROID = fromCatalog(OS_FAMILIES, 'android');
+
+class HttpError extends Error {
+  constructor(status, code) {
+    super(code);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function respond(body, status = 200, headers = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store', ...headers
+    }
+  });
+}
+
+function preflight(headers, methods, allowHeaders) {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      ...headers, 'Access-Control-Allow-Methods': methods, 'Access-Control-Max-Age': '600',
+      ...(allowHeaders ? { 'Access-Control-Allow-Headers': allowHeaders } : {}),
+      'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'
+    }
+  });
+}
+
+const cors = origin => origin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : { Vary: 'Origin' };
+const failure = (error, headers) => error instanceof HttpError
+  ? respond({ error: error.code }, error.status, headers)
+  : respond({ error: 'unavailable' }, 503, headers);
+
+const buckets = new Map();
+function rateLimited(scope, ip, now) {
+  if (buckets.size > RATE_TRACKED_MAX) buckets.clear();
+  const key = scope + (ip || '');
+  const bucket = buckets.get(key);
+  if (!bucket || now - bucket.start >= RATE_WINDOW_MS) {
+    buckets.set(key, { start: now, count: 1 });
+    return 0;
+  }
+  bucket.count += 1;
+  return bucket.count > RATE_LIMIT ? Math.max(1, Math.ceil((bucket.start + RATE_WINDOW_MS - now) / 1000)) : 0;
+}
+
+async function readBody(request, max) {
+  const declared = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(declared) && declared > max) throw new HttpError(413, 'body_too_large');
+  if (!request.body) return '';
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      reader.cancel().catch(() => {});
+      throw new HttpError(413, 'body_too_large');
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new HttpError(400, 'invalid_json');
+  }
+}
+
+function dataPoint(event, batch, keepVid, tier, country) {
+  const { ctx } = batch;
+  const vid = keepVid ? batch.vid : '';
+  return {
+    indexes: [vid || batch.sid],
+    blobs: [
+      event.n, ctx.page, event.sec || '', event.item || '',
+      event.n === N.read_depth ? String(event.d) : event.detail || '',
+      batch.sid, vid, event.last || '', ctx.device, ctx.os, ctx.inapp, ctx.source, ctx.ref, country, tier, LAYOUT
+    ],
+    doubles: [
+      SECONDS_EVENTS.has(event.n) ? event.s || 0 : 0,
+      DEPTH_EVENTS.has(event.n) ? event.d || 0 : 0,
+      keepVid && ctx.new ? 1 : 0,
+      keepVid ? 1 : 0,
+      ctx.owner ? 1 : 0,
+      event.n === N.game_start && event.r ? 1 : 0
+    ]
+  };
+}
+
+async function collect(request, env, url) {
+  const origin = request.headers.get('Origin');
+  if (!ALLOWED_ORIGINS.includes(origin)) return respond({ error: 'forbidden_origin' }, 403);
+  const headers = cors(origin);
+  if (request.method === 'OPTIONS') return preflight(headers, 'POST, OPTIONS', 'Content-Type');
+  if (request.method !== 'POST') return respond({ error: 'method_not_allowed' }, 405, { ...headers, Allow: 'POST, OPTIONS' });
+  const retry = rateLimited('e:', request.headers.get('CF-Connecting-IP'), Date.now());
+  if (retry) return respond({ error: 'rate_limited' }, 429, { ...headers, 'Retry-After': String(retry) });
+  let body;
+  try {
+    const text = await readBody(request, LIMITS.maxBodyBytes);
+    try {
+      body = JSON.parse(text);
+    } catch {
+      throw new HttpError(400, 'invalid_json');
+    }
+  } catch (error) {
+    return failure(error, headers);
+  }
+  const batch = validateBatch(body);
+  if (!batch.ok) return respond({ error: batch.error }, 400, headers);
+  const tier = consentTier(request.cf?.country);
+  const agent = request.headers.get('User-Agent') || '';
+  const bot = !agent || BOT_UA.test(agent);
+  // The local preview origin is always a dry run, so loopback testing never writes data.
+  if (url.searchParams.get('dry') === '1' || origin === PREVIEW_ORIGIN) {
+    return respond({
+      ok: true, tier, accepted: batch.events.length, dropped: batch.dropped, dry: true, ...(bot ? { bot: true } : {})
+    }, 200, headers);
+  }
+  if (bot) return respond({ ok: true, tier, accepted: 0, dropped: body.events.length }, 202, headers);
+  if (!env.EVENTS || typeof env.EVENTS.writeDataPoint !== 'function') return respond({ error: 'not_configured' }, 503, headers);
+  // Consent-required visitors keep no identifier unless they allowed it; 'anon' never keeps one.
+  const keepVid = Boolean(batch.vid) &&
+    ((tier === 'default' && batch.ctx.consent !== 'anon') || batch.ctx.consent === 'granted');
+  const rawCountry = request.cf?.country;
+  const country = typeof rawCountry === 'string' && /^(?:[A-Z]{2}|T1)$/.test(rawCountry) ? rawCountry : 'XX';
+  const events = batch.events.slice(0, MAX_POINTS);
+  try {
+    for (const event of events) env.EVENTS.writeDataPoint(dataPoint(event, batch, keepVid, tier, country));
+  } catch {
+    return respond({ error: 'write_failed' }, 503, headers);
+  }
+  return respond({
+    ok: true, tier, accepted: events.length, dropped: batch.dropped + batch.events.length - events.length
+  }, 200, headers);
+}
+
+// ---------- Analytics Engine SQL ----------
+
+const sqlConfigured = env => typeof env.CF_ACCOUNT_ID === 'string' && /^[a-f0-9]{32}$/i.test(env.CF_ACCOUNT_ID) &&
+  typeof env.ANALYTICS_READ_TOKEN === 'string' && env.ANALYTICS_READ_TOKEN.length > 0;
+const rollupsConfigured = env => Boolean(env.ROLLUPS && typeof env.ROLLUPS.prepare === 'function');
+
+async function runSql(env, query) {
+  let response;
+  try {
+    response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/analytics_engine/sql`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.ANALYTICS_READ_TOKEN}`, 'Content-Type': 'text/plain' },
+      body: query,
+      redirect: 'manual'
+    });
+  } catch {
+    throw new HttpError(503, 'query_failed');
+  }
+  if (response.status !== 200) {
+    response.body?.cancel().catch(() => {});
+    throw new HttpError(503, 'query_failed');
+  }
+  let payload;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new HttpError(503, 'bad_response');
+  }
+  if (!payload || !Array.isArray(payload.data) ||
+      payload.data.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
+    throw new HttpError(503, 'bad_response');
+  }
+  return payload.data;
+}
+
+const bad = () => new HttpError(503, 'bad_response');
+function num(value) {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+  if (!Number.isFinite(n) || n < 0) throw bad();
+  return n;
+}
+const int = value => Math.round(num(value));
+function text(value) {
+  if (typeof value !== 'string' || value.length > 200) throw bad();
+  return value;
+}
+function dayOf(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw bad();
+  return value;
+}
+const round = (value, places) => Math.round(value * 10 ** places) / 10 ** places;
+const ratio = (part, whole) => whole > 0 ? round(part / whole, 4) : null;
+const isoDay = ms => new Date(ms).toISOString().slice(0, 10);
+function dayStart(day) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('invalid day');
+  return `toDateTime('${day} 00:00:00')`;
+}
+
+const DAY = "formatDateTime(timestamp, '%Y-%m-%d')";
+const SI = '_sample_interval';
+const where = (win, filter) => `WHERE blob16 = '${LAYOUT}' AND double5 = 0 AND ${win}${filter ? ` AND ${filter}` : ''}`;
+const rowLimit = byDay => byDay ? DAY_ROWS : RANGE_ROWS;
+const VISITS = 'count(DISTINCT blob6) AS n_visits';
+const BASIC = [`sum(${SI}) AS n_events`, VISITS, '0 AS n_seconds'];
+const ENGAGED = `sumIf(${SI} * double1, blob1 = ${Q.engage}) AS n_seconds`;
+
+// Each simple query groups by up to three blobs and returns n_events, n_visits, n_seconds.
+const SIMPLE = [
+  { keys: ['blob2'], metrics: [`sumIf(${SI}, blob1 = ${Q.page_view}) AS n_events`, VISITS, ENGAGED], map: (k, emit) => emit('page', k.k1) },
+  {
+    keys: ['blob3'], filter: "blob3 != ''", map: (k, emit) => emit('section', k.k1),
+    metrics: [`sumIf(${SI}, blob1 IN (${Q.page_view}, ${Q.section_view})) AS n_events`, VISITS, ENGAGED]
+  },
+  { keys: ['blob12'], metrics: BASIC, map: (k, emit) => emit('source', k.k1) },
+  { keys: ['blob13'], filter: "blob13 != ''", metrics: BASIC, map: (k, emit) => emit('referrer', k.k1) },
+  { keys: ['blob14'], metrics: BASIC, map: (k, emit) => emit('country', k.k1) },
+  { keys: ['blob9', 'blob10'], metrics: BASIC, map: (k, emit) => emit('device', k.k1, k.k2) },
+  { keys: ['blob11'], metrics: BASIC, map: (k, emit) => emit('inapp', k.k1) },
+  {
+    keys: ['blob1', 'blob4'], filter: `blob1 IN (${Q.cta}, ${Q.terminal_cmd})`, metrics: BASIC,
+    map: (k, emit) => emit(k.k1 === N.cta ? 'cta' : 'terminal', k.k2)
+  },
+  { keys: ['blob4', 'blob5'], filter: `blob1 = ${Q.game_start}`, metrics: BASIC, map: (k, emit) => emit('game_mode', k.k1, k.k2) },
+  { keys: ['blob4', 'blob5'], filter: `blob1 = ${Q.game_milestone}`, metrics: BASIC, map: (k, emit) => emit('game_milestone', k.k1, k.k2) },
+  {
+    keys: ['blob4', 'blob5', 'blob8'], filter: `blob1 = ${Q.game_end}`, metrics: BASIC,
+    map: (k, emit) => {
+      emit('game_end', k.k1, k.k2);
+      if (QUIT_REASONS.has(k.k2)) emit('game_quit', k.k1, k.k3);
+    }
+  },
+  { keys: ['blob2', 'blob5'], filter: `blob1 = ${Q.read_depth}`, metrics: BASIC, map: (k, emit) => emit('read_depth', k.k1, k.k2) }
+];
+
+function simpleSql(win, byDay, spec) {
+  const select = spec.keys.map((key, i) => `${key} AS k${i + 1}`);
+  const group = spec.keys.map((_, i) => `k${i + 1}`);
+  if (byDay) {
+    select.unshift(`${DAY} AS k_day`);
+    group.unshift('k_day');
+  }
+  return `SELECT ${[...select, ...spec.metrics].join(', ')} FROM ${DATASET} ${where(win, spec.filter)} ` +
+    `GROUP BY ${group.join(', ')} ORDER BY n_visits DESC, n_events DESC LIMIT ${rowLimit(byDay)} FORMAT JSON`;
+}
+
+const dayParts = byDay => byDay ? [`${DAY} AS k_day, `, 'k_day, '] : ['', ''];
+
+// Bounce: at most one page_view and no section_view, cta, terminal_cmd, game_start or read_depth.
+function sessionsSql(win, byDay) {
+  const [d, g] = dayParts(byDay);
+  return `SELECT ${g}sum(w) AS n_visits, sum(pv) AS n_pageviews, sum(eng) AS n_seconds, ` +
+    `sum(if(pvc <= 1 AND act = 0, w, 0)) AS n_bounces FROM (SELECT ${d}blob6 AS sid, max(${SI}) AS w, ` +
+    `sumIf(${SI}, blob1 = ${Q.page_view}) AS pv, countIf(blob1 = ${Q.page_view}) AS pvc, ` +
+    `sumIf(${SI} * double1, blob1 = ${Q.engage}) AS eng, countIf(blob1 IN (${ACTIVE})) AS act ` +
+    `FROM ${DATASET} ${where(win)} GROUP BY ${g}sid)${byDay ? ' GROUP BY k_day ORDER BY k_day' : ''} ` +
+    `LIMIT ${rowLimit(byDay)} FORMAT JSON`;
+}
+
+function visitorsSql(win, byDay) {
+  const [d, g] = dayParts(byDay);
+  return `SELECT ${g}sum(w) AS n_visitors, sum(if(ident > 0, w, 0)) AS n_identified, ` +
+    `sum(if(ident > 0 AND fresh > 0, w, 0)) AS n_new FROM (SELECT ${d}index1 AS vk, max(${SI}) AS w, ` +
+    `max(double4) AS ident, max(double3) AS fresh FROM ${DATASET} ${where(win)} GROUP BY ${g}vk)` +
+    `${byDay ? ' GROUP BY k_day ORDER BY k_day' : ''} LIMIT ${rowLimit(byDay)} FORMAT JSON`;
+}
+
+function gamesSql(win, byDay) {
+  const [d, g] = dayParts(byDay);
+  return `SELECT ${g}k1, sum(stw) AS n_starts, sum(if(st > 0, w, 0)) AS n_sessions, sum(res) AS n_resumed, ` +
+    `sum(if(play > 0, w, 0)) AS n_played, sum(play * w) AS n_play FROM (SELECT ${d}blob4 AS k1, blob6 AS sid, ` +
+    `max(${SI}) AS w, countIf(blob1 = ${Q.game_start}) AS st, sumIf(${SI}, blob1 = ${Q.game_start}) AS stw, ` +
+    `sumIf(${SI}, blob1 = ${Q.game_start} AND double6 = 1) AS res, sumIf(double1, blob1 != ${Q.game_start}) AS play ` +
+    `FROM ${DATASET} ${where(win, `blob1 IN (${Q.game_start}, ${Q.game_heartbeat}, ${Q.game_end})`)} ` +
+    `GROUP BY ${g}k1, sid) GROUP BY ${g}k1 ORDER BY n_starts DESC LIMIT ${rowLimit(byDay)} FORMAT JSON`;
+}
+
+// The last exit event of each session (argMax by timestamp) is its drop-off point.
+function exitsSql(win, byDay) {
+  const [d, g] = dayParts(byDay);
+  return `SELECT ${g}k1, k2, k3, k4, sum(w) AS n_visits FROM (SELECT ${d}blob6 AS sid, max(${SI}) AS w, ` +
+    'argMax(blob2, timestamp) AS k1, argMax(blob3, timestamp) AS k2, argMax(blob4, timestamp) AS k3, ' +
+    `argMax(blob8, timestamp) AS k4 FROM ${DATASET} ${where(win, `blob1 = ${Q.exit}`)} GROUP BY ${g}sid) ` +
+    `GROUP BY ${g}k1, k2, k3, k4 ORDER BY n_visits DESC LIMIT ${rowLimit(byDay)} FORMAT JSON`;
+}
+
+const dailySql = win => `SELECT ${DAY} AS k_day, count(DISTINCT index1) AS n_visitors, count(DISTINCT blob6) AS n_visits, ` +
+  `sumIf(${SI}, blob1 = ${Q.page_view}) AS n_pageviews FROM ${DATASET} ${where(win)} GROUP BY k_day ORDER BY k_day LIMIT 100 FORMAT JSON`;
+
+const medianSql = win => 'SELECT k1, quantileExactWeighted(0.5)(play, w) AS n_p50 FROM (SELECT blob4 AS k1, blob6 AS sid, ' +
+  `max(${SI}) AS w, sum(double1) AS play FROM ${DATASET} ${where(win, `blob1 IN (${Q.game_heartbeat}, ${Q.game_end})`)} ` +
+  'GROUP BY k1, sid HAVING play > 0) GROUP BY k1 LIMIT 50 FORMAT JSON';
+
+const emptyTotals = () => ({
+  visitors: 0, visits: 0, pageviews: 0, engaged_seconds: 0, bounces: 0, new_visitors: 0, identified_visitors: 0
+});
+
+function pushDim(out, day, dim, k1, k2, k3, events, visits, seconds) {
+  if (events || visits || seconds) out.push({ day, dim, k1, k2, k3, events, visits, seconds });
+}
+
+function mergeDims(rows, keepDay) {
+  const merged = new Map();
+  for (const row of rows) {
+    const day = keepDay ? row.day : '';
+    const key = [day, row.dim, row.k1, row.k2, row.k3].join('\u0001');
+    const current = merged.get(key);
+    if (current) {
+      current.events += row.events;
+      current.visits += row.visits;
+      current.seconds += row.seconds;
+    } else {
+      merged.set(key, { ...row, day });
+    }
+  }
+  return [...merged.values()];
+}
+
+// The shared per-range (byDay = false) or per-UTC-day (byDay = true) computation: 16 queries.
+async function aggregate(env, win, byDay) {
+  const [sessions, visitors, games, exits, ...simple] = await Promise.all([
+    runSql(env, sessionsSql(win, byDay)), runSql(env, visitorsSql(win, byDay)),
+    runSql(env, gamesSql(win, byDay)), runSql(env, exitsSql(win, byDay)),
+    ...SIMPLE.map(spec => runSql(env, simpleSql(win, byDay, spec)))
+  ]);
+  const dayKey = row => byDay ? dayOf(row.k_day) : '';
+  const totals = new Map();
+  const totalsFor = day => totals.get(day) || totals.set(day, emptyTotals()).get(day);
+  for (const row of sessions) {
+    const entry = totalsFor(dayKey(row));
+    entry.visits = int(row.n_visits);
+    entry.pageviews = int(row.n_pageviews);
+    entry.engaged_seconds = int(row.n_seconds);
+    entry.bounces = int(row.n_bounces);
+  }
+  for (const row of visitors) {
+    const entry = totalsFor(dayKey(row));
+    entry.visitors = int(row.n_visitors);
+    entry.identified_visitors = int(row.n_identified);
+    entry.new_visitors = int(row.n_new);
+  }
+  const dims = [];
+  SIMPLE.forEach((spec, index) => {
+    for (const row of simple[index]) {
+      const day = dayKey(row);
+      const keys = {
+        k1: text(row.k1), k2: spec.keys.length > 1 ? text(row.k2) : '', k3: spec.keys.length > 2 ? text(row.k3) : ''
+      };
+      const events = int(row.n_events), visits = int(row.n_visits), seconds = int(row.n_seconds);
+      spec.map(keys, (dim, k1, k2 = '', k3 = '') => pushDim(dims, day, dim, k1, k2, k3, events, visits, seconds));
+    }
+  });
+  for (const row of games) {
+    const day = dayKey(row), game = text(row.k1);
+    pushDim(dims, day, 'game', game, '', '', int(row.n_starts), int(row.n_sessions), 0);
+    pushDim(dims, day, 'game_resumed', game, '', '', int(row.n_resumed), 0, 0);
+    pushDim(dims, day, 'game_play', game, '', '', 0, int(row.n_played), int(row.n_play));
+  }
+  for (const row of exits) {
+    pushDim(dims, dayKey(row), 'exit', text(row.k1), text(row.k2), `${text(row.k3)}|${text(row.k4)}`, 0, int(row.n_visits), 0);
+  }
+  return { totals, dims: mergeDims(dims, true) };
+}
+
+// ---------- D1 rollups ----------
+
+const SCHEMA = Object.freeze([
+  'CREATE TABLE IF NOT EXISTS daily_totals ( day TEXT PRIMARY KEY, visitors INTEGER NOT NULL DEFAULT 0, ' +
+    'visits INTEGER NOT NULL DEFAULT 0, pageviews INTEGER NOT NULL DEFAULT 0, engaged_seconds REAL NOT NULL DEFAULT 0, ' +
+    'bounces INTEGER NOT NULL DEFAULT 0, new_visitors INTEGER NOT NULL DEFAULT 0, ' +
+    'identified_visitors INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL )',
+  "CREATE TABLE IF NOT EXISTS daily_dims ( day TEXT NOT NULL, dim TEXT NOT NULL, k1 TEXT NOT NULL DEFAULT '', " +
+    "k2 TEXT NOT NULL DEFAULT '', k3 TEXT NOT NULL DEFAULT '', events INTEGER NOT NULL DEFAULT 0, " +
+    'visits INTEGER NOT NULL DEFAULT 0, seconds REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, dim, k1, k2, k3) )'
+]);
+const TOTAL_COLUMNS = ['day', 'visitors', 'visits', 'pageviews', 'engaged_seconds', 'bounces', 'new_visitors', 'identified_visitors'];
+const DIM_COLUMNS = ['day', 'dim', 'k1', 'k2', 'k3', 'events', 'visits', 'seconds'];
+const extract = columns => columns.map((_, i) => `json_extract(value, '$[${i}]')`).join(', ');
+const assign = columns => columns.map(column => `${column} = excluded.${column}`).join(', ');
+// Rows arrive as one bound JSON array per statement (json_each), so a batch stays small.
+const UPSERT_TOTALS = `INSERT INTO daily_totals (${TOTAL_COLUMNS.join(', ')}, updated_at) SELECT ${extract(TOTAL_COLUMNS)}, ?2 ` +
+  `FROM json_each(?1) WHERE true ON CONFLICT(day) DO UPDATE SET ${assign([...TOTAL_COLUMNS.slice(1), 'updated_at'])}`;
+const UPSERT_DIMS = `INSERT INTO daily_dims (${DIM_COLUMNS.join(', ')}) SELECT ${extract(DIM_COLUMNS)} FROM json_each(?1) ` +
+  `WHERE true ON CONFLICT(day, dim, k1, k2, k3) DO UPDATE SET ${assign(DIM_COLUMNS.slice(5))}`;
+const ALL_TIME_SQL = 'SELECT MIN(day) AS since, MAX(day) AS last, COUNT(*) AS days, COALESCE(SUM(visits), 0) AS visits, ' +
+  'COALESCE(SUM(pageviews), 0) AS pageviews, COALESCE(SUM(visitors), 0) AS visitor_days FROM daily_totals';
+const TOTALS_SQL = `SELECT ${TOTAL_COLUMNS.join(', ')} FROM daily_totals WHERE day <= ?1 ORDER BY day`;
+const DIMS_SQL = 'SELECT dim, k1, k2, k3, SUM(events) AS events, SUM(visits) AS visits, SUM(seconds) AS seconds ' +
+  'FROM daily_dims WHERE day <= ?1 GROUP BY dim, k1, k2, k3';
+
+async function d1(run) {
+  try {
+    return await run();
+  } catch (error) {
+    // Before the first cron run the tables do not exist yet: that is an empty history.
+    if (/no such table/i.test(String(error?.message))) return null;
+    throw new HttpError(503, 'rollups_failed');
+  }
+}
+function d1Rows(result) {
+  if (result === null) return [];
+  if (!result || !Array.isArray(result.results)) throw bad();
+  return result.results;
+}
+
+async function readAllTime(env) {
+  const row = await d1(() => env.ROLLUPS.prepare(ALL_TIME_SQL).first());
+  if (!row || row.since === null || row.since === undefined) {
+    return { since: null, last: null, days: 0, visits: 0, pageviews: 0, visitor_days: 0 };
+  }
+  return {
+    since: dayOf(row.since), last: dayOf(row.last), days: int(row.days), visits: int(row.visits),
+    pageviews: int(row.pageviews), visitor_days: int(row.visitor_days)
+  };
+}
+
+async function runRollups(env, now) {
+  if (!sqlConfigured(env) || !rollupsConfigured(env)) throw new Error('insights rollups are not configured');
+  const today = isoDay(now);
+  const days = new Set();
+  for (let offset = ROLLUP_DAYS; offset >= 1; offset--) days.add(isoDay(now - offset * DAY_MS));
+  const win = `timestamp >= ${dayStart(isoDay(now - ROLLUP_DAYS * DAY_MS))} AND timestamp < ${dayStart(today)}`;
+  const { totals, dims } = await aggregate(env, win, true);
+  const totalRows = [...totals]
+    .filter(([day, entry]) => days.has(day) && (entry.visits > 0 || entry.visitors > 0 || entry.pageviews > 0))
+    .map(([day, entry]) => [day, ...TOTAL_COLUMNS.slice(1).map(column => entry[column])]);
+  const written = new Set(totalRows.map(row => row[0]));
+  const dimRows = dims.filter(row => written.has(row.day)).map(row => DIM_COLUMNS.map(column => row[column]));
+  const statements = SCHEMA.map(sql => env.ROLLUPS.prepare(sql));
+  if (totalRows.length) {
+    statements.push(env.ROLLUPS.prepare(UPSERT_TOTALS).bind(JSON.stringify(totalRows), new Date(now).toISOString()));
+  }
+  for (let start = 0; start < dimRows.length; start += DIM_CHUNK) {
+    statements.push(env.ROLLUPS.prepare(UPSERT_DIMS).bind(JSON.stringify(dimRows.slice(start, start + DIM_CHUNK))));
+  }
+  await env.ROLLUPS.batch(statements);
+  return { days: [...written], dims: dimRows.length };
+}
+
+// ---------- Reports ----------
+
+const byDesc = key => (a, b) => b[key] - a[key];
+
+function buildReport({ range, now, from, source, totals, allTime, daily, dims, medians }) {
+  const index = new Map();
+  for (const row of dims) (index.get(row.dim) || index.set(row.dim, []).get(row.dim)).push(row);
+  const rows = dim => index.get(dim) || [];
+  const ranked = (dim, shape, key) => rows(dim).map(shape).sort(byDesc(key)).slice(0, LIST_CAP);
+  const returning = Math.max(0, totals.identified_visitors - totals.new_visitors);
+  const phoneOs = { ios: 0, android: 0, other: 0 };
+  for (const row of rows('device')) {
+    if (row.k1 !== PHONE) continue;
+    phoneOs[row.k2 === IOS ? 'ios' : row.k2 === ANDROID ? 'android' : 'other'] += row.visits;
+  }
+  const depth = new Map(rows('read_depth').map(row => [`${row.k1}|${row.k2}`, row.visits]));
+  const gameRows = (dim, game) => rows(dim).filter(row => row.k1 === game);
+  const games = Object.keys(GAMES).map(game => {
+    const one = dim => gameRows(dim, game).reduce((sum, row) => ({
+      events: sum.events + row.events, visits: sum.visits + row.visits, seconds: sum.seconds + row.seconds
+    }), { events: 0, visits: 0, seconds: 0 });
+    const start = one('game'), play = one('game_play');
+    const milestones = gameRows('game_milestone', game);
+    const reached = new Map(milestones.map(row => [row.k2, row.visits]));
+    const ends = gameRows('game_end', game).map(row => ({ reason: row.k2, count: row.events })).sort(byDesc('count'));
+    const completions = ends.filter(end => end.reason === COMPLETE).reduce((sum, end) => sum + end.count, 0);
+    return {
+      game, starts: start.events, sessions: start.visits, resumed: one('game_resumed').events,
+      modes: gameRows('game_mode', game).map(row => ({ mode: row.k2, starts: row.events })).sort(byDesc('starts')).slice(0, LIST_CAP),
+      completions, completion_rate: ratio(completions, start.events),
+      median_seconds: medians && medians.has(game) ? medians.get(game) : null,
+      avg_seconds: play.visits > 0 ? round(play.seconds / play.visits, 1) : null,
+      played_sessions: play.visits,
+      funnel: GAMES[game].funnel.map(step => ({ step, sessions: reached.get(step) || 0 })),
+      features: milestones.filter(row => isFeature(game, row.k2)).map(row => ({ feature: row.k2, sessions: row.visits }))
+        .sort(byDesc('sessions')).slice(0, LIST_CAP),
+      quits: gameRows('game_quit', game).map(row => ({ last: row.k2, count: row.events })).sort(byDesc('count')).slice(0, LIST_CAP),
+      ends: ends.slice(0, LIST_CAP)
+    };
+  });
+  return {
+    schema: REPORT_SCHEMA, range, generated_at: new Date(now).toISOString(), from, to: isoDay(now),
+    source, visitors_are_daily: source === 'rollup',
+    totals: {
+      visitors: totals.visitors, visits: totals.visits, pageviews: totals.pageviews, engaged_seconds: totals.engaged_seconds,
+      bounces: totals.bounces, bounce_rate: ratio(totals.bounces, totals.visits), new_visitors: totals.new_visitors,
+      returning_visitors: returning, identified_visitors: totals.identified_visitors,
+      returning_rate: ratio(returning, totals.identified_visitors)
+    },
+    all_time: {
+      since: allTime.since, days: allTime.days, visits: allTime.visits, pageviews: allTime.pageviews, visitor_days: allTime.visitor_days
+    },
+    daily,
+    pages: ranked('page', row => ({ page: row.k1, pageviews: row.events, visits: row.visits, engaged_seconds: row.seconds }), 'pageviews'),
+    sections: ranked('section', row => ({ section: row.k1, visits: row.visits, views: row.events, engaged_seconds: row.seconds }), 'visits'),
+    sources: ranked('source', row => ({ source: row.k1, visits: row.visits }), 'visits'),
+    referrers: ranked('referrer', row => ({ domain: row.k1, visits: row.visits }), 'visits'),
+    countries: ranked('country', row => ({ country: row.k1, visits: row.visits }), 'visits'),
+    devices: ranked('device', row => ({ device: row.k1, os: row.k2, visits: row.visits }), 'visits'),
+    phone_os: phoneOs,
+    in_app: ranked('inapp', row => ({ app: row.k1, visits: row.visits }), 'visits'),
+    ctas: ranked('cta', row => ({ id: row.k1, clicks: row.events }), 'clicks'),
+    terminal: ranked('terminal', row => ({ command: row.k1, count: row.events }), 'count'),
+    blog: rows('page').filter(row => BLOG_POST_PATTERN.test(row.k1)).map(row => ({
+      page: row.k1, reads: row.events, readers: row.visits, engaged_seconds: row.seconds,
+      depth: Object.fromEntries(READ_DEPTHS.map(value => [value, depth.get(`${row.k1}|${value}`) || 0]))
+    })).sort(byDesc('reads')).slice(0, LIST_CAP),
+    exits: ranked('exit', row => {
+      const [item = '', last = ''] = row.k3.split('|');
+      return { page: row.k1, section: row.k2, item, last, sessions: row.visits };
+    }, 'sessions'),
+    games
+  };
+}
+
+async function liveReport(env, range, now) {
+  const today = isoDay(now);
+  const days = RANGE_DAYS[range];
+  const win = range === '1d' ? `timestamp >= ${dayStart(today)}` : `timestamp >= NOW() - INTERVAL '${days}' DAY`;
+  const [current, dailyRows, medianRows, allTime] = await Promise.all([
+    aggregate(env, win, false), runSql(env, dailySql(win)), runSql(env, medianSql(win)), readAllTime(env)
+  ]);
+  const medians = new Map(medianRows.map(row => [text(row.k1), round(num(row.n_p50), 1)]));
+  const daily = dailyRows.map(row => ({
+    day: dayOf(row.k_day), visitors: int(row.n_visitors), visits: int(row.n_visits), pageviews: int(row.n_pageviews)
+  }));
+  return buildReport({
+    range, now, from: range === '1d' ? today : isoDay(now - days * DAY_MS), source: 'live',
+    totals: current.totals.get('') || emptyTotals(), allTime, daily, dims: current.dims, medians
+  });
+}
+
+// All time = D1 daily rollups plus a live per-day tail for days after the last rolled-up day.
+async function allReport(env, now) {
+  const today = isoDay(now);
+  const allTime = await readAllTime(env);
+  const earliest = isoDay(now - (TAIL_MAX_DAYS - 1) * DAY_MS);
+  const next = allTime.last ? isoDay(Date.parse(`${allTime.last}T00:00:00Z`) + DAY_MS) : earliest;
+  const tailStart = next > earliest ? next : earliest;
+  const [tail, rolledTotals, rolledDims] = await Promise.all([
+    tailStart <= today ? aggregate(env, `timestamp >= ${dayStart(tailStart)}`, true) : { totals: new Map(), dims: [] },
+    allTime.last ? d1(() => env.ROLLUPS.prepare(TOTALS_SQL).bind(allTime.last).all()) : null,
+    allTime.last ? d1(() => env.ROLLUPS.prepare(DIMS_SQL).bind(allTime.last).all()) : null
+  ]);
+  const perDay = new Map();
+  for (const row of d1Rows(rolledTotals)) {
+    perDay.set(dayOf(row.day), Object.fromEntries(TOTAL_COLUMNS.slice(1).map(column => [column, int(row[column])])));
+  }
+  for (const [day, entry] of tail.totals) if (!perDay.has(day)) perDay.set(day, entry);
+  const days = [...perDay.keys()].sort();
+  const totals = emptyTotals();
+  for (const entry of perDay.values()) for (const key of Object.keys(totals)) totals[key] += entry[key];
+  const daily = days.map(day => {
+    const entry = perDay.get(day);
+    return { day, visitors: entry.visitors, visits: entry.visits, pageviews: entry.pageviews };
+  });
+  const rolled = d1Rows(rolledDims).map(row => ({
+    day: '', dim: text(row.dim), k1: text(row.k1), k2: text(row.k2), k3: text(row.k3),
+    events: int(row.events), visits: int(row.visits), seconds: int(row.seconds)
+  }));
+  return buildReport({
+    range: 'all', now, from: allTime.since || days[0] || null, source: 'rollup', totals, allTime, daily,
+    dims: mergeDims([...rolled, ...tail.dims], false), medians: null
+  });
+}
+
+const reportCache = new Map();
+const encoder = new TextEncoder();
+
+async function sameSecret(supplied, secret) {
+  const [a, b] = await Promise.all([supplied, secret].map(value => crypto.subtle.digest('SHA-256', encoder.encode(value))));
+  const left = new Uint8Array(a), right = new Uint8Array(b);
+  let diff = left.length ^ right.length;
+  for (let i = 0; i < left.length; i++) diff |= left[i] ^ right[i];
+  return diff === 0;
+}
+
+async function report(request, env, url) {
+  const origin = request.headers.get('Origin');
+  if (origin !== null && !ALLOWED_ORIGINS.includes(origin)) return respond({ error: 'forbidden_origin' }, 403);
+  const headers = cors(origin);
+  if (request.method === 'OPTIONS') {
+    return origin ? preflight(headers, 'GET, OPTIONS', 'Authorization') : respond({ error: 'forbidden_origin' }, 403);
+  }
+  if (request.method !== 'GET') return respond({ error: 'method_not_allowed' }, 405, { ...headers, Allow: 'GET, OPTIONS' });
+  const now = Date.now();
+  const retry = rateLimited('r:', request.headers.get('CF-Connecting-IP'), now);
+  if (retry) return respond({ error: 'rate_limited' }, 429, { ...headers, 'Retry-After': String(retry) });
+  const secret = env.INSIGHTS_OWNER_TOKEN;
+  if (typeof secret !== 'string' || !secret) return respond({ error: 'not_configured' }, 503, headers);
+  const match = /^Bearer +(\S{1,1024})$/.exec(request.headers.get('Authorization') || '');
+  const same = await sameSecret(match ? match[1] : '', secret);
+  if (!match || !same) return respond({ error: 'unauthorized' }, 401, { ...headers, 'WWW-Authenticate': 'Bearer' });
+  const range = url.searchParams.get('range') || '7d';
+  if (!Object.hasOwn(RANGE_DAYS, range)) return respond({ error: 'invalid_range' }, 400, headers);
+  if (!sqlConfigured(env) || !rollupsConfigured(env)) return respond({ error: 'not_configured' }, 503, headers);
+  const cached = reportCache.get(range);
+  if (cached && now - cached.at >= 0 && now - cached.at < REPORT_TTL_MS) return respond(cached.body, 200, headers);
+  try {
+    const body = range === 'all' ? await allReport(env, now) : await liveReport(env, range, now);
+    reportCache.set(range, { at: now, body });
+    return respond(body, 200, headers);
+  } catch (error) {
+    return failure(error, headers);
+  }
+}
+
+// ---------- Public headline totals ----------
+
+let publicCache = null;
+
+async function buildPublic(env, now) {
+  const today = isoDay(now);
+  const win = `timestamp >= ${dayStart(isoDay(now - 29 * DAY_MS))}`;
+  const [dailyRows, totalRows] = await Promise.all([
+    runSql(env, `SELECT ${DAY} AS k_day, count(DISTINCT index1) AS n_visitors, sumIf(${SI}, blob1 = ${Q.page_view}) AS n_pageviews ` +
+      `FROM ${DATASET} ${where(win)} GROUP BY k_day ORDER BY k_day LIMIT 40 FORMAT JSON`),
+    runSql(env, `SELECT count(DISTINCT index1) AS n_visitors, count(DISTINCT blob6) AS n_visits, ` +
+      `sumIf(${SI}, blob1 = ${Q.page_view}) AS n_pageviews FROM ${DATASET} ${where(win)} FORMAT JSON`)
+  ]);
+  if (totalRows.length > 1) throw bad();
+  const byDay = new Map(dailyRows.map(row => [dayOf(row.k_day), { pageviews: int(row.n_pageviews), visitors: int(row.n_visitors) }]));
+  const daily = [];
+  for (let offset = 29; offset >= 0; offset--) {
+    const day = isoDay(now - offset * DAY_MS);
+    const entry = byDay.get(day) || { pageviews: 0, visitors: 0 };
+    daily.push({ day, pageviews: entry.pageviews, visitors: entry.visitors });
+  }
+  const total = totalRows[0] || { n_visitors: 0, n_visits: 0, n_pageviews: 0 };
+  const latest = daily[daily.length - 1];
+  return {
+    schema: PUBLIC_SCHEMA, generated_at: new Date(now).toISOString(),
+    today: { day: today, pageviews: latest.pageviews, visitors: latest.visitors },
+    last_30d: { pageviews: int(total.n_pageviews), visitors: int(total.n_visitors), visits: int(total.n_visits) },
+    daily
+  };
+}
+
+async function publicTotals(request, env) {
+  const origin = request.headers.get('Origin');
+  if (origin !== null && !ALLOWED_ORIGINS.includes(origin)) return respond({ error: 'forbidden_origin' }, 403);
+  const headers = cors(origin);
+  if (request.method === 'OPTIONS') {
+    return origin ? preflight(headers, 'GET, OPTIONS', '') : respond({ error: 'forbidden_origin' }, 403);
+  }
+  if (request.method !== 'GET') return respond({ error: 'method_not_allowed' }, 405, { ...headers, Allow: 'GET, OPTIONS' });
+  const cacheable = { ...headers, 'Cache-Control': 'public, max-age=300' };
+  const now = Date.now();
+  if (publicCache && now - publicCache.at >= 0 && now - publicCache.at < PUBLIC_TTL_MS) return respond(publicCache.body, 200, cacheable);
+  if (!sqlConfigured(env)) return respond({ error: 'not_configured' }, 503, headers);
+  try {
+    const body = await buildPublic(env, now);
+    publicCache = { at: now, body };
+    return respond(body, 200, cacheable);
+  } catch (error) {
+    return failure(error, headers);
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    switch (url.pathname) {
+      case '/v1/e': return collect(request, env, url);
+      case '/v1/public': return publicTotals(request, env);
+      case '/v1/report': return report(request, env, url);
+      default: return respond({ error: 'not_found' }, 404);
+    }
+  },
+  async scheduled(controller, env) {
+    await runRollups(env, Number(controller?.scheduledTime) || Date.now());
+  }
+};

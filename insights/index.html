@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark">
+<title>Insights · nishad://multiverse</title>
+<link rel="stylesheet" href="/insights/insights.css">
+<script type="module" src="/insights/insights.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <p class="brand"><a href="/">nishad://multiverse</a> <span aria-hidden="true">/</span> <span class="crumb">insights</span></p>
+  <h1>Insights</h1>
+  <p class="lede">Private owner dashboard: traction, sources, sections, games, drop-off, blog, terminal and audience. Aggregates only; no raw events, IDs or typed text are ever returned.</p>
+</header>
+<main id="main" tabindex="-1">
+  <section class="panel prefs" aria-labelledby="prefs-title">
+    <h2 id="prefs-title">This browser</h2>
+    <label class="switch" for="exclude-me">
+      <input id="exclude-me" type="checkbox" aria-describedby="exclude-help">
+      <span class="switch-track" aria-hidden="true"></span>
+      <span class="switch-label">Exclude my visits</span>
+    </label>
+    <p id="exclude-help" class="muted">When on, events from this browser are tagged as owner and excluded from every report. Stored only in this browser's localStorage; it never stores the owner key.</p>
+  </section>
+
+  <section id="unlock" class="panel unlock" aria-labelledby="unlock-title">
+    <h2 id="unlock-title">Unlock Insights</h2>
+    <form id="unlock-form" method="post" action="#" autocomplete="on">
+      <fieldset id="unlock-fields" disabled>
+        <legend class="sr-only">Unlock the Insights report</legend>
+        <label for="owner-key">Owner key</label>
+        <div class="unlock-row">
+          <input id="owner-key" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="off" required>
+          <button type="submit">Unlock</button>
+        </div>
+      </fieldset>
+    </form>
+    <p id="unlock-status" class="status" role="status" aria-live="polite"></p>
+    <p class="muted">The key is kept in this tab's sessionStorage only and sent as a bearer token to the Insights Worker. It is never written to localStorage or the address bar; closing the tab or pressing Lock forgets it.</p>
+    <noscript><p class="status bad">This dashboard needs JavaScript.</p></noscript>
+  </section>
+
+  <section id="report" class="report" aria-labelledby="report-title" hidden>
+    <div class="panel controls">
+      <h2 id="report-title" class="sr-only" tabindex="-1">Report</h2>
+      <fieldset class="ranges">
+        <legend>Range</legend>
+        <div class="segmented" id="range-options"></div>
+      </fieldset>
+      <div class="control-actions">
+        <button type="button" id="refresh">Refresh</button>
+        <button type="button" id="lock" class="ghost">Lock</button>
+      </div>
+      <p id="report-meta" class="muted meta"></p>
+      <p id="report-status" class="status" role="status" aria-live="polite"></p>
+    </div>
+    <div id="panels" class="panels"></div>
+  </section>
+</main>
+<footer class="foot"><p class="muted">Owner-only page · not indexed · no tracker on this page · <a href="/analytics-privacy.html">privacy</a></p></footer>
+</body>
+</html>

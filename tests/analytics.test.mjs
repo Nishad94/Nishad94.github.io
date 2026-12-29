@@ -1,58 +1,58 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { webcrypto } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { pageEvent, referrerDomain, visitorId } from '../analytics.js';
 import { renderMetricsEntry, publicPageCatalog, renderBlog } from '../scripts/build-site.mjs';
 import { parsePost } from '../scripts/build-site.mjs';
 import { source } from './blog-fixture.mjs';
 
-test('analytics accepts only public catalog pages and strips identifying referrer details', () => {
-  const catalog = { '/': 'Home', '/blog/test/': 'Test' };
-  assert.deepEqual(pageEvent('/', catalog, 'https://example.com/private?token=secret#x', null), { page: '/', referrer: 'example.com' });
-  for (const path of ['/files', '/dashboard_metrics', '/spotify-callback.html', '/?secret=value', '/#secret']) {
-    assert.equal(pageEvent(path, catalog, '', null), null);
-  }
-  for (const ref of ['https://private.nishad.ai/files?path=private', 'https://nishad.ai/', 'file:///private', 'https://user:pass@example.com/', 'http://127.0.0.1/']) {
-    assert.equal(referrerDomain(ref), '');
-  }
-});
+const read = path => readFile(new URL(`../${path}`, import.meta.url), 'utf8');
+const CONSENT_UI = '<script type="module" src="/assets/insights-consent.js"></script>';
 
-test('random browser identifiers rotate daily and never fall back to fingerprinting', () => {
-  const data = new Map();
-  const storage = { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
-  const now = Date.parse('2026-10-07T10:00:00Z');
-  const id = visitorId(storage, webcrypto, now);
-  assert.match(id, /^[a-f0-9]{64}$/);
-  assert.equal(visitorId(storage, webcrypto, now + 1000), id);
-  assert.notEqual(visitorId(storage, webcrypto, now + 24 * 60 * 60 * 1000), id);
-  assert.equal(visitorId(null, webcrypto, now), null);
-  const bad = { getItem() { throw new Error('disabled'); } };
-  assert.equal(visitorId(bad, webcrypto, now), null);
-});
-
-test('metrics launcher redirects only to a constant HTTPS backend and stays inert by default', () => {
-  assert.match(renderMetricsEntry(''), /not configured/);
-  assert.ok(!renderMetricsEntry('').includes('http-equiv="refresh"'));
-  const html = renderMetricsEntry('https://private.example');
-  assert.match(html, /url=https:\/\/private\.example\/dashboard_metrics/);
+test('legacy metrics entry is a constant same-site redirect to the Insights dashboard', () => {
+  const html = renderMetricsEntry();
+  assert.match(html, /http-equiv="refresh" content="0;url=\/insights\/"/);
+  assert.match(html, /noindex,nofollow/);
+  assert.ok(!html.includes('<script'));
   assert.ok(!html.includes('location.search'));
-  for (const origin of ['http://private.example', 'https://user:pass@private.example', 'https://private.example/path', 'https://private.example?token=x']) {
-    assert.throws(() => renderMetricsEntry(origin));
-  }
 });
 
-test('public catalog excludes drafts and 404s never track', async () => {
+test('public catalog lists site and game pages, excludes drafts, and 404s never track', async () => {
   const published = parsePost(source(), 'public.md');
   const draft = parsePost(source({ draft: true }), 'draft.md');
-  assert.deepEqual(Object.keys(publicPageCatalog([published, draft])), ['/', '/blog/', '/blog/public/']);
+  assert.deepEqual(Object.keys(publicPageCatalog([published, draft])), [
+    '/', '/blog/', '/fogsplit/', '/sev1/', '/sev2/', '/night-shift/', '/studio/', '/blog/public/'
+  ]);
   const output = renderBlog([published, draft]);
   assert.ok(!output.get('analytics-pages.json').includes('draft'));
+  assert.ok(!output.get('analytics-pages.json').includes('/insights/'));
+  assert.ok(!output.get('sitemap.xml').includes('/insights/'));
   assert.ok(!output.get('404.html').includes('analytics.js'));
   assert.ok(!output.get('dashboard_metrics/index.html').includes('analytics.js'));
   assert.ok(output.get('blog/public/index.html').includes('analytics.js'));
-  const config = await readFile(new URL('../deployment.js', import.meta.url), 'utf8');
-  assert.match(config, /ANALYTICS_ENDPOINT = '(?:https:\/\/metrics\.nishad\.ai\/collect)?'/);
-  assert.match(config, /PUBLIC_ACTIVITY_ENDPOINT = '(?:https:\/\/nishad-ai-proxy\.[a-z0-9-]+\.workers\.dev\/activity)?'/);
-  assert.match(config, /PRIVATE_DASHBOARD_ORIGIN = '(?:https:\/\/private\.nishad\.ai)?'/);
+});
+
+test('deployment uses only the Insights Worker; the old collectors stay disabled', async () => {
+  const config = await read('deployment.js');
+  assert.match(config, /INSIGHTS_ENDPOINT = '(?:https:\/\/nishad-insights\.[a-z0-9-]+\.workers\.dev)?'/);
+  assert.match(config, /ANALYTICS_ENDPOINT = ''/);
+  assert.match(config, /PRIVATE_DASHBOARD_ORIGIN = ''/);
+  assert.doesNotMatch(config, /PUBLIC_ACTIVITY_ENDPOINT/);
+});
+
+test('tracker loads on public pages and games but never on private views or callbacks', async () => {
+  const analytics = await read('analytics.js');
+  for (const module of ['./assets/ai-proxy-compat.js', './assets/ads.js', './assets/control-room.js', './assets/insights-consent.js']) {
+    assert.ok(analytics.includes(module), module);
+  }
+  assert.doesNotMatch(analytics, /nishad_metrics_daily|Allow minimal analytics/);
+  const core = await read('assets/insights.js');
+  assert.doesNotMatch(core, /from '\.\/(?:ads|control-room|ai-proxy-compat)\.js'/);
+  assert.ok((await read('index.html')).includes('<script type="module" src="/analytics.js"></script>'));
+  for (const page of ['fogsplit/index.html', 'sev1/index.html', 'sev2/index.html', 'night-shift/index.html', 'studio/index.html']) {
+    assert.ok((await read(page)).includes(CONSENT_UI), page);
+  }
+  for (const page of ['insights/index.html', 'metrics/index.html', 'spotify-callback.html', 'analytics-privacy.html']) {
+    const html = await read(page);
+    assert.doesNotMatch(html, /analytics\.js|\/assets\/insights(?:-consent)?\.js/, page);
+  }
 });

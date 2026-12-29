@@ -114,8 +114,8 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 <a class="brand" href="#home" aria-label="Home"><span class="orb"></span><span>nishad://multiverse</span></a>
 <nav class="tabs" aria-label="Primary">
 <a class="tab" data-view="home" href="#home" aria-label="Home"><i aria-hidden="true">🏠</i><span>Home</span></a>
-<a class="tab tab-blog" href="/blog/" aria-label="Blog"><i aria-hidden="true">📝</i><span>Blog</span></a>
-<a class="tab tab-game" href="/fogsplit/" aria-label="Game"><i aria-hidden="true">🌫️</i><span>Game</span></a>
+<a class="tab tab-blog" href="/blog/" data-insights-cta="nav-blog" aria-label="Blog"><i aria-hidden="true">📝</i><span>Blog</span></a>
+<a class="tab tab-game" href="/fogsplit/" data-insights-cta="nav-game" aria-label="Game"><i aria-hidden="true">🌫️</i><span>Game</span></a>
 <a class="tab" data-view="story" href="#story" aria-label="Story"><i aria-hidden="true">🧭</i><span>Story</span></a>
 <a class="tab" data-view="lore" href="#lore" aria-label="Lore"><i aria-hidden="true">👽</i><span>Lore</span></a>
 <a class="tab" data-view="music" href="#music" aria-label="Music"><i aria-hidden="true">🎧</i><span>Music</span></a>
@@ -139,7 +139,7 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 <button class="btn vc-toggle" id="hero-vc-view" type="button" aria-pressed="false">⚡ Builder Mode</button>
 <a class="btn" href="#shell" id="hero-ask">💬 Ask the AI about Nishad</a>
 <a class="btn" href="#story">🧭 Read the story</a>
-<a class="btn" href="/blog/">Read the technical blog</a>
+<a class="btn" href="/blog/" data-insights-cta="hero-blog">Read the technical blog</a>
 </div></div>
 
 <aside class="card hero-status" aria-label="Current checkout">
@@ -148,23 +148,23 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 <div class="kv"><span>current node</span><span data-default="a large cloud company" data-impact="cloud &amp; edge platform">a large cloud company</span></div>
 <div class="kv"><span>stability</span><span class="mint" data-default="high-ish" data-impact="Twitter distributed systems">high-ish</span></div>
 <div class="kv"><span>vigour</span><span class="pink" data-default="???" data-impact="AI/NLP grad degree">???</span></div>
-<div class="kv"><span>branching factor</span><span class="yellow" data-default="non-zero" data-impact="Qwen + WebGPU + Go/Postgres">non-zero</span></div>
+<div class="kv"><span>branching factor</span><span class="yellow" data-default="non-zero" data-impact="Qwen + WebGPU + Workers/D1">non-zero</span></div>
 <div class="kv"><span>force push</span><span class="mint" data-default="disabled" data-impact="shipped · instrumented · tested">disabled</span></div>
 </aside></section>
 
 <section class="section writing-section" id="writing" aria-labelledby="writing-title">
-<div class="section-head"><div><h2 id="writing-title">Blog / 10 build notes</h2><p>systems, privacy, AI infrastructure, experiments, and the occasional game that needed too much engineering</p></div><a class="writing-all" href="/blog/">all blog posts →</a></div>
+<div class="section-head"><div><h2 id="writing-title">Blog / 10 build notes</h2><p>systems, privacy, AI infrastructure, experiments, and the occasional game that needed too much engineering</p></div><a class="writing-all" href="/blog/" data-insights-cta="home-writing-all">all blog posts →</a></div>
 <div class="writing-grid">
-<a class="card writing-card featured" href="/blog/adding-live-web-search-to-nishad-ai/"><div class="writing-meta">new · search augmentation / MLOps</div><h3>Adding Live Web Search Without Making the Terminal Wait</h3><p>LLM intent routing, Exa Lite, local-first progressive answers, Worker security boundaries, and a measured 10-prompt benchmark.</p><div class="writing-tags">Exa · Cloudflare · progressive streaming · benchmarks</div></a>
-<a class="card writing-card" href="/blog/inside-nishad-ai-ontology-kv-cache/"><div class="writing-meta">LLM internals / MLOps</div><h3>Inside nishad.ai: Ontology Routing and KV Caching</h3><p>How structured facts become grounded prompts, where the 4,096-token budget goes, and how two llama.cpp slots improved latency.</p></a>
-<a class="card writing-card" href="/blog/macbook-local-llm-inference/"><div class="writing-meta">local AI / MLOps</div><h3>Running nishad.ai on a MacBook</h3><p>llama.cpp, Qwen, an authenticated Python gateway, launchd recovery, ML observability, and a WebGPU browser fallback.</p></a>
-<a class="card writing-card" href="/blog/one-hour-five-fixes-one-missing-contract/"><div class="writing-meta">debugging / Gemma / Firefox</div><h3>One Hour, Five Fixes, and One Missing Contract</h3><p>How a Spotify-to-Gemma report failed before PDF generation, why plausible fixes missed the live protocol mismatch, and what the final browser acceptance actually proved.</p></a>
-<a class="card writing-card" href="/blog/inside-nishad-ai-terminal/"><div class="writing-meta">AI systems</div><h3>Inside the nishad.ai Terminal</h3><p>The browser shell, ontology, Gemma inference boundary, streaming path, fallbacks, and operational tradeoffs.</p></a>
-<a class="card writing-card" href="/blog/private-spotify-mood-recommendations/"><div class="writing-meta">privacy + recommendations</div><h3>Building a Privacy-First Spotify Mood Recommender</h3><p>Ephemeral signals, local embeddings, grounded ranking, OAuth health, and graceful degradation.</p></a>
-<a class="card writing-card" href="/blog/private-analytics-github-pages/"><div class="writing-meta">Go + PostgreSQL</div><h3>From GitHub Pages to Private Analytics</h3><p>Consent-first collection, owner-only access, retention boundaries, and useful metrics without surveillance.</p></a>
-<a class="card writing-card" href="/blog/building-nishad-ai-from-scratch/"><div class="writing-meta">web architecture</div><h3>Building nishad.ai from Scratch</h3><p>A static terminal, hash navigation, shared AI ontology, Markdown publishing, and GitHub Pages deployment.</p></a>
-<a class="card writing-card" href="/blog/privacy-first-openclaw-image-stream/"><div class="writing-meta">distributed pipelines</div><h3>Build a Privacy-First OpenClaw Image Stream</h3><p>Four asynchronous lanes, vector caching, Kafka recovery, and privacy-safe image processing.</p></a>
-<a class="card writing-card" href="/blog/gaming-on-mac-crossover-ps5-remote-play/"><div class="writing-meta">field notes</div><h3>Two Ways We Turned a MacBook Air into a Gaming Machine</h3><p>CrossOver, Wine, PS Remote Play, a 4K monitor, and the practical details that made both routes usable.</p></a>
+<a class="card writing-card featured" data-insights-cta="home-writing-post" href="/blog/adding-live-web-search-to-nishad-ai/"><div class="writing-meta">new · search augmentation / MLOps</div><h3>Adding Live Web Search Without Making the Terminal Wait</h3><p>LLM intent routing, Exa Lite, local-first progressive answers, Worker security boundaries, and a measured 10-prompt benchmark.</p><div class="writing-tags">Exa · Cloudflare · progressive streaming · benchmarks</div></a>
+<a class="card writing-card" data-insights-cta="home-writing-post" href="/blog/inside-nishad-ai-ontology-kv-cache/"><div class="writing-meta">LLM internals / MLOps</div><h3>Inside nishad.ai: Ontology Routing and KV Caching</h3><p>How structured facts become grounded prompts, where the 4,096-token budget goes, and how two llama.cpp slots improved latency.</p></a>
+<a class="card writing-card" data-insights-cta="home-writing-post" href="/blog/macbook-local-llm-inference/"><div class="writing-meta">local AI / MLOps</div><h3>Running nishad.ai on a MacBook</h3><p>llama.cpp, Qwen, an authenticated Python gateway, launchd recovery, ML observability, and a WebGPU browser fallback.</p></a>
+<a class="card writing-card" data-insights-cta="home-writing-post" href="/blog/one-hour-five-fixes-one-missing-contract/"><div class="writing-meta">debugging / Gemma / Firefox</div><h3>One Hour, Five Fixes, and One Missing Contract</h3><p>How a Spotify-to-Gemma report failed before PDF generation, why plausible fixes missed the live protocol mismatch, and what the final browser acceptance actually proved.</p></a>
+<a class="card writing-card" data-insights-cta="home-writing-post" href="/blog/inside-nishad-ai-terminal/"><div class="writing-meta">AI systems</div><h3>Inside the nishad.ai Terminal</h3><p>The browser shell, ontology, Gemma inference boundary, streaming path, fallbacks, and operational tradeoffs.</p></a>
+<a class="card writing-card" data-insights-cta="home-writing-post" href="/blog/private-spotify-mood-recommendations/"><div class="writing-meta">privacy + recommendations</div><h3>Building a Privacy-First Spotify Mood Recommender</h3><p>Ephemeral signals, local embeddings, grounded ranking, OAuth health, and graceful degradation.</p></a>
+<a class="card writing-card" data-insights-cta="home-writing-post" href="/blog/private-analytics-github-pages/"><div class="writing-meta">Go + PostgreSQL</div><h3>From GitHub Pages to Private Analytics</h3><p>Consent-first collection, owner-only access, retention boundaries, and useful metrics without surveillance.</p></a>
+<a class="card writing-card" data-insights-cta="home-writing-post" href="/blog/building-nishad-ai-from-scratch/"><div class="writing-meta">web architecture</div><h3>Building nishad.ai from Scratch</h3><p>A static terminal, hash navigation, shared AI ontology, Markdown publishing, and GitHub Pages deployment.</p></a>
+<a class="card writing-card" data-insights-cta="home-writing-post" href="/blog/privacy-first-openclaw-image-stream/"><div class="writing-meta">distributed pipelines</div><h3>Build a Privacy-First OpenClaw Image Stream</h3><p>Four asynchronous lanes, vector caching, Kafka recovery, and privacy-safe image processing.</p></a>
+<a class="card writing-card" data-insights-cta="home-writing-post" href="/blog/gaming-on-mac-crossover-ps5-remote-play/"><div class="writing-meta">field notes</div><h3>Two Ways We Turned a MacBook Air into a Gaming Machine</h3><p>CrossOver, Wine, PS Remote Play, a 4K monitor, and the practical details that made both routes usable.</p></a>
 </div>
 </section>
 
@@ -173,7 +173,7 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 <div class="proof-grid">
 <article class="card proof-card"><div class="tiny">inference engine</div><h3>Qwen via llama.cpp on Mac</h3><p>Authenticated Cloudflare Worker route, loopback Python gateway, bounded queue, strict completion and failure contracts.</p></article>
 <article class="card proof-card"><div class="tiny">fallback layer</div><h3>In-browser WebGPU</h3><p>SmolLM2 fallback runs locally in compatible browsers with zero visitor API-key dependency.</p></article>
-<article class="card proof-card"><div class="tiny">private analytics</div><h3>Go + PostgreSQL</h3><p>Consent-first collection, immutable GitHub owner authorization, private aggregate reporting.</p></article>
+<article class="card proof-card"><div class="tiny">privacy-bounded analytics</div><h3>Cloudflare Worker + D1</h3><p>On by default with a Turn off control, opt-in IDs in the EU/EEA/UK/CH, no stored IPs, owner-only aggregate reports.</p></article>
 </div>
 <div class="card architecture-flow" role="img" aria-label="Browser shell to Cloudflare Worker to Mac gateway to llama.cpp Qwen, with browser WebGPU fallback and separate public inference metrics and private analytics">
 <div class="architecture-node"><b>STATIC BROWSER SHELL</b><span>GitHub Pages · deterministic commands · curated ontology</span></div><div class="architecture-arrow">→</div>
@@ -181,7 +181,7 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 <div class="architecture-node"><b>MAC GATEWAY</b><span>Python · concurrency/quota/deadline controls</span></div><div class="architecture-arrow">→</div>
 <div class="architecture-node"><b>OLLAMA / GEMMA 4</b><span>self-hosted generation · explicit completion telemetry</span></div>
 </div>
-<a class="card blog-cta" href="/blog/"><div><strong>Read the technical build log</strong><span>System design, inference infrastructure, privacy engineering, analytics, Spotify experiments and operational tradeoffs.</span></div><div class="blog-arrow" aria-hidden="true">BLOG →</div></a>
+<a class="card blog-cta" href="/blog/" data-insights-cta="home-blog-cta"><div><strong>Read the technical build log</strong><span>System design, inference infrastructure, privacy engineering, analytics, Spotify experiments and operational tradeoffs.</span></div><div class="blog-arrow" aria-hidden="true">BLOG →</div></a>
 </section>
 
 <section class="section" aria-labelledby="launch-title">
@@ -217,19 +217,19 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 
 <div class="view" data-view="activity" id="activity">
 <section class="section" aria-labelledby="activity-title">
-<div class="section-head"><div><h2 id="activity-title">activity</h2><p>consented visits and public repository work, without turning the site into a surveillance product</p></div><span class="chip">privacy-safe aggregates</span></div>
+<div class="section-head"><div><h2 id="activity-title">activity</h2><p>anonymous visit counts and public repository work, without turning the site into a surveillance product</p></div><span class="chip">privacy-safe aggregates</span></div>
 <div class="card visitor-panel">
-  <div class="activity-head"><div><div class="tiny">visitor activity</div><h3>consented traffic</h3></div><span class="chip">Cloudflare Analytics Engine</span></div>
+  <div class="activity-head"><div><div class="tiny">visitor activity</div><h3>site traffic</h3></div><span class="chip">Cloudflare Analytics Engine</span></div>
   <div class="visitor-stats">
     <div class="visitor-stat"><b id="visitor-today-views">—</b><span>views today</span></div>
-    <div class="visitor-stat"><b id="visitor-today-browsers">—</b><span>daily browsers today</span></div>
+    <div class="visitor-stat"><b id="visitor-today-browsers">—</b><span>visitors today</span></div>
     <div class="visitor-stat"><b id="visitor-month-views">—</b><span>views in 30 days</span></div>
-    <div class="visitor-stat"><b id="visitor-month-days">—</b><span>browser-days in 30 days</span></div>
+    <div class="visitor-stat"><b id="visitor-month-days">—</b><span>visitors in 30 days</span></div>
   </div>
   <div class="visitor-days" id="visitor-days" role="img" aria-label="Loading visitor activity for the last 30 days"></div>
-  <p class="smallcopy visitor-status" id="visitor-status">Loading consented aggregate activity…</p>
+  <p class="smallcopy visitor-status" id="visitor-status">Loading aggregate activity…</p>
 </div>
-<div class="section-head"><div><h2>repository activity</h2><p>builds, fixes, experiments and the occasional production branch collision</p></div><a class="writing-all" href="https://github.com/Nishad94/Nishad94.github.io/commits/master" target="_blank" rel="noreferrer">view on GitHub ↗</a></div>
+<div class="section-head"><div><h2>repository activity</h2><p>builds, fixes, experiments and the occasional production branch collision</p></div><a class="writing-all" href="https://github.com/Nishad94/Nishad94.github.io/commits/master" target="_blank" rel="noreferrer" data-insights-cta="activity-commits">view on GitHub ↗</a></div>
 <div class="card activity-panel">
   <div class="activity-head"><div class="activity-summary" id="activity-summary">Loading repository history…</div><span class="chip">build-time git history</span></div>
   <div class="activity-scroll" role="region" aria-label="Repository commit activity by day" tabindex="0"><div class="activity-grid" id="activity-grid" role="img" aria-label="Loading repository activity"></div></div>
@@ -242,7 +242,7 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 </div>
 
 <div class="view" data-view="story" id="story">
-<a class="card blog-cta" href="/blog/"><div><strong>Technical blog / implementation receipts</strong><span>Go past the timeline into architecture diagrams, source-backed design decisions and production lessons.</span></div><div class="blog-arrow" aria-hidden="true">READ →</div></a>
+<a class="card blog-cta" href="/blog/" data-insights-cta="story-blog-cta"><div><strong>Technical blog / implementation receipts</strong><span>Go past the timeline into architecture diagrams, source-backed design decisions and production lessons.</span></div><div class="blog-arrow" aria-hidden="true">READ →</div></a>
 <section class="section" id="map">
 <div class="section-head"><div><h2>branch topology</h2><p>an extremely serious visualization of causality</p></div><span class="chip">click nodes</span></div>
 <div class="card graph-card">
@@ -278,9 +278,9 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 
 <section class="section" aria-labelledby="receipts-title"><div class="section-head"><div><h2 id="receipts-title">technical receipts / build notes</h2><p>implementation details, tradeoffs, and operational lessons</p></div></div>
 <div class="proof-links">
-<a class="card proof-link" href="/blog/inside-nishad-ai-terminal/"><b>Inside the nishad.ai Terminal: A Self-Hosted AI Shell with Gemma 4</b><span>Browser routing, ontology, inference boundaries, streaming and MLOps.</span></a>
-<a class="card proof-link" href="/blog/private-analytics-github-pages/"><b>From GitHub Pages to Private Analytics: Building My Own Metrics Dashboard</b><span>Go/PostgreSQL collection, privacy constraints and owner-only reporting.</span></a>
-<a class="card proof-link" href="/blog/private-spotify-mood-recommendations/"><b>Building a Privacy-First Spotify Mood Recommender with Local Embeddings</b><span>Grounded ranking, private signals, OAuth health and graceful degradation.</span></a>
+<a class="card proof-link" data-insights-cta="story-proof-post" href="/blog/inside-nishad-ai-terminal/"><b>Inside the nishad.ai Terminal: A Self-Hosted AI Shell with Gemma 4</b><span>Browser routing, ontology, inference boundaries, streaming and MLOps.</span></a>
+<a class="card proof-link" data-insights-cta="story-proof-post" href="/blog/private-analytics-github-pages/"><b>From GitHub Pages to Private Analytics: Building My Own Metrics Dashboard</b><span>Go/PostgreSQL collection, privacy constraints and owner-only reporting.</span></a>
+<a class="card proof-link" data-insights-cta="story-proof-post" href="/blog/private-spotify-mood-recommendations/"><b>Building a Privacy-First Spotify Mood Recommender with Local Embeddings</b><span>Grounded ranking, private signals, OAuth health and graceful degradation.</span></a>
 </div></section>
 
 <section class="section"><div class="section-head"><div><h2>runtime diagnostics</h2><p>the actual production layers, not vanity counters</p></div></div>
@@ -325,9 +325,9 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 <div class="section-head"><div><h2>recruiter mode</h2><p>the part where the joke accidentally becomes a decent portfolio</p></div></div>
 <div class="professional">
 <div class="card pro-card"><h3>software engineer</h3><p>MS in AI/NLP. 8+ years across large-scale consumer systems, cloud infrastructure and edge/platform engineering. About 3 years at Twitter on the Kafka platform, a short AI-platform stint working on LLMs, and now cloud/edge platform work at a large technology company in India.</p><div class="stack"><span>distributed systems</span><span>cloud</span><span>edge</span><span>Kubernetes</span><span>Scala</span><span>Java</span><span>C++</span><span>Python</span><span>Kafka</span><span>backend</span><span>AI / NLP</span><span>LLMs</span><span>agents</span></div></div>
-<div class="card pro-card"><h3>how to reach me</h3><p>I build in public under my first name for now. The best way to get in touch is the GitHub issue tracker for this site; the source and shipped projects are on GitHub too.</p><div class="actions"><a class="btn primary" href="https://github.com/Nishad94/Nishad94.github.io/issues" target="_blank" rel="noreferrer">open an issue ↗</a><a class="btn" href="https://github.com/Nishad94" target="_blank" rel="noreferrer">view GitHub ↗</a><a class="btn" href="#timeline">see career timeline</a></div></div>
+<div class="card pro-card"><h3>how to reach me</h3><p>I build in public under my first name for now. The best way to get in touch is the GitHub issue tracker for this site; the source and shipped projects are on GitHub too.</p><div class="actions"><a class="btn primary" href="https://github.com/Nishad94/Nishad94.github.io/issues" target="_blank" rel="noreferrer" data-insights-cta="work-issues">open an issue ↗</a><a class="btn" href="https://github.com/Nishad94" target="_blank" rel="noreferrer" data-insights-cta="work-github">view GitHub ↗</a><a class="btn" href="#timeline">see career timeline</a></div></div>
 <div class="card pro-card"><h3>selected projects</h3><p>Kafka Observer (lag monitoring), per-tenant Kafka rate limiting, a streaming ML ingestion pipeline, a metadata-driven reporting framework with Storm ETL, and this self-hosted-AI site with private analytics.</p><div class="stack"><span>Kafka Observer</span><span>rate limiting</span><span>Spark Streaming</span><span>Storm ETL</span><span>Qwen + llama.cpp</span><span>WebGPU</span><span>Go + PostgreSQL</span></div></div>
-<div class="card pro-card"><h3>shipped games</h3><p>Playable 3D systems-thinking games built in public, no signup, desktop and mobile.</p><div class="actions"><a class="btn" href="/fogsplit/">FOGSPLIT</a><a class="btn" href="/sev1/">SEV-1</a><a class="btn" href="/sev2/">SEV-2</a></div></div>
+<div class="card pro-card"><h3>shipped games</h3><p>Playable 3D systems-thinking games built in public, no signup, desktop and mobile.</p><div class="actions"><a class="btn" href="/fogsplit/" data-insights-cta="work-fogsplit">FOGSPLIT</a><a class="btn" href="/sev1/" data-insights-cta="work-sev1">SEV-1</a><a class="btn" href="/sev2/" data-insights-cta="work-sev2">SEV-2</a></div></div>
 </div>
 <div class="callout" style="margin-top:18px">Recruiter disclaimer: yes, this is intentionally nerdy. No, I do not normally describe career decisions as branch collisions. Probably.</div>
 </section>
@@ -401,7 +401,8 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 import { ARCHITECTURE_RECEIPTS, buildChatSystemPrompt, PROFILE, PROJECTS, TECHNICAL_BRIEF } from './ontology.js';
 import { createSpotifyTerminal } from './spotify-ui.js';
 import { readChatStream } from './assets/chat-stream.js';
-import { INFERENCE_CHAT_ENDPOINT, PUBLIC_ACTIVITY_ENDPOINT, WEB_SEARCH_ENABLED } from './deployment.js';
+import { INFERENCE_CHAT_ENDPOINT, INSIGHTS_ENDPOINT, WEB_SEARCH_ENABLED } from './deployment.js';
+import { setSection, trackTerminalCommand } from './assets/insights.js';
 import {
   applyWebIntent, createSiteKnowledge, KnowledgeRoutingError, parseWebIntent, webIntentMessages, webIntentSchema
 } from './assets/site-knowledge.js';
@@ -1397,6 +1398,8 @@ ${evidence || 'No useful public web evidence was returned.'}`
     const parts = command.match(/(?:[^\s"]+|"[^"]*")+/g) || [];
     const cmd = (parts.shift() || '').toLowerCase();
     const args = parts.map(x => x.replace(/^"|"$/g, ''));
+    // Analytics records only an allowlisted command name ('ai_prompt' for free text), never typed text.
+    trackTerminalCommand(cmd);
 
     switch (cmd) {
       case 'spotify':
@@ -1730,6 +1733,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
       if (on) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
     });
     document.body.dataset.view = name;
+    setSection(name);
   }
   function reveal(target, options = {}) {
     const el = typeof target === 'string' ? document.querySelector(target) : target;
@@ -1792,20 +1796,21 @@ ${evidence || 'No useful public web evidence was returned.'}`
   vcButtons.forEach(button => button.addEventListener('click', activateVCView));
   routeFromHash();
 
-  // ---- consented visitor activity + build-time repository activity ----
+  // ---- public visitor totals (Insights) + build-time repository activity ----
   async function loadVisitorActivity() {
     const fields = {
       todayViews: document.getElementById('visitor-today-views'),
-      todayBrowsers: document.getElementById('visitor-today-browsers'),
+      todayVisitors: document.getElementById('visitor-today-browsers'),
       monthViews: document.getElementById('visitor-month-views'),
-      monthDays: document.getElementById('visitor-month-days')
+      monthVisitors: document.getElementById('visitor-month-days')
     };
     const chart = document.getElementById('visitor-days');
     const status = document.getElementById('visitor-status');
     if (!chart || !status || Object.values(fields).some(field => !field)) return;
+    const count = value => Number.isSafeInteger(value) && value >= 0;
     try {
-      if (!PUBLIC_ACTIVITY_ENDPOINT) throw new Error('Activity unavailable');
-      const response = await fetch(PUBLIC_ACTIVITY_ENDPOINT, {
+      if (!INSIGHTS_ENDPOINT) throw new Error('Activity unavailable');
+      const response = await fetch(`${INSIGHTS_ENDPOINT}/v1/public`, {
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
         redirect: 'error',
@@ -1813,29 +1818,25 @@ ${evidence || 'No useful public web evidence was returned.'}`
       });
       if (!response.ok) throw new Error('Activity unavailable');
       const data = await response.json();
-      if (data?.schema !== 'nishad.visitor-activity.v1' ||
-          !Number.isSafeInteger(data.today?.views) || data.today.views < 0 ||
-          !Number.isSafeInteger(data.today?.visitors) || data.today.visitors < 0 ||
-          !Number.isSafeInteger(data.views_30d) || data.views_30d < 0 ||
-          !Number.isSafeInteger(data.visitor_days_30d) || data.visitor_days_30d < 0 ||
-          !Array.isArray(data.daily) || data.daily.length > 91 ||
+      if (data?.schema !== 'nishad.insights-public.v1' ||
+          !count(data.today?.pageviews) || !count(data.today?.visitors) ||
+          !count(data.last_30d?.pageviews) || !count(data.last_30d?.visitors) ||
+          !Array.isArray(data.daily) || data.daily.length > 31 ||
           !Number.isFinite(Date.parse(data.generated_at))) {
         throw new Error('Invalid activity data');
       }
       const daily = data.daily.map(row => ({
-        day: typeof row.day === 'string' ? row.day : '',
-        views: row.views,
-        visitors: row.visitors
+        day: typeof row?.day === 'string' ? row.day : '',
+        pageviews: row?.pageviews,
+        visitors: row?.visitors
       }));
-      if (daily.some(row => !/^\d{4}-\d{2}-\d{2}$/.test(row.day) ||
-          !Number.isSafeInteger(row.views) || row.views < 0 ||
-          !Number.isSafeInteger(row.visitors) || row.visitors < 0 || row.visitors > row.views)) {
+      if (daily.some(row => !/^\d{4}-\d{2}-\d{2}$/.test(row.day) || !count(row.pageviews) || !count(row.visitors))) {
         throw new Error('Invalid activity rows');
       }
-      fields.todayViews.textContent = data.today.views.toLocaleString();
-      fields.todayBrowsers.textContent = data.today.visitors.toLocaleString();
-      fields.monthViews.textContent = data.views_30d.toLocaleString();
-      fields.monthDays.textContent = data.visitor_days_30d.toLocaleString();
+      fields.todayViews.textContent = data.today.pageviews.toLocaleString();
+      fields.todayVisitors.textContent = data.today.visitors.toLocaleString();
+      fields.monthViews.textContent = data.last_30d.pageviews.toLocaleString();
+      fields.monthVisitors.textContent = data.last_30d.visitors.toLocaleString();
       const byDay = new Map(daily.map(row => [row.day, row]));
       const today = new Date();
       today.setUTCHours(0, 0, 0, 0);
@@ -1844,20 +1845,20 @@ ${evidence || 'No useful public web evidence was returned.'}`
         const date = new Date(today);
         date.setUTCDate(date.getUTCDate() - offset);
         const day = date.toISOString().slice(0, 10);
-        rows.push(byDay.get(day) || { day, views: 0, visitors: 0 });
+        rows.push(byDay.get(day) || { day, pageviews: 0, visitors: 0 });
       }
-      const max = Math.max(1, ...rows.map(row => row.views));
+      const max = Math.max(1, ...rows.map(row => row.pageviews));
       chart.replaceChildren(...rows.map(row => {
         const bar = document.createElement('span');
         bar.className = 'visitor-day';
-        bar.style.height = `${Math.max(4, Math.round(50 * row.views / max))}px`;
-        bar.title = `${row.day}: ${row.views} view${row.views === 1 ? '' : 's'}, ${row.visitors} daily browser${row.visitors === 1 ? '' : 's'}`;
+        bar.style.height = `${Math.max(4, Math.round(50 * row.pageviews / max))}px`;
+        bar.title = `${row.day}: ${row.pageviews} view${row.pageviews === 1 ? '' : 's'}, ${row.visitors} visitor${row.visitors === 1 ? '' : 's'}`;
         bar.setAttribute('aria-label', bar.title);
         return bar;
       }));
-      chart.setAttribute('aria-label', `Consented visitor activity over 30 days: ${data.views_30d} views and ${data.visitor_days_30d} browser-days`);
+      chart.setAttribute('aria-label', `Visitor activity over 30 days: ${data.last_30d.pageviews} views from ${data.last_30d.visitors} visitors`);
       status.replaceChildren(
-        document.createTextNode(`Updated ${new Date(data.generated_at).toLocaleString()}. Counts include only visitors who explicitly allowed minimal analytics. `),
+        document.createTextNode(`Updated ${new Date(data.generated_at).toLocaleString()}. Anonymous aggregate counts; visitors who turn analytics off or send a browser privacy signal are not counted. `),
         Object.assign(document.createElement('a'), { href: '/analytics-privacy.html', textContent: 'Privacy details.' })
       );
     } catch {

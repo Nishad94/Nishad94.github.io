@@ -10,6 +10,9 @@ import {
   EngagementClock, attributionSource, createTracker, detectDevice, detectInApp, readChoice, stripCampaignParams
 } from '../assets/insights.js';
 
+// Milestone ids always come from the catalog (placeholder or real funnels of 3+ steps).
+const FOG = GAMES.fogsplit;
+const FOG_FEATURE = FOG.features[0] || null;
 const SID = 'a'.repeat(32);
 const VID = 'b'.repeat(32);
 const ctx = { page: '/', device: 'phone', os: 'ios', inapp: 'none', source: 'direct', ref: '', new: true, owner: false, consent: 'default' };
@@ -25,8 +28,8 @@ test('catalog validates nishad.events.v1 envelopes and drops non-allowlisted eve
     { n: 'engage', sec: 'story', s: 42, text: 'typed secret' },
     { n: 'game_start', item: 'fogsplit', detail: 'pune', r: true },
     { n: 'game_start', item: 'fogsplit', detail: 'mars' },
-    { n: 'game_end', item: 'sev2', detail: 'quit', last: 'started', s: 3 },
-    { n: 'exit', sec: 'game', s: 12, d: 40, item: 'night-shift', last: 'started' },
+    { n: 'game_end', item: 'sev2', detail: 'quit', last: GAMES.sev2.funnel.at(-1), s: 3 },
+    { n: 'exit', sec: 'game', s: 12, d: 40, item: 'night-shift', last: GAMES['night-shift'].funnel[0] },
     { n: 'exit', sec: 'game', s: 12, d: 140 },
     { n: 'read_depth', d: 50 }
   ] });
@@ -62,7 +65,8 @@ test('catalog pages, games, tiers and sources stay coarse', () => {
     assert.ok(isFunnelStep(id, entry.funnel[0]));
   }
   assert.ok(isMode('fogsplit', 'stadium') && !isMode('fogsplit', 'mars') && isMode('night-shift', 'case-001'));
-  assert.equal(funnelIndex('sev1', 'started'), 0);
+  assert.equal(funnelIndex('sev1', GAMES.sev1.funnel[0]), 0);
+  assert.equal(funnelIndex('sev1', GAMES.sev1.funnel[1]), 1);
   assert.equal(funnelIndex('sev1', ''), -1);
   assert.equal(isMilestone('sev1', 'nope'), false);
   assert.equal(consentTier('US'), 'default');
@@ -203,6 +207,9 @@ test('consent-required tier stores nothing and prompts; Allow stores the ID, No 
   const anonymousExit = h.sent.at(-1);
   assert.equal(anonymousExit.via, 'beacon');
   assert.deepEqual(anonymousExit.body.events.map(event => event.n), ['engage', 'exit']);
+  assert.equal(anonymousExit.body.vid, undefined, 'no visitor ID once the tier is known to be required');
+  assert.equal(anonymousExit.body.ctx.new, false);
+  assert.equal(anonymousExit.body.sid, h.sent[0].body.sid, 'the in-memory page-load session continues');
   assert.equal(h.storage.data.size, 0);
   h.show();
   h.tracker.setChoice('on');
@@ -211,6 +218,7 @@ test('consent-required tier stores nothing and prompts; Allow stores the ID, No 
   h.tracker.track('cta', { id: 'nav-game' });
   h.tracker.flush();
   assert.equal(h.sent.at(-1).body.ctx.consent, 'granted');
+  assert.equal(h.sent.at(-1).body.vid, JSON.parse(h.storage.getItem(STORAGE_KEYS.visitor)).id);
   assert.ok(states.some(state => state.prompt));
 
   const anon = harness({ tier: 'required' });
@@ -307,9 +315,17 @@ test('game helpers report mode, resume, play time and the furthest funnel step a
   await h.settle();
   assert.equal(h.sent[0].body.events[0].sec, 'game');
   assert.equal(h.tracker.startGame('fogsplit', { mode: 'mars' }), false);
-  assert.equal(h.tracker.startGame('fogsplit', { mode: 'pune', resumed: true, reached: 'started' }), true);
-  assert.equal(h.tracker.gameMilestone('fogsplit', 'started'), true);
-  assert.equal(h.tracker.gameMilestone('fogsplit', 'started'), false, 'deduplicated per game session');
+  assert.equal(FOG.funnel.length >= 3, true);
+  assert.equal(h.tracker.startGame('fogsplit', { mode: 'pune', resumed: true, reached: FOG.funnel[1] }), true);
+  assert.equal(h.tracker._state.game.last, FOG.funnel[1], 'reached seeds the furthest step silently');
+  assert.equal(h.tracker.gameMilestone('fogsplit', FOG.funnel[0]), true, 'an earlier step is still reported');
+  assert.equal(h.tracker._state.game.last, FOG.funnel[1], 'an earlier step never moves the drop-off point back');
+  assert.equal(h.tracker.gameMilestone('fogsplit', FOG.funnel[2]), true);
+  if (FOG_FEATURE) {
+    assert.equal(h.tracker.gameMilestone('fogsplit', FOG_FEATURE), true);
+    assert.equal(h.tracker._state.game.last, FOG.funnel[2], 'features never move the drop-off point');
+  }
+  assert.equal(h.tracker.gameMilestone('fogsplit', FOG.funnel[2]), false, 'deduplicated per game session');
   assert.equal(h.tracker.gameMilestone('fogsplit', 'not-a-step'), false);
   h.advance(20000);
   h.tracker.markActive();
@@ -327,10 +343,10 @@ test('game helpers report mode, resume, play time and the furthest funnel step a
   const final = h.sent.at(-1);
   assert.equal(final.via, 'beacon');
   const end = final.body.events.find(event => event.n === 'game_end');
-  assert.deepEqual(end, { n: 'game_end', item: 'fogsplit', detail: 'quit', last: 'started', s: 3 });
+  assert.deepEqual(end, { n: 'game_end', item: 'fogsplit', detail: 'quit', last: FOG.funnel[2], s: 3 });
   const exit = final.body.events.find(event => event.n === 'exit');
   assert.equal(exit.item, 'fogsplit');
-  assert.equal(exit.last, 'started');
+  assert.equal(exit.last, FOG.funnel[2]);
   for (const sent of h.sent) assert.equal(validateBatch(sent.body).dropped, 0);
 });
 

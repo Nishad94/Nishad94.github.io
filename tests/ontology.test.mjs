@@ -6,7 +6,7 @@ test('technical brief is deterministic, factual and connected to technical recei
   assert.match(TECHNICAL_BRIEF, /NISHAD \/\/ BUILDER NOTES/);
   assert.match(TECHNICAL_BRIEF, /MS in AI\/NLP; 8\+ years of backend and platform engineering/);
   assert.match(TECHNICAL_BRIEF, /Twitter Kafka platform -> cloud\/edge platforms/);
-  assert.match(TECHNICAL_BRIEF, /Qwen\/llama\.cpp gateway, WebGPU fallback, Go\/Postgres analytics/);
+  assert.match(TECHNICAL_BRIEF, /Qwen\/llama\.cpp gateway, WebGPU fallback, Cloudflare Insights analytics/);
   assert.match(TECHNICAL_BRIEF, /Type 'projects'/);
   assert.match(TECHNICAL_BRIEF, /Type 'contact' for the public GitHub project/);
   assert.doesNotMatch(TECHNICAL_BRIEF, /LinkedIn|@|Microsoft|Carnegie/i);
