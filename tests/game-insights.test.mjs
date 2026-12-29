@@ -9,7 +9,7 @@ import {
   FOGSPLIT_FEATURES, FOGSPLIT_FUNNEL, FOGSPLIT_INTERIORS, FOGSPLIT_MODES, fogdexRewardFeature, fogsplitMode, isResumedSfStory, sfStoryMilestones
 } from '../fogsplit/milestones.js';
 import { nightShiftCrewFeatures, nightShiftMilestones } from '../night-shift/milestones.js';
-import { createGameBridge, furthestStep } from '../assets/game-bridge.js';
+import { createGameBridge, createRun, furthestStep } from '../assets/game-bridge.js';
 import { GAMES, GAME_END_REASONS, isMilestone, isMode } from '../assets/insights-catalog.js';
 import { readFile } from 'node:fs/promises';
 
@@ -139,6 +139,7 @@ test('catalog funnels mirror each game mapper in order and every emitted id is a
     for (const [, endGame, reason] of text.matchAll(/endGame\((?:'([a-z0-9-]+)'|GAME), ?['"]([a-z]+)['"]\)/g)) {
       assert.ok(GAME_END_REASONS.includes(reason), `${endGame ?? game}: ${reason}`);
     }
+    for (const [, reason] of text.matchAll(/Run\.end\(['"]([a-z]+)['"]\)/g)) assert.ok(GAME_END_REASONS.includes(reason), `${game}: ${reason}`);
   }
 });
 
@@ -221,4 +222,32 @@ test('game bridge throttles markActive and picks the furthest funnel step to see
   assert.equal(furthestStep(funnel, new Set(['citadel-entered', 'gate-1-open', 'bonus-deck-cleared'])), 'gate-1-open');
   assert.equal(furthestStep(funnel, []), '');
   assert.equal(furthestStep(funnel, ['bonus-deck-cleared']), '');
+});
+
+test('a game run ends once, completes once, and a finished save is not a new completion', () => {
+  const calls = [];
+  const api = {
+    startGame: (game, options) => { calls.push(['start', game, options.resumed]); return true; },
+    endGame: (game, reason) => { calls.push(['end', game, reason]); return true; }
+  };
+  const run = createRun('sev1', api);
+  assert.equal(run.end('restart'), false, 'nothing to end before a run starts');
+  run.start({ resumed: false });
+  assert.equal(run.complete(), true);
+  assert.equal(run.complete(), false, 'a second completion in the same run is ignored');
+  assert.equal(run.end('restart'), false, 'a restart after completion sends no orphan game_end');
+  assert.equal(run.live, false);
+
+  run.start({ resumed: true }, { completed: true });
+  assert.equal(run.complete(), false, 'loading a finished save is not a new completion');
+  assert.equal(run.end('restart'), true, 'the resumed run is live, so a restart still ends it');
+
+  run.start({ resumed: true }, { completed: true });
+  run.start({ resumed: true });
+  assert.equal(run.complete(), true, 'an earlier save completed again counts as a new completion');
+  assert.deepEqual(calls, [
+    ['start', 'sev1', false], ['end', 'sev1', 'complete'],
+    ['start', 'sev1', true], ['end', 'sev1', 'restart'],
+    ['start', 'sev1', true], ['start', 'sev1', true], ['end', 'sev1', 'complete']
+  ]);
 });

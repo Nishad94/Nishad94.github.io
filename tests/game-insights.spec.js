@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { INSIGHTS_ENDPOINT } from '../deployment.js';
 import { PREVIEW_ORIGIN, STORAGE_KEYS, validateBatch } from '../assets/insights-catalog.js';
+import { MISSIONS } from '../sev1/scenario.js';
+import { GATES } from '../sev2/curriculum.js';
 
 // The tracker only sends (as ?dry=1 runs) from the approved preview origin, so the built test site is served
 // there and the insights endpoint plus sendBeacon are intercepted: nothing leaves the machine.
@@ -27,6 +29,7 @@ async function stubThree(page, spec) {
 
 async function trackGame(page, baseURL) {
   const requests = [];
+  const beacons = [];
   await page.route(`${PREVIEW_ORIGIN}/**`, async route => {
     const url = new URL(route.request().url());
     await route.fulfill({ response: await route.fetch({ url: `${baseURL}${url.pathname}${url.search}` }) });
@@ -38,23 +41,22 @@ async function trackGame(page, baseURL) {
       body: JSON.stringify({ ok: true, tier: 'default' })
     });
   });
+  // Beacons are recorded on the Node side so the ones sent while a game reloads itself are kept.
+  await page.exposeFunction('__insightsBeacon', (url, body) => { beacons.push({ url, body: JSON.parse(body), beacon: true }); });
   await page.addInitScript(endpoint => {
-    window.__insightsBeacons = [];
     const original = Navigator.prototype.sendBeacon;
     Navigator.prototype.sendBeacon = function sendBeacon(url, data) {
       if (String(url).startsWith(endpoint)) {
-        window.__insightsBeacons.push({ url: String(url), body: String(data) });
+        window.__insightsBeacon(String(url), String(data));
         return true;
       }
       return original.call(this, url, data);
     };
   }, INSIGHTS_ENDPOINT);
-  const batches = async () => [
-    ...requests,
-    ...(await page.evaluate(() => window.__insightsBeacons)).map(beacon => ({ url: beacon.url, body: JSON.parse(beacon.body), beacon: true }))
-  ];
+  const batches = async () => [...requests, ...beacons];
   return {
     requests,
+    reset: () => { requests.length = 0; beacons.length = 0; },
     batches,
     events: async () => (await batches()).flatMap(batch => batch.body.events ?? []),
     state: () => page.evaluate(key => {
@@ -65,10 +67,31 @@ async function trackGame(page, baseURL) {
   };
 }
 
+const gameEnds = async (tracker, game) => (await tracker.events()).filter(event => event.n === 'game_end' && event.item === game);
+const ended = (detail, last) => expect.objectContaining({ n: 'game_end', detail, last });
+
+// Restart buttons reload the page. Answering that reload with 204 keeps the document, so what the button
+// queued is flushed by a synthetic pagehide instead of an unload that tests cannot observe.
+async function holdReload(page, path) {
+  await page.route(`${PREVIEW_ORIGIN}${path}`, route => route.request().isNavigationRequest()
+    ? route.fulfill({ status: 204, body: '' })
+    : route.fallback());
+}
+
+async function restartAndFlush(page, tracker, path, button) {
+  await holdReload(page, path);
+  const reload = page.waitForRequest(request => request.isNavigationRequest() && new URL(request.url()).pathname === path);
+  await page.click(button);
+  await reload;
+  await tracker.pagehide();
+}
+
 async function expectRun(tracker, game, { mode, milestones, last }) {
   await expect.poll(async () => (await tracker.state())?.sent ?? [], { timeout: 30_000 })
     .toEqual(expect.arrayContaining(milestones.map(id => `${game}:${id}`)));
   await tracker.pagehide();
+  await expect.poll(async () => (await tracker.batches()).some(batch => batch.beacon && batch.body.events?.some(event => event.n === 'game_end')))
+    .toBe(true);
   const batches = await tracker.batches();
   expect(batches.length).toBeGreaterThan(0);
   for (const batch of batches) {
@@ -111,16 +134,18 @@ test.describe('game insights', () => {
     await page.getByRole('button', { name: 'Begin investigation' }).click();
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await tracker.pagehide();
+    await page.waitForTimeout(500);
     expect((await tracker.batches()).length).toBe(before);
     expect(await page.evaluate(key => localStorage.getItem(key), STORAGE_KEYS.choice)).toBe('off');
 
-    tracker.requests.length = 0;
+    tracker.reset();
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.locator('#setup').click();
     await page.getByRole('button', { name: 'Start shift' }).click();
     await page.getByRole('button', { name: 'Begin investigation' }).click();
     await expect(page.locator('[data-insights-control]').getByRole('button', { name: 'Turn on' })).toBeAttached();
     await tracker.pagehide();
+    await page.waitForTimeout(500);
     expect(await tracker.batches()).toEqual([]);
   });
 
@@ -144,6 +169,67 @@ test.describe('game insights', () => {
     await page.evaluate(() => window.__citadel.openCoding('py_rate_limiter'));
     await expect(page.locator('#py-code-editor')).toBeVisible();
     await expectRun(tracker, 'sev2', { mode: 'pune', milestones: ['citadel-entered', 'ide-opened'], last: 'ide-opened' });
+  });
+
+  test('Night Shift counts dismissing the dispatch with Esc as beginning the investigation', async ({ page, baseURL }) => {
+    const tracker = await trackGame(page, baseURL);
+    await page.goto(`${PREVIEW_ORIGIN}/night-shift/`);
+    await page.locator('#setup').click();
+    await page.getByRole('button', { name: 'Start shift' }).click();
+    await expect(page.getByRole('button', { name: 'Begin investigation' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#panel')).not.toHaveAttribute('open');
+    await page.locator('#camera').click();
+    await expectRun(tracker, 'night-shift', {
+      mode: 'case-001', milestones: ['shift-started', 'investigation-begun', 'camera-toggled'], last: 'investigation-begun'
+    });
+  });
+
+  test('SEV-1 resumes a finished save without a new completion, and Restart Fresh ends that run once', async ({ page, baseURL }) => {
+    await stubThree(page, './sev1.spec.js');
+    const tracker = await trackGame(page, baseURL);
+    const finished = { missionId: MISSIONS.at(-1).id, completedMissions: MISSIONS.map(mission => mission.id) };
+    await page.addInitScript(save => localStorage.setItem('nishad_monsoon_lake_v1', save), JSON.stringify(finished));
+    await page.goto(`${PREVIEW_ORIGIN}/sev1/`);
+    await page.click('#cs-skip');
+    await expect(page.locator('#cutscene-overlay')).toBeHidden();
+    await page.click('#btn-open-menu');
+    await page.click('#menu-load-game');
+    await expect.poll(async () => (await tracker.state())?.last).toBe('m3-complete');
+    // Any later HUD refresh must not count the restored finish as a new completion.
+    await page.evaluate(id => window.__monsoonLake.setMission(id), MISSIONS.at(-1).id);
+    expect((await tracker.state())?.game).toBe('sev1');
+    await page.click('#btn-open-menu');
+    await restartAndFlush(page, tracker, '/sev1/', '#menu-reset');
+    await expect.poll(() => gameEnds(tracker, 'sev1'), { timeout: 30_000 })
+      .toEqual([ended('restart', 'drive-in'), ended('restart', 'm3-complete')]);
+    const starts = (await tracker.events()).filter(event => event.n === 'game_start' && event.item === 'sev1');
+    expect(starts.map(event => event.r)).toEqual([false, true]);
+  });
+
+  test('SEV-2 completes once per dossier read, and Start Fresh after completing sends no extra end', async ({ page, baseURL }) => {
+    await stubThree(page, './sev2.spec.js');
+    const tracker = await trackGame(page, baseURL);
+    const finished = { unlockedGates: GATES.map(gate => gate.id) };
+    await page.addInitScript(save => localStorage.setItem('nishad_sev2_citadel_save_v1', save), JSON.stringify(finished));
+    await page.goto(`${PREVIEW_ORIGIN}/sev2/`);
+    await page.click('#btn-enter-citadel');
+    await expect(page.locator('#hud-top')).toBeVisible();
+    for (let run = 0; run < 2; run++) {
+      await page.click('#btn-open-menu');
+      await page.click('#m-load');
+      await expect.poll(async () => (await tracker.state())?.game).toBe('sev2');
+      await page.click('#btn-open-menu');
+      await page.click('#m-dossier');
+      await expect.poll(async () => (await tracker.state())?.game).toBeNull();
+      await page.keyboard.press('Escape');
+    }
+    await page.click('#btn-open-menu');
+    await restartAndFlush(page, tracker, '/sev2/', '#m-restart');
+    await expect.poll(() => gameEnds(tracker, 'sev2'), { timeout: 30_000 })
+      .toEqual([ended('restart', 'citadel-entered'), ended('complete', 'dossier-opened'), ended('complete', 'dossier-opened')]);
+    const starts = (await tracker.events()).filter(event => event.n === 'game_start' && event.item === 'sev2');
+    expect(starts.map(event => event.r)).toEqual([false, true, true]);
   });
 
   test('FOGSPLIT starts in the loaded city and reports the first interaction and the journal', async ({ page, baseURL }) => {

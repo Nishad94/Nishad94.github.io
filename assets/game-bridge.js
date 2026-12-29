@@ -72,6 +72,32 @@ export function createGameBridge(load = () => import(CORE_URL), now = () => Date
 const bridge = createGameBridge();
 export const { startGame, gameMilestone, endGame, markActive } = bridge;
 
+// One play from start to its single game_end. A restart after completion sends nothing more, and
+// `completed` seeds a restored save that already finished so loading it again is not a new completion.
+export function createRun(game, api = bridge) {
+  let live = false;
+  let completed = false;
+  const end = reason => {
+    if (!live) return false;
+    live = false;
+    return api.endGame(game, reason);
+  };
+  return {
+    start(options, { completed: done = false } = {}) {
+      live = true;
+      completed = done === true;
+      return api.startGame(game, options);
+    },
+    complete() {
+      if (completed) return false;
+      completed = true;
+      return end('complete');
+    },
+    end,
+    get live() { return live; }
+  };
+}
+
 // Emits each newly reached milestone once; `seen` is seeded from restored progress so saves don't replay.
 export function reportMilestones(game, seen, ids) {
   for (const id of ids) {

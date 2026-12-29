@@ -9,9 +9,9 @@ const found=new Set(), contacts=new Map();
 let active=false, solved=false, near=null, route=[], last=0, crew={}, selects=[], travelGoal=null;
 // Insights: one run per shift. Hooks sit on state transitions only (update() runs every frame).
 const GAME="night-shift", reached=new Set(), feature=id=>gameMilestone(GAME,id);
-let tracked=false, began=false, reportOpen=false, followUp=false;
+let tracked=false, began=false, dispatching=false, reportOpen=false, followUp=false;
 function progress(){try{reportMilestones(GAME,reached,nightShiftMilestones({shiftStarted:active,investigating:began,exhibits:found.size,handovers:contacts.size,reportOpen,solved,followUp},{exhibitsTotal:findings.length,handoversTotal:stations.length}))}catch{}}
-function newRun(){if(tracked&&!solved)return false;tracked=true;reached.clear();began=reportOpen=followUp=false;startGame(GAME,{mode:"case-001",resumed:false});return true}
+function newRun(){if(tracked&&!solved)return false;tracked=true;reached.clear();began=dispatching=reportOpen=followUp=false;startGame(GAME,{mode:"case-001",resumed:false});return true}
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n};
 function button(text,fn,cls="choice"){const b=el("button",text,cls);b.onclick=fn;body.append(b);return b}
 function show(k,title){held.clear();route=[];travelGoal=null;$("kicker").textContent=k;$("heading").textContent=title;body.replaceChildren();if(!panel.open)panel.showModal();panel.scrollTop=0}
@@ -30,7 +30,7 @@ function start(){
  for(const s of sites.filter(s=>s.kind==="person")){s.unstaffed=crew[s.id]===2;const st=stations.find(st=>st.id===s.id);s.name=s.unstaffed?st.role+" · desk handover":st.person+" · "+st.role}
  found.clear();contacts.clear();solved=false;player.x=0;player.z=8;player.walk=0;active=true;district.close=innerWidth<700;
  document.body.classList.remove("lobby");$("cover").hidden=true;$("hud").hidden=false;$("field").hidden=false;
- show("DISPATCH  /  02:14 UTC","Where is settlement P-047?");
+ show("DISPATCH  /  02:14 UTC","Where is settlement P-047?");dispatching=true;
  para("A merchant’s payout is missing. Across the incident, $2M in settlements per minute awaits reconciliation. Trace one payment from origin to ledger, then return to the command bridge.");
  note("FIELD GUIDE","Start at any lit marker. Walk with WASD or the arrows, hold Shift to run, and press E to inspect. On touch, use the pad. You can also tap a marker or choose a destination in your notebook to walk there.");
  para("Your crew shares its findings. Take as long as you like. You can revisit every place.");
@@ -150,4 +150,6 @@ document.addEventListener("keyup",e=>held.delete(keys[e.key.toLowerCase()]));win
 for(const b of document.querySelectorAll("[data-dir]")){b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);held.add(b.dataset.dir)};b.onlostpointercapture=()=>held.delete(b.dataset.dir)}
 $("world").onclick=e=>{if(!active||panel.open)return;const h=district.hit.find(v=>Math.abs(e.clientX-v.px)<Math.max(v.w/2,16)&&Math.abs(e.clientY-v.py)<20);if(h){go(h.s);feature("tap-to-walk")}};
 $("setup").onclick=setup;$("action").onclick=()=>interact();$("book").onclick=notebook;$("camera").onclick=()=>{district.close=!district.close;feature("camera-toggled")};$("close").onclick=close;
+// Dismissing the dispatch (×, Esc or Begin) starts the investigation, so later steps never skip it.
+panel.addEventListener("close",()=>{if(!dispatching)return;dispatching=false;if(active&&!began){began=true;progress()}});
 document.body.classList.add("lobby");requestAnimationFrame(frame);

@@ -26,7 +26,7 @@ import {
 } from './sim.js?v=44';
 import { createCampusWorld } from './world.js?v=44';
 import { createSoundEngine } from './audio.js?v=44';
-import { startGame, gameMilestone, endGame, reportMilestones, keepActiveWhile, furthestStep } from '../assets/game-bridge.js?v=44';
+import { createRun, gameMilestone, reportMilestones, keepActiveWhile, furthestStep } from '../assets/game-bridge.js?v=44';
 import { sev1Funnel, sev1Milestones } from './milestones.js?v=44';
 
 const SAVE_KEY = 'nishad_monsoon_lake_v1';
@@ -171,24 +171,24 @@ function availablePoints() {
 function persistState() {}
 
 // Insights: allowlisted ids and counts only. Questions, replies and notes never leave the game.
-const insights = { started: false, restoring: false, completed: false, seen: new Set() };
+const insights = { started: false, restoring: false, seen: new Set() };
+const sev1Run = createRun('sev1');
 const sev1Feature = (id) => { if (insights.started) gameMilestone('sev1', id); };
+const sev1Finished = () => game.completedMissions.has(MISSIONS[MISSIONS.length - 1].id);
 
 function trackSev1Progress() {
   if (!insights.started || insights.restoring) return;
   try {
     reportMilestones('sev1', insights.seen, sev1Milestones(MISSIONS, game));
-    if (!insights.completed && game.completedMissions.has(MISSIONS[MISSIONS.length - 1].id)) {
-      insights.completed = true;
-      endGame('sev1', 'complete');
-    }
+    if (sev1Finished()) sev1Run.complete();
   } catch (_) { /* Insights never interrupt play. */ }
 }
 
 // Starting again (e.g. from a loaded save) ends the previous run as a restart; `reached` seeds the drop-off point.
+// A save that already finished the last mission is resumed as finished, so loading it is not a new completion.
 function beginSev1Run(resumed) {
   insights.started = true;
-  startGame('sev1', { mode: 'default', resumed, reached: furthestStep(sev1Funnel(MISSIONS), insights.seen) });
+  sev1Run.start({ mode: 'default', resumed, reached: furthestStep(sev1Funnel(MISSIONS), insights.seen) }, { completed: sev1Finished() });
 }
 
 // The arrival card starts the run whether the player drives in or skips it.
@@ -1952,7 +1952,7 @@ function openMenuModal() {
     modalSheet.querySelector('#menu-powerups').addEventListener('click', openPowerUpsModal);
     modalSheet.querySelector('#menu-debrief').addEventListener('click', openDebriefModal);
     modalSheet.querySelector('#menu-reset').addEventListener('click', () => {
-      endGame('sev1', 'restart');
+      sev1Run.end('restart');
       window.location.reload();
     });
   });

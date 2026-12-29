@@ -18,7 +18,7 @@ import { createSoundEngine as createCitadelAudio } from './audio.js?v=1';
 import { preloadPythonRuntime, isPythonReady, runPythonChallenge } from './py-runner.js?v=1';
 import { attachPythonEditor } from './py-editor.js?v=1';
 import { INFERENCE_CHAT_ENDPOINT } from '../deployment.js';
-import { startGame, gameMilestone, endGame, reportMilestones, furthestStep } from '../assets/game-bridge.js?v=1';
+import { createRun, gameMilestone, reportMilestones, furthestStep } from '../assets/game-bridge.js?v=1';
 import { sev2Funnel, sev2Milestones, sev2Mode, sev2WingFeature } from './milestones.js?v=1';
 
 const SAVE_KEY = 'nishad_sev2_citadel_save_v1';
@@ -167,7 +167,8 @@ const game = {
 };
 
 // Insights: allowlisted ids and counts only. Code, prompts, reviews and lab choices never leave the game.
-const insights = { started: false, restoring: false, completed: false, seen: new Set(), entered: false, ideOpened: false, codeRuns: 0, dossierOpened: false };
+const insights = { started: false, restoring: false, seen: new Set(), entered: false, ideOpened: false, codeRuns: 0, dossierOpened: false };
+const sev2Run = createRun('sev2');
 const sev2Feature = (id) => { if (insights.started && id) gameMilestone('sev2', id); };
 
 function sev2Reached() {
@@ -181,20 +182,21 @@ function trackSev2Progress() {
   if (!insights.started || insights.restoring) return;
   try {
     reportMilestones('sev2', insights.seen, sev2Reached());
-    if (insights.dossierOpened && !insights.completed) {
-      insights.completed = true;
-      endGame('sev2', 'complete');
-    }
+    if (insights.dossierOpened) sev2Run.complete();
   } catch (_) { /* Insights never interrupt play. */ }
 }
 
 // A restored save seeds progress silently: only achievements made after loading are reported.
+// Reading the dossier completes a run, so a restored run completes only when the dossier is read again.
 function restoreSev2Run() {
   insights.restoring = true;
+  let restored = false;
   try {
-    return loadRunManually();
+    restored = loadRunManually();
+    return restored;
   } finally {
     insights.restoring = false;
+    if (restored) insights.dossierOpened = false;
     try { insights.seen = new Set(sev2Reached()); } catch (_) {}
   }
 }
@@ -203,7 +205,7 @@ function restoreSev2Run() {
 function beginSev2Run(resumed) {
   insights.started = true;
   insights.entered = true;
-  startGame('sev2', { mode: sev2Mode(game.currentWingId), resumed, reached: furthestStep(sev2Funnel(GATES), insights.seen) });
+  sev2Run.start({ mode: sev2Mode(game.currentWingId), resumed, reached: furthestStep(sev2Funnel(GATES), insights.seen) });
   trackSev2Progress();
 }
 
@@ -1655,7 +1657,7 @@ function openMenuModal() {
       }
     });
     modalSheet.querySelector('#m-restart').addEventListener('click', () => {
-      endGame('sev2', 'restart');
+      sev2Run.end('restart');
       window.location.reload();
     });
     modalSheet.querySelector('#m-voices').addEventListener('click', () => {
