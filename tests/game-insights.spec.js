@@ -29,17 +29,21 @@ async function stubThree(page, spec) {
 
 async function trackGame(page, baseURL) {
   const requests = [];
+  const probes = [];
   const beacons = [];
   await page.route(`${PREVIEW_ORIGIN}/**`, async route => {
     const url = new URL(route.request().url());
     await route.fulfill({ response: await route.fetch({ url: `${baseURL}${url.pathname}${url.search}` }) });
   });
   await page.route(`${INSIGHTS_ENDPOINT}/**`, route => {
+    const headers = { 'access-control-allow-origin': PREVIEW_ORIGIN };
+    // The consent-tier probe is a no-write GET, not an event batch.
+    if (new URL(route.request().url()).pathname === '/v1/tier') {
+      probes.push(route.request().url());
+      return route.fulfill({ contentType: 'application/json', headers, body: JSON.stringify({ tier: 'default' }) });
+    }
     requests.push({ url: route.request().url(), body: JSON.parse(route.request().postData() || '{}') });
-    return route.fulfill({
-      contentType: 'application/json', headers: { 'access-control-allow-origin': PREVIEW_ORIGIN },
-      body: JSON.stringify({ ok: true, tier: 'default' })
-    });
+    return route.fulfill({ contentType: 'application/json', headers, body: JSON.stringify({ ok: true, tier: 'default' }) });
   });
   // Beacons are recorded on the Node side so the ones sent while a game reloads itself are kept.
   await page.exposeFunction('__insightsBeacon', (url, body) => { beacons.push({ url, body: JSON.parse(body), beacon: true }); });
@@ -56,7 +60,8 @@ async function trackGame(page, baseURL) {
   const batches = async () => [...requests, ...beacons];
   return {
     requests,
-    reset: () => { requests.length = 0; beacons.length = 0; },
+    probes,
+    reset: () => { requests.length = 0; probes.length = 0; beacons.length = 0; },
     batches,
     events: async () => (await batches()).flatMap(batch => batch.body.events ?? []),
     state: () => page.evaluate(key => {
@@ -147,6 +152,7 @@ test.describe('game insights', () => {
     await tracker.pagehide();
     await page.waitForTimeout(500);
     expect(await tracker.batches()).toEqual([]);
+    expect(tracker.probes).toEqual([]);
   });
 
   test('SEV-1 starts when the arrival card is skipped and reports the drive-in', async ({ page, baseURL }) => {
