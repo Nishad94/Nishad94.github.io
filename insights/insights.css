@@ -245,7 +245,7 @@ fieldset:disabled { opacity: .55; }
 .bar-fill.purple { background: var(--purple); }
 .bar-fill.mint { background: var(--mint); }
 
-/* Trend */
+/* Trend: long ranges scroll inside the chart instead of widening the page. */
 .trend {
   display: flex;
   align-items: flex-end;
@@ -255,12 +255,17 @@ fieldset:disabled { opacity: .55; }
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--bg);
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 .trend-bar {
-  flex: 1 1 0;
+  flex: 1 0 2px;
   min-width: 2px;
   border-radius: 3px 3px 0 0;
   background: linear-gradient(180deg, var(--mint), var(--purple));
+}
+@media (max-width: 560px) {
+  .trend { gap: 1px; }
 }
 .trend-axis { display: flex; justify-content: space-between; margin: 4px 0 0; font-size: 12px; }
 details.fallback { margin-top: 8px; }

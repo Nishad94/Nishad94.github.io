@@ -36,7 +36,20 @@ test('deployment uses only the Insights Worker; the old collectors stay disabled
   assert.match(config, /INSIGHTS_ENDPOINT = '(?:https:\/\/nishad-insights\.[a-z0-9-]+\.workers\.dev)?'/);
   assert.match(config, /ANALYTICS_ENDPOINT = ''/);
   assert.match(config, /PRIVATE_DASHBOARD_ORIGIN = ''/);
-  assert.doesNotMatch(config, /PUBLIC_ACTIVITY_ENDPOINT/);
+  // Kept empty only so cached pages with the old named import still load.
+  assert.match(config, /PUBLIC_ACTIVITY_ENDPOINT = ''/);
+});
+
+test('the homepage and shared loader import the tracker dynamically so a blocked tracker cannot stop them', async () => {
+  const home = await read('index.html');
+  assert.doesNotMatch(home, /^import [^;]*from '\.\/assets\/insights\.js'/m);
+  assert.doesNotMatch(home, /import \{[^}]*INSIGHTS_ENDPOINT[^}]*\} from '\.\/deployment\.js'/);
+  assert.match(home, /import\('\.\/assets\/insights\.js'\)/);
+  const analytics = await read('analytics.js');
+  assert.doesNotMatch(analytics, /^import [^;]*from '\.\/assets\/insights(?:-consent|-catalog)?\.js'/m);
+  for (const file of ['assets/insights.js', 'insights/insights.js']) {
+    assert.doesNotMatch(await read(file), /import \{[^}]*INSIGHTS_ENDPOINT[^}]*\} from/, file);
+  }
 });
 
 test('tracker loads on public pages and games but never on private views or callbacks', async () => {

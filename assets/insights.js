@@ -15,13 +15,15 @@
 //   trackTerminalCommand(cmd)     -> boolean  allowlisted command name or 'ai_prompt'
 //   watchReadDepth(element)       -> void     blog read depth 25/50/75/100
 //   flush(reason)                 -> void     send queued events now
-//   init(), getInsightsState(), setChoice('on'|'anon'|'off'), onInsightsChange(fn)
+//   init(), getInsightsState(), setChoice(''|'on'|'anon'|'off')  ('' = regional default), onInsightsChange(fn)
 import {
   CTAS, EVENT_SCHEMA, GAMES, GAME_END_REASONS, IN_APP, LIMITS, PREVIEW_ORIGIN, PRODUCTION_ORIGIN,
   READ_DEPTHS, REF_PARAM_SOURCES, SECTIONS, SOURCES, STORAGE_KEYS, TERMINAL_COMMANDS, TIERS,
   isGame, isFunnelStep, isMilestone, isMode, funnelIndex, normalizeEvent, normalizePath, pageInfo, referrerDomain, sourceFromReferrer
 } from './insights-catalog.js';
-import { INSIGHTS_ENDPOINT } from '../deployment.js';
+import * as deployment from '../deployment.js';
+
+const INSIGHTS_ENDPOINT = typeof deployment.INSIGHTS_ENDPOINT === 'string' ? deployment.INSIGHTS_ENDPOINT : '';
 
 const GLOBAL_KEY = Symbol.for('nishad.insights.tracker.v1');
 const ID_PATTERN = /^[a-f0-9]{32}$/;
@@ -113,10 +115,12 @@ export function detectInApp(userAgent) {
 }
 
 // Order: allowlisted ?ref= / utm_source, referrer host mapping, in-app marker, direct.
+// refParam may list candidates (ref, then utm_source): the first allowlisted one wins.
 export function attributionSource({ refParam = '', referrer = '', inapp = 'none' } = {}) {
   const ref = referrerDomain(referrer);
-  const param = String(refParam || '').trim().toLowerCase();
-  if (Object.prototype.hasOwnProperty.call(REF_PARAM_SOURCES, param)) return { source: REF_PARAM_SOURCES[param], ref };
+  const params = (Array.isArray(refParam) ? refParam : [refParam]).map(value => String(value || '').trim().toLowerCase());
+  const param = params.find(value => Object.prototype.hasOwnProperty.call(REF_PARAM_SOURCES, value));
+  if (param) return { source: REF_PARAM_SOURCES[param], ref };
   if (ref) return { source: sourceFromReferrer(ref), ref };
   if (['instagram', 'facebook', 'linkedin'].includes(inapp)) return { source: inapp, ref };
   return { source: 'direct', ref };
@@ -202,7 +206,7 @@ export function createTracker(env = {}) {
     started: false, info: null, mode: 'none', choice: '', blocked: false, tier: null,
     sid: '', vid: '', visitorNew: false, visitorStored: false, sessionStored: false,
     source: 'direct', ref: '', device: 'desktop', os: 'other', inapp: 'none',
-    section: null, explicitSection: false, queue: [], pageViewPending: false,
+    section: null, explicitSection: false, presetSection: '', queue: [], pageViewPending: false,
     clock: null, game: null, lastGame: null, sentMilestones: new Set(),
     maxDepth: 0, readTargets: [], readSent: new Set(), lastExit: '', lastActivity: 0, lastMeasure: 0,
     lastSessionWrite: 0, interval: null, firstFlushTimer: null, firstFlushDone: false,
@@ -242,13 +246,15 @@ export function createTracker(env = {}) {
     if (writeJson(storage, STORAGE_KEYS.visitor, { id: s.vid, created: now(), firstSession: s.sid })) s.visitorStored = true;
   }
 
+  // `last` is the last real activity, so an idle tab that is closed later cannot revive an expired session.
   function persistSession(force = false) {
     if (!s.visitorStored || !s.sid || storageHeld()) return;
     const t = now();
     if (!force && t - s.lastSessionWrite < 15000) return;
     const existing = readJson(storage, STORAGE_KEYS.session);
     const start = existing?.id === s.sid && Number.isFinite(existing.start) ? existing.start : t;
-    if (writeJson(storage, STORAGE_KEYS.session, { id: s.sid, start, last: t, source: s.source, ref: s.ref })) {
+    const last = Math.min(t, s.lastActivity || t);
+    if (writeJson(storage, STORAGE_KEYS.session, { id: s.sid, start, last, source: s.source, ref: s.ref })) {
       s.sessionStored = true;
       s.lastSessionWrite = t;
     }
@@ -329,26 +335,42 @@ export function createTracker(env = {}) {
     s.visitorNew = true;
   }
 
-  function adoptStoredVisitor() {
-    const stored = validVisitor(readJson(storage, STORAGE_KEYS.visitor), now());
-    if (!stored) return false;
-    s.vid = stored.id;
-    s.visitorStored = true;
-    s.visitorNew = stored.firstSession === s.sid;
-    return true;
+  // Restores (or creates) the stored visitor and session. Called only once the tier is
+  // confirmed default, or the visitor chose 'on'.
+  function restoreIdentity(t) {
+    const record = readJson(storage, STORAGE_KEYS.visitor);
+    const stored = validVisitor(record, t);
+    if (record && !stored) remove(storage, STORAGE_KEYS.visitor);
+    // A page-local session that already went out stays this page load's session.
+    const session = !s.anonSent && (stored || s.choice === 'on') ? validSession(readJson(storage, STORAGE_KEYS.session), t) : null;
+    if (session) {
+      s.sid = session.id;
+      s.source = SOURCES.includes(session.source) ? session.source : 'direct';
+      s.ref = typeof session.ref === 'string' ? referrerDomain('https://' + session.ref + '/') : '';
+      s.sessionStored = true;
+    }
+    if (stored) {
+      s.vid = stored.id;
+      s.visitorStored = true;
+      s.visitorNew = stored.firstSession === s.sid;
+    } else mintVisitor();
+    persistVisitor();
+    persistSession(true);
   }
 
   function applyTier(tier) {
     const changed = s.tier !== tier;
     s.tier = tier;
     if (tier === 'required' && s.choice !== 'on') {
-      // Counted without any visitor identifier until the visitor allows one.
+      // Counted without any visitor identifier until the visitor allows one; identities
+      // stored on an earlier default-tier visit are removed, not reused.
       s.vid = '';
       s.visitorNew = false;
-    } else if (tier === 'default' && s.choice === '' && !s.vid) {
-      mintVisitor();
-    }
-    if ((tier === 'default' && s.choice === '') || s.choice === 'on') {
+      clearIdentity();
+    } else if (tier === 'default' && s.choice === '') {
+      if (!s.vid) restoreIdentity(now());
+      else { persistVisitor(); persistSession(true); }
+    } else if (s.choice === 'on') {
       persistVisitor();
       persistSession(true);
     }
@@ -360,7 +382,7 @@ export function createTracker(env = {}) {
     applyTier(data.tier);
   }
 
-  // No stored visitor and no choice yet: ask the Worker for the consent tier (a no-write
+  // No explicit choice yet: ask the Worker for this page load's consent tier (a no-write
   // GET) before any visitor ID leaves the device. Until it answers, ordinary flushes wait.
   function probeTier() {
     if (s.probe !== 'idle' || !fetchImpl) return;
@@ -436,13 +458,17 @@ export function createTracker(env = {}) {
     s.ref = '';
     s.visitorNew = false;
     s.lastExit = '';
+    s.lastActivity = t;
     s.clock = new EngagementClock(t, { visible: visible() });
     pageView();
     if (s.visitorStored) persistSession(true);
   }
 
   function setSection(section) {
-    if (!SECTIONS.includes(section) || !s.info) return;
+    if (!SECTIONS.includes(section)) return;
+    // A section set before init() (the homepage may load first) becomes the initial section.
+    if (!s.started) { s.presetSection = section; return; }
+    if (!s.info) return;
     if (!s.explicitSection && !s.firstFlushDone) {
       s.section = section;
       s.explicitSection = true;
@@ -558,24 +584,49 @@ export function createTracker(env = {}) {
   }
 
   // Shared by setChoice and choices made in another tab (which already updated storage).
+  // Shared by setChoice and choices made in another tab (which already updated storage).
+  // '' returns to the default for the visitor's region; only 'on' grants a visitor ID
+  // where consent is required.
   function applyChoice(choice) {
     const wasSending = sending();
     s.choice = choice;
     if (choice === 'off' || choice === 'anon') {
-      if (choice === 'off') s.queue = [];
+      // Withdrawing an identity also ends the session linked to it: later events use a fresh
+      // page-local session that cannot be joined to the old one or to a later visitor ID.
+      const linked = Boolean(s.vid) || s.visitorStored || s.sessionStored;
+      if (choice === 'off' || linked) {
+        s.queue = [];
+        s.sid = choice === 'off' ? '' : newId(crypto);
+        s.anonSent = false;
+        s.lastExit = '';
+      }
       s.vid = '';
       s.visitorNew = false;
       clearIdentity();
-    } else if (choice === 'on' && (s.vid || s.sid)) {
-      if (!s.vid && !adoptStoredVisitor()) { s.vid = newId(crypto); s.visitorNew = true; }
+    }
+    const t = now();
+    const resumed = choice !== 'off' && !wasSending && sending();
+    if (resumed) {
+      if (!s.sid) startIdentity(t, { ref: '' });
+      // Time while collection was off is discarded, including an active game's.
+      s.clock = new EngagementClock(t, { visible: visible() });
+      if (s.game) s.game.clock = new EngagementClock(t, { visible: visible() });
+      s.lastExit = '';
+    }
+    if (sending() && s.sid && !s.vid) {
+      if (choice === 'on') restoreIdentity(t);
+      else if (choice === '') {
+        if (s.tier) applyTier(s.tier);
+        else {
+          if (s.probe === 'done') s.probe = 'idle';
+          probeTier();
+        }
+      }
+    } else if (choice === 'on' && s.vid) {
       persistVisitor();
       persistSession(true);
     }
-    if (choice !== 'off' && !wasSending && sending()) {
-      const t = now();
-      if (!s.sid) startIdentity(t, { ref: '' });
-      s.clock = new EngagementClock(t, { visible: visible() });
-      s.lastExit = '';
+    if (resumed) {
       pageView();
       flush('choice');
     }
@@ -583,49 +634,36 @@ export function createTracker(env = {}) {
   }
 
   function setChoice(choice) {
-    if (!['on', 'anon', 'off'].includes(choice)) return getState();
+    if (!['', 'on', 'anon', 'off'].includes(choice)) return getState();
     try {
-      storage?.setItem(STORAGE_KEYS.choice, choice);
+      if (choice) storage?.setItem(STORAGE_KEYS.choice, choice);
+      else storage?.removeItem(STORAGE_KEYS.choice);
       storage?.removeItem(STORAGE_KEYS.legacyConsent);
     } catch { /* Preference applies to this page only. */ }
     applyChoice(choice);
     return getState();
   }
 
+  // Every page load starts with a page-local session and no visitor ID. Stored identities
+  // are restored only for 'on', or once the probe confirms the default tier.
   function startIdentity(t, params) {
-    const stored = s.choice === 'anon' ? null : validVisitor(readJson(storage, STORAGE_KEYS.visitor), t);
-    const session = stored || s.choice === 'on' ? validSession(readJson(storage, STORAGE_KEYS.session), t) : null;
-    if (!stored && readJson(storage, STORAGE_KEYS.visitor)) remove(storage, STORAGE_KEYS.visitor);
-    if (session) {
-      s.sid = session.id;
-      s.source = SOURCES.includes(session.source) ? session.source : 'direct';
-      s.ref = typeof session.ref === 'string' ? referrerDomain('https://' + session.ref + '/') : '';
-      s.sessionStored = true;
-    } else {
-      s.sid = newId(crypto);
-      const attributed = attributionSource({ refParam: params.ref, referrer: doc?.referrer || '', inapp: s.inapp });
-      s.source = attributed.source;
-      s.ref = attributed.ref;
-    }
+    s.sid = newId(crypto);
+    const attributed = attributionSource({ refParam: params.ref, referrer: doc?.referrer || '', inapp: s.inapp });
+    s.source = attributed.source;
+    s.ref = attributed.ref;
     s.vid = '';
     s.visitorNew = false;
     s.anonSent = false;
-    if (stored) {
-      // Stored only after a confirmed default tier or an explicit 'on'.
-      s.vid = stored.id;
-      s.visitorStored = true;
-      s.visitorNew = stored.firstSession === s.sid;
-    } else if (s.choice === 'on') {
-      s.vid = newId(crypto);
-      s.visitorNew = true;
-    } else if (s.choice === '' && s.tier === 'default') {
-      mintVisitor();
-      persistVisitor();
-    } else if (s.choice === '' && !s.tier) {
-      probeTier();
+    s.visitorStored = false;
+    s.sessionStored = false;
+    if (s.choice === 'anon') {
+      remove(storage, STORAGE_KEYS.visitor, STORAGE_KEYS.session);
+      return;
     }
-    if (s.visitorStored) persistSession(true);
-    if (s.choice === 'on') { persistVisitor(); persistSession(true); }
+    // A stored identity is never read before the tier is confirmed for this page load, so a
+    // browser that moved into a consent-required country is not linked across pages.
+    if (s.choice === 'on' || s.tier === 'default') restoreIdentity(t);
+    else if (!s.tier && s.choice === '') probeTier();
   }
 
   function init() {
@@ -635,7 +673,7 @@ export function createTracker(env = {}) {
     const params = {};
     try {
       const url = new URL(loc.href);
-      params.ref = url.searchParams.get('ref') || url.searchParams.get('utm_source') || '';
+      params.ref = [url.searchParams.get('ref'), url.searchParams.get('utm_source')];
       const cleaned = stripCampaignParams(loc.href);
       if (cleaned && win?.history?.replaceState) win.history.replaceState(win.history.state, '', cleaned);
     } catch { params.ref = ''; }
@@ -650,6 +688,10 @@ export function createTracker(env = {}) {
     s.inapp = detectInApp(nav.userAgent);
     if (!IN_APP.includes(s.inapp)) s.inapp = 'none';
     s.section = s.info?.section || null;
+    if (s.presetSection && s.info) {
+      s.section = s.presetSection;
+      s.explicitSection = true;
+    }
     s.clock = new EngagementClock(t, { visible: visible() });
     s.lastActivity = t;
     if (sending()) {

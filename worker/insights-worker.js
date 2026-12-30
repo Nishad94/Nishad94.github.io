@@ -4,11 +4,13 @@
 //   GET  /v1/tier    consent tier only, no write (asked before a new visitor ID is created)
 //   GET  /v1/public  headline totals for the public Activity tab (5-minute shared cache)
 //   GET  /v1/report  owner-only aggregates (Authorization: Bearer INSIGHTS_OWNER_TOKEN)
-//   cron 30 0 * * *  per-day rollups of the previous 4 UTC days into D1 (worker/insights.sql)
+//   cron 30 0 * * *  per-day rollups into D1 (worker/insights.sql): the days after the complete_through
+//                    watermark (at least the previous 4 UTC days, at most 31 per run) through yesterday
 //
 // Analytics Engine layout (dataset nishad_site_events, one data point per accepted event).
 // Report and rollup queries depend on it: append new columns, never repurpose existing ones.
-//   index1  vid when kept, otherwise sid (sampling key)
+//   index1  vid when kept, otherwise sid (sampling key only: reports count visitors per session,
+//           keyed by the session's permitted vid if any row carried one, else its sid)
 //   blob1   event name                     blob9   device
 //   blob2   page path                      blob10  os family
 //   blob3   section ('' when absent)       blob11  in-app browser
@@ -46,6 +48,7 @@ const PUBLIC_FAILURE_TTL_MS = 30_000;
 const REPORT_TTL_MS = 60_000;
 const LIST_CAP = 50;
 const ROLLUP_DAYS = 4;
+const BACKFILL_MAX_DAYS = 31;
 const TAIL_MAX_DAYS = 90;
 const RANGE_ROWS = 200;
 const DAY_ROWS = 10_000;
@@ -70,6 +73,7 @@ const ACTIVE = [Q.section_view, Q.cta, Q.terminal_cmd, Q.game_start, Q.read_dept
 const SECONDS_EVENTS = new Set([N.engage, N.game_heartbeat, N.game_end, N.exit]);
 const DEPTH_EVENTS = new Set([N.read_depth, N.exit]);
 const COMPLETE = fromCatalog(GAME_END_REASONS, 'complete');
+const QUIT = fromCatalog(GAME_END_REASONS, 'quit');
 const QUIT_REASONS = new Set(['quit', 'fail'].map(reason => fromCatalog(GAME_END_REASONS, reason)));
 const PHONE = fromCatalog(DEVICES, 'phone');
 const IOS = fromCatalog(OS_FAMILIES, 'ios');
@@ -327,51 +331,88 @@ function simpleSql(win, byDay, spec) {
 }
 
 const dayParts = byDay => byDay ? [`${DAY} AS k_day, `, 'k_day, '] : ['', ''];
+const perDay = byDay => byDay ? ' GROUP BY k_day ORDER BY k_day' : '';
+
+// Identities are counted, never weighted: Analytics Engine samples rows within an index, so one
+// session or visitor with _sample_interval 10 is still one. Event counts and seconds stay weighted.
+// A session's visitor key is the permitted visitor ID if any of its rows carried one (e.g. after
+// Allow, when its earlier ID-free rows were keyed by the session ID), otherwise the session ID.
+const VISITOR_KEY = 'argMax(if(double4 > 0, blob7, blob6), double4)';
+const PAGEVIEWS = `sumIf(${SI}, blob1 = ${Q.page_view})`;
 
 // Bounce: at most one page_view and no section_view, cta, terminal_cmd, game_start or read_depth.
 function sessionsSql(win, byDay) {
   const [d, g] = dayParts(byDay);
-  return `SELECT ${g}sum(w) AS n_visits, sum(pv) AS n_pageviews, sum(eng) AS n_seconds, ` +
-    `sum(if(pvc <= 1 AND act = 0, w, 0)) AS n_bounces FROM (SELECT ${d}blob6 AS sid, max(${SI}) AS w, ` +
-    `sumIf(${SI}, blob1 = ${Q.page_view}) AS pv, countIf(blob1 = ${Q.page_view}) AS pvc, ` +
-    `sumIf(${SI} * double1, blob1 = ${Q.engage}) AS eng, countIf(blob1 IN (${ACTIVE})) AS act ` +
-    `FROM ${DATASET} ${where(win)} GROUP BY ${g}sid)${byDay ? ' GROUP BY k_day ORDER BY k_day' : ''} ` +
+  return `SELECT ${g}count() AS n_visits, sum(pv) AS n_pageviews, sum(eng) AS n_seconds, ` +
+    `countIf(pvc <= 1 AND act = 0) AS n_bounces FROM (SELECT ${d}blob6 AS sid, ${PAGEVIEWS} AS pv, ` +
+    `countIf(blob1 = ${Q.page_view}) AS pvc, sumIf(${SI} * double1, blob1 = ${Q.engage}) AS eng, ` +
+    `countIf(blob1 IN (${ACTIVE})) AS act FROM ${DATASET} ${where(win)} GROUP BY ${g}sid)${perDay(byDay)} ` +
     `LIMIT ${rowLimit(byDay)} FORMAT JSON`;
 }
 
+// Identified and new visitors: distinct non-empty visitor IDs (the '' of ID-free sessions is subtracted).
 function visitorsSql(win, byDay) {
   const [d, g] = dayParts(byDay);
-  return `SELECT ${g}sum(w) AS n_visitors, sum(if(ident > 0, w, 0)) AS n_identified, ` +
-    `sum(if(ident > 0 AND fresh > 0, w, 0)) AS n_new FROM (SELECT ${d}index1 AS vk, max(${SI}) AS w, ` +
-    `max(double4) AS ident, max(double3) AS fresh FROM ${DATASET} ${where(win)} GROUP BY ${g}vk)` +
-    `${byDay ? ' GROUP BY k_day ORDER BY k_day' : ''} LIMIT ${rowLimit(byDay)} FORMAT JSON`;
+  return `SELECT ${g}count(DISTINCT vk) AS n_visitors, count(DISTINCT ivk) - max(if(ivk = '', 1, 0)) AS n_identified, ` +
+    `count(DISTINCT nvk) - max(if(nvk = '', 1, 0)) AS n_new FROM (SELECT ${d}blob6 AS sid, ${VISITOR_KEY} AS vk, ` +
+    `argMax(blob7, double4) AS ivk, argMax(if(double3 > 0, blob7, ''), double3) AS nvk FROM ${DATASET} ${where(win)} ` +
+    `GROUP BY ${g}sid)${perDay(byDay)} LIMIT ${rowLimit(byDay)} FORMAT JSON`;
 }
 
+// Play time is reconstructed per session from weighted heartbeat/end seconds.
 function gamesSql(win, byDay) {
   const [d, g] = dayParts(byDay);
-  return `SELECT ${g}k1, sum(stw) AS n_starts, sum(if(st > 0, w, 0)) AS n_sessions, sum(res) AS n_resumed, ` +
-    `sum(if(play > 0, w, 0)) AS n_played, sum(play * w) AS n_play FROM (SELECT ${d}blob4 AS k1, blob6 AS sid, ` +
-    `max(${SI}) AS w, countIf(blob1 = ${Q.game_start}) AS st, sumIf(${SI}, blob1 = ${Q.game_start}) AS stw, ` +
-    `sumIf(${SI}, blob1 = ${Q.game_start} AND double6 = 1) AS res, sumIf(double1, blob1 != ${Q.game_start}) AS play ` +
+  return `SELECT ${g}k1, sum(stw) AS n_starts, countIf(st > 0) AS n_sessions, sum(res) AS n_resumed, ` +
+    `countIf(play > 0) AS n_played, sum(play) AS n_play FROM (SELECT ${d}blob4 AS k1, blob6 AS sid, ` +
+    `countIf(blob1 = ${Q.game_start}) AS st, sumIf(${SI}, blob1 = ${Q.game_start}) AS stw, ` +
+    `sumIf(${SI}, blob1 = ${Q.game_start} AND double6 = 1) AS res, sumIf(${SI} * double1, blob1 != ${Q.game_start}) AS play ` +
     `FROM ${DATASET} ${where(win, `blob1 IN (${Q.game_start}, ${Q.game_heartbeat}, ${Q.game_end})`)} ` +
     `GROUP BY ${g}k1, sid) GROUP BY ${g}k1 ORDER BY n_starts DESC LIMIT ${rowLimit(byDay)} FORMAT JSON`;
+}
+
+// 1-based catalog funnel position of an exit's last step (0 = before the first step), as nested if()
+// (AE SQL has no CASE or multiIf). Built from the catalog, so new funnel ids need no SQL change.
+const FUNNEL_POSITION = Object.entries(GAMES)
+  .flatMap(([game, spec]) => spec.funnel.map((step, index) => [sqlString(game), sqlString(step), index + 1]))
+  .reduceRight((rest, [game, step, position]) => `if(blob4 = ${game} AND blob8 = ${step}, ${position}, ${rest})`, '0');
+
+// A play is abandoned when its session has more starts than ends for that game and at least one
+// exit carrying it: the page was closed, or frozen in the back/forward cache and never restored,
+// with the game open. It counts as a quit at the furthest funnel step its exits carried. This uses
+// no timestamp ordering, because a start and its exit often share one batch (and one second).
+function abandonedSql(win, byDay) {
+  const [d, g] = dayParts(byDay);
+  return `SELECT ${g}k1, k2, sum(stw - enw) AS n_abandoned, count() AS n_visits FROM (SELECT ${d}blob6 AS sid, ` +
+    `blob4 AS k1, sumIf(${SI}, blob1 = ${Q.game_start}) AS stw, sumIf(${SI}, blob1 = ${Q.game_end}) AS enw, ` +
+    `countIf(blob1 = ${Q.exit}) AS ex, max(if(blob1 = ${Q.exit}, ${FUNNEL_POSITION}, 0)) AS k2 ` +
+    `FROM ${DATASET} ${where(win, `blob1 IN (${Q.game_start}, ${Q.game_end}, ${Q.exit}) AND blob4 != ''`)} ` +
+    `GROUP BY ${g}sid, k1 HAVING stw > enw AND ex > 0) GROUP BY ${g}k1, k2 ORDER BY n_abandoned DESC ` +
+    `LIMIT ${rowLimit(byDay)} FORMAT JSON`;
 }
 
 // The last exit event of each session (argMax by timestamp) is its drop-off point.
 function exitsSql(win, byDay) {
   const [d, g] = dayParts(byDay);
-  return `SELECT ${g}k1, k2, k3, k4, sum(w) AS n_visits FROM (SELECT ${d}blob6 AS sid, max(${SI}) AS w, ` +
+  return `SELECT ${g}k1, k2, k3, k4, count() AS n_visits FROM (SELECT ${d}blob6 AS sid, ` +
     'argMax(blob2, timestamp) AS k1, argMax(blob3, timestamp) AS k2, argMax(blob4, timestamp) AS k3, ' +
     `argMax(blob8, timestamp) AS k4 FROM ${DATASET} ${where(win, `blob1 = ${Q.exit}`)} GROUP BY ${g}sid) ` +
     `GROUP BY ${g}k1, k2, k3, k4 ORDER BY n_visits DESC LIMIT ${rowLimit(byDay)} FORMAT JSON`;
 }
 
-const dailySql = win => `SELECT ${DAY} AS k_day, count(DISTINCT index1) AS n_visitors, count(DISTINCT blob6) AS n_visits, ` +
-  `sumIf(${SI}, blob1 = ${Q.page_view}) AS n_pageviews FROM ${DATASET} ${where(win)} GROUP BY k_day ORDER BY k_day LIMIT 100 FORMAT JSON`;
+const sessionKeys = (win, day) => `FROM (SELECT ${day ? `${DAY} AS k_day, ` : ''}blob6 AS sid, ${VISITOR_KEY} AS vk, ` +
+  `${PAGEVIEWS} AS pv FROM ${DATASET} ${where(win)} GROUP BY ${day ? 'k_day, ' : ''}sid)`;
+const dailySql = win => `SELECT k_day, count(DISTINCT vk) AS n_visitors, count() AS n_visits, sum(pv) AS n_pageviews ` +
+  `${sessionKeys(win, true)} GROUP BY k_day ORDER BY k_day LIMIT 100 FORMAT JSON`;
+const publicDailySql = win => `SELECT k_day, count(DISTINCT vk) AS n_visitors, sum(pv) AS n_pageviews ` +
+  `${sessionKeys(win, true)} GROUP BY k_day ORDER BY k_day LIMIT 40 FORMAT JSON`;
+const publicTotalsSql = win => `SELECT count(DISTINCT vk) AS n_visitors, count() AS n_visits, sum(pv) AS n_pageviews ` +
+  `${sessionKeys(win, false)} FORMAT JSON`;
 
+// AE SQL has no plain median: a weight of exactly one (intDiv of the interval by itself) gives each
+// played session one vote over its reconstructed play time.
 const medianSql = win => 'SELECT k1, quantileExactWeighted(0.5)(play, w) AS n_p50 FROM (SELECT blob4 AS k1, blob6 AS sid, ' +
-  `max(${SI}) AS w, sum(double1) AS play FROM ${DATASET} ${where(win, `blob1 IN (${Q.game_heartbeat}, ${Q.game_end})`)} ` +
-  'GROUP BY k1, sid HAVING play > 0) GROUP BY k1 LIMIT 50 FORMAT JSON';
+  `min(intDiv(${SI}, ${SI})) AS w, sum(${SI} * double1) AS play FROM ${DATASET} ` +
+  `${where(win, `blob1 IN (${Q.game_heartbeat}, ${Q.game_end})`)} GROUP BY k1, sid HAVING play > 0) GROUP BY k1 LIMIT 50 FORMAT JSON`;
 
 const emptyTotals = () => ({
   visitors: 0, visits: 0, pageviews: 0, engaged_seconds: 0, bounces: 0, new_visitors: 0, identified_visitors: 0
@@ -398,11 +439,11 @@ function mergeDims(rows, keepDay) {
   return [...merged.values()];
 }
 
-// The shared per-range (byDay = false) or per-UTC-day (byDay = true) computation: 16 queries.
+// The shared per-range (byDay = false) or per-UTC-day (byDay = true) computation: 17 queries.
 async function aggregate(env, win, byDay) {
-  const [sessions, visitors, games, exits, ...simple] = await Promise.all([
+  const [sessions, visitors, games, abandoned, exits, ...simple] = await Promise.all([
     runSql(env, sessionsSql(win, byDay)), runSql(env, visitorsSql(win, byDay)),
-    runSql(env, gamesSql(win, byDay)), runSql(env, exitsSql(win, byDay)),
+    runSql(env, gamesSql(win, byDay)), runSql(env, abandonedSql(win, byDay)), runSql(env, exitsSql(win, byDay)),
     ...SIMPLE.map(spec => runSql(env, simpleSql(win, byDay, spec)))
   ]);
   const dayKey = row => byDay ? dayOf(row.k_day) : '';
@@ -438,6 +479,12 @@ async function aggregate(env, win, byDay) {
     pushDim(dims, day, 'game_resumed', game, '', '', int(row.n_resumed), 0, 0);
     pushDim(dims, day, 'game_play', game, '', '', 0, int(row.n_played), int(row.n_play));
   }
+  for (const row of abandoned) {
+    const day = dayKey(row), game = text(row.k1), position = int(row.k2), plays = int(row.n_abandoned), sessions = int(row.n_visits);
+    const last = position > 0 && Object.hasOwn(GAMES, game) ? GAMES[game].funnel[position - 1] || '' : '';
+    pushDim(dims, day, 'game_end', game, QUIT, '', plays, sessions, 0);
+    pushDim(dims, day, 'game_quit', game, last, '', plays, sessions, 0);
+  }
   for (const row of exits) {
     pushDim(dims, dayKey(row), 'exit', text(row.k1), text(row.k2), `${text(row.k3)}|${text(row.k4)}`, 0, int(row.n_visits), 0);
   }
@@ -453,7 +500,8 @@ const SCHEMA = Object.freeze([
     'identified_visitors INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL )',
   "CREATE TABLE IF NOT EXISTS daily_dims ( day TEXT NOT NULL, dim TEXT NOT NULL, k1 TEXT NOT NULL DEFAULT '', " +
     "k2 TEXT NOT NULL DEFAULT '', k3 TEXT NOT NULL DEFAULT '', events INTEGER NOT NULL DEFAULT 0, " +
-    'visits INTEGER NOT NULL DEFAULT 0, seconds REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, dim, k1, k2, k3) )'
+    'visits INTEGER NOT NULL DEFAULT 0, seconds REAL NOT NULL DEFAULT 0, PRIMARY KEY (day, dim, k1, k2, k3) )',
+  'CREATE TABLE IF NOT EXISTS rollup_meta ( key TEXT PRIMARY KEY, value TEXT NOT NULL )'
 ]);
 const TOTAL_COLUMNS = ['day', 'visitors', 'visits', 'pageviews', 'engaged_seconds', 'bounces', 'new_visitors', 'identified_visitors'];
 const DIM_COLUMNS = ['day', 'dim', 'k1', 'k2', 'k3', 'events', 'visits', 'seconds'];
@@ -464,11 +512,25 @@ const UPSERT_TOTALS = `INSERT INTO daily_totals (${TOTAL_COLUMNS.join(', ')}, up
   `FROM json_each(?1) WHERE true ON CONFLICT(day) DO UPDATE SET ${assign([...TOTAL_COLUMNS.slice(1), 'updated_at'])}`;
 const UPSERT_DIMS = `INSERT INTO daily_dims (${DIM_COLUMNS.join(', ')}) SELECT ${extract(DIM_COLUMNS)} FROM json_each(?1) ` +
   `WHERE true ON CONFLICT(day, dim, k1, k2, k3) DO UPDATE SET ${assign(DIM_COLUMNS.slice(5))}`;
-const ALL_TIME_SQL = 'SELECT MIN(day) AS since, MAX(day) AS last, COUNT(*) AS days, COALESCE(SUM(visits), 0) AS visits, ' +
-  'COALESCE(SUM(pageviews), 0) AS pageviews, COALESCE(SUM(visitors), 0) AS visitor_days FROM daily_totals';
-const TOTALS_SQL = `SELECT ${TOTAL_COLUMNS.join(', ')} FROM daily_totals WHERE day <= ?1 ORDER BY day`;
+// Recomputed days are zeroed first (never deleted), so keys that moved, e.g. a session's last exit
+// after delayed ingestion, do not keep their old counts. Readers skip all-zero rows.
+const RESET_TOTALS = 'UPDATE daily_totals SET visitors = 0, visits = 0, pageviews = 0, engaged_seconds = 0, bounces = 0, ' +
+  'new_visitors = 0, identified_visitors = 0 WHERE day BETWEEN ?1 AND ?2';
+const RESET_DIMS = 'UPDATE daily_dims SET events = 0, visits = 0, seconds = 0 WHERE day BETWEEN ?1 AND ?2';
+// complete_through: every day up to and including it is rolled up. The all-time report reads D1 up to
+// it and a live tail after it, so the boundary only advances over contiguous, recomputed days.
+const WATERMARK = "'complete_through'";
+const READ_WATERMARK = `SELECT value FROM rollup_meta WHERE key = ${WATERMARK}`;
+const SET_WATERMARK = `INSERT INTO rollup_meta (key, value) VALUES (${WATERMARK}, ?1) ` +
+  'ON CONFLICT(key) DO UPDATE SET value = max(value, excluded.value)';
+const ACTIVE_DAY = '(t.visits > 0 OR t.pageviews > 0 OR t.visitors > 0)';
+const ALL_TIME_SQL = 'SELECT m.value AS last, MIN(t.day) AS since, COUNT(t.day) AS days, COALESCE(SUM(t.visits), 0) AS visits, ' +
+  'COALESCE(SUM(t.pageviews), 0) AS pageviews, COALESCE(SUM(t.visitors), 0) AS visitor_days FROM rollup_meta m ' +
+  `LEFT JOIN daily_totals t ON t.day <= m.value AND ${ACTIVE_DAY} WHERE m.key = ${WATERMARK} GROUP BY m.value`;
+const TOTALS_SQL = `SELECT ${TOTAL_COLUMNS.map(column => `t.${column}`).join(', ')} FROM daily_totals t ` +
+  `WHERE t.day <= ?1 AND ${ACTIVE_DAY} ORDER BY t.day`;
 const DIMS_SQL = 'SELECT dim, k1, k2, k3, SUM(events) AS events, SUM(visits) AS visits, SUM(seconds) AS seconds ' +
-  'FROM daily_dims WHERE day <= ?1 GROUP BY dim, k1, k2, k3';
+  'FROM daily_dims WHERE day <= ?1 GROUP BY dim, k1, k2, k3 HAVING SUM(events) > 0 OR SUM(visits) > 0 OR SUM(seconds) > 0';
 
 async function d1(run) {
   try {
@@ -487,21 +549,33 @@ function d1Rows(result) {
 
 async function readAllTime(env) {
   const row = await d1(() => env.ROLLUPS.prepare(ALL_TIME_SQL).first());
-  if (!row || row.since === null || row.since === undefined) {
+  if (!row || row.last === null || row.last === undefined) {
     return { since: null, last: null, days: 0, visits: 0, pageviews: 0, visitor_days: 0 };
   }
   return {
-    since: dayOf(row.since), last: dayOf(row.last), days: int(row.days), visits: int(row.visits),
-    pageviews: int(row.pageviews), visitor_days: int(row.visitor_days)
+    since: row.since === null || row.since === undefined ? null : dayOf(row.since), last: dayOf(row.last),
+    days: int(row.days), visits: int(row.visits), pageviews: int(row.pageviews), visitor_days: int(row.visitor_days)
   };
 }
 
+const addDays = (day, count) => isoDay(Date.parse(`${day}T00:00:00Z`) + count * DAY_MS);
+
+// Each run recomputes from the day after the watermark (at least the last ROLLUP_DAYS days, at most
+// BACKFILL_MAX_DAYS days, never before Analytics Engine retention) through yesterday, so a cron
+// outage is backfilled over the following runs instead of leaving a gap behind the boundary.
 async function runRollups(env, now) {
   if (!sqlConfigured(env) || !rollupsConfigured(env)) throw new Error('insights rollups are not configured');
-  const today = isoDay(now);
+  const yesterday = isoDay(now - DAY_MS);
+  const floor = isoDay(now - (TAIL_MAX_DAYS - 1) * DAY_MS);
+  const recent = isoDay(now - ROLLUP_DAYS * DAY_MS);
+  const marked = await d1(() => env.ROLLUPS.prepare(READ_WATERMARK).first());
+  let start = marked && marked.value !== undefined ? addDays(dayOf(marked.value), 1) : floor;
+  if (start > recent) start = recent;
+  if (start < floor) start = floor;
+  const end = addDays(start, BACKFILL_MAX_DAYS - 1) < yesterday ? addDays(start, BACKFILL_MAX_DAYS - 1) : yesterday;
   const days = new Set();
-  for (let offset = ROLLUP_DAYS; offset >= 1; offset--) days.add(isoDay(now - offset * DAY_MS));
-  const win = `timestamp >= ${dayStart(isoDay(now - ROLLUP_DAYS * DAY_MS))} AND timestamp < ${dayStart(today)}`;
+  for (let day = start; day <= end; day = addDays(day, 1)) days.add(day);
+  const win = `timestamp >= ${dayStart(start)} AND timestamp < ${dayStart(addDays(end, 1))}`;
   const { totals, dims } = await aggregate(env, win, true);
   const totalRows = [...totals]
     .filter(([day, entry]) => days.has(day) && (entry.visits > 0 || entry.visitors > 0 || entry.pageviews > 0))
@@ -509,14 +583,16 @@ async function runRollups(env, now) {
   const written = new Set(totalRows.map(row => row[0]));
   const dimRows = dims.filter(row => written.has(row.day)).map(row => DIM_COLUMNS.map(column => row[column]));
   const statements = SCHEMA.map(sql => env.ROLLUPS.prepare(sql));
+  statements.push(env.ROLLUPS.prepare(RESET_TOTALS).bind(start, end), env.ROLLUPS.prepare(RESET_DIMS).bind(start, end));
   if (totalRows.length) {
     statements.push(env.ROLLUPS.prepare(UPSERT_TOTALS).bind(JSON.stringify(totalRows), new Date(now).toISOString()));
   }
-  for (let start = 0; start < dimRows.length; start += DIM_CHUNK) {
-    statements.push(env.ROLLUPS.prepare(UPSERT_DIMS).bind(JSON.stringify(dimRows.slice(start, start + DIM_CHUNK))));
+  for (let offset = 0; offset < dimRows.length; offset += DIM_CHUNK) {
+    statements.push(env.ROLLUPS.prepare(UPSERT_DIMS).bind(JSON.stringify(dimRows.slice(offset, offset + DIM_CHUNK))));
   }
+  statements.push(env.ROLLUPS.prepare(SET_WATERMARK).bind(end));
   await env.ROLLUPS.batch(statements);
-  return { days: [...written], dims: dimRows.length };
+  return { from: start, through: end, days: [...written], dims: dimRows.length };
 }
 
 // ---------- Reports ----------
@@ -548,7 +624,8 @@ function buildReport({ range, now, from, source, totals, allTime, daily, dims, m
     return {
       game, starts: start.events, sessions: start.visits, resumed: one('game_resumed').events,
       modes: gameRows('game_mode', game).map(row => ({ mode: row.k2, starts: row.events })).sort(byDesc('starts')).slice(0, LIST_CAP),
-      completions, completion_rate: ratio(completions, start.events),
+      // Windowed counts: a play started before the range can end in it. No rate when they cannot support one.
+      completions, completion_rate: completions <= start.events ? ratio(completions, start.events) : null,
       median_seconds: medians && medians.has(game) ? medians.get(game) : null,
       avg_seconds: play.visits > 0 ? round(play.seconds / play.visits, 1) : null,
       played_sessions: play.visits,
@@ -695,10 +772,7 @@ async function buildPublic(env, now) {
   const today = isoDay(now);
   const win = `timestamp >= ${dayStart(isoDay(now - 29 * DAY_MS))}`;
   const [dailyRows, totalRows] = await Promise.all([
-    runSql(env, `SELECT ${DAY} AS k_day, count(DISTINCT index1) AS n_visitors, sumIf(${SI}, blob1 = ${Q.page_view}) AS n_pageviews ` +
-      `FROM ${DATASET} ${where(win)} GROUP BY k_day ORDER BY k_day LIMIT 40 FORMAT JSON`),
-    runSql(env, `SELECT count(DISTINCT index1) AS n_visitors, count(DISTINCT blob6) AS n_visits, ` +
-      `sumIf(${SI}, blob1 = ${Q.page_view}) AS n_pageviews FROM ${DATASET} ${where(win)} FORMAT JSON`)
+    runSql(env, publicDailySql(win)), runSql(env, publicTotalsSql(win))
   ]);
   if (totalRows.length > 1) throw bad();
   const byDay = new Map(dailyRows.map(row => [dayOf(row.k_day), { pageviews: int(row.n_pageviews), visitors: int(row.n_visitors) }]));

@@ -12,7 +12,7 @@ const DEPLOYMENT = [
 const events = batches => batches.flatMap(batch => batch.body.events);
 const insightsKeys = page => page.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith('nishad_insights')).sort());
 
-async function site(page, baseURL, { tier = 'default', init = null, initArg = null } = {}) {
+async function site(page, baseURL, { tier = 'default', init = null, initArg = null, deployment = DEPLOYMENT, blocked = [] } = {}) {
   const batches = [];
   const probes = [];
   batches.probes = probes;
@@ -23,7 +23,8 @@ async function site(page, baseURL, { tier = 'default', init = null, initArg = nu
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin === 'https://nishad.ai') {
-      if (url.pathname === '/deployment.js') return route.fulfill({ contentType: 'text/javascript', body: DEPLOYMENT });
+      if (url.pathname === '/deployment.js') return route.fulfill({ contentType: 'text/javascript', body: deployment });
+      if (blocked.includes(url.pathname)) return route.abort();
       return route.fulfill({ response: await route.fetch({ url: baseURL + url.pathname + url.search }) });
     }
     if (url.origin === ENDPOINT && url.pathname === '/v1/tier' && request.method() === 'GET') {
@@ -89,6 +90,33 @@ test('homepage counts by default, records sections and command names only, and T
   await page.locator('.tab[data-view="work"]').click();
   await page.waitForTimeout(250);
   expect(batches.length).toBe(sent);
+
+  // Turn on returns to the regional default; it is not a consent grant.
+  await control.getByRole('button', { name: 'Turn on' }).click();
+  await expect(control.getByRole('status')).toHaveText('Analytics on');
+  expect(await page.evaluate(() => localStorage.getItem('nishad_insights_choice'))).toBeNull();
+  await page.locator('.tab[data-view="story"]').click();
+  await expect.poll(() => batches.length).toBeGreaterThan(sent);
+  expect(batches.at(-1).body.ctx.consent).toBe('default');
+});
+
+test('the homepage keeps working when the tracker is blocked or deployment.js is an older cached copy', async ({ page, baseURL }) => {
+  const stale = DEPLOYMENT.split('\n').filter(line => !line.includes('INSIGHTS_ENDPOINT')).join('\n');
+  for (const options of [{ blocked: ['/assets/insights.js'] }, { deployment: stale }]) {
+    const tab = await page.context().newPage();
+    const batches = await site(tab, baseURL, options);
+    await tab.goto('https://nishad.ai/');
+    await tab.locator('.tab[data-view="story"]').click();
+    await expect(tab.locator('[data-view="story"].view')).toBeVisible();
+    await tab.locator('.tab[data-view="shell"]').click();
+    await expect(tab.locator('#term-output')).toContainText('Type help for commands');
+    await tab.locator('#term-input').fill('whoami');
+    await tab.locator('#term-input').press('Enter');
+    await expect(tab.locator('#term-output')).toContainText('whoami');
+    await tab.waitForTimeout(250);
+    expect(batches).toHaveLength(0);
+    await tab.close();
+  }
 });
 
 test('consent-required visitors are counted without an ID until they allow one', async ({ page, baseURL }) => {

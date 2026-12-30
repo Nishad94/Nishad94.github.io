@@ -1,5 +1,6 @@
 // Unit tests for worker/insights-worker.js. Synthetic data only: fake Analytics Engine
-// SQL API (mocked fetch), fake writeDataPoint and an in-memory SQLite-backed D1.
+// SQL API (mocked fetch or a SQLite emulator of the AE SQL subset), fake writeDataPoint and
+// an in-memory SQLite-backed D1.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -151,6 +152,7 @@ const ROWS = {
     { k1: '/blog/synthetic-post/', k2: '25', n_events: '2', n_visits: '2', n_seconds: 0 },
     { k1: '/blog/synthetic-post/', k2: '100', n_events: '1', n_visits: '1', n_seconds: 0 }
   ],
+  abandoned: [{ k1: 'fogsplit', k2: 1, n_abandoned: '2', n_visits: '2' }],
   median: [{ k1: 'fogsplit', n_p50: 95.5 }],
   daily: day => [{ k_day: day, n_visitors: '8', n_visits: '10', n_pageviews: '14' }],
   publicDaily: (first, last) => [
@@ -170,10 +172,11 @@ function classify(sql) {
   if (sql.includes('AS n_bounces')) return 'sessions';
   if (sql.includes('AS n_identified')) return 'visitors';
   if (sql.includes('AS n_resumed')) return 'games';
+  if (sql.includes('AS n_abandoned')) return 'abandoned';
   if (sql.includes('argMax(blob2')) return 'exits';
-  if (sql.includes('count(DISTINCT index1)')) {
+  if (sql.includes('AS n_visitors')) {
     if (!sql.includes('k_day')) return 'publicTotals';
-    return sql.includes('count(DISTINCT blob6)') ? 'daily' : 'publicDaily';
+    return sql.includes('AS n_visits') ? 'daily' : 'publicDaily';
   }
   const keys = [...sql.matchAll(/\b(blob\d+) AS k\d\b/g)].map(match => match[1]).join(',');
   if (keys === 'blob4,blob5') return sql.includes("blob1 = 'game_start'") ? 'mode' : 'milestone';
@@ -654,14 +657,14 @@ test('live reports match the fixture shape for every live range and exclude owne
     assert.equal(body.to, today);
     assert.equal(body.from, range === '1d' ? today : isoDay(now - Number.parseInt(range, 10) * DAY_MS));
     const sql = calls.slice(before).map(call => call.sql);
-    assert.equal(sql.length, 18, 'stays well under the 50-subrequest limit');
+    assert.equal(sql.length, 19, 'stays well under the 50-subrequest limit');
     const window = range === '1d' ? `timestamp >= toDateTime('${today} 00:00:00')` : `timestamp >= NOW() - INTERVAL '${Number.parseInt(range, 10)}' DAY`;
     assert.ok(sql.every(query => query.includes(window)), range);
   }
   assertSqlCalls(calls);
 
   const body = await ok(await worker.fetch(get('/v1/report?range=7d'), env));
-  assert.equal(calls.length, 72, 'a repeated range is served from the 60 s cache');
+  assert.equal(calls.length, 76, 'a repeated range is served from the 60 s cache');
   assert.deepEqual(body.totals, {
     visitors: 8, visits: 10, pageviews: 14, engaged_seconds: 300, bounces: 4, bounce_rate: 0.4,
     new_visitors: 2, returning_visitors: 4, identified_visitors: 6, returning_rate: 0.6667
@@ -685,9 +688,9 @@ test('live reports match the fixture shape for every live range and exclude owne
     modes: [{ mode: 'sf', starts: 3 }, { mode: 'pune', starts: 2 }],
     completions: 2, completion_rate: 0.4, median_seconds: 95.5, avg_seconds: 120, played_sessions: 3,
     funnel: GAMES.fogsplit.funnel.map(step => ({ step, sessions: step === FOGSPLIT_FIRST ? 4 : 0 })),
-    features: [], quits: [{ last: FOGSPLIT_FIRST, count: 1 }],
-    ends: [{ reason: 'complete', count: 2 }, { reason: 'quit', count: 1 }]
-  });
+    features: [], quits: [{ last: FOGSPLIT_FIRST, count: 3 }],
+    ends: [{ reason: 'quit', count: 3 }, { reason: 'complete', count: 2 }]
+  }, 'abandoned plays count as quits at their last funnel step');
   const empty = syntheticReport('7d', { empty: true }).games;
   assert.deepEqual(body.games.slice(1), empty.slice(1));
   const text = JSON.stringify(body);
@@ -725,12 +728,18 @@ test('all-time report merges D1 rollups with a live per-day tail', async t => {
   insertDim.run(rolled[0], 'page', '/', '', '', 2, 2, 10);
   insertDim.run(rolled[1], 'game', 'sev1', '', '', 3, 2, 0);
   insertDim.run(rolled[1], 'game_end', 'sev1', 'complete', '', 1, 1, 0);
+  // A day zeroed by a recompute and a stale row after the watermark are both ignored.
+  insertTotal.run(isoDay(now - 5 * DAY_MS), 0, 0, 0, 0, 0, 0, 0, 'synthetic');
+  insertDim.run(isoDay(now - 5 * DAY_MS), 'page', '/', '', '', 0, 0, 0);
+  insertTotal.run(yesterday, 99, 99, 99, 99, 99, 99, 99, 'stale');
+  insertDim.run(yesterday, 'page', '/stale/', '', '', 99, 99, 99);
+  db.prepare("INSERT INTO rollup_meta VALUES ('complete_through', ?)").run(rolled[1]);
   const calls = mockSql(t, { days: [yesterday, today], today });
   const response = await worker.fetch(get('/v1/report?range=all'), env);
   assert.equal(response.status, 200);
   const body = await ok(response);
   assertShape(body, syntheticReport('all'), ['$.games[].features[]']);
-  assert.equal(calls.length, 16, 'per-day aggregates only: no median for visitor-day totals');
+  assert.equal(calls.length, 17, 'per-day aggregates only: no median for visitor-day totals');
   assertSqlCalls(calls);
   assert.ok(calls.every(call => call.sql.includes(`timestamp >= toDateTime('${yesterday} 00:00:00')`) && call.sql.includes('k_day')));
   assert.equal(body.source, 'rollup');
@@ -748,6 +757,7 @@ test('all-time report merges D1 rollups with a live per-day tail', async t => {
     new_visitors: 5, returning_visitors: 11, identified_visitors: 16, returning_rate: 0.6875
   });
   assert.deepEqual(body.pages[0], { page: '/', pageviews: 20, visits: 16, engaged_seconds: 250 });
+  assert.ok(!body.pages.some(row => row.page === '/stale/'), 'rows after the watermark come from the live tail');
   const sev1 = body.games.find(game => game.game === 'sev1');
   assert.equal(sev1.starts, 3);
   assert.equal(sev1.completions, 1);
@@ -773,14 +783,19 @@ test('report SQL failures return 503 without invented numbers', async t => {
 
 // ---------- Daily cron ----------
 
-test('cron upserts four UTC days of aggregates into D1 without deleting or copying ids', async t => {
+const SCHEMA_FILE = new URL('../worker/insights.sql', import.meta.url);
+const watermark = db => db.prepare("SELECT value FROM rollup_meta WHERE key = 'complete_through'").get()?.value ?? null;
+
+test('cron recomputes four UTC days, zeroing then upserting, without deleting or copying ids', async t => {
   useClock(t);
   const scheduledTime = Date.parse('2026-12-29T00:30:00.000Z');
   const days = ['2026-12-25', '2026-12-26', '2026-12-27', '2026-12-28'];
   const env = makeEnv();
+  env.ROLLUPS.db.exec(await readFile(SCHEMA_FILE, 'utf8'));
+  env.ROLLUPS.db.prepare("INSERT INTO rollup_meta VALUES ('complete_through', '2026-12-27')").run();
   const calls = mockSql(t, { days: [...days, '2026-12-29'] });
   await worker.scheduled({ scheduledTime, cron: '30 0 * * *' }, env);
-  assert.equal(calls.length, 16);
+  assert.equal(calls.length, 17);
   assertSqlCalls(calls);
   const window = "timestamp >= toDateTime('2026-12-25 00:00:00') AND timestamp < toDateTime('2026-12-29 00:00:00')";
   assert.ok(calls.every(call => call.sql.includes(window)));
@@ -789,10 +804,15 @@ test('cron upserts four UTC days of aggregates into D1 without deleting or copyi
   assert.equal(batches.length, 1, 'one D1 batch per run');
   const statements = batches[0];
   assert.ok(statements.every(({ sql }) => !/\bDELETE\b|\bDROP\b|\bTRUNCATE\b/i.test(sql)));
-  const schemaFile = (await readFile(new URL('../worker/insights.sql', import.meta.url), 'utf8'))
+  const schemaFile = (await readFile(SCHEMA_FILE, 'utf8'))
     .replace(/--.*$/gm, '').split(';').map(sql => sql.replace(/\s+/g, ' ').trim()).filter(Boolean);
-  assert.deepEqual(statements.slice(0, 2).map(({ sql }) => sql), schemaFile, 'the Worker creates the documented schema');
-  assert.ok(statements.slice(2).every(({ sql }) => /^INSERT INTO daily_(totals|dims) .* ON CONFLICT\(.+\) DO UPDATE SET /.test(sql)));
+  assert.deepEqual(statements.slice(0, 3).map(({ sql }) => sql), schemaFile, 'the Worker creates the documented schema');
+  assert.deepEqual(statements.slice(3, 5).map(({ sql, params }) => [sql.split(' SET ')[0], params]), [
+    ['UPDATE daily_totals', ['2026-12-25', '2026-12-28']], ['UPDATE daily_dims', ['2026-12-25', '2026-12-28']]
+  ], 'recomputed days are zeroed before the upserts');
+  assert.ok(statements.slice(5, -1).every(({ sql }) => /^INSERT INTO daily_(totals|dims) .* ON CONFLICT\(.+\) DO UPDATE SET /.test(sql)));
+  assert.match(statements.at(-1).sql, /^INSERT INTO rollup_meta .* DO UPDATE SET value = max\(value, excluded\.value\)$/);
+  assert.equal(watermark(db), '2026-12-28');
 
   const totals = db.prepare('SELECT * FROM daily_totals ORDER BY day').all().map(row => ({ ...row }));
   assert.deepEqual(totals.map(row => row.day), days);
@@ -811,19 +831,64 @@ test('cron upserts four UTC days of aggregates into D1 without deleting or copyi
     { day: '2026-12-28', dim: 'game_play', k1: 'fogsplit', k2: '', k3: '', events: 0, visits: 3, seconds: 360 });
   assert.deepEqual(dims.find(row => row.day === '2026-12-28' && row.dim === 'exit' && row.k1 === '/fogsplit/'),
     { day: '2026-12-28', dim: 'exit', k1: '/fogsplit/', k2: 'game', k3: `fogsplit|${FOGSPLIT_FIRST}`, events: 0, visits: 3, seconds: 0 });
+  assert.deepEqual(dims.filter(row => row.day === '2026-12-28' && /^game_(end|quit)$/.test(row.dim) && row.k2 !== 'complete')
+    .map(({ dim, k2, events }) => [dim, k2, events]), [['game_end', 'quit', 3], ['game_quit', FOGSPLIT_FIRST, 3]],
+    'one game_end quit plus two abandoned plays');
   const stored = JSON.stringify([totals, dims, statements.map(({ params }) => params)]);
   assert.doesNotMatch(stored, /[a-f0-9]{32}/, 'no session or visitor ids are copied into D1');
 
-  // A later run updates the overlapping days in place and never removes quiet days.
-  const rerun = { ...ROWS, sessions: [{ n_visits: '12', n_pageviews: '15', n_seconds: 301, n_bounces: '5' }] };
-  mockSql(t, { days: ['2026-12-27', '2026-12-28'], rows: rerun });
+  // A later run recomputes the same days in place: a session's last exit moved from Home to Story
+  // (delayed ingestion) and 2026-12-25 now has no data. Stale counters are zeroed, never deleted.
+  const rerun = {
+    ...ROWS, sessions: [{ n_visits: '12', n_pageviews: '15', n_seconds: 301, n_bounces: '5' }],
+    exits: [ROWS.exits[0], { ...ROWS.exits[1], k2: 'story' }]
+  };
+  mockSql(t, { days: ['2026-12-26', '2026-12-27', '2026-12-28'], rows: rerun });
   await worker.scheduled({ scheduledTime: scheduledTime + 60_000 }, env);
   const after = db.prepare('SELECT day, visits, pageviews FROM daily_totals ORDER BY day').all().map(row => ({ ...row }));
   assert.deepEqual(after, [
-    { day: '2026-12-25', visits: 10, pageviews: 14 }, { day: '2026-12-26', visits: 10, pageviews: 14 },
+    { day: '2026-12-25', visits: 0, pageviews: 0 }, { day: '2026-12-26', visits: 12, pageviews: 15 },
     { day: '2026-12-27', visits: 12, pageviews: 15 }, { day: '2026-12-28', visits: 12, pageviews: 15 }
   ]);
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM daily_dims').get().n, dims.length, 'upserts never duplicate rows');
+  assert.ok(db.prepare('SELECT COUNT(*) AS n FROM daily_dims').get().n >= dims.length, 'rows are never deleted');
+  assert.equal(db.prepare("SELECT SUM(visits) AS n FROM daily_dims WHERE dim = 'exit' AND k2 = 'home'").get().n, 0);
+  mockSql(t, { days: [], today: isoDay(Date.now()) });
+  const all = await ok(await worker.fetch(get('/v1/report?range=all'), env));
+  assert.deepEqual(all.exits.map(row => [row.section, row.sessions]), [['story', 15], ['game', 9]], 'the moved exit has no stale Home bucket');
+  assert.equal(all.all_time.days, 3, 'zeroed days are not counted');
+});
+
+test('cron backfills a gap after an outage before advancing the watermark', async t => {
+  useClock(t);
+  const scheduledTime = Date.parse('2026-12-29T00:30:00.000Z');
+  const env = makeEnv();
+  const { db } = env.ROLLUPS;
+  db.exec(await readFile(SCHEMA_FILE, 'utf8'));
+  db.prepare("INSERT INTO rollup_meta VALUES ('complete_through', '2026-11-01')").run();
+  let calls = mockSql(t, { days: ['2026-11-02', '2026-12-02', '2026-12-03'] });
+  await worker.scheduled({ scheduledTime }, env);
+  const window = "timestamp >= toDateTime('2026-11-02 00:00:00') AND timestamp < toDateTime('2026-12-03 00:00:00')";
+  assert.ok(calls.every(call => call.sql.includes(window)), 'resumes after the watermark, at most 31 days per run');
+  assert.equal(watermark(db), '2026-12-02');
+  assert.deepEqual(db.prepare('SELECT day FROM daily_totals ORDER BY day').all().map(row => row.day), ['2026-11-02', '2026-12-02']);
+
+  // The all-time report reads D1 through the watermark and a live tail after it.
+  calls = mockSql(t, { days: [], today: isoDay(Date.now()) });
+  await worker.fetch(get('/v1/report?range=all'), env);
+  assert.ok(calls.every(call => call.sql.includes("timestamp >= toDateTime('2026-12-03 00:00:00')")));
+
+  calls = mockSql(t, { days: [] });
+  await worker.scheduled({ scheduledTime: scheduledTime + DAY_MS }, env);
+  assert.ok(calls.every(call => call.sql.includes("timestamp >= toDateTime('2026-12-03 00:00:00') AND timestamp < toDateTime('2026-12-30 00:00:00')")));
+  assert.equal(watermark(db), '2026-12-29');
+
+  // A database without a watermark starts at the oldest retained day.
+  const fresh = makeEnv();
+  calls = mockSql(t, { days: [] });
+  await worker.scheduled({ scheduledTime }, fresh);
+  const floor = isoDay(scheduledTime - 89 * DAY_MS);
+  assert.ok(calls.every(call => call.sql.includes(`timestamp >= toDateTime('${floor} 00:00:00')`)));
+  assert.equal(watermark(fresh.ROLLUPS.db), isoDay(scheduledTime - 59 * DAY_MS));
 });
 
 test('cron fails loudly instead of writing when the SQL API fails', async t => {
@@ -832,4 +897,173 @@ test('cron fails loudly instead of writing when the SQL API fails', async t => {
   mockSql(t, { status: 500 });
   await assert.rejects(worker.scheduled({ scheduledTime: Date.parse('2026-12-29T00:30:00.000Z') }, env));
   assert.equal(env.ROLLUPS.batches.length, 0);
+});
+
+// ---------- Report semantics on an Analytics Engine SQL emulator ----------
+
+const stamp = ms => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+
+// Runs the Worker's real queries in SQLite over the data points the real collector wrote. Only the
+// AE SQL subset the Worker uses is emulated. Like ClickHouse, aggregates over no rows return 0.
+function aeEmulator(t, written, interval = () => 1) {
+  const db = new DatabaseSync(':memory:');
+  const columns = [
+    ...Array.from({ length: 20 }, (_, i) => `blob${i + 1} TEXT NOT NULL DEFAULT ''`),
+    ...Array.from({ length: 20 }, (_, i) => `double${i + 1} REAL NOT NULL DEFAULT 0`)
+  ];
+  db.exec(`CREATE TABLE nishad_site_events (timestamp TEXT NOT NULL, _sample_interval INTEGER NOT NULL, index1 TEXT NOT NULL, ${columns.join(', ')})`);
+  const blobs = Array.from({ length: 16 }, (_, i) => `blob${i + 1}`);
+  const doubles = Array.from({ length: 6 }, (_, i) => `double${i + 1}`);
+  const insert = db.prepare(`INSERT INTO nishad_site_events (timestamp, _sample_interval, index1, ${[...blobs, ...doubles].join(', ')}) ` +
+    `VALUES (${Array(3 + blobs.length + doubles.length).fill('?').join(', ')})`);
+  for (const { point, at } of written) {
+    assert.equal(point.blobs.length, blobs.length);
+    assert.equal(point.doubles.length, doubles.length);
+    insert.run(stamp(at), interval(point), point.indexes[0], ...point.blobs, ...point.doubles);
+  }
+  db.function('toDateTime', value => value);
+  db.function('formatDateTime', (value, format) => {
+    assert.equal(format, '%Y-%m-%d');
+    return value.slice(0, 10);
+  });
+  db.function('intDiv', (a, b) => Math.trunc(a / b));
+  db.aggregate('countIf', { start: 0, step: (n, condition) => n + (condition ? 1 : 0) });
+  db.aggregate('sumIf', { start: 0, step: (n, value, condition) => n + (condition ? value : 0) });
+  db.aggregate('argMax', {
+    start: () => null,
+    step: (best, value, key) => best === null || key > best.key ? { value, key } : best,
+    result: best => best === null ? '' : best.value
+  });
+  // ClickHouse quantileExactWeighted: the first sorted value whose cumulative weight reaches ceil(level * total).
+  db.aggregate('quantileExactWeighted', {
+    start: () => ({ level: 0, pairs: [] }),
+    step: (state, level, value, weight) => ({ level, pairs: [...state.pairs, [value, weight]] }),
+    result: ({ level, pairs }) => {
+      const sorted = pairs.sort((a, b) => a[0] - b[0]);
+      const threshold = Math.ceil(level * sorted.reduce((sum, [, weight]) => sum + weight, 0));
+      let total = 0;
+      for (const [value, weight] of sorted) if ((total += weight) >= threshold) return value;
+      return 0;
+    }
+  });
+  const translate = sql => sql
+    .replace(/ FORMAT JSON$/, '')
+    .replace(/quantileExactWeighted\(([\d.]+)\)\(/g, 'quantileExactWeighted($1, ')
+    .replace(/\bcount\(\)/g, 'count(*)')
+    .replace(/\bif\(/g, 'iif(')
+    .replace(/NOW\(\) - INTERVAL '(\d+)' DAY/g, (_, days) => `'${stamp(Date.now() - Number(days) * DAY_MS)}'`);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const sql = String(init?.body);
+    calls.push({ url: String(url), init, sql });
+    const data = db.prepare(translate(sql)).all()
+      .map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, value === null ? 0 : value])));
+    return Response.json({ meta: [], data, rows: data.length });
+  });
+  return calls;
+}
+
+test('report SQL reconciles visitors after Allow, counts identities once, rebuilds play time and counts abandoned plays', async t => {
+  const now = useClock(t);
+  const today = isoDay(now);
+  const env = makeEnv();
+  const written = [];
+  env.EVENTS = { writeDataPoint(point) { written.push({ point: structuredClone(point), at: Date.now() }); } };
+  const [SA, VA, SB1, SB2, VB, SC] = ['a', 'b', 'c', 'd', 'e', 'f'].map(hex => hex.repeat(32));
+  const send = async (ids, ctx, events, country = 'US') => {
+    t.mock.timers.tick(1_000);
+    const response = await worker.fetch(post(batch(ctx, events, { vid: undefined, ...ids }), { country }), env);
+    assert.equal(response.status, 200);
+  };
+  const game = { page: '/fogsplit/' };
+  const start = { n: 'game_start', item: 'fogsplit', detail: 'sf', r: false };
+  const beat = { n: 'game_heartbeat', item: 'fogsplit', s: 30 };
+  const exit = { n: 'exit', sec: 'game', s: 60, d: 0, item: 'fogsplit', last: FOGSPLIT_FIRST };
+
+  // A: consent-required visitor, ID-free page view, then Allow. Plays and completes.
+  await send({ sid: SA }, { consent: 'default', new: false }, [{ n: 'page_view', sec: 'home' }], 'DE');
+  await send({ sid: SA, vid: VA }, { consent: 'granted', new: true }, [{ n: 'section_view', sec: 'story' }], 'DE');
+  await send({ sid: SA, vid: VA }, { ...game, consent: 'granted', new: true },
+    [start, beat, { n: 'game_end', item: 'fogsplit', detail: 'complete', last: FOGSPLIT_FIRST, s: 10 }, exit], 'DE');
+  // B: one returning visitor, two sessions. The game page is frozen and never restored (abandoned).
+  await send({ sid: SB1, vid: VB }, { new: false }, [{ n: 'page_view', sec: 'home' }, { n: 'cta', item: 'nav-blog' }]);
+  await send({ sid: SB1, vid: VB }, { ...game, new: false }, [start, beat]);
+  await send({ sid: SB1, vid: VB }, { ...game, new: false }, [exit]);
+  await send({ sid: SB2, vid: VB }, { new: false }, [{ n: 'page_view', sec: 'home' }]);
+  // C: consent-required, no ID, sampled at interval 10; its play is still running (no exit yet).
+  await send({ sid: SC }, { consent: 'default', new: false }, [{ n: 'page_view', sec: 'home' }], 'DE');
+  await send({ sid: SC }, { ...game, consent: 'default', new: false }, [start, beat], 'DE');
+  // The owner's own visit is stored but never counted.
+  await send({ sid: SID, vid: VID }, { owner: true }, [{ n: 'page_view', sec: 'home' }, start]);
+
+  const calls = aeEmulator(t, written, point => (point.blobs[5] === SC ? 10 : 1));
+  const body = await ok(await worker.fetch(get('/v1/report?range=7d'), env));
+  assertSqlCalls(calls);
+  assert.deepEqual(body.totals, {
+    visitors: 3, visits: 4, pageviews: 13, engaged_seconds: 0, bounces: 1, bounce_rate: 0.25,
+    new_visitors: 1, returning_visitors: 1, identified_visitors: 2, returning_rate: 0.5
+  }, 'A counts once across its ID-free and allowed rows; sampling never multiplies identities');
+  assert.deepEqual(body.daily, [{ day: today, visitors: 3, visits: 4, pageviews: 13 }]);
+  const fogsplit = body.games.find(row => row.game === 'fogsplit');
+  assert.deepEqual({ ...fogsplit, modes: undefined, funnel: undefined, features: undefined }, {
+    game: 'fogsplit', starts: 12, sessions: 3, resumed: 0, modes: undefined, completions: 1, completion_rate: 0.0833,
+    median_seconds: 40, avg_seconds: 123.3, played_sessions: 3, funnel: undefined, features: undefined,
+    quits: [{ last: FOGSPLIT_FIRST, count: 1 }], ends: [{ reason: 'complete', count: 1 }, { reason: 'quit', count: 1 }]
+  }, 'play time is 40 + 30 + 10 x 30 s; only the frozen, never-restored play is a quit');
+  assert.deepEqual(body.exits, [{ page: '/fogsplit/', section: 'game', item: 'fogsplit', last: FOGSPLIT_FIRST, sessions: 2 }]);
+
+  const publicBody = await ok(await worker.fetch(get('/v1/public', { token: '' }), env));
+  assert.deepEqual(publicBody.last_30d, { pageviews: 13, visitors: 3, visits: 4 });
+  assert.deepEqual(publicBody.today, { day: today, pageviews: 13, visitors: 3 });
+
+  // The cron writes the same reconciled day into D1; the all-time report reads it back.
+  env.ROLLUPS.db.exec(await readFile(SCHEMA_FILE, 'utf8'));
+  env.ROLLUPS.db.prepare("INSERT INTO rollup_meta VALUES ('complete_through', ?)").run(isoDay(now - DAY_MS));
+  await worker.scheduled({ scheduledTime: now + DAY_MS }, env);
+  assert.equal(watermark(env.ROLLUPS.db), today);
+  const all = await ok(await worker.fetch(get('/v1/report?range=all'), env));
+  assert.deepEqual({ ...all.totals, bounce_rate: undefined, returning_rate: undefined }, {
+    ...body.totals, bounce_rate: undefined, returning_rate: undefined
+  });
+  assert.deepEqual(all.games.find(row => row.game === 'fogsplit').quits, [{ last: FOGSPLIT_FIRST, count: 1 }]);
+  assert.ok(!JSON.stringify([all, body, publicBody]).match(/([a-f])\1{31}/), 'no identifiers in any output');
+});
+
+test('abandoned plays need no timestamp order: same-batch exits count, running plays do not, the furthest step wins', async t => {
+  const now = useClock(t);
+  const env = makeEnv();
+  const written = [];
+  env.EVENTS = { writeDataPoint(point) { written.push({ point: structuredClone(point), at: Date.now() }); } };
+  const [first, furthest] = [GAMES.fogsplit.funnel[0], GAMES.fogsplit.funnel.at(-1)];
+  const send = async (sid, events, page = '/fogsplit/') => {
+    t.mock.timers.tick(1_000);
+    assert.equal((await worker.fetch(post(batch({ page }, events, { sid, vid: undefined }), { country: 'DE' }), env)).status, 200);
+  };
+  const start = (item = 'fogsplit') => ({ n: 'game_start', item, detail: 'default', r: false });
+  const exit = last => ({ n: 'exit', sec: 'game', s: 20, d: 0, item: 'fogsplit', last });
+  // Started and left within one batch: every row shares a timestamp.
+  await send('1'.repeat(32), [{ n: 'page_view', sec: 'game' }, start(), exit(first)]);
+  // Two exits for one open play (hidden, then frozen): the furthest step is its quit point.
+  await send('2'.repeat(32), [start(), exit(furthest)]);
+  await send('2'.repeat(32), [exit(first)]);
+  // Still running: no exit yet.
+  await send('3'.repeat(32), [start(), { n: 'game_heartbeat', item: 'fogsplit', s: 30 }]);
+  // Completed, then left: not abandoned.
+  await send('4'.repeat(32), [start(), { n: 'game_end', item: 'fogsplit', detail: 'complete', last: furthest, s: 40 }, exit(furthest)]);
+  // A sev1 play started before the window ends in it: more completions than starts in range.
+  await send('5'.repeat(32), [start('sev1'), { n: 'game_end', item: 'sev1', detail: 'complete', last: '', s: 5 }], '/sev1/');
+  await send('6'.repeat(32), [{ n: 'game_end', item: 'sev1', detail: 'complete', last: '', s: 5 }], '/sev1/');
+
+  aeEmulator(t, written);
+  const body = await ok(await worker.fetch(get('/v1/report?range=1d'), env));
+  const fogsplit = body.games.find(row => row.game === 'fogsplit');
+  const expected = first === furthest ? [{ last: first, count: 2 }] : [{ last: first, count: 1 }, { last: furthest, count: 1 }];
+  assert.deepEqual([...fogsplit.quits].sort((a, b) => a.last.localeCompare(b.last)), [...expected].sort((a, b) => a.last.localeCompare(b.last)));
+  assert.deepEqual(fogsplit.ends, [{ reason: 'quit', count: 2 }, { reason: 'complete', count: 1 }]);
+  assert.equal(fogsplit.starts, 4);
+  const sev1 = body.games.find(row => row.game === 'sev1');
+  assert.equal(sev1.starts, 1);
+  assert.equal(sev1.completions, 2);
+  assert.equal(sev1.completion_rate, null, 'never a rate above 100%');
+  assert.equal(isoDay(now), body.to);
 });
