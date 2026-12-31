@@ -4,6 +4,7 @@ import { INSIGHTS_ENDPOINT } from '../deployment.js';
 import { PREVIEW_ORIGIN, STORAGE_KEYS, validateBatch } from '../assets/insights-catalog.js';
 import { MISSIONS } from '../sev1/scenario.js';
 import { GATES } from '../sev2/curriculum.js';
+import { decisions } from '../night-shift/case.js';
 
 // The tracker only sends (as ?dry=1 runs) from the approved preview origin, so the built test site is served
 // there and the insights endpoint plus sendBeacon are intercepted: nothing leaves the machine.
@@ -74,6 +75,20 @@ async function trackGame(page, baseURL) {
 
 const gameEnds = async (tracker, game) => (await tracker.events()).filter(event => event.n === 'game_end' && event.item === game);
 const ended = (detail, last) => expect.objectContaining({ n: 'game_end', detail, last });
+const count = async (tracker, n, item, detail) =>
+  (await tracker.events()).filter(event => event.n === n && event.item === item && (detail === undefined || event.detail === detail)).length;
+
+// Night Shift: walk to a district site through the notebook directory; arriving opens its panel.
+async function walkTo(page, name) {
+  await expect(page.locator('#panel')).not.toHaveAttribute('open');
+  await page.keyboard.press('n');
+  await page.locator('#body').getByRole('button', { name, exact: true }).click();
+  await expect(page.locator('#panel')).toHaveAttribute('open', '', { timeout: 30_000 });
+}
+
+async function choose(page, name) {
+  await page.locator('#body').getByRole('button', { name, exact: true }).click();
+}
 
 // Restart buttons reload the page. Answering that reload with 204 keeps the document, so what the button
 // queued is flushed by a synthetic pagehide instead of an unload that tests cannot observe.
@@ -163,7 +178,22 @@ test.describe('game insights', () => {
     await page.click('#cs-skip');
     await expect(page.locator('#cutscene-overlay')).toBeHidden();
     await page.click('#btn-goal-guide');
-    await expectRun(tracker, 'sev1', { mode: 'default', milestones: ['drive-in', 'guide-used'], last: 'drive-in' });
+    await expectRun(tracker, 'sev1', { mode: 'default', milestones: ['drive-in', 'cutscene-skipped', 'guide-used'], last: 'drive-in' });
+  });
+
+  test('SEV-1 reports the drive-in once the radio starts it, and a Phone Mode reload ends the run as a restart', async ({ page, baseURL }) => {
+    await stubThree(page, './sev1.spec.js');
+    const tracker = await trackGame(page, baseURL);
+    await page.goto(`${PREVIEW_ORIGIN}/sev1/`);
+    await page.click('#cs-start-sound');
+    await expect.poll(async () => (await tracker.state())?.sent ?? []).toContain('sev1:drive-in');
+    await expect(page.locator('#cutscene-overlay')).toBeVisible();
+    await page.click('#cs-skip');
+    await expect(page.locator('#cutscene-overlay')).toBeHidden();
+    await page.click('#btn-open-menu');
+    await restartAndFlush(page, tracker, '/sev1/', '#menu-gfx-mode');
+    await expect.poll(() => gameEnds(tracker, 'sev1'), { timeout: 30_000 }).toEqual([ended('restart', 'drive-in')]);
+    expect(await count(tracker, 'game_milestone', 'sev1', 'phone-mode-toggled')).toBe(1);
   });
 
   test('SEV-2 reports the entry wing and opening the Python IDE', async ({ page, baseURL }) => {
@@ -211,6 +241,7 @@ test.describe('game insights', () => {
       .toEqual([ended('restart', 'drive-in'), ended('restart', 'm3-complete')]);
     const starts = (await tracker.events()).filter(event => event.n === 'game_start' && event.item === 'sev1');
     expect(starts.map(event => event.r)).toEqual([false, true]);
+    expect(await count(tracker, 'game_milestone', 'sev1', 'drive-in'), 'each run reports its entry step').toBe(2);
   });
 
   test('SEV-2 completes once per dossier read, and Start Fresh after completing sends no extra end', async ({ page, baseURL }) => {
@@ -236,16 +267,96 @@ test.describe('game insights', () => {
       .toEqual([ended('restart', 'citadel-entered'), ended('complete', 'dossier-opened'), ended('complete', 'dossier-opened')]);
     const starts = (await tracker.events()).filter(event => event.n === 'game_start' && event.item === 'sev2');
     expect(starts.map(event => event.r)).toEqual([false, true, true]);
+    expect(await count(tracker, 'game_milestone', 'sev2', 'citadel-entered'), 'each run reports its entry step').toBe(3);
   });
 
-  test('FOGSPLIT starts in the loaded city and reports the first interaction and the journal', async ({ page, baseURL }) => {
+  test('SEV-2 starts a loaded run at its entry step, without the previous run\'s IDE progress', async ({ page, baseURL }) => {
+    await stubThree(page, './sev2.spec.js');
+    const tracker = await trackGame(page, baseURL);
+    await page.addInitScript(save => localStorage.setItem('nishad_sev2_citadel_save_v1', save), JSON.stringify({ unlockedGates: [] }));
+    await page.goto(`${PREVIEW_ORIGIN}/sev2/`);
+    await page.click('#btn-enter-citadel');
+    await expect(page.locator('#hud-top')).toBeVisible();
+    await page.evaluate(() => window.__citadel.openCoding('py_rate_limiter'));
+    await expect.poll(async () => (await tracker.state())?.last).toBe('ide-opened');
+    await page.keyboard.press('Escape');
+    await page.click('#btn-open-menu');
+    await page.click('#m-load');
+    await expect.poll(async () => (await tracker.state())?.sent ?? []).toContain('sev2:citadel-entered');
+    const loaded = await tracker.state();
+    expect(loaded.last, 'a save keeps no IDE state').toBe('citadel-entered');
+    expect(loaded.sent).not.toContain('sev2:ide-opened');
+    await page.evaluate(() => window.__citadel.openCoding('py_rate_limiter'));
+    await expect.poll(async () => (await tracker.state())?.sent ?? []).toContain('sev2:ide-opened');
+  });
+
+  test('FOGSPLIT starts in the loaded city, counts HUD input as the first interaction and keeps Fogdex out of the story funnel', async ({ page, baseURL }) => {
     test.setTimeout(120_000);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const tracker = await trackGame(page, baseURL);
     await page.goto(`${PREVIEW_ORIGIN}/fogsplit/?tier=mobile-ios`);
     await expect.poll(async () => (await tracker.state())?.game, { timeout: 90_000 }).toBe('fogsplit');
-    await page.locator('#viewport').dispatchEvent('pointerdown');
+    await page.keyboard.press('Tab');
+    expect((await tracker.state()).sent, 'moving focus is not gameplay').not.toContain('fogsplit:first-interaction');
     await page.locator('#btn-journal').click();
-    await expectRun(tracker, 'fogsplit', { mode: 'sf', milestones: ['first-interaction', 'journal-opened'], last: 'first-interaction' });
+    await page.locator('#btn-fogdex').click();
+    await expectRun(tracker, 'fogsplit', {
+      mode: 'sf', milestones: ['first-interaction', 'journal-opened', 'fogdex-opened'], last: 'first-interaction'
+    });
+    expect(await count(tracker, 'game_milestone', 'fogsplit', 'story-opened'), 'opening Fogdex is not opening the story').toBe(0);
+  });
+
+  test('Night Shift starts a new run only when a new shift is confirmed after a solved case', async ({ page, baseURL }) => {
+    test.setTimeout(180_000);
+    const tracker = await trackGame(page, baseURL);
+    // Walking runs on requestAnimationFrame with a capped step, so a busy machine would slow the shift to a
+    // crawl. A fake clock catches frames up in 16 ms steps, keeping game time at the real pace.
+    await page.clock.install();
+    await page.goto(`${PREVIEW_ORIGIN}/night-shift/`);
+    await page.locator('#setup').click();
+    // Unstaffed desks hand over in writing, so the case can be solved without local players.
+    for (const select of await page.locator('#body select').all()) await select.selectOption('2');
+    await choose(page, 'Start shift');
+    await choose(page, 'Begin investigation');
+    await walkTo(page, 'Relay kiosk');
+    await choose(page, 'Correlate E47, the offset commit, DB outcome and restart');
+    await choose(page, 'Back to district');
+    for (const [desk, device, probe] of [
+      ['Payments engineer', 'Outbox terminal', 'Join settlement P-047 to its outbox and relay receipt'],
+      ['Finance product manager', 'Reconciliation desk', 'Look up E47 in postings, pending items and the transaction audit'],
+      ['Kafka engineer', 'Partition console', 'Fetch p7[881] and inspect the Finance group position']
+    ]) {
+      await walkTo(page, `${desk} · desk handover`);
+      // Each handover walks straight to the desk's device next door.
+      await choose(page, `Inspect ${device}`);
+      await expect(page.locator('#panel')).toHaveAttribute('open', '', { timeout: 30_000 });
+      await choose(page, probe);
+      await choose(page, 'Back to district');
+    }
+    await walkTo(page, 'Command bridge');
+    const answers = page.locator('#body select');
+    for (const [i, decision] of decisions.entries()) await answers.nth(i).selectOption(String(decision.right + 1));
+    await choose(page, 'Submit incident report');
+    await expect.poll(async () => (await tracker.state())?.game).toBeNull();
+
+    // Opening the roster and dismissing it is not a new shift: revisiting the case reports nothing new.
+    await choose(page, 'Start a new shift');
+    await page.keyboard.press('Escape');
+    await walkTo(page, 'Relay kiosk');
+    await choose(page, 'Back to district');
+    expect((await tracker.state()).game, 'no run until a new shift is confirmed').toBeNull();
+
+    await walkTo(page, 'Command bridge');
+    await choose(page, 'Start a new shift');
+    await choose(page, 'Start shift');
+    const second = await tracker.state();
+    expect(second.game).toBe('night-shift');
+    expect(second.sent).toEqual(expect.arrayContaining(['night-shift:new-shift', 'night-shift:shift-started']));
+    expect(second.sent).not.toContain('night-shift:first-exhibit');
+    await tracker.pagehide();
+    await expect.poll(() => gameEnds(tracker, 'night-shift'), { timeout: 30_000 })
+      .toEqual([ended('complete', 'case-solved'), ended('quit', 'shift-started')]);
+    expect(await count(tracker, 'game_milestone', 'night-shift', 'first-exhibit')).toBe(1);
+    expect(await count(tracker, 'game_start', 'night-shift')).toBe(2);
   });
 });

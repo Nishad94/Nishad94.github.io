@@ -91,11 +91,12 @@ export function attachSfStory({ focusTarget, onOpen, getConditions }) {
       Object.entries(state.progress).some(([key, i]) => SF_QUESTS[key].steps.slice(0, i).some(s => s.type === 'inspect' && s.id === id));
   }
 
-  function open() {
+  // `view` tells the game whether the story log or the Fogdex opened the shared panel.
+  function open(view = 'story') {
     if (!isOpen()) returnFocus = document.activeElement;
     panel.hidden = false;
     launcher.setAttribute('aria-expanded', 'true');
-    onOpen?.();
+    onOpen?.(view);
   }
 
   function log() {
@@ -351,7 +352,7 @@ export function attachSfStory({ focusTarget, onOpen, getConditions }) {
   function openFogdex() {
     if (!available) return;
     gameMilestone('fogsplit', 'fogdex-opened');
-    open();
+    open('fogdex');
     request?.abort();
     request = null;
     viewingFogdex = true;

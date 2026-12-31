@@ -196,7 +196,8 @@ function restoreSev2Run() {
     return restored;
   } finally {
     insights.restoring = false;
-    if (restored) insights.dossierOpened = false;
+    // Saves don't keep IDE or code-run state, and the dossier read completes only the run it happened in.
+    if (restored) Object.assign(insights, { dossierOpened: false, ideOpened: false, codeRuns: 0 });
     try { insights.seen = new Set(sev2Reached()); } catch (_) {}
   }
 }
@@ -206,6 +207,9 @@ function beginSev2Run(resumed) {
   insights.started = true;
   insights.entered = true;
   sev2Run.start({ mode: sev2Mode(game.currentWingId), resumed, reached: furthestStep(sev2Funnel(GATES), insights.seen) });
+  // Every run reports its entry step, even when a restored save already counts it as seen.
+  insights.seen.add('citadel-entered');
+  gameMilestone('sev2', 'citadel-entered');
   trackSev2Progress();
 }
 

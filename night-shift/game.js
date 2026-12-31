@@ -20,13 +20,14 @@ function para(t){body.append(el("p",t))}
 function note(title,text){const n=el("div",undefined,"note");n.append(el("small",title),el("div",text));body.append(n)}
 function select(label,opts,initial=""){const l=el("label",label),s=el("select");l.append(s);for(const [i,o] of opts.entries()){const item=el("option",o);item.value=String(i);s.append(item)}s.value=initial;body.append(l);return s}
 function setup(){
- newRun();
  show("SHIFT ROSTER","Assemble your crew");
  para("You lead incident command. Add up to three specialists. A local human takes the controls for their interview. An unstaffed desk leaves its handover on file.");
  const inputs=stations.map(s=>select(s.role,["Scripted bot","Local human","Unstaffed"],"0"));
  button("Start shift",()=>{crew=Object.fromEntries(stations.map((s,i)=>[s.id,Number(inputs[i].value)]));start()},"primary");
 }
 function start(){
+ // The run starts only once a shift is confirmed: dismissing the roster keeps the solved case's run ended.
+ const again=tracked;if(newRun()&&again)feature("new-shift");
  for(const s of sites.filter(s=>s.kind==="person")){s.unstaffed=crew[s.id]===2;const st=stations.find(st=>st.id===s.id);s.name=s.unstaffed?st.role+" · desk handover":st.person+" · "+st.role}
  found.clear();contacts.clear();solved=false;player.x=0;player.z=8;player.walk=0;active=true;district.close=innerWidth<700;
  document.body.classList.remove("lobby");$("cover").hidden=true;$("hud").hidden=false;$("field").hidden=false;
@@ -101,7 +102,7 @@ function debrief(){
  note("Recovery","Pause consumption, repair the write/commit ordering, and replay the affected range. Use a unique event ID and atomically record deduplication with the ledger posting. Reconcile every affected settlement.");
  note("Interview follow-up","Imagine the database commit succeeded and the worker died just before committing its offset. What would the replacement see? Which invariant stops a second payout?");
  button("Reveal follow-up reasoning",e=>{e.currentTarget.disabled=true;followUp=true;progress();note("Reverse the failure window","The replacement reads E47 again. A uniqueness check in the same database transaction as the posting makes duplicate delivery a harmless retry.")});
- button("Return to district",close);button("Start a new shift",()=>{setup();feature("new-shift")});
+ button("Return to district",close);button("Start a new shift",setup);
 }
 function notebook(){
  feature("notebook-opened");

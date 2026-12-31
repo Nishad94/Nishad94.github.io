@@ -189,6 +189,10 @@ function trackSev1Progress() {
 function beginSev1Run(resumed) {
   insights.started = true;
   sev1Run.start({ mode: 'default', resumed, reached: furthestStep(sev1Funnel(MISSIONS), insights.seen) }, { completed: sev1Finished() });
+  // Every run reports its entry step at once: the radio drive-in is still on screen, and a restored save
+  // already counts it as seen. The restored drop-off point stays, since this is the first funnel step.
+  insights.seen.add('drive-in');
+  gameMilestone('sev1', 'drive-in');
 }
 
 // The arrival card starts the run whether the player drives in or skips it.
@@ -812,8 +816,10 @@ function playCutscene(cutsceneId, onComplete) {
 
 csSkip.addEventListener('click', () => {
   audio.unlock();
-  if (activeCutscene) sev1Feature('cutscene-skipped');
+  const skipping = Boolean(activeCutscene);
   activeCutscene?.finish();
+  // Finishing the arrival card is what starts the run, so the skip is reported after it.
+  if (skipping) sev1Feature('cutscene-skipped');
 });
 
 if (csPersona) {
@@ -1919,6 +1925,8 @@ function openMenuModal() {
       const next = cur === 'phone' ? 'desktop' : 'phone';
       try { localStorage.setItem('nishad_sev1_gfx_mode', next); } catch (_) {}
       sev1Feature('phone-mode-toggled');
+      // The reload starts a fresh run (auto-save is off), so this is a restart, not a drop-off.
+      sev1Run.end('restart');
       window.location.reload();
     });
     modalSheet.querySelector('#menu-voices').addEventListener('click', () => {

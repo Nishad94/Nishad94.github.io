@@ -176,7 +176,9 @@ const world = createFogsplitWorld({
   },
   onPlaqueRead() {
     renderJournal();
-  }
+  },
+  // Map labels start tours inside the world, so both they and the menu report through this one hook.
+  onGatewayTour: () => fogMilestone('gateway-tour')
 });
 
 const sfStory = attachSfStory({
@@ -184,9 +186,9 @@ const sfStory = attachSfStory({
     if (world.isInteriorActive()) world.exitInterior();
     world.focusSfStory(spot, { continuous });
   },
-  onOpen: () => {
+  onOpen: view => {
     hideWhisper();
-    fogMilestone('story-opened');
+    if (view !== 'fogdex') fogMilestone('story-opened');
   },
   getConditions: () => ({
     weather: cityEvo.rain > 0.01 ? 'rain' : 'dry',
@@ -234,9 +236,18 @@ function trackCity(mapId) {
   } catch { /* Insights never interrupt play. */ }
 }
 
-for (const type of ['pointerdown', 'wheel']) {
-  viewportEl.addEventListener(type, () => fogMilestone('first-interaction'), { once: true, passive: true, capture: true });
+// Any gameplay input counts as the first interaction: the 3D view, HUD, story panel, landmark labels or
+// keys. Leaving through a link, Tab focus moves and the Insights control itself don't.
+const FIRST_INPUT = ['pointerdown', 'wheel', 'keydown'];
+const NOT_GAMEPLAY_KEYS = new Set(['Tab', 'Shift', 'Control', 'Alt', 'Meta']);
+function firstInteraction(event) {
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest('a[href], [data-insights-control]')) return;
+  if (event.type === 'keydown' && NOT_GAMEPLAY_KEYS.has(event.key)) return;
+  for (const type of FIRST_INPUT) document.removeEventListener(type, firstInteraction, true);
+  fogMilestone('first-interaction');
 }
+for (const type of FIRST_INPUT) document.addEventListener(type, firstInteraction, { capture: true, passive: true });
 window.addEventListener('fogsplit:story', trackSfStory);
 window.addEventListener('fogsplit:reward', event => {
   trackSfStory();
@@ -468,7 +479,6 @@ async function flyGatewaySafe(connectorId, opts) {
   world.ensureMapBuilt('pune');
   const res = world.flyGateway(connectorId, opts);
   if (res?.ok) {
-    fogMilestone('gateway-tour');
     showCaption(res.reducedMotion
       ? `🌄 ${res.name} (Reduced Motion Overlook)`
       : `🌄 Gateway Flyover: ${res.name} (Drag to orbit)`);

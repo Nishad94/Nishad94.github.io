@@ -10,6 +10,21 @@ export function createGameBridge(load = () => import(CORE_URL), now = () => Date
   let loading = null;
   let lastActive = -Infinity;
   const queue = [];
+  // Games whose current run reached the core while tracking was on. Only those runs report anything,
+  // so a run started while tracking was off, blocked or disabled never uploads its time or drop-off point.
+  const runs = new Map();
+
+  function state(tracker) {
+    try {
+      return tracker.getInsightsState?.() ?? {};
+    } catch {
+      return {};
+    }
+  }
+
+  // The page's consent script owns init(); until it runs, the core would drop game events.
+  const started = tracker => Boolean(state(tracker).page);
+  const tracking = () => state(core).status === 'on';
 
   function invoke(name, args) {
     try {
@@ -19,12 +34,26 @@ export function createGameBridge(load = () => import(CORE_URL), now = () => Date
     }
   }
 
-  // The page's consent script owns init(); until it runs, the core would drop game events.
-  function started(tracker) {
-    try {
-      return Boolean(tracker.getInsightsState?.().page);
-    } catch {
-      return false;
+  // Decided when a call reaches the core (buffered calls replay through here too), not when the game made it.
+  function forward(name, args) {
+    const on = tracking();
+    if (name === 'startGame') {
+      runs.set(args[0], on);
+      return on && invoke(name, args);
+    }
+    if (!on || (name !== 'markActive' && runs.get(args[0]) !== true)) return false;
+    return invoke(name, args);
+  }
+
+  // Turning tracking off discards the live run inside the core. Nothing is sent, because the core is no
+  // longer sending; it only forgets the run's clock and progress. Later calls for that run stay dropped,
+  // even if tracking is turned back on, until the game starts a new run.
+  function forgetRuns() {
+    if (tracking()) return;
+    for (const [game, tracked] of runs) {
+      if (!tracked) continue;
+      runs.set(game, false);
+      invoke('endGame', [game, 'quit']);
     }
   }
 
@@ -33,14 +62,14 @@ export function createGameBridge(load = () => import(CORE_URL), now = () => Date
       const tracker = module ?? {};
       const replay = () => {
         core = tracker;
-        for (const [name, args] of queue.splice(0)) invoke(name, args);
+        for (const [name, args] of queue.splice(0)) forward(name, args);
       };
-      if (started(tracker) || typeof tracker.onInsightsChange !== 'function') return replay();
-      const stop = tracker.onInsightsChange(() => {
-        if (core || !started(tracker)) return;
-        stop?.();
-        replay();
+      if (typeof tracker.onInsightsChange !== 'function') return replay();
+      tracker.onInsightsChange(() => {
+        if (core) return forgetRuns();
+        if (started(tracker)) replay();
       });
+      if (started(tracker)) replay();
     }, () => {
       failed = true;
       queue.length = 0;
@@ -49,7 +78,7 @@ export function createGameBridge(load = () => import(CORE_URL), now = () => Date
   }
 
   function call(name, args) {
-    if (core) return invoke(name, args);
+    if (core) return forward(name, args);
     if (!failed && queue.length < MAX_QUEUE) queue.push([name, args]);
     connect();
     return false;

@@ -152,7 +152,10 @@ test('game bridge replays calls in order once the core loads, then calls it dire
   const bridge = createGameBridge(() => { loads++; return pending; });
   assert.equal(bridge.startGame('sev1', { mode: 'default' }), false, 'queued until the core loads');
   assert.equal(bridge.gameMilestone('sev1', 'drive-in'), false);
-  resolve({ startGame: record('startGame'), gameMilestone: record('gameMilestone'), endGame: record('endGame'), markActive: record('markActive') });
+  resolve({
+    getInsightsState: () => ({ page: '/sev1/', status: 'on' }),
+    startGame: record('startGame'), gameMilestone: record('gameMilestone'), endGame: record('endGame'), markActive: record('markActive')
+  });
   await bridge.ready();
   assert.deepEqual(calls, [['startGame', 'sev1', { mode: 'default' }], ['gameMilestone', 'sev1', 'drive-in']]);
   assert.equal(bridge.endGame('sev1', 'complete'), true);
@@ -165,7 +168,7 @@ test('game bridge holds calls until the page consent script has started the trac
   let page = '';
   const calls = [];
   const core = {
-    getInsightsState: () => ({ page }),
+    getInsightsState: () => ({ page, status: 'on' }),
     onInsightsChange(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     startGame: (...args) => { calls.push(args); return true; }
   };
@@ -179,37 +182,77 @@ test('game bridge holds calls until the page consent script has started the trac
   page = '/fogsplit/';
   for (const listener of [...listeners]) listener({ page });
   assert.deepEqual(calls, [['fogsplit', { mode: 'sf' }], ['fogsplit', { mode: 'nyc' }]]);
-  assert.equal(listeners.size, 0);
+  assert.equal(listeners.size, 1, 'stays subscribed to notice tracking being turned off');
   assert.equal(bridge.startGame('fogsplit', { mode: 'pune' }), true);
 });
 
+test('game bridge sends nothing while tracking is off and forgets a live run when tracking is turned off', async () => {
+  const listeners = new Set();
+  let status = 'off';
+  const calls = [];
+  const record = name => (...args) => { calls.push([name, ...args]); return true; };
+  const core = {
+    getInsightsState: () => ({ page: '/night-shift/', status }),
+    onInsightsChange(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    startGame: record('startGame'), gameMilestone: record('gameMilestone'), endGame: record('endGame'), markActive: record('markActive')
+  };
+  const change = next => { status = next; for (const listener of [...listeners]) listener({ status }); };
+  const bridge = createGameBridge(async () => core);
+  bridge.startGame('night-shift', { mode: 'case-001' });
+  await bridge.ready();
+  assert.equal(bridge.gameMilestone('night-shift', 'shift-started'), false);
+  assert.equal(bridge.markActive(), false);
+  assert.deepEqual(calls, [], 'a buffered start and later calls never reach the core while tracking is off');
+
+  change('on');
+  assert.equal(bridge.gameMilestone('night-shift', 'investigation-begun'), false, 'a run started while off stays unreported');
+  assert.equal(bridge.endGame('night-shift', 'quit'), false);
+  assert.deepEqual(calls, []);
+
+  assert.equal(bridge.startGame('night-shift', { mode: 'case-001' }), true);
+  assert.equal(bridge.gameMilestone('night-shift', 'shift-started'), true);
+  change('off');
+  assert.deepEqual(calls.at(-1), ['endGame', 'night-shift', 'quit'], 'the core drops its live run while not sending');
+  const forwarded = calls.length;
+  change('on');
+  assert.equal(bridge.gameMilestone('night-shift', 'first-exhibit'), false, 'turning tracking back on does not resume the run');
+  assert.equal(bridge.endGame('night-shift', 'complete'), false);
+  change('blocked');
+  assert.equal(calls.length, forwarded);
+});
+
 test('game bridge drops everything when the core is blocked or throws, and caps its buffer', async () => {
+  const on = () => ({ page: '/sev2/', status: 'on' });
   const blocked = createGameBridge(() => Promise.reject(new TypeError('blocked by client')));
   assert.equal(blocked.startGame('sev2', { mode: 'pune' }), false);
   await blocked.ready();
   assert.equal(blocked.gameMilestone('sev2', 'ide-opened'), false);
   assert.equal(blocked.endGame('sev2', 'quit'), false);
 
-  const throwing = createGameBridge(async () => ({ gameMilestone() { throw new Error('boom'); } }));
+  const boom = () => { throw new Error('boom'); };
+  const throwing = createGameBridge(async () => ({ getInsightsState: on, startGame: boom, gameMilestone: boom }));
   await throwing.ready();
+  assert.equal(throwing.startGame('sev2', { mode: 'pune' }), false);
   assert.equal(throwing.gameMilestone('sev2', 'ide-opened'), false);
   assert.equal(throwing.endGame('sev2', 'quit'), false, 'missing core methods are a no-op');
 
   let resolve;
   const seen = [];
   const capped = createGameBridge(() => new Promise(done => { resolve = done; }));
+  capped.startGame('fogsplit', { mode: 'sf' });
   for (let i = 0; i < 40; i++) capped.gameMilestone('fogsplit', `step-${i}`);
   await Promise.resolve();
-  resolve({ gameMilestone: (game, id) => seen.push(id) });
+  resolve({ getInsightsState: on, startGame: () => true, gameMilestone: (game, id) => seen.push(id) });
   await capped.ready();
-  assert.equal(seen.length, 32);
+  assert.equal(seen.length, 31, 'the start plus 31 milestones fill the 32-call buffer');
   assert.deepEqual(seen.slice(0, 2), ['step-0', 'step-1']);
 });
 
 test('game bridge throttles markActive and picks the furthest funnel step to seed a resumed run', async () => {
   let time = 0;
   let active = 0;
-  const bridge = createGameBridge(async () => ({ markActive: () => { active++; return true; } }), () => time);
+  const core = { getInsightsState: () => ({ page: '/sev2/', status: 'on' }), markActive: () => { active++; return true; } };
+  const bridge = createGameBridge(async () => core, () => time);
   await bridge.ready();
   assert.equal(bridge.markActive(), true);
   time = 9_999;
