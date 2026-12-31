@@ -159,6 +159,21 @@ for (const [name, init, status, toggle] of [
   });
 }
 
+test('blocked site storage sends nothing, because a Turn off could not be kept', async ({ page, baseURL }) => {
+  const batches = await site(page, baseURL, {
+    init: () => Object.defineProperty(window, 'localStorage', {
+      configurable: true, get() { throw new DOMException('blocked', 'SecurityError'); }
+    })
+  });
+  await page.goto('https://nishad.ai/blog/');
+  const control = page.locator('[data-insights-control]');
+  await expect(control.getByRole('status')).toHaveText('Analytics off (site storage blocked)');
+  await expect(control.getByRole('button', { name: /^Turn (on|off)$/ })).toHaveCount(0);
+  await page.waitForTimeout(250);
+  expect(batches).toHaveLength(0);
+  expect(batches.probes).toEqual([]);
+});
+
 test('blog articles report read depth and the exit point when the tab is hidden', async ({ page, baseURL }) => {
   const batches = await site(page, baseURL);
   await page.setViewportSize({ width: 800, height: 600 });

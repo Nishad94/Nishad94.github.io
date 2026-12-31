@@ -145,6 +145,8 @@ function harness({ origin = 'https://nishad.ai', path = '/', search = '', referr
     documentElement: { scrollHeight: 1600 }, body: { scrollHeight: 1600 }
   };
   const response = { tier };
+  const held = [];
+  let holding = false;
   const tracker = createTracker({
     window: win, document: doc, navigator: { userAgent: ua, maxTouchPoints: 0, ...nav },
     location: { href: origin + path + search, origin, pathname: path }, storage, crypto: webcrypto,
@@ -157,6 +159,8 @@ function harness({ origin = 'https://nishad.ai', path = '/', search = '', referr
         return { ok: true, json: async () => ({ tier: response.tier }) };
       }
       sent.push({ url, via: 'fetch', body: JSON.parse(init.body), init });
+      // Held answers resolve later, in any order, with the tier given to release().
+      if (holding) return new Promise(resolve => held.push(answer => resolve({ ok: true, json: async () => ({ ok: true, tier: answer }) })));
       return { ok: true, json: async () => ({ ok: true, tier: response.tier }) };
     },
     sendBeacon: (url, data) => { sent.push({ url, via: 'beacon', body: JSON.parse(data) }); return true; },
@@ -173,6 +177,8 @@ function harness({ origin = 'https://nishad.ai', path = '/', search = '', referr
     tracker, sent, probes, storage, win, doc, response,
     advance(ms) { time += ms; },
     setProbe(value) { probe = value; },
+    hold(on = true) { holding = on; },
+    release(index, answer) { held[index](answer); },
     load() { run(false); },
     expireProbe() { run(true); },
     fire,
@@ -769,4 +775,106 @@ test('read depth milestones restart with a new session', async () => {
   const next = h.sent.at(-1).body;
   assert.notEqual(next.sid, first.sid);
   assert.deepEqual(next.events.filter(event => event.n === 'read_depth').map(event => event.d), [25, 50, 75]);
+});
+
+test('a stale tier answer cannot restore a visitor ID that a newer answer cleared', async () => {
+  const h = harness();
+  h.tracker.init();
+  h.load();
+  await h.settle();
+  assert.match(h.sent[0].body.vid, /^[a-f0-9]{32}$/);
+  h.hold();
+  h.tracker.track('cta', { id: 'nav-blog' });
+  h.tracker.flush();
+  h.tracker.track('cta', { id: 'nav-game' });
+  h.tracker.flush();
+  h.release(1, 'required');
+  await h.settle();
+  assert.equal(h.tracker.getState().identified, false);
+  h.release(0, 'default');
+  await h.settle();
+  assert.equal(h.tracker.getState().tier, 'required', 'the older default answer is ignored');
+  assert.equal(h.tracker.getState().identified, false);
+  assert.equal(h.storage.getItem(STORAGE_KEYS.visitor), null);
+  h.hold(false);
+  h.tracker.track('cta', { id: 'nav-blog' });
+  h.tracker.flush();
+  assert.equal(h.sent.at(-1).body.vid, undefined);
+  assert.equal(h.sent.at(-1).body.ctx.new, false);
+});
+
+test('a Turn off that cannot be saved frees the tracker keys and retries, else says it is for this page only', async () => {
+  // A full quota: the choice fits once the tracker's own visitor record is removed.
+  const full = storageMap();
+  const write = full.setItem;
+  full.setItem = (key, value) => {
+    if (key === STORAGE_KEYS.choice && full.data.has(STORAGE_KEYS.visitor)) throw new DOMException('full', 'QuotaExceededError');
+    return write(key, value);
+  };
+  const h = harness({ storage: full });
+  h.tracker.init();
+  h.load();
+  await h.settle();
+  assert.ok(full.data.has(STORAGE_KEYS.visitor));
+  const off = h.tracker.setChoice('off');
+  assert.deepEqual([off.status, off.saved], ['off', true]);
+  assert.equal(full.getItem(STORAGE_KEYS.choice), 'off');
+
+  const stuck = storageMap();
+  const save = stuck.setItem;
+  stuck.setItem = (key, value) => {
+    if (key === STORAGE_KEYS.choice) throw new DOMException('denied', 'SecurityError');
+    return save(key, value);
+  };
+  const g = harness({ storage: stuck });
+  g.tracker.init();
+  g.load();
+  await g.settle();
+  const unsaved = g.tracker.setChoice('off');
+  assert.deepEqual([unsaved.status, unsaved.saved], ['off', false], 'the controls can say it applies to this page only');
+  const sent = g.sent.length;
+  g.tracker.track('cta', { id: 'nav-blog' });
+  g.tracker.flush();
+  assert.equal(g.sent.length, sent, 'this page stops sending');
+  assert.equal(g.tracker.setChoice('').saved, true, 'Turn on needs no write and is kept');
+});
+
+test('blocked site storage fails closed: nothing is probed, sent or stored', async () => {
+  const denied = () => { throw new DOMException('denied', 'SecurityError'); };
+  for (const storage of [null, { getItem: denied, setItem: denied, removeItem: denied }]) {
+    const h = harness({ storage });
+    const state = h.tracker.init();
+    h.load();
+    await h.settle();
+    assert.deepEqual([state.status, state.reason], ['blocked', 'storage']);
+    assert.equal(h.tracker.track('cta', { id: 'nav-blog' }), false);
+    h.tracker.flush();
+    assert.equal(h.probes.length, 0);
+    assert.equal(h.sent.length, 0);
+  }
+  const signal = harness({ nav: { globalPrivacyControl: true } });
+  assert.deepEqual([signal.tracker.init().status, signal.tracker.getState().reason], ['blocked', 'signal']);
+  assert.equal(harness().tracker.init().reason, '');
+});
+
+test('a game carried into a new session counts its steps again there', async () => {
+  const h = harness({ path: '/fogsplit/' });
+  h.tracker.init();
+  h.load();
+  await h.settle();
+  h.tracker.startGame('fogsplit', { mode: 'sf' });
+  assert.equal(h.tracker.gameMilestone('fogsplit', FOG.funnel[0]), true);
+  assert.equal(h.tracker.gameMilestone('fogsplit', FOG.funnel[0]), false, 'deduplicated within a session');
+  h.tracker.flush();
+  const first = h.sent.at(-1).body.sid;
+  h.advance(31 * 60_000);
+  h.tracker.markActive();
+  assert.equal(h.tracker.gameMilestone('fogsplit', FOG.funnel[0]), true, 'the new session reaches the step too');
+  h.tracker.flush();
+  const next = h.sent.at(-1).body;
+  assert.notEqual(next.sid, first);
+  assert.deepEqual(next.events.filter(event => event.n.startsWith('game_') && event.n !== 'game_heartbeat'), [
+    { n: 'game_start', item: 'fogsplit', detail: 'sf', r: true },
+    { n: 'game_milestone', item: 'fogsplit', detail: FOG.funnel[0] }
+  ]);
 });
