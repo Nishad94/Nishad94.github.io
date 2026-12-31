@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises';
 import MarkdownIt from 'markdown-it';
 import { parsePost } from '../scripts/build-site.mjs';
 import { code } from './blog-fixture.mjs';
-import { INSIGHTS_ENDPOINT } from '../deployment.js';
+
+// The Activity test never depends on the production Insights endpoint.
+const INSIGHTS_ENDPOINT = 'https://insights.example.test';
 
 const slug = 'privacy-first-openclaw-image-stream';
 test.beforeEach(async ({ page }) => {
@@ -133,6 +135,10 @@ test('homepage activity renders build-time commits without calling the GitHub AP
       url: `https://github.com/Nishad94/Nishad94.github.io/commit/${sha}`
     }]
   } }));
+  const deployment = (await readFile(new URL('../deployment.js', import.meta.url), 'utf8'))
+    .replace(/export const INSIGHTS_ENDPOINT = [^;]+;/, `export const INSIGHTS_ENDPOINT = '${INSIGHTS_ENDPOINT}';`);
+  expect(deployment).toContain(INSIGHTS_ENDPOINT);
+  await page.route('**/deployment.js', route => route.fulfill({ contentType: 'text/javascript', body: deployment }));
   await page.route(`${INSIGHTS_ENDPOINT}/v1/public`, route => route.fulfill({ json: {
     schema: 'nishad.insights-public.v1',
     generated_at: new Date().toISOString(),
@@ -192,6 +198,24 @@ test('homepage link, help, terminal command, and palette reach the blog', async 
   await page.locator('#palette-input').fill('technical blog');
   await page.locator('#palette-input').press('Enter');
   await expect(page).toHaveURL(/\/blog\/$/);
+});
+
+test('a command submitted before the terminal boots runs once it does, without reloading the page', async ({ page }) => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/assets/site-knowledge.js', async route => { await held; await route.continue(); });
+  const loads = [];
+  page.on('request', request => { if (request.isNavigationRequest()) loads.push(request.url()); });
+  await page.goto('/#shell', { waitUntil: 'commit' });
+  await page.locator('#term-input').fill('help');
+  await page.locator('#term-input').press('Enter');
+  await expect(page.locator('#term-input')).toHaveValue('');
+  await expect(page.locator('#term-output')).toHaveText('');
+  release();
+  await expect(page.locator('#term-output')).toContainText('blog                  read technical posts');
+  await expect(page.locator('#term-output')).toContainText('guest@nishad.ai:~$ help');
+  expect(page.url()).not.toContain('command=');
+  expect(loads).toHaveLength(1);
 });
 
 test('slashless blog, direct article refresh, chapters, fences, anchors, and metadata', async ({ page }) => {

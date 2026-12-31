@@ -1,7 +1,10 @@
 // Owner-only Insights dashboard. Renders nishad.insights-report.v1 aggregates
 // with DOM APIs only (textContent), never innerHTML. No tracker is loaded here.
-import { INSIGHTS_ENDPOINT } from '/deployment.js';
+import * as deployment from '/deployment.js';
 import { CTAS, GAMES, READ_DEPTHS, REPORT_SCHEMA, STORAGE_KEYS } from '/assets/insights-catalog.js';
+
+// Namespace import: a cached older deployment.js without this export must not stop the page.
+const INSIGHTS_ENDPOINT = typeof deployment.INSIGHTS_ENDPOINT === 'string' ? deployment.INSIGHTS_ENDPOINT : '';
 
 const KEY_STORAGE = 'nishad_insights_key';
 const OWNER_STORAGE = STORAGE_KEYS.owner;
@@ -88,11 +91,13 @@ const terminalLabel = command => (command === 'ai_prompt' ? 'free-text AI prompt
 // ---------- validation ----------
 const isCount = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 const isRate = value => value === null || (isCount(value) && value <= 1);
+// Windowed ratios (completions ÷ starts in the range) can exceed 1: a play started before the range may end in it.
+const isRatio = value => value === null || isCount(value);
 const isOptCount = value => value === null || isCount(value);
 const isStr = value => typeof value === 'string';
 const isOptStr = value => value === null || isStr(value);
 const isObj = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-const CHECKS = { n: isCount, r: isRate, 'n?': isOptCount, s: isStr, 's?': isOptStr };
+const CHECKS = { n: isCount, r: isRate, 'r+': isRatio, 'n?': isOptCount, s: isStr, 's?': isOptStr };
 
 function matches(value, shape) {
   return isObj(value) && Object.entries(shape).every(([key, type]) => CHECKS[type](value[key]));
@@ -103,7 +108,7 @@ function rowsMatch(value, shape, extra) {
 const validDepth = row => isObj(row.depth) && READ_DEPTHS.every(depth => isCount(row.depth[depth]));
 function validGame(row) {
   return matches(row, {
-    game: 's', starts: 'n', sessions: 'n', resumed: 'n', completions: 'n', completion_rate: 'r',
+    game: 's', starts: 'n', sessions: 'n', resumed: 'n', completions: 'n', completion_rate: 'r+',
     median_seconds: 'n?', avg_seconds: 'n?', played_sessions: 'n'
   }) &&
     rowsMatch(row.modes, { mode: 's', starts: 'n' }) &&
@@ -291,7 +296,7 @@ function gameCard(id, row, report) {
     stat('Resumed', fmtPct(share(row.resumed, row.starts)), `${fmtInt(row.resumed)} resumed starts`),
     stat(useAverage ? 'Average played time' : 'Median played time', fmtDuration(useAverage ? row.avg_seconds : row.median_seconds),
       `${fmtInt(row.played_sessions)} played sessions`),
-    stat('Completion rate', fmtPct(row.completion_rate), `${fmtInt(row.completions)} completions`)
+    stat('Completion rate', fmtPct(row.completion_rate), `${fmtInt(row.completions)} completions ÷ ${fmtInt(row.starts)} starts in range`)
   ));
 
   card.append(subhead('Starts by mode', 4),
@@ -357,10 +362,10 @@ function blogPanel(report) {
   return panel('Blog', { wide: true, id: 'blog' }, report.blog.length
     ? table('Blog reads and depth', ['Post', 'Reads', 'Readers', 'Engaged', ...READ_DEPTHS.map(depth => `${depth}%`)],
       report.blog.map(row => [row.page, fmtInt(row.reads), fmtInt(row.readers), fmtDuration(row.engaged_seconds),
-        ...READ_DEPTHS.map(depth => `${fmtInt(row.depth[depth])} · ${fmtPct(share(row.depth[depth], row.reads))}`)]),
+        ...READ_DEPTHS.map(depth => `${fmtInt(row.depth[depth])} · ${fmtPct(share(row.depth[depth], row.readers))}`)]),
       { numeric: [1, 2, 3, ...READ_DEPTHS.map((_, index) => index + 4)] })
     : empty('No blog reads yet.'),
-  el('p', { class: 'muted', text: 'Depth columns: readers reaching 25/50/75/100% of the article, and the share of reads.' }));
+  el('p', { class: 'muted', text: 'Depth columns: readers reaching 25/50/75/100% of the article, and their share of all readers.' }));
 }
 
 function terminalPanel(report) {

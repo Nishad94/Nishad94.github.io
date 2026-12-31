@@ -381,6 +381,21 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
     <span class="term-prompt">guest@nishad.ai:~$</span>
     <input class="term-input" id="term-input" name="command" inputmode="text" autocapitalize="none" autocomplete="off" spellcheck="false" aria-label="Terminal command">
   </form>
+  <script>
+  // The Terminal module boots after its imports load. Until then, hold submitted commands for it to
+  // replay instead of letting the form reload the page with the typed text in the URL.
+  (() => {
+    const terminal = window.nishadTerminal = { ready: false, pending: [] };
+    const form = document.getElementById('term-form');
+    form.addEventListener('submit', event => {
+      if (terminal.ready) return;
+      event.preventDefault();
+      const input = form.elements.command;
+      if (input.value.trim()) terminal.pending.push(input.value);
+      input.value = '';
+    });
+  })();
+  </script>
 </div>
 <div class="termhint">try <code>spotify</code>, <code>vibe</code>, or <code>conspiracy</code> · first AI query downloads a local model · ↑/↓ history · Ctrl+L clears</div></section>
 
@@ -401,12 +416,27 @@ body.impact-mode .commit[data-impact-milestone] .commit-box{border-color:var(--m
 import { ARCHITECTURE_RECEIPTS, buildChatSystemPrompt, PROFILE, PROJECTS, TECHNICAL_BRIEF } from './ontology.js';
 import { createSpotifyTerminal } from './spotify-ui.js';
 import { readChatStream } from './assets/chat-stream.js';
-import { INFERENCE_CHAT_ENDPOINT, INSIGHTS_ENDPOINT, WEB_SEARCH_ENABLED } from './deployment.js';
-import { setSection, trackTerminalCommand } from './assets/insights.js';
+import { INFERENCE_CHAT_ENDPOINT, WEB_SEARCH_ENABLED } from './deployment.js';
+// Namespace import: a cached older deployment.js without this export must not stop the homepage.
+import * as deploymentConfig from './deployment.js';
 import {
   applyWebIntent, createSiteKnowledge, KnowledgeRoutingError, parseWebIntent, webIntentMessages, webIntentSchema
 } from './assets/site-knowledge.js';
 import { REPORT_ENDPOINT, requestReport } from './report-client.js';
+const INSIGHTS_ENDPOINT = typeof deploymentConfig.INSIGHTS_ENDPOINT === 'string' ? deploymentConfig.INSIGHTS_ENDPOINT : '';
+// Analytics is optional: if a blocker or network failure stops the tracker, navigation and the
+// Terminal keep working. The latest section is replayed once the tracker loads.
+let insightsTracker = null;
+let insightsSection = '';
+import('./assets/insights.js').then(module => {
+  insightsTracker = module;
+  if (insightsSection) module.setSection(insightsSection);
+}).catch(() => {});
+const setSection = name => {
+  insightsSection = name;
+  insightsTracker?.setSection(name);
+};
+const trackTerminalCommand = command => insightsTracker?.trackTerminalCommand(command);
 (async () => {
   const output = document.getElementById('term-output');
   const form = document.getElementById('term-form');
@@ -2066,6 +2096,13 @@ ${evidence || 'No useful public web evidence was returned.'}`
     input.value = '';
     await run(command);
   });
+  // Replay commands submitted before this module booted (see the inline script after the form).
+  const earlyTerminal = window.nishadTerminal || { pending: [] };
+  earlyTerminal.ready = true;
+  for (const command of earlyTerminal.pending.splice(0)) {
+    input.value = command;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+  }
 
   input.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowUp') {

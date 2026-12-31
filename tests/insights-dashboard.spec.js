@@ -130,7 +130,7 @@ test('owner key unlocks every Insights panel from the synthetic report', async (
 
   const blog = panelByHeading(page, 'Blog');
   await expect(blog.getByRole('table')).toContainText('/blog/synthetic-post/');
-  await expect(blog.getByRole('table')).toContainText('6 · 15%');
+  await expect(blog.getByRole('table')).toContainText('6 · 17.1%', { message: 'depth is a share of readers (sessions), not of reads' });
 
   await expect(panelByHeading(page, 'Terminal')).toContainText('free-text AI prompt');
 
@@ -251,4 +251,28 @@ test('dashboard fits a 390px phone without horizontal overflow', async ({ page, 
   await expect(panelByHeading(page, 'Audience')).toBeVisible();
   await page.locator('details.fallback summary').click();
   expect(await overflow()).toBeLessThanOrEqual(0);
+});
+
+test('a long daily history scrolls inside the chart on a 390px phone', async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const long = syntheticReport('7d');
+  const start = Date.parse('2026-08-01T00:00:00Z');
+  long.daily = Array.from({ length: 150 }, (_, i) => ({
+    day: new Date(start + i * 86_400_000).toISOString().slice(0, 10), visitors: 2 + (i % 5), visits: 3 + (i % 5), pageviews: 6 + (i % 7)
+  }));
+  await openDashboard(page, baseURL, { body: long });
+  await unlock(page);
+  await expect(panelByHeading(page, 'Traction').locator('.trend-bar')).toHaveCount(150);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+});
+
+test('a windowed completion rate above 100% still renders the report', async ({ page, baseURL }) => {
+  const report = syntheticReport('7d');
+  const played = report.games.find(game => game.starts > 0);
+  played.completions = played.starts * 2;
+  played.completion_rate = 2;
+  await openDashboard(page, baseURL, { body: report });
+  await unlock(page);
+  await expect(page.locator(`.game-card[data-game="${played.game}"]`)).toContainText('200%');
+  await expect(panelByHeading(page, 'Traction')).toBeVisible();
 });

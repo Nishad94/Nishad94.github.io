@@ -412,6 +412,11 @@ Pages. The rules (issue #121):
   visitor ID leaves the device; until it answers (or if it fails) batches carry no ID.
   The Worker enforces this too: it drops `vid` unless the tier is default or
   consent is `granted`. A legacy `nishad_metrics_consent = 'no'` is honoured as off.
+  Every page load probes the tier (nothing is cached); a stored visitor ID is read
+  only after the tier is confirmed `default` (or the choice is `on`) and deleted
+  when the tier is `required` without an Allow. **Turn off** also ends the session;
+  **Turn on** clears the off choice and returns to the regional default; only
+  **Allow** grants an ID.
 - **Identifiers** are random (90-day visitor ID, 30-minute session ID), cleared by
   Turn off. Never fingerprint, never store IPs or user agents. Country comes only
   from `request.cf.country`; devices are coarse buckets (iPhone vs Android is
@@ -423,6 +428,11 @@ Pages. The rules (issue #121):
   never renamed after they ship. Keep `assets/insights.js` dependency-free (no
   `ads.js`, `control-room.js` or `ai-proxy-compat.js` imports) and its public
   API backward compatible.
+- **Analytics must never break a page:** the homepage and `analytics.js` load the
+  tracker with a dynamic `import()` that swallows failures, and read
+  `INSIGHTS_ENDPOINT` through a namespace import of `deployment.js` so a cached
+  older copy without the export still loads. Keep removed `deployment.js`
+  exports (e.g. `PUBLIC_ACTIVITY_ENDPOINT = ''`) for cached pages.
 - **Outputs:** `/v1/public` returns headline totals only; `/v1/report` is
   owner-only (`INSIGHTS_OWNER_TOKEN`) and returns aggregates, never raw events,
   IDs or session lists. Owner-tagged visits are stored but excluded from both.

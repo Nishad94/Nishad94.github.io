@@ -172,6 +172,7 @@ function harness({ origin = 'https://nishad.ai', path = '/', search = '', referr
   return {
     tracker, sent, probes, storage, win, doc, response,
     advance(ms) { time += ms; },
+    setProbe(value) { probe = value; },
     load() { run(false); },
     expireProbe() { run(true); },
     fire,
@@ -212,6 +213,15 @@ test('default tier asks for the tier first, then sends one page load batch with 
   assert.equal(h.tracker.getState().prompt, false);
 });
 
+test('a section set before init becomes the first page view section', async () => {
+  const h = harness();
+  h.tracker.setSection('lore');
+  h.tracker.init();
+  h.load();
+  await h.settle();
+  assert.deepEqual(h.sent[0].body.events, [{ n: 'page_view', sec: 'lore' }]);
+});
+
 test('consent-required tier stores nothing and prompts; Allow stores the ID, No thanks stays anonymous', async () => {
   const h = harness({ tier: 'required' });
   const states = [];
@@ -241,6 +251,8 @@ test('consent-required tier stores nothing and prompts; Allow stores the ID, No 
   h.tracker.flush();
   assert.equal(h.sent.at(-1).body.ctx.consent, 'granted');
   assert.equal(h.sent.at(-1).body.vid, JSON.parse(h.storage.getItem(STORAGE_KEYS.visitor)).id);
+  assert.equal(h.sent.at(-1).body.vid, h.sent[0].body.sid, 'Allow reuses the key of the ID-free batches, so the page load counts once');
+  assert.equal(h.storage.getItem(STORAGE_KEYS.tier), null, 'the tier cache is never written where consent is required');
   assert.ok(states.some(state => state.prompt));
 
   const anon = harness({ tier: 'required' });
@@ -416,7 +428,7 @@ test('an unknown tier never sends a visitor ID: failed probe, timeout or leaving
   assert.equal(slow.storage.data.size, 0, 'the required tier from the response still stores nothing');
 });
 
-test('returning visitors reuse their stored ID without asking for the tier again', async () => {
+test('returning visitors reuse their stored ID only after this page load\'s tier is confirmed', async () => {
   const first = harness();
   first.tracker.init();
   first.load();
@@ -425,9 +437,12 @@ test('returning visitors reuse their stored ID without asking for the tier again
   const back = harness({ storage: first.storage });
   back.tracker.init();
   back.load();
-  assert.equal(back.probes.length, 0);
-  assert.equal(back.sent.length, 1, 'no wait when a visitor ID is already stored');
+  assert.equal(back.probes.length, 1, 'every page load asks; no tier is cached');
+  assert.equal(back.sent.length, 0, 'the stored ID is not read before the tier is known');
+  await back.settle();
+  assert.equal(back.sent.length, 1);
   assert.equal(back.sent[0].body.vid, stored.id);
+  assert.deepEqual([...back.storage.data.keys()].sort(), [STORAGE_KEYS.session, STORAGE_KEYS.visitor].sort());
   assert.equal(back.sent[0].body.sid, first.sent[0].body.sid, 'same session within 30 minutes');
   assert.equal(back.sent[0].body.ctx.new, true, 'still the first session of a new visitor');
 });
@@ -501,6 +516,141 @@ test('the back/forward cache keeps a game running and each play ends once', asyn
   const ends = h.sent.flatMap(sent => sent.body.events).filter(event => event.n === 'game_end');
   assert.deepEqual(ends, [{ n: 'game_end', item: 'fogsplit', detail: 'complete', last: FOG.funnel[1], s: 5 }],
     'time in the cache is not play time, and the restored play is not also a quit');
+});
+
+test('a stored ID is never read before the tier is confirmed, and is removed where consent is required', async () => {
+  const first = harness();
+  first.tracker.init();
+  first.load();
+  await first.settle();
+  const stored = JSON.parse(first.storage.getItem(STORAGE_KEYS.visitor));
+
+  // The next page load is from a consent-required country (e.g. after travelling).
+  const abroad = harness({ storage: first.storage, tier: 'required' });
+  abroad.tracker.init();
+  abroad.load();
+  assert.equal(abroad.probes.length, 1);
+  assert.equal(abroad.sent.length, 0, 'nothing leaves before the tier is known');
+  await abroad.settle();
+  const body = abroad.sent[0].body;
+  assert.equal(body.vid, undefined);
+  assert.equal(body.ctx.new, false);
+  assert.notEqual(body.sid, first.sent[0].body.sid, 'the saved session is not resumed either');
+  assert.equal(abroad.storage.getItem(STORAGE_KEYS.visitor), null);
+  assert.equal(abroad.storage.getItem(STORAGE_KEYS.session), null);
+
+  // A confirmed default tier restores the saved visitor and session.
+  const home = harness();
+  home.tracker.init();
+  home.load();
+  await home.settle();
+  const again = harness({ storage: home.storage });
+  again.tracker.init();
+  again.load();
+  assert.equal(again.sent.length, 0);
+  await again.settle();
+  assert.equal(again.sent[0].body.vid, JSON.parse(home.storage.getItem(STORAGE_KEYS.visitor)).id);
+  assert.equal(again.sent[0].body.sid, home.sent[0].body.sid);
+  assert.notEqual(stored.id, undefined);
+});
+
+test('Turn off ends the linked session; Turn on starts a fresh session and visitor ID', async () => {
+  const h = harness({ probe: 'fail' });
+  h.tracker.init();
+  h.load();
+  await h.settle();
+  const anonymous = h.sent[0].body;
+  assert.equal(anonymous.vid, undefined, 'the failed probe sent the first batch without an ID');
+  h.tracker.setChoice('off');
+  h.setProbe('ok');
+  h.tracker.setChoice('');
+  await h.settle();
+  await h.settle();
+  const resumed = h.sent.at(-1).body;
+  assert.match(resumed.vid, /^[a-f0-9]{32}$/);
+  assert.notEqual(resumed.sid, anonymous.sid, 'a new session');
+  assert.notEqual(resumed.vid, anonymous.sid, 'the session withdrawn by Turn off is not adopted as the visitor key');
+
+  const d = harness();
+  d.tracker.init();
+  d.load();
+  await d.settle();
+  const before = d.sent[0].body;
+  d.tracker.setChoice('off');
+  d.tracker.setChoice('');
+  const after = d.sent.at(-1).body;
+  assert.notEqual(after.sid, before.sid);
+  assert.notEqual(after.vid, before.vid);
+  assert.deepEqual(after.events, [{ n: 'page_view', sec: 'home' }]);
+});
+
+test('an unknown ?ref= does not hide an allowlisted utm_source', async () => {
+  assert.equal(attributionSource({ refParam: ['campaign', 'instagram'] }).source, 'instagram');
+  assert.equal(attributionSource({ refParam: ['x', 'instagram'] }).source, 'x');
+  assert.equal(attributionSource({ refParam: ['campaign', 'newsletter'], referrer: 'https://news.ycombinator.com/' }).source, 'hn');
+  const h = harness({ search: '?ref=campaign&utm_source=ig' });
+  h.tracker.init();
+  h.load();
+  await h.settle();
+  assert.equal(h.sent[0].body.ctx.source, 'instagram');
+  assert.equal(h.win.history.replaced, '/');
+});
+
+test('Turn on returns to the regional default instead of granting an ID', async () => {
+  const storage = storageMap({ [STORAGE_KEYS.legacyConsent]: 'no' });
+  const h = harness({ storage, tier: 'required' });
+  h.tracker.init();
+  h.load();
+  assert.equal(h.tracker.getState().status, 'off');
+  h.tracker.setChoice('');
+  assert.equal(storage.getItem(STORAGE_KEYS.choice), null);
+  assert.equal(storage.getItem(STORAGE_KEYS.legacyConsent), null);
+  await h.settle();
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].body.vid, undefined);
+  assert.equal(h.sent[0].body.ctx.consent, 'default');
+  assert.equal(h.storage.data.size, 0);
+  assert.deepEqual([h.tracker.getState().status, h.tracker.getState().prompt], ['on', true]);
+});
+
+test('time while collection was off is never reported, including game time', async () => {
+  const h = harness({ path: '/fogsplit/' });
+  h.tracker.init();
+  h.load();
+  await h.settle();
+  h.tracker.startGame('fogsplit', { mode: 'sf' });
+  h.tracker.setChoice('off');
+  for (let i = 0; i < 6; i++) { h.advance(20000); h.tracker.markActive(); }
+  h.tracker.setChoice('');
+  await h.settle();
+  const resumed = h.sent.flatMap(sent => sent.body.events);
+  assert.equal(resumed.some(event => event.n === 'game_heartbeat'), false);
+  assert.equal(resumed.some(event => event.n === 'engage'), false);
+  h.advance(5000);
+  h.tracker.markActive();
+  h.tracker.flush();
+  assert.deepEqual(h.sent.at(-1).body.events.find(event => event.n === 'game_heartbeat'), { n: 'game_heartbeat', item: 'fogsplit', s: 5 });
+});
+
+test('a session record keeps the last activity time, so an idle tab cannot revive it', async () => {
+  const h = harness();
+  h.tracker.init();
+  h.load();
+  await h.settle();
+  const sid = h.sent[0].body.sid;
+  h.advance(5000);
+  h.tracker.markActive();
+  h.advance(31 * 60_000);
+  h.fire('window', 'pagehide', {});
+  const record = JSON.parse(h.storage.getItem(STORAGE_KEYS.session));
+  assert.equal(record.last, record.start + 5000, 'the last activity, not the later pagehide');
+  const next = harness({ storage: h.storage });
+  next.advance(31 * 60_000 + 5000);
+  next.tracker.init();
+  next.load();
+  await next.settle();
+  assert.notEqual(next.sent[0].body.sid, sid, 'a visit after 30 idle minutes starts a new session');
+  assert.equal(next.sent[0].body.vid, h.sent[0].body.vid);
 });
 
 test('owner exclusion flag and read depth travel with events', async () => {

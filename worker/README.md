@@ -165,7 +165,7 @@ laptop inference or Studio Workers.
 | `GET /v1/tier` | `{ tier }` only, from `request.cf.country`; no write. The tracker asks before it creates a new visitor ID. Allowed origins only, rate limited. |
 | `GET /v1/public` | Headline totals for the Activity tab (`nishad.insights-public.v1`), rate limited per IP, 5-minute cache shared across isolates (`caches.default`); failures are answered from memory for 30 seconds. |
 | `GET /v1/report?range=1d\|7d\|30d\|90d\|all` | Owner-only aggregates (`nishad.insights-report.v1`), `Authorization: Bearer <INSIGHTS_OWNER_TOKEN>`. |
-| cron `30 0 * * *` | Recomputes the previous four UTC days and upserts daily aggregates (no IDs) into D1. |
+| cron `30 0 * * *` | Recomputes from the day after the `rollup_meta.complete_through` watermark (at least the previous four UTC days, at most 31 days per run, never before the 90-day Analytics Engine retention) through yesterday: zeroes those days, upserts daily aggregates (no IDs) into D1 and advances the watermark. A cron outage is backfilled by the next runs. |
 
 Privacy invariants: the Worker keeps a visitor ID only in the default tier (unless
 the visitor chose "No thanks") or after explicit consent; country comes only from
@@ -180,7 +180,9 @@ session lists. The Analytics Engine column layout is documented at the top of
 - Analytics Engine dataset `nishad_site_events` (binding `EVENTS`; created on first write).
 - D1 database `nishad-insights-rollups` (binding `ROLLUPS`, id in
   `insights-wrangler.toml`). The cron also runs `CREATE TABLE IF NOT EXISTS`
-  from `insights.sql`, so applying the schema manually is optional.
+  from `insights.sql` (`daily_totals`, `daily_dims`, `rollup_meta`), so applying
+  the schema manually is optional. The all-time report reads D1 through the
+  watermark and live Analytics Engine data after it.
 - `CF_ACCOUNT_ID`: a plain variable set in the dashboard or with
   `wrangler deploy --var`; always deploy with `--keep-vars`.
 - `ANALYTICS_READ_TOKEN`: an API token with **Account Analytics: Read** only.
@@ -213,7 +215,11 @@ Then set `CF_ACCOUNT_ID` (if not already set) and verify:
 3. `GET /v1/tier` with `Origin: https://nishad.ai` returns `{ "tier": ... }`.
 4. `GET /v1/public` returns `nishad.insights-public.v1` (zeros before traffic).
 5. `GET /v1/report?range=7d` returns 401 without the key and the report with it.
-6. After the next 00:30 UTC run, `/v1/report?range=all` shows `all_time.days > 0`.
+6. After the next 00:30 UTC run, `SELECT value FROM rollup_meta` shows the
+   `complete_through` watermark. A database without one starts at the oldest
+   retained day and catches up 31 days per run (three runs), so `all_time.days`
+   becomes non-zero once the backfill reaches days with traffic; the `all` range
+   is complete meanwhile through its live tail.
 
 The site starts sending once `INSIGHTS_ENDPOINT` in `deployment.js` is live on
 Pages; check it with a cache-busting fetch (`https://nishad.ai/?v=<sha>`).
@@ -227,8 +233,9 @@ Pages; check it with a cache-busting fetch (`https://nishad.ai/?v=<sha>`).
   or redeploy the previous commit's `insights-worker.js` with `--keep-vars`.
 - **Remove the Worker entirely:** `node $wrangler delete --config worker/insights-wrangler.toml`
   after emptying `INSIGHTS_ENDPOINT`. Analytics Engine data expires after three
-  months. D1 rollups contain no IDs; delete them with `DELETE FROM daily_dims; DELETE FROM daily_totals;`
+  months. D1 rollups contain no IDs; delete them with `DELETE FROM daily_dims; DELETE FROM daily_totals; DELETE FROM rollup_meta;`
   only if the owner asks.
 
-Unit tests: `node --test tests/insights-worker.test.mjs` (mocked SQL API, Analytics
-Engine and D1; synthetic data only).
+Unit tests: `node --test tests/insights-worker.test.mjs` (mocked SQL API, a SQLite
+emulator of the Analytics Engine SQL subset for report semantics, and D1; synthetic
+data only).

@@ -71,7 +71,8 @@ export function mountInsightsControls(doc = document) {
     }, 10000);
   }
   toggle.addEventListener('click', () => {
-    setChoice(getInsightsState().status === 'off' ? 'on' : 'off');
+    // Turn on returns to the default for this region; only Allow grants a visitor ID where consent is required.
+    setChoice(getInsightsState().status === 'off' ? '' : 'off');
   });
 
   let prompt = null;
