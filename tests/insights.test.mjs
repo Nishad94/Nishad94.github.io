@@ -400,7 +400,7 @@ test('an unknown tier never sends a visitor ID: failed probe, timeout or leaving
   assert.equal(first.vid, undefined);
   assert.equal(first.ctx.new, false);
   // The batch response reveals the default tier; the visitor ID reuses the session key already
-  // sent (index1), so this page load still counts as one visitor and one new visitor.
+  // sent (blob6), so this page load still counts as one visitor and one new visitor.
   const visitor = JSON.parse(failed.storage.getItem(STORAGE_KEYS.visitor));
   assert.equal(visitor.id, first.sid);
   failed.tracker.track('cta', { id: 'nav-game' });

@@ -294,6 +294,34 @@ test('collector rejects missing and foreign origins and answers allowed prefligh
   assert.equal(env.EVENTS.points.length, 0);
 });
 
+test('a five-event Night Shift batch uses five distinct write indexes for the same session', async t => {
+  useClock(t);
+  const env = makeEnv();
+  const item = 'night-shift';
+  const { page, modes, funnel } = GAMES[item];
+  const events = [
+    { n: 'game_start', item, detail: modes[0], r: false },
+    { n: 'game_milestone', item, detail: funnel[0] },
+    { n: 'game_milestone', item, detail: funnel[1] },
+    { n: 'engage', sec: 'game', s: 30 },
+    { n: 'game_heartbeat', item, s: 30 }
+  ];
+  const body = await ok(await worker.fetch(post(batch({ page }, events)), env));
+  assert.equal(body.accepted, 5);
+  const { points } = env.EVENTS;
+  assert.equal(points.length, 5);
+  assert.equal(new Set(points.map(point => point.indexes[0])).size, 5);
+  for (const { indexes, blobs } of points) {
+    assert.equal(indexes.length, 1);
+    assert.match(indexes[0], /^[a-f0-9]{32}$/);
+    assert.notEqual(indexes[0], SID);
+    assert.notEqual(indexes[0], VID);
+    assert.deepEqual(blobs.slice(5, 7), [SID, VID]);
+  }
+});
+
+const withoutIndex = ({ indexes, ...fields }) => fields;
+
 test('collector writes one data point per accepted event with the documented layout', async t => {
   useClock(t);
   const env = makeEnv();
@@ -320,18 +348,18 @@ test('collector writes one data point per accepted event with the documented lay
   assert.deepEqual(await ok(response), { ok: true, tier: 'default', accepted: 11, dropped: 1 });
   const ctx = ['phone', 'ios', 'none', 'github', 'github.com', 'US', 'default', 'v1'];
   const row = (name, sec, item, detail, last) => [name, '/', sec, item, detail, SID, VID, last, ...ctx];
-  assert.deepEqual(env.EVENTS.points, [
-    { indexes: [VID], blobs: row('page_view', 'home', '', '', ''), doubles: [0, 0, 1, 1, 0, 0] },
-    { indexes: [VID], blobs: row('section_view', 'story', '', '', ''), doubles: [0, 0, 1, 1, 0, 0] },
-    { indexes: [VID], blobs: row('engage', 'home', '', '', ''), doubles: [42, 0, 1, 1, 0, 0] },
-    { indexes: [VID], blobs: row('read_depth', '', '', '75', ''), doubles: [0, 75, 1, 1, 0, 0] },
-    { indexes: [VID], blobs: row('cta', '', 'nav-blog', '', ''), doubles: [0, 0, 1, 1, 0, 0] },
-    { indexes: [VID], blobs: row('terminal_cmd', '', 'help', '', ''), doubles: [0, 0, 1, 1, 0, 0] },
-    { indexes: [VID], blobs: row('game_start', '', 'fogsplit', 'sf', ''), doubles: [0, 0, 1, 1, 0, 1] },
-    { indexes: [VID], blobs: row('game_milestone', '', 'fogsplit', FOGSPLIT_FIRST, ''), doubles: [0, 0, 1, 1, 0, 0] },
-    { indexes: [VID], blobs: row('game_heartbeat', '', 'fogsplit', '', ''), doubles: [30, 0, 1, 1, 0, 0] },
-    { indexes: [VID], blobs: row('game_end', '', 'fogsplit', 'quit', FOGSPLIT_FIRST), doubles: [95, 0, 1, 1, 0, 0] },
-    { indexes: [VID], blobs: row('exit', 'game', 'fogsplit', '', FOGSPLIT_FIRST), doubles: [120, 60, 1, 1, 0, 0] }
+  assert.deepEqual(env.EVENTS.points.map(withoutIndex), [
+    { blobs: row('page_view', 'home', '', '', ''), doubles: [0, 0, 1, 1, 0, 0] },
+    { blobs: row('section_view', 'story', '', '', ''), doubles: [0, 0, 1, 1, 0, 0] },
+    { blobs: row('engage', 'home', '', '', ''), doubles: [42, 0, 1, 1, 0, 0] },
+    { blobs: row('read_depth', '', '', '75', ''), doubles: [0, 75, 1, 1, 0, 0] },
+    { blobs: row('cta', '', 'nav-blog', '', ''), doubles: [0, 0, 1, 1, 0, 0] },
+    { blobs: row('terminal_cmd', '', 'help', '', ''), doubles: [0, 0, 1, 1, 0, 0] },
+    { blobs: row('game_start', '', 'fogsplit', 'sf', ''), doubles: [0, 0, 1, 1, 0, 1] },
+    { blobs: row('game_milestone', '', 'fogsplit', FOGSPLIT_FIRST, ''), doubles: [0, 0, 1, 1, 0, 0] },
+    { blobs: row('game_heartbeat', '', 'fogsplit', '', ''), doubles: [30, 0, 1, 1, 0, 0] },
+    { blobs: row('game_end', '', 'fogsplit', 'quit', FOGSPLIT_FIRST), doubles: [95, 0, 1, 1, 0, 0] },
+    { blobs: row('exit', 'game', 'fogsplit', '', FOGSPLIT_FIRST), doubles: [120, 60, 1, 1, 0, 0] }
   ]);
   for (const point of env.EVENTS.points) {
     assert.equal(point.blobs.length, 16);
@@ -363,7 +391,7 @@ test('required tier drops the visitor id unless consent was granted', async t =>
     assert.match(point.blobs[5], /^[a-f0-9]{32}$/);
     assert.notEqual(point.blobs[5], SID, consent);
     assert.equal(second.blobs[5], point.blobs[5], 'one replacement per batch');
-    assert.deepEqual(point.indexes, [point.blobs[5]]);
+    assert.notEqual(point.indexes[0], second.indexes[0]);
     assert.equal(point.blobs[6], '');
     assert.equal(point.doubles[2], 0, 'new visitor is 0 without an identifier');
     assert.equal(point.doubles[3], 0, 'identified is 0 without an identifier');
@@ -373,11 +401,10 @@ test('required tier drops the visitor id unless consent was granted', async t =>
   const { vid, ...withoutVid } = batch({ new: false });
   assert.equal(vid, VID);
   await worker.fetch(post(withoutVid, { country: 'DE' }), idFree);
-  assert.deepEqual(idFree.EVENTS.points[0].indexes, [SID], 'an ID-free batch keeps its page-local session ID');
+  assert.deepEqual(idFree.EVENTS.points[0].blobs.slice(5, 7), [SID, ''], 'an ID-free batch keeps its page-local session ID');
   const granted = makeEnv();
   await worker.fetch(post(batch({ consent: 'granted', new: true }), { country: 'FR' }), granted);
-  assert.deepEqual(granted.EVENTS.points[0].indexes, [VID]);
-  assert.equal(granted.EVENTS.points[0].blobs[6], VID);
+  assert.deepEqual(granted.EVENTS.points[0].blobs.slice(5, 7), [SID, VID]);
   assert.deepEqual(granted.EVENTS.points[0].doubles.slice(2, 4), [1, 1]);
 });
 
@@ -387,14 +414,14 @@ test('anon consent blanks the visitor id even in the default tier', async t => {
   await worker.fetch(post(batch({ consent: 'anon', new: true }), { country: 'US' }), env);
   const [point] = env.EVENTS.points;
   assert.notEqual(point.blobs[5], SID, 'a dropped ID takes its session ID with it');
-  assert.deepEqual(point.indexes, [point.blobs[5]]);
+  assert.notEqual(point.indexes[0], point.blobs[5]);
   assert.equal(point.blobs[6], '');
   assert.deepEqual(point.doubles.slice(2, 4), [0, 0]);
   const noVid = makeEnv();
   const { vid, ...withoutVid } = batch();
   assert.equal(vid, VID);
   await worker.fetch(post(withoutVid), noVid);
-  assert.deepEqual(noVid.EVENTS.points[0].indexes, [SID]);
+  assert.deepEqual(noVid.EVENTS.points[0].blobs.slice(5, 7), [SID, '']);
   assert.deepEqual(noVid.EVENTS.points[0].doubles.slice(2, 4), [0, 0]);
 });
 
@@ -405,7 +432,8 @@ test('the server is GPC/DNT agnostic: the client decides, the server applies the
   await worker.fetch(post(batch()), plain);
   await worker.fetch(post(batch(), { headers: { 'Sec-GPC': '1', DNT: '1' } }), signalled);
   assert.equal(signalled.EVENTS.points.length, 1);
-  assert.deepEqual(signalled.EVENTS.points, plain.EVENTS.points);
+  assert.notEqual(signalled.EVENTS.points[0].indexes[0], plain.EVENTS.points[0].indexes[0]);
+  assert.deepEqual(signalled.EVENTS.points.map(withoutIndex), plain.EVENTS.points.map(withoutIndex));
 });
 
 test('country comes only from request.cf and the IP / user agent are never written', async t => {
