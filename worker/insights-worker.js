@@ -5,7 +5,8 @@
 //   GET  /v1/public  headline totals for the public Activity tab (5-minute shared cache)
 //   GET  /v1/report  owner-only aggregates (Authorization: Bearer INSIGHTS_OWNER_TOKEN)
 //   cron 30 0 * * *  per-day rollups into D1 (worker/insights.sql): the days after the complete_through
-//                    watermark (at least the previous 4 UTC days, at most 31 per run) through yesterday
+//                    watermark (at least the previous 4 UTC days) through yesterday, in up to two
+//                    31-day windows per run; a window that fills a row limit keeps its complete leading days
 //
 // Analytics Engine layout (dataset nishad_site_events, one data point per accepted event).
 // Report and rollup queries depend on it: append new columns, never repurpose existing ones.
@@ -49,6 +50,14 @@ const REPORT_TTL_MS = 60_000;
 const LIST_CAP = 50;
 const ROLLUP_DAYS = 4;
 const BACKFILL_MAX_DAYS = 31;
+// Each per-day window costs 17 Analytics Engine SQL subrequests; two fit in the Workers Free 50.
+const ROLLUP_WINDOWS = 2;
+// The build-generated list of published pages (drafts never ship), read at report time.
+const SITE_PAGES_URL = 'https://nishad.ai/analytics-pages.json';
+const SITE_PAGES_TTL_MS = 300_000;
+const SITE_PAGES_FAILURE_TTL_MS = 60_000;
+const SITE_PAGES_MAX_BYTES = 262_144;
+const SITE_PAGES_MAX_ENTRIES = 5_000;
 const TAIL_MAX_DAYS = 90;
 const RANGE_ROWS = 200;
 const DAY_ROWS = 10_000;
@@ -294,6 +303,9 @@ const DAY = "formatDateTime(timestamp, '%Y-%m-%d')";
 const SI = '_sample_interval';
 const where = (win, filter) => `WHERE blob16 = '${LAYOUT}' AND double5 = 0 AND ${win}${filter ? ` AND ${filter}` : ''}`;
 const rowLimit = byDay => byDay ? DAY_ROWS : RANGE_ROWS;
+// Per-day results are ordered by day first, so a result cut off by its row limit still holds every
+// group of each day before its last one (see aggregate's partialFrom).
+const order = (byDay, ranking) => `ORDER BY ${byDay ? 'k_day, ' : ''}${ranking}`;
 const VISITS = 'count(DISTINCT blob6) AS n_visits';
 const BASIC = [`sum(${SI}) AS n_events`, VISITS, '0 AS n_seconds'];
 const ENGAGED = `sumIf(${SI} * double1, blob1 = ${Q.engage}) AS n_seconds`;
@@ -334,7 +346,7 @@ function simpleSql(win, byDay, spec) {
     group.unshift('k_day');
   }
   return `SELECT ${[...select, ...spec.metrics].join(', ')} FROM ${DATASET} ${where(win, spec.filter)} ` +
-    `GROUP BY ${group.join(', ')} ORDER BY n_visits DESC, n_events DESC LIMIT ${rowLimit(byDay)} FORMAT JSON`;
+    `GROUP BY ${group.join(', ')} ${order(byDay, 'n_visits DESC, n_events DESC')} LIMIT ${rowLimit(byDay)} FORMAT JSON`;
 }
 
 const dayParts = byDay => byDay ? [`${DAY} AS k_day, `, 'k_day, '] : ['', ''];
@@ -374,7 +386,7 @@ function gamesSql(win, byDay) {
     `countIf(blob1 = ${Q.game_start}) AS st, sumIf(${SI}, blob1 = ${Q.game_start}) AS stw, ` +
     `sumIf(${SI}, blob1 = ${Q.game_start} AND double6 = 1) AS res, sumIf(${SI} * double1, blob1 != ${Q.game_start}) AS play ` +
     `FROM ${DATASET} ${where(win, `blob1 IN (${Q.game_start}, ${Q.game_heartbeat}, ${Q.game_end})`)} ` +
-    `GROUP BY ${g}k1, sid) GROUP BY ${g}k1 ORDER BY n_starts DESC LIMIT ${rowLimit(byDay)} FORMAT JSON`;
+    `GROUP BY ${g}k1, sid) GROUP BY ${g}k1 ${order(byDay, 'n_starts DESC')} LIMIT ${rowLimit(byDay)} FORMAT JSON`;
 }
 
 // 1-based catalog funnel position of an exit's last step (0 = before the first step). AE SQL has no
@@ -406,7 +418,7 @@ function abandonedSql(win, byDay, idleBefore) {
     `max(if(blob1 IN (${Q.game_heartbeat}, ${Q.game_milestone}), ${second}, 0)) AS lh FROM ${DATASET} ` +
     `${where(win, `blob1 IN (${Q.game_start}, ${Q.game_end}, ${Q.game_heartbeat}, ${Q.game_milestone}, ${Q.exit}) AND blob4 != ''`)} ` +
     `GROUP BY ${g}sid, k1 HAVING st > en AND lx > 0 AND intDiv(lx, 1000) >= ls AND lh <= intDiv(lx, 1000) ` +
-    `AND intDiv(lx, 1000) < ${Math.floor(idleBefore)}) GROUP BY ${g}k1, k2 ORDER BY n_abandoned DESC ` +
+    `AND intDiv(lx, 1000) < ${Math.floor(idleBefore)}) GROUP BY ${g}k1, k2 ${order(byDay, 'n_abandoned DESC')} ` +
     `LIMIT ${rowLimit(byDay)} FORMAT JSON`;
 }
 
@@ -416,7 +428,7 @@ function exitsSql(win, byDay) {
   return `SELECT ${g}k1, k2, k3, k4, count() AS n_visits FROM (SELECT ${d}blob6 AS sid, ` +
     'argMax(blob2, timestamp) AS k1, argMax(blob3, timestamp) AS k2, argMax(blob4, timestamp) AS k3, ' +
     `argMax(blob8, timestamp) AS k4 FROM ${DATASET} ${where(win, `blob1 = ${Q.exit}`)} GROUP BY ${g}sid) ` +
-    `GROUP BY ${g}k1, k2, k3, k4 ORDER BY n_visits DESC LIMIT ${rowLimit(byDay)} FORMAT JSON`;
+    `GROUP BY ${g}k1, k2, k3, k4 ${order(byDay, 'n_visits DESC')} LIMIT ${rowLimit(byDay)} FORMAT JSON`;
 }
 
 const sessionKeys = (win, day) => `FROM (SELECT ${day ? `${DAY} AS k_day, ` : ''}blob6 AS sid, ${VISITOR_KEY} AS vk, ` +
@@ -460,7 +472,9 @@ function mergeDims(rows, keepDay) {
 }
 
 // The shared per-range (byDay = false) or per-UTC-day (byDay = true) computation: 17 queries.
-// `truncated` is set when a per-day result reached its row limit, i.e. groups may be missing.
+// `truncated` is set when a per-day result reached its row limit, i.e. groups may be missing. Those
+// results are ordered by day, so only days from `partialFrom` (the earliest last day of any full
+// result) on may be incomplete; every earlier day is complete.
 async function aggregate(env, win, byDay, now) {
   const idleBefore = (now - LIMITS.sessionTimeoutMs) / 1000;
   const results = await Promise.all([
@@ -469,7 +483,11 @@ async function aggregate(env, win, byDay, now) {
     ...SIMPLE.map(spec => runSql(env, simpleSql(win, byDay, spec)))
   ]);
   const [sessions, visitors, games, abandoned, exits, ...simple] = results;
-  const truncated = byDay && results.some(rows => rows.length >= DAY_ROWS);
+  const full = byDay ? results.filter(rows => rows.length >= DAY_ROWS) : [];
+  const truncated = full.length > 0;
+  const partialFrom = truncated
+    ? full.map(rows => rows.reduce((last, row) => (dayOf(row.k_day) > last ? row.k_day : last), '')).sort()[0]
+    : null;
   const dayKey = row => byDay ? dayOf(row.k_day) : '';
   const totals = new Map();
   const totalsFor = day => totals.get(day) || totals.set(day, emptyTotals()).get(day);
@@ -512,7 +530,7 @@ async function aggregate(env, win, byDay, now) {
   for (const row of exits) {
     pushDim(dims, dayKey(row), 'exit', text(row.k1), text(row.k2), `${text(row.k3)}|${text(row.k4)}`, 0, int(row.n_visits), 0);
   }
-  return { totals, dims: mergeDims(dims, true), truncated };
+  return { totals, dims: mergeDims(dims, true), truncated, partialFrom };
 }
 
 // ---------- D1 rollups ----------
@@ -584,9 +602,19 @@ async function readAllTime(env) {
 
 const addDays = (day, count) => isoDay(Date.parse(`${day}T00:00:00Z`) + count * DAY_MS);
 
-// Each run recomputes from the day after the watermark (at least the last ROLLUP_DAYS days, at most
-// BACKFILL_MAX_DAYS days, never before Analytics Engine retention) through yesterday, so a cron
-// outage is backfilled over the following runs instead of leaving a gap behind the boundary.
+// Each run recomputes from the day after the watermark (at least the last ROLLUP_DAYS days, never
+// before Analytics Engine retention) through yesterday, in up to ROLLUP_WINDOWS windows of at most
+// BACKFILL_MAX_DAYS days, so a cron outage is backfilled over the following runs instead of leaving
+// a gap behind the boundary.
+//
+// A per-day query's row limit covers its whole window, so a full result may have dropped groups.
+// Per-day results are ordered by day, so a full window still yields its complete leading days: those
+// are written and the next window starts after them. Only days that are complete in every query are
+// ever written, and the watermark only moves over contiguous written days. Recomputing days behind
+// the watermark never spends the window needed to advance it: after a window that stopped behind the
+// watermark, the next one starts after it. A day that alone fills a row limit can never be rolled up
+// completely: behind the watermark it keeps its last complete rollup; otherwise the run fails loudly
+// (after committing any earlier complete windows). So a run with days to add advances the watermark or throws.
 async function runRollups(env, now) {
   if (!sqlConfigured(env) || !rollupsConfigured(env)) throw new Error('insights rollups are not configured');
   const yesterday = isoDay(now - DAY_MS);
@@ -597,49 +625,110 @@ async function runRollups(env, now) {
   let start = watermark ? addDays(watermark, 1) : floor;
   if (start > recent) start = recent;
   if (start < floor) start = floor;
-  let end = addDays(start, BACKFILL_MAX_DAYS - 1) < yesterday ? addDays(start, BACKFILL_MAX_DAYS - 1) : yesterday;
-  const windowOf = last => `timestamp >= ${dayStart(start)} AND timestamp < ${dayStart(addDays(last, 1))}`;
-  let result = await aggregate(env, windowOf(end), true, now);
-  // A per-day query's row limit covers the whole window, so a full result may have dropped groups.
-  // Retry the first day alone; if even that is full, write nothing and keep the watermark, rather
-  // than storing a partial day as complete. The retried day must also move the watermark: a first
-  // day already behind it (the usual recompute of the last ROLLUP_DAYS days) would only rewrite it
-  // while the boundary silently stopped advancing, so that run fails loudly instead.
-  if (result.truncated && end > start) {
-    end = start;
-    if (watermark && end <= watermark) {
-      throw new Error(`insights rollup from ${start} exceeded ${DAY_ROWS} rows and retrying ${start} alone cannot advance ` +
-        `the watermark (${watermark}); nothing written`);
+  let mark = watermark;
+  let cursor = start;
+  let through = null;
+  const written = [];
+  let dimCount = 0;
+  for (let window = 0; window < ROLLUP_WINDOWS && cursor <= yesterday; window++) {
+    const end = addDays(cursor, BACKFILL_MAX_DAYS - 1) < yesterday ? addDays(cursor, BACKFILL_MAX_DAYS - 1) : yesterday;
+    const result = await aggregate(env,
+      `timestamp >= ${dayStart(cursor)} AND timestamp < ${dayStart(addDays(end, 1))}`, true, now);
+    const last = result.partialFrom ? addDays(result.partialFrom, -1) : end;
+    if (last < cursor) {
+      // A day behind the watermark keeps its last complete rollup; move on to the days that advance it.
+      if (mark && cursor <= mark) {
+        cursor = addDays(mark, 1);
+        continue;
+      }
+      throw new Error(`insights rollup for ${cursor} exceeded ${DAY_ROWS} rows in one day; watermark ` +
+        `${mark || 'unset'} not advanced past it`);
     }
-    result = await aggregate(env, windowOf(end), true, now);
+    const stored = await writeRollup(env, result, cursor, last, now);
+    written.push(...stored.days);
+    dimCount += stored.dims;
+    through = last;
+    if (!mark || last > mark) mark = last;
+    cursor = addDays(mark, 1);
   }
-  if (result.truncated) throw new Error(`insights rollup for ${start} exceeded ${DAY_ROWS} rows; watermark not advanced`);
-  const { totals, dims } = result;
+  return { from: start, through, days: written, dims: dimCount };
+}
+
+// Zeroes then upserts the days from..through and moves the watermark to `through`, in one D1 batch.
+async function writeRollup(env, { totals, dims }, from, through, now) {
   const days = new Set();
-  for (let day = start; day <= end; day = addDays(day, 1)) days.add(day);
+  for (let day = from; day <= through; day = addDays(day, 1)) days.add(day);
   const totalRows = [...totals]
     .filter(([day, entry]) => days.has(day) && (entry.visits > 0 || entry.visitors > 0 || entry.pageviews > 0))
     .map(([day, entry]) => [day, ...TOTAL_COLUMNS.slice(1).map(column => entry[column])]);
   const written = new Set(totalRows.map(row => row[0]));
   const dimRows = dims.filter(row => written.has(row.day)).map(row => DIM_COLUMNS.map(column => row[column]));
   const statements = SCHEMA.map(sql => env.ROLLUPS.prepare(sql));
-  statements.push(env.ROLLUPS.prepare(RESET_TOTALS).bind(start, end), env.ROLLUPS.prepare(RESET_DIMS).bind(start, end));
+  statements.push(env.ROLLUPS.prepare(RESET_TOTALS).bind(from, through), env.ROLLUPS.prepare(RESET_DIMS).bind(from, through));
   if (totalRows.length) {
     statements.push(env.ROLLUPS.prepare(UPSERT_TOTALS).bind(JSON.stringify(totalRows), new Date(now).toISOString()));
   }
   for (let offset = 0; offset < dimRows.length; offset += DIM_CHUNK) {
     statements.push(env.ROLLUPS.prepare(UPSERT_DIMS).bind(JSON.stringify(dimRows.slice(offset, offset + DIM_CHUNK))));
   }
-  statements.push(env.ROLLUPS.prepare(SET_WATERMARK).bind(end));
+  statements.push(env.ROLLUPS.prepare(SET_WATERMARK).bind(through));
   await env.ROLLUPS.batch(statements);
-  return { from: start, through: end, days: [...written], dims: dimRows.length };
+  return { days: [...written], dims: dimRows.length };
 }
 
 // ---------- Reports ----------
 
+// Blog paths are accepted at write time by pattern (the Worker deploys separately from Pages, so a
+// list compiled into it would drop events for posts published after its deploy). Reports show only
+// paths in the live build-generated page list, so a crafted, unpublished slug is stored but never
+// shown, and a new post is counted from its first event once Pages publishes it. While the list is
+// unavailable, reports fall back to the pattern and say so (pages_verified: false).
+let sitePages = null;
+
+async function fetchPublishedPosts() {
+  let response;
+  try {
+    response = await fetch(SITE_PAGES_URL, { headers: { Accept: 'application/json' }, redirect: 'manual' });
+  } catch {
+    return null;
+  }
+  if (response.status !== 200) {
+    response.body?.cancel().catch(() => {});
+    return null;
+  }
+  let list;
+  try {
+    list = JSON.parse(await readBody(response, SITE_PAGES_MAX_BYTES));
+  } catch {
+    return null;
+  }
+  if (!list || typeof list !== 'object' || Array.isArray(list) || !Object.hasOwn(list, '/') ||
+      !Object.hasOwn(list, '/blog/')) return null;
+  const paths = Object.keys(list);
+  if (paths.length > SITE_PAGES_MAX_ENTRIES) return null;
+  return new Set(paths.filter(path => BLOG_POST_PATTERN.test(path)));
+}
+
+async function publishedPosts(now) {
+  if (sitePages && now - sitePages.at >= 0 &&
+      now - sitePages.at < (sitePages.posts ? SITE_PAGES_TTL_MS : SITE_PAGES_FAILURE_TTL_MS)) return sitePages.posts;
+  const posts = await fetchPublishedPosts();
+  sitePages = { at: now, posts };
+  return posts;
+}
+
+const PAGE_KEYED_DIMS = new Set(['page', 'read_depth', 'exit']);
+
+// Drops page-keyed rows for blog paths that are not published. Other pages are exact catalog entries.
+function publishedOnly(dims, posts) {
+  if (!posts) return dims;
+  return dims.filter(row => !PAGE_KEYED_DIMS.has(row.dim) || !BLOG_POST_PATTERN.test(row.k1) || posts.has(row.k1));
+}
+
 const byDesc = key => (a, b) => b[key] - a[key];
 
-function buildReport({ range, now, from, source, totals, allTime, daily, dims, medians }) {
+function buildReport({ range, now, from, source, totals, allTime, daily, dims: allDims, medians, posts, partial = false }) {
+  const dims = publishedOnly(allDims, posts);
   const index = new Map();
   for (const row of dims) (index.get(row.dim) || index.set(row.dim, []).get(row.dim)).push(row);
   const rows = dim => index.get(dim) || [];
@@ -678,7 +767,7 @@ function buildReport({ range, now, from, source, totals, allTime, daily, dims, m
   });
   return {
     schema: REPORT_SCHEMA, range, generated_at: new Date(now).toISOString(), from, to: isoDay(now),
-    source, visitors_are_daily: source === 'rollup',
+    source, visitors_are_daily: source === 'rollup', pages_verified: Boolean(posts), partial,
     totals: {
       visitors: totals.visitors, visits: totals.visits, pageviews: totals.pageviews, engaged_seconds: totals.engaged_seconds,
       bounces: totals.bounces, bounce_rate: ratio(totals.bounces, totals.visits), new_visitors: totals.new_visitors,
@@ -715,8 +804,9 @@ async function liveReport(env, range, now) {
   const today = isoDay(now);
   const days = RANGE_DAYS[range];
   const win = range === '1d' ? `timestamp >= ${dayStart(today)}` : `timestamp >= NOW() - INTERVAL '${days}' DAY`;
-  const [current, dailyRows, medianRows, allTime] = await Promise.all([
-    aggregate(env, win, false, now), runSql(env, dailySql(win)), runSql(env, medianSql(win)), readAllTime(env)
+  const [current, dailyRows, medianRows, allTime, posts] = await Promise.all([
+    aggregate(env, win, false, now), runSql(env, dailySql(win)), runSql(env, medianSql(win)), readAllTime(env),
+    publishedPosts(now)
   ]);
   const medians = new Map(medianRows.map(row => [text(row.k1), round(num(row.n_p50), 1)]));
   const daily = dailyRows.map(row => ({
@@ -724,7 +814,7 @@ async function liveReport(env, range, now) {
   }));
   return buildReport({
     range, now, from: range === '1d' ? today : isoDay(now - days * DAY_MS), source: 'live',
-    totals: current.totals.get('') || emptyTotals(), allTime, daily, dims: current.dims, medians
+    totals: current.totals.get('') || emptyTotals(), allTime, daily, dims: current.dims, medians, posts
   });
 }
 
@@ -735,10 +825,11 @@ async function allReport(env, now) {
   const earliest = isoDay(now - (TAIL_MAX_DAYS - 1) * DAY_MS);
   const next = allTime.last ? isoDay(Date.parse(`${allTime.last}T00:00:00Z`) + DAY_MS) : earliest;
   const tailStart = next > earliest ? next : earliest;
-  const [tail, rolledTotals, rolledDims] = await Promise.all([
+  const [tail, rolledTotals, rolledDims, posts] = await Promise.all([
     tailStart <= today ? aggregate(env, `timestamp >= ${dayStart(tailStart)}`, true, now) : { totals: new Map(), dims: [] },
     allTime.last ? d1(() => env.ROLLUPS.prepare(TOTALS_SQL).bind(allTime.last).all()) : null,
-    allTime.last ? d1(() => env.ROLLUPS.prepare(DIMS_SQL).bind(allTime.last).all()) : null
+    allTime.last ? d1(() => env.ROLLUPS.prepare(DIMS_SQL).bind(allTime.last).all()) : null,
+    publishedPosts(now)
   ]);
   const perDay = new Map();
   for (const row of d1Rows(rolledTotals)) {
@@ -758,7 +849,9 @@ async function allReport(env, now) {
   }));
   return buildReport({
     range: 'all', now, from: allTime.since || days[0] || null, source: 'rollup', totals, allTime, daily,
-    dims: mergeDims([...rolled, ...tail.dims], false), medians: null
+    dims: mergeDims([...rolled, ...tail.dims], false), medians: null, posts,
+    // A live tail (e.g. during bootstrap or a cron backlog) that filled a row limit may miss groups.
+    partial: Boolean(tail.truncated)
   });
 }
 

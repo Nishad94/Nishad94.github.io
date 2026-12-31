@@ -31,7 +31,7 @@ export function syntheticReport(range = '7d', { empty = false } = {}) {
   if (empty) {
     return {
       schema: REPORT_SCHEMA, range, generated_at: '2026-12-29T10:00:00.000Z', from: all ? null : day, to: '2026-12-29',
-      source: all ? 'rollup' : 'live', visitors_are_daily: all,
+      source: all ? 'rollup' : 'live', visitors_are_daily: all, pages_verified: true, partial: false,
       totals: { visitors: 0, visits: 0, pageviews: 0, engaged_seconds: 0, bounces: 0, bounce_rate: null, new_visitors: 0, returning_visitors: 0, identified_visitors: 0, returning_rate: null },
       all_time: { since: null, days: 0, visits: 0, pageviews: 0, visitor_days: 0 },
       daily: [], pages: [], sections: [], sources: [], referrers: [], countries: [], devices: [],
@@ -41,7 +41,7 @@ export function syntheticReport(range = '7d', { empty = false } = {}) {
   }
   return {
     schema: REPORT_SCHEMA, range, generated_at: '2026-12-29T10:00:00.000Z',
-    from: all ? '2026-10-01' : '2026-12-22', to: '2026-12-29', source: all ? 'rollup' : 'live', visitors_are_daily: all,
+    from: all ? '2026-10-01' : '2026-12-22', to: '2026-12-29', source: all ? 'rollup' : 'live', visitors_are_daily: all, pages_verified: true, partial: false,
     totals: {
       visitors: 120, visits: 180, pageviews: 420, engaged_seconds: 36000, bounces: 45, bounce_rate: 0.25,
       new_visitors: 90, returning_visitors: 20, identified_visitors: 110, returning_rate: 0.1818

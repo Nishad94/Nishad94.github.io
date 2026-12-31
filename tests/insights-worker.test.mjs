@@ -110,6 +110,11 @@ function get(path, { origin = SITE, token = OWNER_TOKEN, ip = nextIp(), method =
 
 const ok = response => response.json();
 
+// The build-generated published page list the Worker reads for reports (synthetic slugs only).
+const PAGES_URL = 'https://nishad.ai/analytics-pages.json';
+const PAGE_LIST = { '/': 'Home', '/blog/': 'Technical blog', '/blog/synthetic-post/': 'Synthetic post' };
+const pageList = (url, list = PAGE_LIST) => String(url) === PAGES_URL ? Response.json(list) : null;
+
 // ---------- Analytics Engine SQL API mock ----------
 
 const ROWS = {
@@ -188,9 +193,13 @@ function classify(sql) {
 }
 
 // days: the UTC days returned for per-day (k_day) aggregate queries.
-function mockSql(t, { days = [], today = '', status = 200, data, rows = ROWS, empty = false } = {}) {
+function mockSql(t, { days = [], today = '', status = 200, data, rows = ROWS, empty = false, pages } = {}) {
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (String(url) === PAGES_URL) {
+      if (pages instanceof Error) throw pages;
+      return pages instanceof Response ? pages : pageList(url, pages);
+    }
     const sql = String(init?.body);
     calls.push({ url: String(url), init, sql });
     if (status !== 200) return new Response(status >= 300 && status < 400 ? null : 'upstream error', {
@@ -818,6 +827,76 @@ test('all-time report merges D1 rollups with a live per-day tail', async t => {
   assert.equal(body.games[0].starts, 10);
 });
 
+test('reports show only published blog paths from the live page list, and new posts without a redeploy', async t => {
+  useClock(t);
+  const unpublished = '/blog/synthetic-unpublished/';
+  const rows = {
+    ...ROWS,
+    page: [...ROWS.page, { k1: unpublished, n_events: '50', n_visits: '40', n_seconds: 10 }],
+    readDepth: [...ROWS.readDepth, { k1: unpublished, k2: '100', n_events: '40', n_visits: '40', n_seconds: 0 }],
+    exits: [...ROWS.exits, { k1: unpublished, k2: 'article', k3: '', k4: '', n_visits: '30' }]
+  };
+  const pageFetches = [];
+  const report = async (range, pages) => {
+    const calls = mockSql(t, { rows, today: isoDay(Date.now()), pages });
+    const original = globalThis.fetch;
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (String(url) === PAGES_URL) pageFetches.push(init);
+      return original(url, init);
+    });
+    const body = await ok(await worker.fetch(get(`/v1/report?range=${range}`), makeEnv()));
+    assertSqlCalls(calls);
+    return body;
+  };
+  const shown = body => [...body.pages.map(row => row.page), ...body.blog.map(row => row.page), ...body.exits.map(row => row.page)];
+
+  let body = await report('7d');
+  assert.equal(body.pages_verified, true);
+  assert.ok(!shown(body).includes(unpublished), 'an unpublished slug is stored but never shown');
+  assert.deepEqual(body.blog.map(row => row.page), ['/blog/synthetic-post/']);
+  assert.equal(pageFetches.length, 1);
+  assert.equal(pageFetches[0].redirect, 'manual');
+
+  // The list is cached for five minutes; once Pages publishes the post, it is counted from its first event.
+  t.mock.timers.tick(6 * 60_000);
+  body = await report('30d', { ...PAGE_LIST, [unpublished]: 'Synthetic new post' });
+  assert.equal(pageFetches.length, 2);
+  assert.deepEqual(body.blog.map(row => [row.page, row.reads]), [[unpublished, 50], ['/blog/synthetic-post/', 3]]);
+  assert.ok(body.exits.some(row => row.page === unpublished));
+});
+
+test('reports fall back to the blog path pattern, and say so, while the page list is unavailable', async t => {
+  useClock(t);
+  const failures = [
+    new Error('network'), new Response('missing', { status: 404 }),
+    new Response(null, { status: 301, headers: { Location: 'https://example.invalid/' } }),
+    new Response('not json', { status: 200 }), Response.json(['/blog/synthetic-post/']),
+    Response.json({ '/blog/synthetic-post/': 'No home or blog index' }),
+    new Response('x'.repeat(300_000), { status: 200 })
+  ];
+  for (const pages of failures) {
+    t.mock.timers.tick(2 * 60_000);
+    mockSql(t, { today: isoDay(Date.now()), pages });
+    const response = await worker.fetch(get('/v1/report?range=1d'), makeEnv());
+    assert.equal(response.status, 200, 'the page list never breaks a report');
+    const body = await ok(response);
+    assert.equal(body.pages_verified, false);
+    assert.deepEqual(body.blog.map(row => row.page), ['/blog/synthetic-post/']);
+  }
+});
+
+test('the all-time report is marked partial when its live tail fills a row limit', async t => {
+  const now = useClock(t);
+  const today = isoDay(now);
+  const full = Array.from({ length: 10_000 }, (_, i) => ({ k1: `r${i}.example`, n_events: '1', n_visits: '1', n_seconds: 0 }));
+  mockSql(t, { days: [today], today, rows: { ...ROWS, referrer: full } });
+  const body = await ok(await worker.fetch(get('/v1/report?range=all'), makeEnv()));
+  assert.equal(body.partial, true);
+  t.mock.timers.tick(2 * 60_000);
+  mockSql(t, { days: [today], today });
+  assert.equal((await ok(await worker.fetch(get('/v1/report?range=all'), makeEnv()))).partial, false);
+});
+
 test('report SQL failures return 503 without invented numbers', async t => {
   useClock(t);
   for (const [options, error] of [[{ status: 500 }, 'query_failed'], [{ status: 301 }, 'query_failed'],
@@ -910,85 +989,133 @@ test('cron recomputes four UTC days, zeroing then upserting, without deleting or
   assert.equal(all.all_time.days, 3, 'zeroed days are not counted');
 });
 
-test('cron backfills a gap after an outage before advancing the watermark', async t => {
-  useClock(t);
-  const scheduledTime = Date.parse('2026-12-29T00:30:00.000Z');
-  const env = makeEnv();
-  const { db } = env.ROLLUPS;
-  db.exec(await readFile(SCHEMA_FILE, 'utf8'));
-  db.prepare("INSERT INTO rollup_meta VALUES ('complete_through', '2026-11-01')").run();
-  let calls = mockSql(t, { days: ['2026-11-02', '2026-12-02', '2026-12-03'] });
-  await worker.scheduled({ scheduledTime }, env);
-  const window = "timestamp >= toDateTime('2026-11-02 00:00:00') AND timestamp < toDateTime('2026-12-03 00:00:00')";
-  assert.ok(calls.every(call => call.sql.includes(window)), 'resumes after the watermark, at most 31 days per run');
-  assert.equal(watermark(db), '2026-12-02');
-  assert.deepEqual(db.prepare('SELECT day FROM daily_totals ORDER BY day').all().map(row => row.day), ['2026-11-02', '2026-12-02']);
-
-  // The all-time report reads D1 through the watermark and a live tail after it.
-  calls = mockSql(t, { days: [], today: isoDay(Date.now()) });
-  await worker.fetch(get('/v1/report?range=all'), env);
-  assert.ok(calls.every(call => call.sql.includes("timestamp >= toDateTime('2026-12-03 00:00:00')")));
-
-  calls = mockSql(t, { days: [] });
-  await worker.scheduled({ scheduledTime: scheduledTime + DAY_MS }, env);
-  assert.ok(calls.every(call => call.sql.includes("timestamp >= toDateTime('2026-12-03 00:00:00') AND timestamp < toDateTime('2026-12-30 00:00:00')")));
-  assert.equal(watermark(db), '2026-12-29');
-
-  // A database without a watermark starts at the oldest retained day.
-  const fresh = makeEnv();
-  calls = mockSql(t, { days: [] });
-  await worker.scheduled({ scheduledTime }, fresh);
-  const floor = isoDay(scheduledTime - 89 * DAY_MS);
-  assert.ok(calls.every(call => call.sql.includes(`timestamp >= toDateTime('${floor} 00:00:00')`)));
-  assert.equal(watermark(fresh.ROLLUPS.db), isoDay(scheduledTime - 59 * DAY_MS));
-});
-
-// A per-day result that fills the row limit may have dropped groups. maxFullDays: the longest
-// window (in days) whose referrer query still fits.
-async function truncatingCron(t, maxFullDays, mark = '2026-11-01') {
-  useClock(t);
-  const env = makeEnv();
-  const { db } = env.ROLLUPS;
-  db.exec(await readFile(SCHEMA_FILE, 'utf8'));
-  db.prepare("INSERT INTO rollup_meta VALUES ('complete_through', ?)").run(mark);
-  const full = Array.from({ length: 10_000 }, (_, i) => ({ k1: `r${i}.example`, n_events: '1', n_visits: '1', n_seconds: 0 }));
-  const windows = [];
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
-    const sql = String(init.body);
-    const until = /timestamp < toDateTime\('([\d-]+) 00:00:00'\)/.exec(sql)[1];
-    windows.push(until);
-    const kind = classify(sql);
-    const days = Math.round((Date.parse(until) - Date.parse('2026-11-02')) / DAY_MS);
-    const rows = (kind === 'referrer' && days > maxFullDays ? full : ROWS[kind]).map(row => ({ k_day: '2026-11-02', ...row }));
-    return Response.json({ meta: [], data: rows, rows: rows.length });
-  });
-  return { env, db, windows, run: () => worker.scheduled({ scheduledTime: Date.parse('2026-12-29T00:30:00.000Z') }, env) };
-}
-
-test('cron retries a single day when a backfill result fills the row limit', async t => {
-  const { db, windows, run } = await truncatingCron(t, 1);
-  await run();
-  assert.deepEqual([...new Set(windows)], ['2026-12-03', '2026-11-03'], 'the 31-day window, then its first day alone');
-  assert.equal(watermark(db), '2026-11-02');
-  assert.equal(db.prepare("SELECT count(*) AS n FROM daily_dims WHERE dim = 'referrer'").get().n, ROWS.referrer.length);
-});
-
-test('cron writes nothing and keeps the watermark when one day fills the row limit', async t => {
-  const { env, db, run } = await truncatingCron(t, 0);
-  await assert.rejects(run(), /exceeded 10000 rows/);
-  assert.equal(env.ROLLUPS.batches.length, 0);
-  assert.equal(watermark(db), '2026-11-01');
-});
-
-test('cron fails loudly when a full recompute window cannot advance the watermark by retrying its first day', async t => {
-  // Watermark 2026-12-27: the run recomputes 2026-12-25..28; its first day alone is behind the watermark.
-  const { env, db, windows, run } = await truncatingCron(t, 0, '2026-12-27');
-  await assert.rejects(run(), /cannot advance the watermark \(2026-12-27\); nothing written/);
-  assert.deepEqual([...new Set(windows)], ['2026-12-29'], 'the four-day window only: no retry that cannot make progress');
-  assert.equal(env.ROLLUPS.batches.length, 0);
-  assert.equal(watermark(db), '2026-12-27');
-});
-
+test('cron backfills a gap after an outage in two windows before advancing the watermark', async t => {
+  useClock(t);
+  const scheduledTime = Date.parse('2026-12-29T00:30:00.000Z');
+  const env = makeEnv();
+  const { db } = env.ROLLUPS;
+  db.exec(await readFile(SCHEMA_FILE, 'utf8'));
+  db.prepare("INSERT INTO rollup_meta VALUES ('complete_through', '2026-11-01')").run();
+  let calls = mockSql(t, { days: ['2026-11-02', '2026-12-02', '2026-12-03'] });
+  await worker.scheduled({ scheduledTime }, env);
+  assert.equal(calls.length, 34, 'two 17-query windows stay within the 50-subrequest budget');
+  const first = "timestamp >= toDateTime('2026-11-02 00:00:00') AND timestamp < toDateTime('2026-12-03 00:00:00')";
+  const second = "timestamp >= toDateTime('2026-12-03 00:00:00') AND timestamp < toDateTime('2026-12-29 00:00:00')";
+  assert.ok(calls.slice(0, 17).every(call => call.sql.includes(first)), 'resumes after the watermark, at most 31 days per window');
+  assert.ok(calls.slice(17).every(call => call.sql.includes(second)), 'the second window continues after the first');
+  assert.equal(env.ROLLUPS.batches.length, 2, 'one D1 batch per window');
+  assert.equal(watermark(db), '2026-12-28');
+  assert.deepEqual(db.prepare('SELECT day FROM daily_totals ORDER BY day').all().map(row => row.day),
+    ['2026-11-02', '2026-12-02', '2026-12-03']);
+
+  // The all-time report reads D1 through the watermark and a live tail after it.
+  calls = mockSql(t, { days: [], today: isoDay(Date.now()) });
+  await worker.fetch(get('/v1/report?range=all'), env);
+  assert.ok(calls.every(call => call.sql.includes("timestamp >= toDateTime('2026-12-29 00:00:00')")));
+
+  calls = mockSql(t, { days: [] });
+  await worker.scheduled({ scheduledTime: scheduledTime + DAY_MS }, env);
+  assert.equal(calls.length, 17, 'once caught up, one window recomputes the last four days');
+  assert.ok(calls.every(call => call.sql.includes("timestamp >= toDateTime('2026-12-26 00:00:00') AND timestamp < toDateTime('2026-12-30 00:00:00')")));
+  assert.equal(watermark(db), '2026-12-29');
+
+  // A database without a watermark starts at the oldest retained day.
+  const fresh = makeEnv();
+  calls = mockSql(t, { days: [] });
+  await worker.scheduled({ scheduledTime }, fresh);
+  const floor = isoDay(scheduledTime - 89 * DAY_MS);
+  assert.ok(calls.slice(0, 17).every(call => call.sql.includes(`timestamp >= toDateTime('${floor} 00:00:00')`)));
+  assert.equal(watermark(fresh.ROLLUPS.db), isoDay(scheduledTime - 28 * DAY_MS));
+});
+
+// Emulates a referrer dimension with `volume(day)` distinct groups per day. Like the AE SQL API,
+// per-day results are ordered by day and cut off at the 10,000-row limit.
+async function volumeCron(t, volume, mark) {
+  useClock(t);
+  const env = makeEnv();
+  const { db } = env.ROLLUPS;
+  db.exec(await readFile(SCHEMA_FILE, 'utf8'));
+  db.prepare("INSERT INTO rollup_meta VALUES ('complete_through', ?)").run(mark);
+  const runs = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const sql = String(init.body);
+    const [, from, until] = /timestamp >= toDateTime\('([\d-]+) 00:00:00'\) AND timestamp < toDateTime\('([\d-]+) 00:00:00'\)/.exec(sql);
+    runs.at(-1).push(`${from}..${until}`);
+    const kind = classify(sql);
+    assert.match(sql, /ORDER BY k_day\b/, 'per-day results are ordered by day first');
+    const days = [];
+    for (let day = from; day < until; day = isoDay(Date.parse(day) + DAY_MS)) days.push(day);
+    const rows = days.flatMap(day => kind === 'referrer'
+      ? Array.from({ length: volume(day) }, (_, i) => ({ k_day: day, k1: `r${i}.example`, n_events: '1', n_visits: '1', n_seconds: 0 }))
+      : ROWS[kind].map(row => ({ k_day: day, ...row }))).slice(0, 10_000);
+    return Response.json({ meta: [], data: rows, rows: rows.length });
+  });
+  const referrers = () => Object.fromEntries(db.prepare("SELECT day, count(*) AS n FROM daily_dims WHERE dim = 'referrer' " +
+    'AND visits > 0 GROUP BY day ORDER BY day').all().map(row => [row.day, row.n]));
+  const run = scheduledTime => {
+    runs.push([]);
+    return worker.scheduled({ scheduledTime }, env);
+  };
+  const windows = index => runs[index].filter((window, i, all) => all.indexOf(window) === i);
+  return { env, db, runs, run, windows, referrers };
+}
+
+test('cron drains a 30-day backlog that fits one day but not 31, without partial days', async t => {
+  // 4,000 referrers a day: each 31-day window keeps its first two complete days.
+  const { db, runs, run, windows, referrers } = await volumeCron(t, () => 4_000, '2026-11-28');
+  let now = Date.parse('2026-12-29T00:30:00.000Z');
+  for (let previous = watermark(db); ; now += DAY_MS) {
+    await run(now);
+    assert.ok(runs.at(-1).length <= 34, 'each run stays within the 50-subrequest budget');
+    assert.ok(watermark(db) > previous, 'every run advances the watermark');
+    previous = watermark(db);
+    if (previous === isoDay(now - DAY_MS)) break;
+    assert.ok(runs.length < 15, 'the backlog drains in a bounded number of runs');
+  }
+  assert.equal(runs.length, 10, 'four days a run against one new day a day');
+  assert.deepEqual(windows(0), ['2026-11-29..2026-12-29', '2026-12-01..2026-12-29']);
+  const stored = referrers();
+  const expected = [];
+  for (let day = '2026-11-29'; day < isoDay(now); day = isoDay(Date.parse(day) + DAY_MS)) expected.push(day);
+  assert.deepEqual(Object.keys(stored), expected, 'every day from the old watermark through the last run is rolled up');
+  assert.ok(Object.values(stored).every(n => n === 4_000), 'no partial days');
+});
+
+test('cron advances two days per run when one day nearly fills the row limit', async t => {
+  const { db, runs, run, referrers } = await volumeCron(t, () => 9_999, '2026-11-28');
+  await run(Date.parse('2026-12-29T00:30:00.000Z'));
+  assert.equal(runs[0].length, 34);
+  assert.equal(watermark(db), '2026-11-30');
+  assert.deepEqual(referrers(), { '2026-11-29': 9_999, '2026-11-30': 9_999 });
+});
+
+test('cron fails loudly and keeps the watermark when one day alone fills the row limit', async t => {
+  const { env, db, runs, run } = await volumeCron(t, () => 10_000, '2026-11-01');
+  await assert.rejects(run(Date.parse('2026-12-29T00:30:00.000Z')), /2026-11-02 exceeded 10000 rows in one day; watermark 2026-11-01/);
+  assert.equal(runs[0].length, 17, 'no retry that cannot make progress');
+  assert.equal(env.ROLLUPS.batches.length, 0);
+  assert.equal(watermark(db), '2026-11-01');
+});
+
+test('recomputing days behind the watermark never stalls it', async t => {
+  // 6,000 referrers a day: the four-day recompute window keeps only its first day, then the second
+  // window starts after the watermark.
+  const { db, run, windows, referrers } = await volumeCron(t, () => 6_000, '2026-12-27');
+  await run(Date.parse('2026-12-29T00:30:00.000Z'));
+  assert.deepEqual(windows(0), ['2026-12-25..2026-12-29', '2026-12-28..2026-12-29']);
+  assert.equal(watermark(db), '2026-12-28');
+  assert.deepEqual(referrers(), { '2026-12-25': 6_000, '2026-12-28': 6_000 });
+});
+
+test('a recomputed day that alone fills the row limit keeps its earlier rollup and the watermark still advances', async t => {
+  const { env, db, run, referrers } = await volumeCron(t, day => day === '2026-12-25' ? 10_000 : 10, '2026-12-27');
+  db.prepare("INSERT INTO daily_dims VALUES ('2026-12-25', 'referrer', 'kept.example', '', '', 1, 1, 0)").run();
+  await run(Date.parse('2026-12-29T00:30:00.000Z'));
+  assert.equal(watermark(db), '2026-12-28');
+  assert.deepEqual(referrers(), { '2026-12-25': 1, '2026-12-28': 10 });
+  assert.equal(env.ROLLUPS.batches.length, 1, 'nothing is written for the full day');
+});
+
 // Generated SQL must not grow deeper with the catalog: run the reports and the cron against a copy of
 // the Worker whose catalog has 40 synthetic funnel steps (10 per game).
 test('report and rollup SQL stay within the parser nesting limit for a 40-step catalog', async t => {
@@ -1011,7 +1138,7 @@ test('report and rollup SQL stay within the parser nesting limit for a 40-step c
   assert.equal((await big.fetch(get('/v1/report?range=30d'), env)).status, 200);
   await big.scheduled({ scheduledTime: now }, env);
   const abandoned = calls.filter(call => call.sql.includes('n_abandoned'));
-  assert.equal(abandoned.length, 2, 'the live and the per-day abandoned queries');
+  assert.equal(abandoned.length, 3, 'the live and the two per-day window abandoned queries');
   for (const { sql } of abandoned) assert.equal(sql.match(/if\(blob4 = '[\w-]+' AND blob8 = 'step-\d+', \d+, 0\)/g).length, 40);
   assertSqlCalls(calls);
 });
@@ -1080,6 +1207,8 @@ function aeEmulator(t, written, interval = () => 1) {
     .replace(/NOW\(\) - INTERVAL '(\d+)' DAY/g, (_, days) => `'${stamp(Date.now() - Number(days) * DAY_MS)}'`);
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const pages = pageList(url);
+    if (pages) return pages;
     const sql = String(init?.body);
     calls.push({ url: String(url), init, sql });
     const data = db.prepare(translate(sql)).all()
