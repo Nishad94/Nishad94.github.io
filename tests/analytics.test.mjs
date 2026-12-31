@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { renderMetricsEntry, publicPageCatalog, renderBlog } from '../scripts/build-site.mjs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { renderMetricsEntry, publicPageCatalog, renderBlog, versionTrackerModules } from '../scripts/build-site.mjs';
 import { parsePost } from '../scripts/build-site.mjs';
 import { source } from './blog-fixture.mjs';
 
@@ -68,4 +70,43 @@ test('tracker loads on public pages and games but never on private views or call
     const html = await read(page);
     assert.doesNotMatch(html, /analytics\.js|\/assets\/insights(?:-consent)?\.js/, page);
   }
+});
+
+test('every reference to a tracker module gets the same content-hash version', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'insights-version-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const files = {
+    'analytics.js': "Promise.all([import('./assets/insights-consent.js'), import('./assets/insights.js')]);\n",
+    'assets/insights.js': "import { GAMES } from './insights-catalog.js';\nimport * as deployment from '../deployment.js';\n",
+    'assets/insights-consent.js': "import { init } from './insights.js';\nimport { pageInfo } from \"./insights-catalog.js\";\n",
+    'assets/insights-catalog.js': "export const GAMES = { synthetic: { funnel: ['started'] } };\n",
+    'assets/game-bridge.js': "export const load = () => import('/assets/insights.js?v=0ld');\nimport './helper.js';\n",
+    'index.html': '<script type="module">import(\'./assets/insights.js\');</script>\n<script type="module" src="https://cdn.example/assets/insights.js"></script>\n',
+    'blog/post/index.html': '<script type="module" src="/analytics.js"></script>\n',
+    'fogsplit/index.html': '<script type="module" src="/assets/insights-consent.js"></script>\n<script type="module" src="../assets/insights.js?v=abc123def456"></script>\n<script type="module" src="./app.js?v=abc123def456"></script>\n',
+    'insights/insights.js': "import { CTAS } from '/assets/insights-catalog.js';\n// mentions assets/insights.js in prose\n"
+  };
+  for (const [name, text] of Object.entries(files)) {
+    await mkdir(dirname(join(dir, name)), { recursive: true });
+    await writeFile(join(dir, name), text);
+  }
+  const version = await versionTrackerModules(dir);
+  assert.match(version, /^[a-f0-9]{12}$/);
+  const out = async name => readFile(join(dir, name), 'utf8');
+  const v = `?v=${version}`;
+  assert.equal(await out('analytics.js'), `Promise.all([import('./assets/insights-consent.js${v}'), import('./assets/insights.js${v}')]);\n`);
+  assert.equal(await out('assets/insights.js'), `import { GAMES } from './insights-catalog.js${v}';\nimport * as deployment from '../deployment.js';\n`);
+  assert.equal(await out('assets/insights-consent.js'), `import { init } from './insights.js${v}';\nimport { pageInfo } from "./insights-catalog.js${v}";\n`);
+  assert.equal(await out('assets/game-bridge.js'), `export const load = () => import('/assets/insights.js${v}');\nimport './helper.js';\n`);
+  assert.equal(await out('index.html'), `<script type="module">import('./assets/insights.js${v}');</script>\n<script type="module" src="https://cdn.example/assets/insights.js"></script>\n`);
+  assert.equal(await out('blog/post/index.html'), `<script type="module" src="/analytics.js${v}"></script>\n`);
+  assert.equal(await out('fogsplit/index.html'), `<script type="module" src="/assets/insights-consent.js${v}"></script>\n<script type="module" src="../assets/insights.js${v}"></script>\n<script type="module" src="./app.js?v=abc123def456"></script>\n`);
+  assert.equal(await out('insights/insights.js'), `import { CTAS } from '/assets/insights-catalog.js${v}';\n// mentions assets/insights.js in prose\n`);
+  assert.equal(await out('assets/insights-catalog.js'), files['assets/insights-catalog.js']);
+
+  // A catalog change changes the version, so a release with new ids is never served a cached catalog.
+  await writeFile(join(dir, 'assets/insights-catalog.js'), "export const GAMES = { synthetic: { funnel: ['started', 'finished'] } };\n");
+  const next = await versionTrackerModules(dir);
+  assert.notEqual(next, version);
+  assert.match(await out('fogsplit/index.html'), new RegExp(`insights-consent\\.js\\?v=${next}"`));
 });

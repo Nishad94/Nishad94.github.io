@@ -666,3 +666,107 @@ test('owner exclusion flag and read depth travel with events', async () => {
   assert.deepEqual(body.events.filter(event => event.n === 'read_depth').map(event => event.d), [25, 50, 75]);
   assert.equal(body.events[0].sec, 'article');
 });
+
+test('a game open across a session change is a quit in the old session and a resumed play in the new one', async () => {
+  for (const path of ['hidden 31 minutes', 'back/forward cache restore after 40 minutes']) {
+    const h = harness({ path: '/fogsplit/' });
+    h.tracker.init();
+    h.load();
+    await h.settle();
+    const first = h.sent[0].body.sid;
+    h.tracker.startGame('fogsplit', { mode: 'sf' });
+    h.tracker.gameMilestone('fogsplit', FOG.funnel[0]);
+    h.advance(10_000);
+    h.tracker.markActive();
+    if (path.startsWith('hidden')) {
+      h.hide();
+      h.advance(31 * 60_000);
+      h.show();
+    } else {
+      h.fire('window', 'pagehide', { persisted: true });
+      h.advance(40 * 60_000);
+      h.fire('window', 'pageshow', { persisted: true });
+    }
+    h.advance(5_000);
+    h.tracker.markActive();
+    assert.equal(h.tracker.endGame('fogsplit', 'complete'), true);
+    h.fire('window', 'pagehide', {});
+    const second = h.sent.at(-1).body.sid;
+    assert.notEqual(second, first, `${path}: a new session after 30 idle minutes`);
+    const events = (sid, n) => h.sent.filter(sent => sent.body.sid === sid).flatMap(sent => sent.body.events).filter(event => event.n === n);
+    const ends = sid => events(sid, 'game_end').map(event => [event.detail, event.last]);
+    assert.equal(events(first, 'game_start').length, 1, path);
+    assert.deepEqual(ends(first), [['quit', FOG.funnel[0]]], `${path}: the old session's play ends once, as a quit at its furthest step`);
+    assert.deepEqual(events(second, 'game_start'), [{ n: 'game_start', item: 'fogsplit', detail: 'sf', r: true }]);
+    assert.deepEqual(ends(second), [['complete', FOG.funnel[0]]], `${path}: the resumed play completes once`);
+    assert.equal(events(second, 'game_end')[0].s, 5, 'idle time is not play time');
+    assert.equal(events(second, 'page_view').length, 1);
+  }
+});
+
+test('a tier that turns consent-required mid-visit drops the ID and continues under an unlinked session', async () => {
+  const h = harness({ path: '/fogsplit/' });
+  h.tracker.init();
+  h.load();
+  await h.settle();
+  const before = h.sent[0].body;
+  assert.match(before.vid, /^[a-f0-9]{32}$/);
+  h.tracker.startGame('fogsplit', { mode: 'sf' });
+  h.response.tier = 'required';
+  h.tracker.flush();
+  await h.settle();
+  assert.equal(h.storage.getItem(STORAGE_KEYS.visitor), null);
+  assert.equal(h.storage.getItem(STORAGE_KEYS.session), null);
+  h.advance(5_000);
+  h.tracker.markActive();
+  h.tracker.flush();
+  const after = h.sent.at(-1).body;
+  assert.equal(after.vid, undefined);
+  assert.equal(after.ctx.new, false);
+  assert.notEqual(after.sid, before.sid, 'the identified session is not continued without its ID');
+  assert.deepEqual(after.events.find(event => event.n === 'game_start'), { n: 'game_start', item: 'fogsplit', detail: 'sf', r: true });
+});
+
+test('tabs sharing a session keep its newest activity time and never overwrite a newer session', async () => {
+  const h = harness();
+  h.tracker.init();
+  h.load();
+  await h.settle();
+  const sid = h.sent[0].body.sid;
+  const record = JSON.parse(h.storage.getItem(STORAGE_KEYS.session));
+  // Another tab sharing the session was active 20 minutes later.
+  h.storage.setItem(STORAGE_KEYS.session, JSON.stringify({ ...record, last: record.last + 20 * 60_000 }));
+  h.advance(25 * 60_000);
+  h.fire('window', 'pagehide', {});
+  assert.equal(JSON.parse(h.storage.getItem(STORAGE_KEYS.session)).last, record.last + 20 * 60_000, 'the idle tab keeps the newer time');
+  // 31 minutes after this tab's last activity, but 11 after the other tab's: the visit continues.
+  h.advance(6 * 60_000);
+  h.tracker.markActive();
+  h.advance(2_000);
+  h.tracker.flush();
+  const body = h.sent.at(-1).body;
+  assert.equal(body.sid, sid);
+  assert.equal(body.events.some(event => event.n === 'page_view'), false);
+  // A newer, different session saved by another tab is left alone.
+  const newer = { id: 'c'.repeat(32), start: record.last, last: record.last + 60 * 60_000, source: 'direct', ref: '' };
+  h.storage.setItem(STORAGE_KEYS.session, JSON.stringify(newer));
+  h.fire('window', 'pagehide', {});
+  assert.deepEqual(JSON.parse(h.storage.getItem(STORAGE_KEYS.session)), newer);
+});
+
+test('read depth milestones restart with a new session', async () => {
+  const h = harness({ path: '/blog/synthetic-post/' });
+  const article = { getBoundingClientRect: () => ({ top: 0, height: 1000 }) };
+  h.tracker.init();
+  h.tracker.watchReadDepth(article);
+  h.load();
+  await h.settle();
+  const first = h.sent[0].body;
+  assert.deepEqual(first.events.filter(event => event.n === 'read_depth').map(event => event.d), [25, 50, 75]);
+  h.advance(31 * 60_000);
+  h.fire('window', 'scroll');
+  h.tracker.flush();
+  const next = h.sent.at(-1).body;
+  assert.notEqual(next.sid, first.sid);
+  assert.deepEqual(next.events.filter(event => event.n === 'read_depth').map(event => event.d), [25, 50, 75]);
+});

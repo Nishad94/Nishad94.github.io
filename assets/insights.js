@@ -252,8 +252,12 @@ export function createTracker(env = {}) {
     const t = now();
     if (!force && t - s.lastSessionWrite < 15000) return;
     const existing = readJson(storage, STORAGE_KEYS.session);
-    const start = existing?.id === s.sid && Number.isFinite(existing.start) ? existing.start : t;
-    const last = Math.min(t, s.lastActivity || t);
+    const same = existing?.id === s.sid;
+    const stored = Number.isFinite(existing?.last) ? existing.last : 0;
+    // Another tab may share this session or have moved on to a newer one: never write older state.
+    if (!same && stored > (s.lastActivity || t)) return;
+    const start = same && Number.isFinite(existing.start) ? existing.start : t;
+    const last = Math.max(same ? Math.min(t, stored) : 0, Math.min(t, s.lastActivity || t));
     if (writeJson(storage, STORAGE_KEYS.session, { id: s.sid, start, last, source: s.source, ref: s.ref })) {
       s.sessionStored = true;
       s.lastSessionWrite = t;
@@ -358,15 +362,34 @@ export function createTracker(env = {}) {
     persistSession(true);
   }
 
+  // After the session ID changes, a running game continues as a resumed play in the new session,
+  // so that session's heartbeats and end match a start. The caller decides whether the old
+  // session's play was closed first.
+  function carryGame(t) {
+    if (!s.game || !sending()) return;
+    s.game.clock = new EngagementClock(t, { visible: visible() });
+    queue({ n: 'game_start', item: s.game.id, detail: s.game.mode, r: true });
+  }
+
   function applyTier(tier) {
     const changed = s.tier !== tier;
     s.tier = tier;
     if (tier === 'required' && s.choice !== 'on') {
       // Counted without any visitor identifier until the visitor allows one; identities
       // stored on an earlier default-tier visit are removed, not reused.
+      const linked = Boolean(s.vid) || s.visitorStored || s.sessionStored;
       s.vid = '';
       s.visitorNew = false;
       clearIdentity();
+      if (linked) {
+        // The tier changed during an identified visit (e.g. a network change): continue under a new
+        // page-local session that cannot be joined to the identified one. Nothing more is sent for it.
+        s.sid = newId(crypto);
+        s.anonSent = false;
+        s.lastExit = '';
+        s.readSent = new Set();
+        carryGame(now());
+      }
     } else if (tier === 'default' && s.choice === '') {
       if (!s.vid) restoreIdentity(now());
       else { persistVisitor(); persistSession(true); }
@@ -444,6 +467,11 @@ export function createTracker(env = {}) {
   function activity() {
     if (!s.started || !s.clock) return;
     const t = now();
+    if (s.lastActivity && t - s.lastActivity > LIMITS.sessionTimeoutMs && sending()) {
+      // Another tab sharing this session may have kept it alive.
+      const shared = s.sessionStored ? readJson(storage, STORAGE_KEYS.session) : null;
+      if (shared?.id === s.sid && Number.isFinite(shared.last) && shared.last > s.lastActivity) s.lastActivity = Math.min(t, shared.last);
+    }
     if (s.lastActivity && t - s.lastActivity > LIMITS.sessionTimeoutMs && sending()) rotateSession(t);
     s.lastActivity = t;
     s.clock.activity(t);
@@ -451,16 +479,24 @@ export function createTracker(env = {}) {
     if (s.sessionStored) persistSession();
   }
 
+  // After 30 idle minutes the visit ends. A game still open ends in that visit as a quit at its
+  // furthest step and continues in the next one as a resumed play.
   function rotateSession(t) {
+    if (s.game) {
+      const played = Math.min(LIMITS.maxEngageSeconds, s.game.clock.take(t));
+      queue({ n: 'game_end', item: s.game.id, detail: 'quit', last: s.game.last, s: played });
+    }
     flush('timeout');
     s.sid = newId(crypto);
     s.source = 'direct';
     s.ref = '';
     s.visitorNew = false;
     s.lastExit = '';
+    s.readSent = new Set();
     s.lastActivity = t;
     s.clock = new EngagementClock(t, { visible: visible() });
     pageView();
+    carryGame(t);
     if (s.visitorStored) persistSession(true);
   }
 
@@ -504,7 +540,7 @@ export function createTracker(env = {}) {
     if (s.game) endActiveGame(s.game.id === game ? 'restart' : 'quit');
     const t = now();
     s.game = {
-      id: game, last: isFunnelStep(game, opts.reached) ? opts.reached : '',
+      id: game, mode, last: isFunnelStep(game, opts.reached) ? opts.reached : '',
       clock: new EngagementClock(t, { visible: visible() })
     };
     s.sentMilestones = new Set([...s.sentMilestones].filter(key => !key.startsWith(game + ':')));
@@ -599,6 +635,9 @@ export function createTracker(env = {}) {
         s.sid = choice === 'off' ? '' : newId(crypto);
         s.anonSent = false;
         s.lastExit = '';
+        s.readSent = new Set();
+        // The old session is not closed: nothing more is sent for an identity being withdrawn.
+        if (choice === 'anon') carryGame(now());
       }
       s.vid = '';
       s.visitorNew = false;
@@ -610,8 +649,9 @@ export function createTracker(env = {}) {
       if (!s.sid) startIdentity(t, { ref: '' });
       // Time while collection was off is discarded, including an active game's.
       s.clock = new EngagementClock(t, { visible: visible() });
-      if (s.game) s.game.clock = new EngagementClock(t, { visible: visible() });
       s.lastExit = '';
+      s.readSent = new Set();
+      carryGame(t);
     }
     if (sending() && s.sid && !s.vid) {
       if (choice === 'on') restoreIdentity(t);
@@ -711,6 +751,8 @@ export function createTracker(env = {}) {
       win.addEventListener('scroll', () => measureDepth(), { passive: true });
       doc.addEventListener('visibilitychange', () => {
         const hidden = doc.visibilityState === 'hidden';
+        // Returning counts as activity, so a visit idle for 30 minutes rotates before engagement resumes.
+        if (!hidden) activity();
         const at = now();
         s.clock?.setVisible(!hidden, at);
         s.game?.clock.setVisible(!hidden, at);
@@ -728,11 +770,11 @@ export function createTracker(env = {}) {
       });
       win.addEventListener('pageshow', event => {
         if (!event?.persisted) return;
+        s.lastExit = '';
+        activity();
         const at = now();
         s.clock?.setVisible(visible(), at);
         s.game?.clock.setVisible(visible(), at);
-        s.lastExit = '';
-        activity();
       });
       doc.addEventListener('click', event => {
         const target = event.target?.closest?.('[data-insights-cta]');

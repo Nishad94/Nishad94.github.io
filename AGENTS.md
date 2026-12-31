@@ -428,6 +428,22 @@ Pages. The rules (issue #121):
   never renamed after they ship. Keep `assets/insights.js` dependency-free (no
   `ads.js`, `control-room.js` or `ai-proxy-compat.js` imports) and its public
   API backward compatible.
+- **Visits and plays:** a visit ends after 30 idle minutes (another tab sharing
+  it keeps it alive). A game still open then ends in that visit as a `quit` at its
+  furthest funnel step and continues in the next as a resumed start (`r: true`).
+  Withdrawing the ID (No thanks/anon) or a mid-visit change to the
+  consent-required tier continues under a new, unlinked session with a resumed
+  start and sends nothing more for the old one. A play left open (page closed, or
+  frozen in the back/forward cache and never restored) counts as a quit at its
+  latest exit's funnel step once the session timeout has passed. Plays and
+  visits crossing midnight UTC are split across daily rollups, and all-time
+  visits/visitors are per-day counts summed (labelled so on the dashboard).
+- **Cache-busting:** `scripts/build-site.mjs` (`versionTrackerModules`) gives
+  every reference to `analytics.js`, `assets/insights.js`,
+  `assets/insights-consent.js`, `assets/insights-catalog.js` and
+  `assets/game-bridge.js`, in any output page or script, one content-hash
+  `?v=`. Import them by plain absolute or relative paths and let the build
+  version them, so every importer shares one module URL; never hand-write `?v=`.
 - **Analytics must never break a page:** the homepage and `analytics.js` load the
   tracker with a dynamic `import()` that swallows failures, and read
   `INSIGHTS_ENDPOINT` through a namespace import of `deployment.js` so a cached
