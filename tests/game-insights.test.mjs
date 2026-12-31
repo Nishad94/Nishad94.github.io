@@ -6,7 +6,7 @@ import { GATES } from '../sev2/curriculum.js';
 import { sev2Funnel, sev2Milestones, sev2Mode, sev2WingFeature } from '../sev2/milestones.js';
 import { createSfStory, advanceSfStory, SF_INTRO, SF_QUESTS } from '../fogsplit/sf-story.js';
 import {
-  FOGSPLIT_FEATURES, FOGSPLIT_FUNNEL, FOGSPLIT_INTERIORS, FOGSPLIT_MODES, fogdexRewardFeature, fogsplitMode, isResumedSfStory, sfStoryMilestones
+  FOGSPLIT_FEATURES, FOGSPLIT_FUNNEL, FOGSPLIT_INTERIORS, FOGSPLIT_MODES, fogdexRewardFeature, fogsplitMode, isGameplayInput, isResumedSfStory, sfStoryMilestones
 } from '../fogsplit/milestones.js';
 import { nightShiftCrewFeatures, nightShiftMilestones } from '../night-shift/milestones.js';
 import { createGameBridge, createRun, furthestStep } from '../assets/game-bridge.js';
@@ -85,6 +85,25 @@ test('FOGSPLIT story milestones follow quest progress and the Fogdex badge', () 
     'lark-met', 'tide-board-read', 'missing-fog-complete', 'first-companion', 'ferry-badge', 'side-quest-complete', 'sf-chapter-complete'
   ]);
   assert.deepEqual(sfStoryMilestones({ ...finished, fogdex: { ...finished.fogdex, badge: false } }).includes('sf-chapter-complete'), false);
+
+  // Fogdex records persist without any story progress, and restoring them resumes the play.
+  const fresh = createSfStory();
+  for (const record of [{ golf: 7 }, { cycling: 41_250 }, { surveyDay: 3, surveyCount: 1 }]) {
+    const restored = createSfStory(JSON.parse(JSON.stringify({ ...fresh, fogdex: { ...fresh.fogdex, ...record } })));
+    assert.equal(isResumedSfStory(restored), true, JSON.stringify(record));
+  }
+});
+
+test('FOGSPLIT counts gameplay input, not links, the Insights control or prompt, or focus keys', () => {
+  const inside = selector => ({ closest: query => query.split(',').some(part => part.trim() === selector) ? {} : null });
+  const canvas = { closest: () => null };
+  assert.equal(isGameplayInput({ type: 'pointerdown', target: canvas }), true);
+  assert.equal(isGameplayInput({ type: 'keydown', key: 'w', target: canvas }), true);
+  assert.equal(isGameplayInput({ type: 'wheel', target: null }), true);
+  for (const selector of ['a[href]', '[data-insights-control]', '[data-insights-prompt]']) {
+    assert.equal(isGameplayInput({ type: 'pointerdown', target: inside(selector) }), false, selector);
+  }
+  for (const key of ['Tab', 'Shift', 'Control', 'Alt', 'Meta']) assert.equal(isGameplayInput({ type: 'keydown', key, target: canvas }), false, key);
 });
 
 test('FOGSPLIT reward mapping keeps only allowlisted feature ids', () => {
@@ -185,43 +204,69 @@ test('game bridge holds calls until the page consent script has started the trac
   page = '/fogsplit/';
   for (const listener of [...listeners]) listener({ page });
   assert.deepEqual(calls, [['fogsplit', { mode: 'sf' }], ['fogsplit', { mode: 'nyc' }]]);
-  assert.equal(listeners.size, 1, 'stays subscribed to notice tracking being turned off');
+  assert.equal(listeners.size, 0, 'unsubscribes once the buffered calls are replayed');
   assert.equal(bridge.startGame('fogsplit', { mode: 'pune' }), true);
 });
 
-test('game bridge sends nothing while tracking is off and forgets a live run when tracking is turned off', async () => {
+test('game bridge pauses a run while tracking is off: its start and end reach the core, its progress does not', async () => {
   const listeners = new Set();
   let status = 'off';
+  let time = 0;
   const calls = [];
-  const record = name => (...args) => { calls.push([name, ...args]); return true; };
+  // Like the core, accepts every call but only reports one as sent while tracking is on.
+  const record = name => (...args) => { calls.push([name, ...args]); return status === 'on'; };
   const core = {
     getInsightsState: () => ({ page: '/night-shift/', status }),
     onInsightsChange(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     startGame: record('startGame'), gameMilestone: record('gameMilestone'), endGame: record('endGame'), markActive: record('markActive')
   };
-  const change = next => { status = next; for (const listener of [...listeners]) listener({ status }); };
-  const bridge = createGameBridge(async () => core);
+  const bridge = createGameBridge(async () => core, () => (time += 10_000));
   bridge.startGame('night-shift', { mode: 'case-001' });
   await bridge.ready();
   assert.equal(bridge.gameMilestone('night-shift', 'shift-started'), false);
   assert.equal(bridge.markActive(), false);
-  assert.deepEqual(calls, [], 'a buffered start and later calls never reach the core while tracking is off');
+  assert.deepEqual(calls, [['startGame', 'night-shift', { mode: 'case-001' }]], 'the core keeps the live play but sends nothing for it');
 
-  change('on');
-  assert.equal(bridge.gameMilestone('night-shift', 'investigation-begun'), false, 'a run started while off stays unreported');
-  assert.equal(bridge.endGame('night-shift', 'quit'), false);
+  // Turning tracking on: the core itself continues that play as a resumed run.
+  status = 'on';
+  assert.equal(bridge.gameMilestone('night-shift', 'investigation-begun'), true);
+  assert.equal(bridge.markActive(), true);
+  status = 'off';
+  assert.equal(bridge.gameMilestone('night-shift', 'first-exhibit'), false, 'progress while off is never forwarded');
+  assert.equal(bridge.markActive(), false);
+  assert.equal(bridge.endGame('night-shift', 'complete'), false, 'the end reaches the core, which sends nothing while off');
+  status = 'on';
+  assert.equal(bridge.markActive(), false, 'without a live run, passive activity is not forwarded');
+  assert.equal(bridge.gameMilestone('night-shift', 'case-solved'), false, 'an ended run reports nothing more');
+  assert.equal(bridge.endGame('night-shift', 'quit'), false, 'and never ends twice');
+  assert.deepEqual(calls.slice(1), [
+    ['gameMilestone', 'night-shift', 'investigation-begun'], ['markActive'], ['endGame', 'night-shift', 'complete']
+  ]);
+});
+
+test('game bridge reports nothing for a run whose start the core rejected or threw on', async () => {
+  let status = 'on';
+  let time = 0;
+  const calls = [];
+  const record = name => (...args) => { calls.push([name, ...args]); return true; };
+  const core = {
+    getInsightsState: () => ({ page: '/sev2/', status }),
+    startGame: () => false, gameMilestone: record('gameMilestone'), endGame: record('endGame'), markActive: record('markActive')
+  };
+  const bridge = createGameBridge(async () => core, () => (time += 10_000));
+  await bridge.ready();
+  assert.equal(bridge.startGame('sev2', { mode: 'unknown-wing' }), false);
+  assert.equal(bridge.gameMilestone('sev2', 'citadel-entered'), false);
+  assert.equal(bridge.markActive(), false);
+  assert.equal(bridge.endGame('sev2', 'quit'), false, 'no orphan game_end for a rejected start');
+
+  status = 'off';
+  core.startGame = () => { throw new Error('boom'); };
+  assert.equal(bridge.startGame('sev2', { mode: 'pune' }), false);
+  status = 'on';
+  assert.equal(bridge.gameMilestone('sev2', 'citadel-entered'), false);
+  assert.equal(bridge.endGame('sev2', 'quit'), false);
   assert.deepEqual(calls, []);
-
-  assert.equal(bridge.startGame('night-shift', { mode: 'case-001' }), true);
-  assert.equal(bridge.gameMilestone('night-shift', 'shift-started'), true);
-  change('off');
-  assert.deepEqual(calls.at(-1), ['endGame', 'night-shift', 'quit'], 'the core drops its live run while not sending');
-  const forwarded = calls.length;
-  change('on');
-  assert.equal(bridge.gameMilestone('night-shift', 'first-exhibit'), false, 'turning tracking back on does not resume the run');
-  assert.equal(bridge.endGame('night-shift', 'complete'), false);
-  change('blocked');
-  assert.equal(calls.length, forwarded);
 });
 
 test('game bridge drops everything when the core is blocked or throws, and caps its buffer', async () => {
@@ -254,9 +299,12 @@ test('game bridge drops everything when the core is blocked or throws, and caps 
 test('game bridge throttles markActive and picks the furthest funnel step to seed a resumed run', async () => {
   let time = 0;
   let active = 0;
-  const core = { getInsightsState: () => ({ page: '/sev2/', status: 'on' }), markActive: () => { active++; return true; } };
+  const core = {
+    getInsightsState: () => ({ page: '/sev2/', status: 'on' }), startGame: () => true, markActive: () => { active++; return true; }
+  };
   const bridge = createGameBridge(async () => core, () => time);
   await bridge.ready();
+  bridge.startGame('sev2', { mode: 'pune' });
   assert.equal(bridge.markActive(), true);
   time = 9_999;
   assert.equal(bridge.markActive(), false);

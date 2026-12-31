@@ -22,11 +22,22 @@ export function fogsplitMode(mapId) {
   return FOGSPLIT_MODES.includes(mapId) ? mapId : 'sf';
 }
 
-// Story progress is resumable from localStorage; the in-memory field journal is not.
+// Story progress and Fogdex records (sightings, companions, badge, survey stamps, golf and cycling scores)
+// are resumable from localStorage; the in-memory field journal is not.
 export function isResumedSfStory(state) {
   const fogdex = state?.fogdex ?? {};
-  return (state?.progress?.[SF_INTRO] ?? 0) > 0 || (fogdex.sightings?.length ?? 0) > 0 ||
-    Object.keys(state?.progress ?? {}).length > 1;
+  return (state?.progress?.[SF_INTRO] ?? 0) > 0 || Object.keys(state?.progress ?? {}).length > 1 ||
+    (fogdex.sightings?.length ?? 0) > 0 || (fogdex.companions?.length ?? 0) > 0 || Boolean(fogdex.badge) ||
+    (fogdex.surveyCount ?? 0) > 0 || fogdex.golf != null || fogdex.cycling != null;
+}
+
+// Input that isn't gameplay: leaving through a link, the Insights control or its consent prompt, and
+// focus or modifier keys.
+const NOT_GAMEPLAY_KEYS = new Set(['Tab', 'Shift', 'Control', 'Alt', 'Meta']);
+export function isGameplayInput(event) {
+  const target = event?.target;
+  if (typeof target?.closest === 'function' && target.closest('a[href], [data-insights-control], [data-insights-prompt]')) return false;
+  return !(event?.type === 'keydown' && NOT_GAMEPLAY_KEYS.has(event.key));
 }
 
 export function sfStoryMilestones(state) {

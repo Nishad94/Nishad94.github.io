@@ -16,7 +16,7 @@ import { createSubway, currentSubwayStop, SUBWAY_STATIONS } from './subway.js';
 import { mountCarriage } from './carriage.js';
 import { attachSfStory } from './sf-story-ui.js';
 import { startGame, reportMilestones, furthestStep, keepActiveWhile } from '../assets/game-bridge.js';
-import { FOGSPLIT_FUNNEL, fogsplitMode, isResumedSfStory, sfStoryMilestones, fogdexRewardFeature } from './milestones.js';
+import { FOGSPLIT_FUNNEL, fogsplitMode, isGameplayInput, isResumedSfStory, sfStoryMilestones, fogdexRewardFeature } from './milestones.js';
 import {
   createJournalState,
   recordInteriorVisit,
@@ -216,7 +216,8 @@ function trackSfStory() {
   } catch { /* Insights never interrupt play. */ }
 }
 
-// The run starts in the first city that actually loads; later switches are city-* features.
+// The run starts in the first city that actually loads. Every city a run visits, including the first, is a
+// city-* feature (sent once per run), so city reach doesn't depend on the order of switches.
 function trackCity(mapId) {
   try {
     if (insights.pendingMap && mapId !== insights.pendingMap) return;
@@ -225,9 +226,11 @@ function trackCity(mapId) {
       const story = sfStory.getProgress();
       for (const id of sfStoryMilestones(story)) insights.seen.add(id);
       insights.started = true;
+      const mode = fogsplitMode(mapId);
       startGame('fogsplit', {
-        mode: fogsplitMode(mapId), resumed: isResumedSfStory(story), reached: furthestStep(FOGSPLIT_FUNNEL, insights.seen)
+        mode, resumed: isResumedSfStory(story), reached: furthestStep(FOGSPLIT_FUNNEL, insights.seen)
       });
+      fogMilestone(`city-${mode}`);
       for (const id of insights.early.splice(0)) fogMilestone(id);
     } else if (mapId !== insights.city) {
       fogMilestone(`city-${mapId}`);
@@ -237,13 +240,10 @@ function trackCity(mapId) {
 }
 
 // Any gameplay input counts as the first interaction: the 3D view, HUD, story panel, landmark labels or
-// keys. Leaving through a link, Tab focus moves and the Insights control itself don't.
+// keys. Leaving through a link, Tab focus moves and the Insights control or prompt don't.
 const FIRST_INPUT = ['pointerdown', 'wheel', 'keydown'];
-const NOT_GAMEPLAY_KEYS = new Set(['Tab', 'Shift', 'Control', 'Alt', 'Meta']);
 function firstInteraction(event) {
-  const target = event.target instanceof Element ? event.target : null;
-  if (target?.closest('a[href], [data-insights-control]')) return;
-  if (event.type === 'keydown' && NOT_GAMEPLAY_KEYS.has(event.key)) return;
+  if (!isGameplayInput(event)) return;
   for (const type of FIRST_INPUT) document.removeEventListener(type, firstInteraction, true);
   fogMilestone('first-interaction');
 }

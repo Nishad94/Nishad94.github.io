@@ -170,6 +170,31 @@ test.describe('game insights', () => {
     expect(tracker.probes).toEqual([]);
   });
 
+  test('Turning tracking off pauses a Night Shift run, and turning it back on continues it as a resumed play', async ({ page, baseURL }) => {
+    test.setTimeout(90_000);
+    const tracker = await trackGame(page, baseURL);
+    await page.goto(`${PREVIEW_ORIGIN}/night-shift/`);
+    await page.locator('#setup').click();
+    await page.getByRole('button', { name: 'Start shift' }).click();
+    await page.getByRole('button', { name: 'Begin investigation' }).click();
+    await expect.poll(async () => (await tracker.state())?.sent ?? []).toContain('night-shift:investigation-begun');
+    // Turning tracking off discards anything not yet sent, so send the run so far first.
+    await page.evaluate(key => globalThis[Symbol.for(key)].flush('interval'), TRACKER_KEY);
+    await expect.poll(() => count(tracker, 'game_milestone', 'night-shift', 'investigation-begun')).toBe(1);
+    const control = page.locator('[data-insights-control]');
+    await control.getByRole('button', { name: 'Turn off' }).click();
+    await page.locator('#camera').click();
+    await control.getByRole('button', { name: 'Turn on' }).click();
+    await page.locator('#book').click();
+    await expect.poll(async () => (await tracker.state())?.sent ?? []).toContain('night-shift:notebook-opened');
+    await tracker.pagehide();
+    await expect.poll(() => gameEnds(tracker, 'night-shift'), { timeout: 30_000 }).toEqual([ended('quit', 'investigation-begun')]);
+    const starts = (await tracker.events()).filter(event => event.n === 'game_start' && event.item === 'night-shift');
+    expect(starts.map(event => event.r), 'the same play continues as a resumed run').toEqual([false, true]);
+    expect(await count(tracker, 'game_milestone', 'night-shift', 'camera-toggled'), 'nothing done while off is reported').toBe(0);
+    expect(await count(tracker, 'game_milestone', 'night-shift', 'notebook-opened')).toBe(1);
+  });
+
   test('SEV-1 starts when the arrival card is skipped and reports the drive-in', async ({ page, baseURL }) => {
     await stubThree(page, './sev1.spec.js');
     const tracker = await trackGame(page, baseURL);
@@ -196,15 +221,17 @@ test.describe('game insights', () => {
     expect(await count(tracker, 'game_milestone', 'sev1', 'phone-mode-toggled')).toBe(1);
   });
 
-  test('SEV-2 reports the entry wing and opening the Python IDE', async ({ page, baseURL }) => {
+  test('SEV-2 reports the entry wing, a Staff Hint and opening the Python IDE', async ({ page, baseURL }) => {
     await stubThree(page, './sev2.spec.js');
     const tracker = await trackGame(page, baseURL);
     await page.goto(`${PREVIEW_ORIGIN}/sev2/`);
     await page.click('#btn-enter-citadel');
     await expect(page.locator('#hud-top')).toBeVisible();
+    await page.click('#btn-goal-hint');
     await page.evaluate(() => window.__citadel.openCoding('py_rate_limiter'));
     await expect(page.locator('#py-code-editor')).toBeVisible();
-    await expectRun(tracker, 'sev2', { mode: 'pune', milestones: ['citadel-entered', 'ide-opened'], last: 'ide-opened' });
+    await expectRun(tracker, 'sev2', { mode: 'pune', milestones: ['citadel-entered', 'hint-used', 'ide-opened'], last: 'ide-opened' });
+    expect(await count(tracker, 'game_milestone', 'sev2', 'guide-used'), 'a Staff Hint is not Walk to Objective').toBe(0);
   });
 
   test('Night Shift counts dismissing the dispatch with Esc as beginning the investigation', async ({ page, baseURL }) => {
@@ -301,7 +328,7 @@ test.describe('game insights', () => {
     await page.locator('#btn-journal').click();
     await page.locator('#btn-fogdex').click();
     await expectRun(tracker, 'fogsplit', {
-      mode: 'sf', milestones: ['first-interaction', 'journal-opened', 'fogdex-opened'], last: 'first-interaction'
+      mode: 'sf', milestones: ['city-sf', 'first-interaction', 'journal-opened', 'fogdex-opened'], last: 'first-interaction'
     });
     expect(await count(tracker, 'game_milestone', 'fogsplit', 'story-opened'), 'opening Fogdex is not opening the story').toBe(0);
   });

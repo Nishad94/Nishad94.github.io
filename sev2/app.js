@@ -1790,7 +1790,7 @@ actionBtn.addEventListener('click', () => {
 
 btnGoalHint.addEventListener('click', () => {
   audio.unlock();
-  sev2Feature('guide-used');
+  sev2Feature('hint-used');
   audio.playUiClick?.();
   const target = getTargetCoords(latestGuidance?.targetEntityId);
   showToast(target ? `💡 Head to ${target.name} — ${latestGuidance.whisper}` : latestGuidance?.whisper || 'Explore Triple Point!');

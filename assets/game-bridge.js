@@ -1,5 +1,5 @@
 // Connects the games to the shared insights core without a static import: if the core is blocked,
-// fails to load or tracking is off, every call stays a harmless no-op and the game keeps running.
+// fails to load or tracking is off, every call sends nothing, never throws and the game keeps running.
 const MAX_QUEUE = 32;
 const ACTIVE_EVERY_MS = 10_000;
 
@@ -11,8 +11,10 @@ export function createGameBridge(load = () => import('/assets/insights.js'), now
   let loading = null;
   let lastActive = -Infinity;
   const queue = [];
-  // Games whose current run reached the core while tracking was on. Only those runs report anything,
-  // so a run started while tracking was off, blocked or disabled never uploads its time or drop-off point.
+  // Games whose current run the core accepted. Run boundaries (start, end) always reach the core: while
+  // tracking is off it sends nothing and only notes which play is live, so if tracking is turned back on
+  // it continues that play as a resumed run and discards the time in between. Progress and activity reach
+  // the core only while tracking is on, and only for an accepted run, so nothing done while off is reported.
   const runs = new Map();
 
   function state(tracker) {
@@ -27,48 +29,48 @@ export function createGameBridge(load = () => import('/assets/insights.js'), now
   const started = tracker => Boolean(state(tracker).page);
   const tracking = () => state(core).status === 'on';
 
+  // true when the core accepted the call, false when it declined, null when it threw.
   function invoke(name, args) {
     try {
       return core[name]?.(...args) === true;
     } catch {
-      return false;
+      return null;
     }
   }
 
   // Decided when a call reaches the core (buffered calls replay through here too), not when the game made it.
   function forward(name, args) {
     const on = tracking();
+    const game = args[0];
     if (name === 'startGame') {
-      runs.set(args[0], on);
-      return on && invoke(name, args);
+      const result = invoke(name, args);
+      // While tracking is on the core confirms an accepted start. While it is off the core returns false
+      // even for a start it keeps, so there only a throw rejects the run.
+      runs.set(game, on ? result === true : result !== null);
+      return on && result === true;
     }
-    if (!on || (name !== 'markActive' && runs.get(args[0]) !== true)) return false;
-    return invoke(name, args);
-  }
-
-  // Turning tracking off discards the live run inside the core. Nothing is sent, because the core is no
-  // longer sending; it only forgets the run's clock and progress. Later calls for that run stay dropped,
-  // even if tracking is turned back on, until the game starts a new run.
-  function forgetRuns() {
-    if (tracking()) return;
-    for (const [game, tracked] of runs) {
-      if (!tracked) continue;
-      runs.set(game, false);
-      invoke('endGame', [game, 'quit']);
+    if (name === 'endGame') {
+      const live = runs.get(game) === true;
+      runs.delete(game);
+      return live && invoke(name, args) === true;
     }
+    if (!on) return false;
+    if (name === 'markActive') return [...runs.values()].includes(true) && invoke(name, args) === true;
+    return runs.get(game) === true && invoke(name, args) === true;
   }
 
   function connect() {
     loading ??= Promise.resolve().then(load).then(module => {
       const tracker = module ?? {};
+      let stop = null;
       const replay = () => {
+        if (typeof stop === 'function') stop();
         core = tracker;
         for (const [name, args] of queue.splice(0)) forward(name, args);
       };
       if (typeof tracker.onInsightsChange !== 'function') return replay();
-      tracker.onInsightsChange(() => {
-        if (core) return forgetRuns();
-        if (started(tracker)) replay();
+      stop = tracker.onInsightsChange(() => {
+        if (!core && started(tracker)) replay();
       });
       if (started(tracker)) replay();
     }, () => {
