@@ -96,6 +96,13 @@ function fixture(t, mode = 'on') {
   return { db, env, ctx, source, route, calls, fanout, get, send, job, seed, run, id };
 }
 
+test('deployment supports rejecting upstream redirects', () => {
+  const config = readFileSync(new URL('../worker/studio-webhook-wrangler.toml', import.meta.url), 'utf8');
+  const flags = JSON.parse(config.match(/^compatibility_flags\s*=\s*(\[[^\r\n]*\])/m)[1]);
+  assert.ok(flags.includes('nodejs_compat'), 'Dispatcher requires Node.js compatibility support');
+  assert.ok(flags.includes('fetch_redirect_error'), "GitHub and Analytics require redirect: 'error' support");
+});
+
 test('signed trusted intake is idempotent, filters untrusted, held and forked PRs and never stores bodies', async t => {
   const { db, send, calls } = fixture(t);
   const delivery = randomUUID();
