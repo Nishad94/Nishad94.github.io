@@ -9,8 +9,8 @@
 //
 // Analytics Engine layout (dataset nishad_site_events, one data point per accepted event).
 // Report and rollup queries depend on it: append new columns, never repurpose existing ones.
-//   index1  vid when kept, otherwise sid (sampling key only: reports count visitors per session,
-//           keyed by the session's permitted vid if any row carried one, else its sid)
+//   index1  random per-row write key to avoid write-time sampling of bursts within a batch;
+//           never used for reporting (older rows used vid or sid)
 //   blob1   event name                     blob9   device
 //   blob2   page path                      blob10  os family
 //   blob3   section ('' when absent)       blob11  in-app browser
@@ -163,7 +163,7 @@ function dataPoint(event, batch, keepVid, tier, country, sid) {
   const { ctx } = batch;
   const vid = keepVid ? batch.vid : '';
   return {
-    indexes: [vid || sid],
+    indexes: [randomHex(16)],
     blobs: [
       event.n, ctx.page, event.sec || '', event.item || '',
       event.n === N.read_depth ? String(event.d) : event.detail || '',
@@ -340,10 +340,10 @@ function simpleSql(win, byDay, spec) {
 const dayParts = byDay => byDay ? [`${DAY} AS k_day, `, 'k_day, '] : ['', ''];
 const perDay = byDay => byDay ? ' GROUP BY k_day ORDER BY k_day' : '';
 
-// Identities are counted, never weighted: Analytics Engine samples rows within an index, so one
-// session or visitor with _sample_interval 10 is still one. Event counts and seconds stay weighted.
+// Identities are counted, never weighted: a session or visitor observed on a row with
+// _sample_interval 10 is still one. Event counts and seconds stay weighted.
 // A session's visitor key is the permitted visitor ID if any of its rows carried one (e.g. after
-// Allow, when its earlier ID-free rows were keyed by the session ID), otherwise the session ID.
+// Allow, when earlier rows had no visitor ID), otherwise the session ID.
 const VISITOR_KEY = 'argMax(if(double4 > 0, blob7, blob6), double4)';
 const PAGEVIEWS = `sumIf(${SI}, blob1 = ${Q.page_view})`;
 
