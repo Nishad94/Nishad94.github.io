@@ -157,7 +157,7 @@ export const PROJECTS = [
   { name: 'Streaming ML ingestion', blurb: 'REST ingest, Spark Structured Streaming and TensorFlow model execution for sensor data (summer internship).' },
   { name: 'Reporting framework', blurb: 'Metadata-driven report generation + Apache Storm real-time ETL (enterprise security software).' },
   { name: 'Command search & reuse', blurb: 'C++ command search/pin and parametric command reuse in a CAD application (internship).' },
-  { name: 'nishad://multiverse (this site)', blurb: 'A static personal site framing life as a git graph, with Mac-hosted Qwen through llama.cpp, a WebLLM/WebGPU fallback, optional BYOK OpenAI, and a private Go/PostgreSQL analytics engine.' },
+  { name: 'nishad://multiverse (this site)', blurb: 'A static personal site framing life as a git graph, with Mac-hosted Qwen through llama.cpp, a WebLLM/WebGPU fallback, optional BYOK OpenAI, and privacy-bounded Insights analytics on a Cloudflare Worker.' },
   { name: 'Browser games (FOGSPLIT, SEV-1, SEV-2)', blurb: 'Playable 3D systems-thinking games built in public at nishad.ai/fogsplit, /sev1 and /sev2.' }
 ];
 
@@ -166,7 +166,7 @@ export const ARCHITECTURE_RECEIPTS = [
   'Cloudflare Worker adapter preserving chat SSE while requiring confirmed JSON completion for structured reports.',
   'Loopback-only Python gateway to llama.cpp/Qwen on the owner’s Mac, with authentication, origin, payload, queue, quota, timeout, and concurrency controls.',
   'In-browser WebGPU fallback with no visitor API key required.',
-  'Consent-first private analytics built in Go and PostgreSQL with immutable GitHub owner authorization.'
+  'Privacy-bounded Insights analytics: a Cloudflare Worker with Analytics Engine events and D1 daily rollups, on by default with a Turn off control, opt-in IDs in the EU/EEA/UK/CH, no IPs or fingerprints stored, and an owner-only dashboard.'
 ];
 
 export const TECHNICAL_BRIEF = `================================================================================
@@ -174,7 +174,7 @@ NISHAD // BUILDER NOTES
 ================================================================================
 [Core]     MS in AI/NLP; 8+ years of backend and platform engineering
 [Scale]    Distributed systems: Twitter Kafka platform -> cloud/edge platforms
-[Build]    nishad.ai: Qwen/llama.cpp gateway, WebGPU fallback, Go/Postgres analytics
+[Build]    nishad.ai: Qwen/llama.cpp gateway, WebGPU fallback, Cloudflare Insights analytics
 [Systems]  Kafka Observer, tenant rate limiting, streaming ML ingestion, real-time reporting
 [Tech]     Scala, Java, C++, Python, Kafka, Spark, Kubernetes, Azure, AI/ML infrastructure
 ================================================================================
@@ -198,7 +198,7 @@ export const LORE = {
   motto: 'One life. Many branches.',
   gmailHypothesis: 'A running joke that Nishad\'s Gmail inbox behaves like a Monte Carlo simulator for career/geography — recruiter pings, offers, and relocation threads appear right when life hits equilibrium, as if the universe keeps offering new git branches.',
   toffee: 'Toffee is the site\'s mascot: a cat who serves as the least-qualified site-reliability engineer.',
-  siteFacts: 'The site is a static HTML/CSS/JS application on GitHub Pages at nishad.ai. It has an interactive terminal, a branch-topology graph, alternate-timeline write-ups, Mac-hosted Qwen through llama.cpp and a narrow authenticated Cloudflare/gateway boundary, a WebGPU fallback, Spotify report experiments, public privacy-safe inference metrics, and a private Go/PostgreSQL analytics engine. "main is protected; force push disabled" is a running gag.'
+  siteFacts: 'The site is a static HTML/CSS/JS application on GitHub Pages at nishad.ai. It has an interactive terminal, a branch-topology graph, alternate-timeline write-ups, Mac-hosted Qwen through llama.cpp and a narrow authenticated Cloudflare/gateway boundary, a WebGPU fallback, Spotify report experiments, public privacy-safe inference metrics, and privacy-bounded Insights analytics (a Cloudflare Worker with an owner-only dashboard; on by default with a Turn off control, opt-in visitor IDs in the EU/EEA/UK/CH). "main is protected; force push disabled" is a running gag.'
 };
 
 // Shared privacy rule appended to every personal-profile prompt so the terminal

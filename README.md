@@ -18,7 +18,7 @@ Branching Hypothesis," an interactive shell, and an in-browser LLM you can talk 
   a narrow Cloudflare-to-loopback gateway, with browser-local WebLLM/WebGPU fallback
   and an optional bring-your-own-key path to the OpenAI API.
 
-The public site stays static. Optional AI and private analytics services are separate.
+The public site stays static. Optional AI and Insights analytics services are separate Workers.
 
 The semantic router distinguishes general questions from questions about Nishad
 or this site. General answers use a separate general-purpose prompt, no profile
@@ -72,27 +72,40 @@ For a complete **local-only** site trial with laptop chat and live metrics, run
 credentials server-side and contacts only loopback; no Mac or public tunnel is
 needed. See [new-machine bootstrap and recovery](MEMORY.md).
 
-### Private website metrics
+### Insights analytics
 
-Canonical owner sign-in URL: **https://private.nishad.ai/dashboard_metrics**.
-The public **https://nishad.ai/dashboard_metrics** entry is a launcher alias.
+Insights measures traction, what visitors enjoy on the site and in the games, and
+where they drop off ([issue #121](https://github.com/Nishad94/Nishad94.github.io/issues/121)).
 
-`dashboard/` is a separate Go service, not part of GitHub Pages. GitHub
-owner-only authentication protects aggregate reports, charts and a locally
-bundled world map. A narrow PostgreSQL collector measures consenting public
-visitors without fingerprinting. There is no file browser, device connector or
-OpenClaw integration. See [setup and privacy boundaries](dashboard/README.md).
+- **Tracker:** `assets/insights.js` (dependency-free core) and
+  `assets/insights-consent.js` (Turn off control and EU prompt) load on the
+  homepage, blog, articles, games and Studio. They record page views, homepage
+  sections, engaged time (visible and active within 30 s), article read depth,
+  allowlisted CTA clicks, allowlisted terminal command names, game start /
+  progress / end and the last section before leaving. Batches are sent at most
+  once a minute, plus on section change, tab hide and page hide.
+- **Privacy:** on by default with a **Turn off** control; Global Privacy Control
+  and Do Not Track send nothing; EU/EEA/UK/CH visitors are counted with no stored
+  ID until they accept a one-time prompt. IDs are random (90-day visitor,
+  30-minute session); no fingerprints, cookies or stored IPs. Every value is
+  allowlisted in `assets/insights-catalog.js`. Details:
+  [analytics-privacy.html](analytics-privacy.html).
+- **Collection:** the separate `nishad-insights` Cloudflare Worker
+  (`worker/insights-worker.js`) writes to Analytics Engine (three-month
+  retention) and rolls daily aggregates without IDs into D1 at 00:30 UTC.
+  Deploy and rollback: [worker/README.md](worker/README.md#insights-worker-nishad-insights).
+- **Dashboards:** the public Activity tab shows headline totals from
+  `/v1/public`. The owner-only **https://nishad.ai/insights/** page (the
+  `/dashboard_metrics` alias redirects there) asks for the owner key, keeps it
+  in sessionStorage and shows traction, sources, sections, games (funnel, quit
+  points, loved features, modes, play time), drop-off, blog reading, terminal
+  use, countries, devices including the iPhone vs Android split, and CTA clicks
+  for today, 7, 30 or 90 days, or all time. "Exclude my visits" tags this
+  browser's events as the owner's.
 
-Public integration is configured in `deployment.js`; empty values disable it.
-`/dashboard_metrics` is only a public launcher that
-redirects to the authenticated private backend; Pages itself cannot protect
-that path. The homepage/blog tracker is opt-in, records approved public pages
-only, and uses random daily browser IDs rather than fingerprints. See
-`analytics-privacy.html` for collection, retention and withdrawal details.
-No backend services, credentials or analytics data are copied to `_site/`.
-The existing Pages workflow publishes only static integration; backend deployment
-is separate. Initially countries are Unknown until local GeoIP is configured, and
-the owner has accepted launching without backups.
+The earlier self-hosted Go + PostgreSQL dashboard in `dashboard/` is inactive;
+its `deployment.js` URLs are empty. No credentials or analytics data are copied
+to `_site/`.
 
 ---
 
@@ -690,8 +703,8 @@ BYOK/browser-local mode; a temporary HTTP(S) URL can select a mock gateway.
 
 The primary navigation links to Blog (`/blog/`) alongside Home, Story, Lore,
 Music, Work, Activity, Terminal and the runtime-added Control room. Activity is
-a hash-routed view combining build-time public Git history with five-minute-cached,
-consent-only visitor aggregates from Cloudflare Analytics Engine. Blog uses normal page
+a hash-routed view combining build-time public Git history with five-minute-cached
+Insights headline totals (views and visitors). Blog uses normal page
 navigation, not the hash router, and keeps its text label visible at every
 breakpoint. The mobile bottom bar includes all destinations. Existing `#section`
 links, Builder Mode, the daily branch and visit streak still work.

@@ -44,7 +44,7 @@ await page.route('https://api.spotify.com/v1/**', route => {
   const items = url.includes('/artists') ? sample.artists : sample.tracks;
   return route.fulfill({ json: { items } });
 });
-await page.route('**/collect', route => {
+await page.route(url => url.pathname === '/collect' || url.pathname === '/v1/e', route => {
   analyticsAttempts.push(route.request().url());
   return route.abort();
 });

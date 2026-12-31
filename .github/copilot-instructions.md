@@ -38,7 +38,7 @@ Static personal site, interactive AI terminal, technical blog, 3D engineering ga
   - **3D Games (`/sev1/`, `/sev2/`, `/fogsplit/`):** Primary AI via Cloudflare Workers AI (`worker/sev1-ai-worker.js`) with automatic SSE failover to `INFERENCE_CHAT_ENDPOINT`.
   - **Game AI Studio (`/studio/`, `/studio/boards/`):** Built via `scripts/studio-server.mjs` and `scripts/studio-boards.mjs`. Private runs, plans, custom agents, and checkpoints stay outside Pages output.
   - **Spotify POC (`spotify.js`, `spotify-ui.js`, `spotify-callback.html`):** Browser-only PKCE (`127.0.0.1:8000/spotify-callback.html` locally), explicit per-request AI consent, synthetic fixtures only in tests, never mixed into `ontology.js`.
-  - **Private analytics (`dashboard/`, `analytics.js`):** Isolated Go + PostgreSQL backend outside Pages. `analytics.js` is opt-in, catalog-allowlisted, honors DNT/GPC, and must not be added to private views, callbacks, or 404s.
+  - **Insights analytics (`assets/insights*.js`, `worker/insights-worker.js`, `/insights/`):** Separate `nishad-insights` Cloudflare Worker (Analytics Engine + D1 rollups). Default-on with a Turn off control; GPC/DNT send nothing; EU/EEA/UK/CH get no stored ID until they allow it. Every id comes from the `assets/insights-catalog.js` allowlist; no fingerprints, stored IPs, typed text, raw events or IDs in reports. Never load the tracker on `/insights/`, `/metrics/`, callbacks or 404s. The Go `dashboard/` is inactive (keep its tests passing). See `AGENTS.md`.
 
 ## Static Build & GitHub Pages Cache-Busting
 

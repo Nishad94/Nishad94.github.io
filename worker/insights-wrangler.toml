@@ -1,0 +1,25 @@
+name = "nishad-insights"
+main = "insights-worker.js"
+compatibility_date = "2026-10-01"
+workers_dev = true
+preview_urls = false
+
+# No [vars] here on purpose. CF_ACCOUNT_ID is a plain variable set remotely
+# (deploy with --keep-vars). ANALYTICS_READ_TOKEN (Analytics Engine read) and
+# INSIGHTS_OWNER_TOKEN (owner report key) are set with `wrangler secret put`.
+# Never commit their values. Schema: worker/insights.sql.
+
+[triggers]
+crons = ["30 0 * * *"]
+
+[observability]
+enabled = false
+
+[[analytics_engine_datasets]]
+binding = "EVENTS"
+dataset = "nishad_site_events"
+
+[[d1_databases]]
+binding = "ROLLUPS"
+database_name = "nishad-insights-rollups"
+database_id = "9f2a6150-2874-4e55-8a9f-a5f6b4b18020"

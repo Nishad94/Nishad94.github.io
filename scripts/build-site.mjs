@@ -1,6 +1,6 @@
 import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
@@ -11,7 +11,7 @@ import javascript from 'highlight.js/lib/languages/javascript';
 import typescript from 'highlight.js/lib/languages/typescript';
 import json from 'highlight.js/lib/languages/json';
 import python from 'highlight.js/lib/languages/python';
-import { PRIVATE_DASHBOARD_ORIGIN, ANALYTICS_ENDPOINT, PUBLIC_ACTIVITY_ENDPOINT } from '../deployment.js';
+import { ANALYTICS_ENDPOINT, INSIGHTS_ENDPOINT } from '../deployment.js';
 import { collectAgentCatalog, collectSkillCatalog } from './studio-server.mjs';
 import { publishedRuns } from './studio-history.mjs';
 import { fetchBoardsSnapshot } from './studio-boards.mjs';
@@ -224,7 +224,7 @@ export function renderBlog(allPosts) {
     })
   }) + '\n');
   files.set('analytics-pages.json', JSON.stringify(publicPageCatalog(posts)) + '\n');
-  files.set('dashboard_metrics/index.html', renderMetricsEntry(PRIVATE_DASHBOARD_ORIGIN));
+  files.set('dashboard_metrics/index.html', renderMetricsEntry());
   const listing = posts.length
     ? `<ol class="post-list">${posts.map(post => `<li><article>\n${date(post)}<h2><a href="/blog/${post.slug}/">${escape(post.title)}</a></h2>\n<p>${escape(post.description)}</p>${tags(post)}\n</article></li>`).join('\n')}</ol>`
     : '<section class="empty-state" aria-labelledby="empty-title"><h2 id="empty-title">No posts published yet</h2><p>This is the home for Nishad\'s technical writing. Check back for the first article.</p></section>';
@@ -251,19 +251,16 @@ export function renderBlog(allPosts) {
 export function publicPageCatalog(posts) {
   return Object.fromEntries([
     ['/', 'Home'], ['/blog/', 'Technical blog'],
+    ['/fogsplit/', 'FOGSPLIT'], ['/sev1/', 'SEV-1'], ['/sev2/', 'SEV-2'], ['/night-shift/', 'Night Shift'],
+    ['/studio/', 'Game AI Studio'],
     ...posts.filter(post => !post.draft).map(post => [`/blog/${post.slug}/`, post.title])
   ]);
 }
 
-export function renderMetricsEntry(privateOrigin) {
-  if (privateOrigin) {
-    const url = new URL(privateOrigin);
-    if (url.protocol !== 'https:' || url.origin !== privateOrigin || url.username || url.password) {
-      throw new Error('Private dashboard must be a bare HTTPS origin');
-    }
-  }
-  const target = privateOrigin ? `${privateOrigin}/dashboard_metrics` : '';
-  return `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">\n<title>Private website metrics</title>\n${target ? `<meta http-equiv="refresh" content="0;url=${escape(target)}">` : ''}\n</head><body><h1>Private website metrics</h1>\n${target ? `<p>Continue to the <a href="${escape(target)}" rel="noreferrer">sign-in-protected dashboard</a>.</p>` : '<p>The private dashboard is not configured yet. No analytics results are published here.</p>'}\n<p><a href="/">Back to nishad.ai</a></p></body></html>\n`;
+// The owner-only Insights dashboard lives at /insights/; this alias is a constant
+// same-site redirect and never a report.
+export function renderMetricsEntry() {
+  return `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">\n<title>Private website metrics</title>\n<meta http-equiv="refresh" content="0;url=/insights/">\n</head><body><h1>Private website metrics</h1>\n<p>Continue to the <a href="/insights/">owner-only Insights dashboard</a>.</p>\n<p><a href="/">Back to nishad.ai</a></p></body></html>\n`;
 }
 
 export async function writePages(files, output) {
@@ -279,10 +276,9 @@ export async function buildSite() {
     if (endpoint.protocol !== 'https:' || endpoint.pathname !== '/collect' || endpoint.search ||
         endpoint.hash || endpoint.username || endpoint.password) throw new Error('Invalid public analytics endpoint');
   }
-  if (PUBLIC_ACTIVITY_ENDPOINT) {
-    const endpoint = new URL(PUBLIC_ACTIVITY_ENDPOINT);
-    if (endpoint.protocol !== 'https:' || endpoint.pathname !== '/activity' || endpoint.search ||
-        endpoint.hash || endpoint.username || endpoint.password) throw new Error('Invalid public activity endpoint');
+  if (INSIGHTS_ENDPOINT) {
+    const endpoint = new URL(INSIGHTS_ENDPOINT);
+    if (endpoint.protocol !== 'https:' || endpoint.origin !== INSIGHTS_ENDPOINT) throw new Error('Insights endpoint must be a bare HTTPS origin');
   }
   const posts = await loadPosts(join(root, 'posts'));
   const pages = renderBlog(posts);
@@ -291,7 +287,7 @@ export async function buildSite() {
   for (const [index, [filename, title, description]] of [
     ['index.html', 'Homepage: story, lore and public features', 'Public career story, fictional lore, navigation, terminal commands and website features.'],
     ['spotify-privacy.html', 'Spotify privacy and consent', 'Published Spotify consent, storage, data flow and experimental policy limitations.'],
-    ['analytics-privacy.html', 'Analytics privacy policy', 'Published analytics consent and privacy boundaries, not visitor data.']
+    ['analytics-privacy.html', 'Analytics privacy policy', 'Published analytics behaviour, choices and privacy boundaries, not visitor data.']
   ].entries()) {
     const html = await readFile(join(root, filename), 'utf8');
     const visible = html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
@@ -313,7 +309,7 @@ export async function buildSite() {
   await mkdir(output, { recursive: true });
   for (const path of ['index.html', 'ontology.js', 'spotify.js', 'spotify-ui.js', 'report-client.js',
     'spotify-callback.html', 'spotify-privacy.html', 'pipeline-smoke.html', 'assets', 'night-shift', 'CNAME', '.nojekyll',
-    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'metrics', 'shell', 'fogsplit']) {
+    'deployment.js', 'analytics.js', 'analytics.css', 'analytics-privacy.html', 'metrics', 'shell', 'fogsplit', 'insights']) {
     await cp(join(root, path), join(output, path), { recursive: true });
   }
   // Only the playground ships to Pages. Never copy a local Studio data directory.
@@ -378,9 +374,48 @@ export async function buildSite() {
   for (const path of ['blog.css', 'blog.js']) {
     await cp(join(root, 'blog', path), join(output, 'blog', path));
   }
+  await versionTrackerModules(output);
   // Fail before anything is published if an identifier reached the output.
   await assertDirectoryIsPrivate(output);
   console.log(`Built _site: ${posts.filter(post => !post.draft).length} published posts; drafts excluded.`);
+}
+
+// The Insights tracker is loaded by many pages through absolute (/assets/insights.js) and relative
+// (./assets/insights.js, ./insights-catalog.js) specifiers. Every reference that resolves to one of
+// these modules, in any output page or script, gets the same content-hash ?v=: a fresh page never
+// runs a cached older tracker or catalog, and all importers still share one module URL (one instance).
+export const TRACKER_MODULES = Object.freeze([
+  'analytics.js', 'assets/insights.js', 'assets/insights-consent.js', 'assets/insights-catalog.js', 'assets/game-bridge.js'
+]);
+const MODULE_SPECIFIER = /((?:\bsrc=|\bfrom\s*|\bimport\s*\(?\s*)(['"]))([^'"?#\s]+\.js)(?:\?v=[\w-]+)?(?=\2)/g;
+
+export async function versionTrackerModules(output) {
+  const hash = createHash('sha256');
+  const targets = new Set();
+  for (const path of TRACKER_MODULES) {
+    let content;
+    try {
+      content = await readFile(join(output, path));
+    } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      throw error;
+    }
+    hash.update(path).update(content);
+    targets.add('/' + path);
+  }
+  const version = hash.digest('hex').slice(0, 12);
+  for (const name of await readdir(output, { recursive: true })) {
+    if (!/\.(?:html|js|mjs)$/.test(name)) continue;
+    const file = join(output, name);
+    const base = new URL(name.split(sep).join('/'), 'https://site.invalid/');
+    const source = await readFile(file, 'utf8');
+    const versioned = source.replace(MODULE_SPECIFIER, (match, prefix, quote, path) => {
+      const target = new URL(path, base);
+      return target.origin === base.origin && targets.has(target.pathname) ? `${prefix}${path}?v=${version}` : match;
+    });
+    if (versioned !== source) await writeFile(file, versioned);
+  }
+  return version;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

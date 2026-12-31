@@ -28,9 +28,9 @@ A hash router shows one view at a time; old anchors (`#music`, `#shell`, `#timel
 The primary navigation also has a Blog link to `/blog/`, visible on desktop/mobile
 and in Builder Mode. Keep it free of `data-view` so it uses normal page navigation.
 `assets/control-room.js` adds the Control view/tab at runtime; preserve it when sizing the navigation.
-Activity combines build-generated `activity.json` repository history with public,
-consent-only Cloudflare Analytics Engine aggregates. Never expose raw events or
-daily visitor identifiers.
+Activity combines build-generated `activity.json` repository history with the
+Insights Worker's public headline totals (`/v1/public`). Never expose raw
+events, visitor/session identifiers or session lists.
 Use `window.history` (a local `history` variable shadows the global). Tests must reveal the right view first.
 
 ## File map
@@ -53,6 +53,10 @@ Use `window.history` (a local `history` variable shadows the global). Tests must
 | `spotify-callback.html` | Same-origin one-shot OAuth callback; cleans URL before importing code. |
 | `spotify-privacy.html` | User-facing data flow, storage, disconnect, and policy prerequisites. |
 | `assets/spotify-logo-white.svg` | Unmodified official Spotify attribution logo. |
+| `assets/insights-catalog.js` | Insights contract: `nishad.events.v1` schema, every allowlist (pages, sections, CTAs, terminal commands, sources, devices, games with modes/funnel/features) and shared validation for the tracker, Worker and dashboard. |
+| `assets/insights.js`, `assets/insights-consent.js` | Dependency-free tracker core (`track`, `setSection`, game helpers) and the Turn off control/EU prompt. Loaded by `analytics.js` and the game/Studio pages. |
+| `worker/insights-worker.js`, `worker/insights-wrangler.toml`, `worker/insights.sql` | `nishad-insights` Cloudflare Worker: event intake, public totals, owner-only reports and daily D1 rollups. |
+| `insights/` | Private owner-only Insights dashboard (static, `noindex`, owner key in sessionStorage, never tracked). |
 | `fogsplit/`, `fogsplit/pune/` | FOGSPLIT 3D living-city worlds (San Francisco, New York City, Stadium Arena, Pune). `fogsplit/pune/credits.js` is the Pune open-data licence & fidelity register (`PUNE_CREDITS`, `FIDELITY_LABELS`), rendered verbatim by `fogsplit/pune/credits-ui.js`. |
 | `tests/`, `playwright.config.js`, `package.json` | Build/test tooling; no Node code or dependency is shipped to the browser. |
 
@@ -394,12 +398,75 @@ SSE headers immediately, so the priority Worker must not retry accepted queued
 work. Cancelled waiting requests never start generation; maintenance skips the
 queue. Keep overflow/rate limits visible without automatic model fallback.
 
-## Private metrics dashboard and analytics
+## Insights analytics and the private dashboard
 
-`dashboard/` is an isolated Go module, not a Pages backend. It provides GitHub
-immutable-owner authorization, server sessions, a separate PostgreSQL collector
-and private aggregate reports. File browsing, connectors and OpenClaw integration
-are explicitly out of scope. See `dashboard/README.md`.
+Analytics runs on the separate Cloudflare Worker `nishad-insights`
+(`worker/insights-worker.js`, `INSIGHTS_ENDPOINT` in `deployment.js`), not
+Pages. The rules (issue #121):
+
+- **Default-on** outside the EU/EEA/UK/CH with a visible **Turn off** control;
+  Global Privacy Control or Do Not Track means nothing is sent, and so does blocked
+  site storage (an opt-out could not be kept). An unsaved Turn off is shown as
+  "this page only". Tier answers apply in request order. In consent-required
+  countries (and unknown countries) visits are counted with no visitor ID and
+  nothing is written to storage until the visitor accepts the one-time prompt.
+  A first visit with no stored ID asks the no-write `GET /v1/tier` before any
+  visitor ID leaves the device; until it answers (or if it fails) batches carry no ID.
+  The Worker enforces this too: it drops `vid` unless the tier is default or
+  consent is `granted`. A legacy `nishad_metrics_consent = 'no'` is honoured as off.
+  Every page load probes the tier (nothing is cached); a stored visitor ID is read
+  only after the tier is confirmed `default` (or the choice is `on`) and deleted
+  when the tier is `required` without an Allow. **Turn off** also ends the session;
+  **Turn on** clears the off choice and returns to the regional default; only
+  **Allow** grants an ID.
+- **Identifiers** are random (90-day visitor ID, 30-minute session ID), cleared by
+  Turn off. Never fingerprint, never store IPs or user agents. Country comes only
+  from `request.cf.country`; devices are coarse buckets (iPhone vs Android is
+  the OS family).
+- **Allowlists only:** every page, section, CTA, terminal command (free text is
+  `ai_prompt`, never typed text), source and game id lives in
+  `assets/insights-catalog.js`. The tracker, Worker and dashboard read ids
+  from it; never hard-code them elsewhere. Game ids are lowercase kebab-case and
+  never renamed after they ship. Keep `assets/insights.js` dependency-free (no
+  `ads.js`, `control-room.js` or `ai-proxy-compat.js` imports) and its public
+  API backward compatible.
+- **Visits and plays:** a visit ends after 30 idle minutes (another tab sharing
+  it keeps it alive). A game still open then ends in that visit as a `quit` at its
+  furthest funnel step and continues in the next as a resumed start (`r: true`).
+  Withdrawing the ID (No thanks/anon) or a mid-visit change to the
+  consent-required tier continues under a new, unlinked session with a resumed
+  start and sends nothing more for the old one. A play left open (page closed, or
+  frozen in the back/forward cache and never restored) counts as a quit at its
+  latest exit's funnel step once the session timeout has passed. Plays and
+  visits crossing midnight UTC are split across daily rollups, and all-time
+  visits/visitors are per-day counts summed (labelled so on the dashboard).
+- **Cache-busting:** `scripts/build-site.mjs` (`versionTrackerModules`) gives
+  every reference to `analytics.js`, `assets/insights.js`,
+  `assets/insights-consent.js`, `assets/insights-catalog.js` and
+  `assets/game-bridge.js`, in any output page or script, one content-hash
+  `?v=`. Import them by plain absolute or relative paths and let the build
+  version them, so every importer shares one module URL; never hand-write `?v=`.
+- **Analytics must never break a page:** the homepage and `analytics.js` load the
+  tracker with a dynamic `import()` that swallows failures, and read
+  `INSIGHTS_ENDPOINT` through a namespace import of `deployment.js` so a cached
+  older copy without the export still loads. Keep removed `deployment.js`
+  exports (e.g. `PUBLIC_ACTIVITY_ENDPOINT = ''`) for cached pages.
+- **Outputs:** `/v1/public` returns headline totals only; `/v1/report` is
+  owner-only (`INSIGHTS_OWNER_TOKEN`) and returns aggregates, never raw events,
+  IDs or session lists. Owner-tagged visits are stored but excluded from both.
+  D1 rollups contain no IDs. Analytics Engine retains events for three months.
+- **Private dashboard:** `/insights/` is static, `noindex,nofollow`, outside
+  the sitemap and page catalog, keeps the owner key in sessionStorage only, and
+  loads no tracker. `/dashboard_metrics` redirects to it.
+- The tracker loads on the homepage, blog, articles, games and Studio. Never add
+  it to `/insights/`, `/metrics/`, callbacks, 404s or privacy pages, and never
+  connect it to the AI/Spotify modules.
+- Deploying the Worker, creating Cloudflare resources and setting secrets need
+  owner authorization; see the runbook in `worker/README.md`.
+
+`dashboard/` (the earlier Go + PostgreSQL collector and owner dashboard) is
+**inactive**; `PRIVATE_DASHBOARD_ORIGIN` and `ANALYTICS_ENDPOINT` stay empty.
+Keep its code and tests passing. See `dashboard/README.md`.
 
 Keep real runtime configuration, credentials, owner IDs, host details and all
 private data outside the repository and Pages output. Only synthetic
@@ -407,12 +474,8 @@ fixtures belong in tests. Do not scan host roots, provision services, publish
 integration or deploy without explicit authorization.
 
 `deployment.js` contains only approved public URLs; empty values disable integration.
-`analytics.js` tracks only catalog-approved public pages after consent, honors
-DNT/GPC, drops queries/fragments/private referrers, and uses random daily IDs,
-never device fingerprints. Do not add the tracker to private views, callbacks,
-404s or the metrics launcher. Never connect it to the AI/Spotify modules.
-The generated `/dashboard_metrics` entry is a redirect, not authentication.
 
-Validate with `npm run test:syntax`, `npm test`, and
-`cd dashboard && go test -race ./... && go vet ./...`.
+Validate with `npm run test:syntax`, `node --test tests/insights*.test.mjs`,
+`npx playwright test tests/insights-tracker.spec.js tests/insights-dashboard.spec.js`,
+`npm test`, and (for `dashboard/`) `cd dashboard && go test -race ./... && go vet ./...`.
 The Go tests start and stop a synthetic temporary PostgreSQL instance.

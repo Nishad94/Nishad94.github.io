@@ -4,6 +4,9 @@ import MarkdownIt from 'markdown-it';
 import { parsePost } from '../scripts/build-site.mjs';
 import { code } from './blog-fixture.mjs';
 
+// The Activity test never depends on the production Insights endpoint.
+const INSIGHTS_ENDPOINT = 'https://insights.example.test';
+
 const slug = 'privacy-first-openclaw-image-stream';
 test.beforeEach(async ({ page }) => {
   await page.route('https://**/*', route => route.abort());
@@ -132,20 +135,23 @@ test('homepage activity renders build-time commits without calling the GitHub AP
       url: `https://github.com/Nishad94/Nishad94.github.io/commit/${sha}`
     }]
   } }));
-  await page.route('https://nishad-ai-proxy.nishad-ai.workers.dev/activity', route => route.fulfill({ json: {
-    schema: 'nishad.visitor-activity.v1',
+  const deployment = (await readFile(new URL('../deployment.js', import.meta.url), 'utf8'))
+    .replace(/export const INSIGHTS_ENDPOINT = [^;]+;/, `export const INSIGHTS_ENDPOINT = '${INSIGHTS_ENDPOINT}';`);
+  expect(deployment).toContain(INSIGHTS_ENDPOINT);
+  await page.route('**/deployment.js', route => route.fulfill({ contentType: 'text/javascript', body: deployment }));
+  await page.route(`${INSIGHTS_ENDPOINT}/v1/public`, route => route.fulfill({ json: {
+    schema: 'nishad.insights-public.v1',
     generated_at: new Date().toISOString(),
-    retention_days: 90,
-    today: { day: today, views: 7, visitors: 5 },
-    views_30d: 42,
-    visitor_days_30d: 31,
-    daily: [{ day: today, views: 7, visitors: 5 }]
+    today: { day: today, pageviews: 7, visitors: 5 },
+    last_30d: { pageviews: 42, visitors: 31, visits: 36 },
+    daily: [{ day: today, pageviews: 7, visitors: 5 }]
   } }));
   await page.goto('/#activity');
   await expect(page.locator('[data-view="activity"].view')).toBeVisible();
   await expect(page.locator('.tab[data-view="activity"]')).toHaveAttribute('aria-current', 'page');
   await expect(page.locator('#visitor-today-views')).toHaveText('7');
   await expect(page.locator('#visitor-month-views')).toHaveText('42');
+  await expect(page.locator('#visitor-month-days')).toHaveText('31');
   await expect(page.locator('#visitor-days .visitor-day')).toHaveCount(30);
   await expect(page.locator('#activity-summary')).toContainText('3 commits across 1 active days');
   expect(await page.locator('#activity-grid .activity-day').count()).toBeGreaterThanOrEqual(365);
@@ -192,6 +198,24 @@ test('homepage link, help, terminal command, and palette reach the blog', async 
   await page.locator('#palette-input').fill('technical blog');
   await page.locator('#palette-input').press('Enter');
   await expect(page).toHaveURL(/\/blog\/$/);
+});
+
+test('a command submitted before the terminal boots runs once it does, without reloading the page', async ({ page }) => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route('**/assets/site-knowledge.js', async route => { await held; await route.continue(); });
+  const loads = [];
+  page.on('request', request => { if (request.isNavigationRequest()) loads.push(request.url()); });
+  await page.goto('/#shell', { waitUntil: 'commit' });
+  await page.locator('#term-input').fill('help');
+  await page.locator('#term-input').press('Enter');
+  await expect(page.locator('#term-input')).toHaveValue('');
+  await expect(page.locator('#term-output')).toHaveText('');
+  release();
+  await expect(page.locator('#term-output')).toContainText('blog                  read technical posts');
+  await expect(page.locator('#term-output')).toContainText('guest@nishad.ai:~$ help');
+  expect(page.url()).not.toContain('command=');
+  expect(loads).toHaveLength(1);
 });
 
 test('slashless blog, direct article refresh, chapters, fences, anchors, and metadata', async ({ page }) => {
