@@ -163,14 +163,16 @@ laptop inference or Studio Workers.
 | --- | --- |
 | `POST /v1/e` | `nishad.events.v1` batches (`text/plain` JSON or `sendBeacon`) from `https://nishad.ai`. Returns `{ ok, tier, accepted, dropped }`; `?dry=1` (and every request from `http://127.0.0.1:8000`) validates without writing. |
 | `GET /v1/tier` | `{ tier }` only, from `request.cf.country`; no write. The tracker asks before it creates a new visitor ID. Allowed origins only, rate limited. |
-| `GET /v1/public` | Headline totals for the Activity tab (`nishad.insights-public.v1`), rate limited per IP, 5-minute cache shared across isolates (`caches.default`); failures are answered from memory for 30 seconds. |
+| `GET /v1/public` | Headline totals for the Activity tab (`nishad.insights-public.v1`), rate limited per IP, 5-minute cache shared across isolates (`caches.default`); every cache layer serves a result only for the rest of the five minutes since it was generated (`max-age` counts down). Failures are answered from memory for 30 seconds. |
 | `GET /v1/report?range=1d\|7d\|30d\|90d\|all` | Owner-only aggregates (`nishad.insights-report.v1`), `Authorization: Bearer <INSIGHTS_OWNER_TOKEN>`. |
-| cron `30 0 * * *` | Recomputes from the day after the `rollup_meta.complete_through` watermark (at least the previous four UTC days, at most 31 days per run, never before the 90-day Analytics Engine retention) through yesterday: zeroes those days, upserts daily aggregates (no IDs) into D1 and advances the watermark. A cron outage is backfilled by the next runs. |
+| cron `30 0 * * *` | Recomputes from the day after the `rollup_meta.complete_through` watermark (at least the previous four UTC days, at most 31 days per run, never before the 90-day Analytics Engine retention) through yesterday: zeroes those days, upserts daily aggregates (no IDs) into D1 and advances the watermark. A cron outage is backfilled by the next runs. If a per-day result fills its 10,000-row limit (groups may be missing), the run retries the first day alone; if that is still full it writes nothing, keeps the watermark and fails loudly. |
 
 Privacy invariants: the Worker keeps a visitor ID only in the default tier (unless
 the visitor chose "No thanks") or after explicit consent; country comes only from
 `request.cf.country`; the client IP is used only for an in-memory rate limit;
-IPs and user agents are never written; owner-tagged events are stored but excluded
+IPs and user agents are never written; a batch carrying a visitor ID the Worker
+drops (e.g. the tier changed mid-visit) is written under a fresh random session ID,
+so it cannot be joined to earlier identified rows; owner-tagged events are stored but excluded
 from `/v1/public` and `/v1/report`; responses never contain raw events, IDs or
 session lists. The Analytics Engine column layout is documented at the top of
 `insights-worker.js`: append columns, never repurpose them.

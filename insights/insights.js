@@ -40,8 +40,10 @@ const label = (map, id) => (hasOwn(map, id) ? map[id] : id || 'unknown');
 
 // ---------- storage ----------
 let memoryKey = '';
+// A key that could not be saved stays in memory and wins over whatever storage still holds.
 function readKey() {
-  try { return sessionStorage.getItem(KEY_STORAGE) || ''; } catch { return memoryKey; }
+  if (memoryKey) return memoryKey;
+  try { return sessionStorage.getItem(KEY_STORAGE) || ''; } catch { return ''; }
 }
 function writeKey(key) {
   memoryKey = key;
@@ -210,7 +212,7 @@ function trafficPanel(report) {
   if (totals.visits === 0 && totals.pageviews === 0) body.push(empty('No visits recorded in this range yet.'));
   body.push(stats(
     stat(visitorsName, fmtInt(totals.visitors), daysOnly ? 'unique per day, summed' : `${fmtInt(totals.new_visitors)} new`),
-    stat('Visits', fmtInt(totals.visits)),
+    stat('Visits', fmtInt(totals.visits), daysOnly ? 'per UTC day, summed' : null),
     stat('Pageviews', fmtInt(totals.pageviews)),
     stat('Returning', fmtPct(totals.returning_rate), `${fmtInt(totals.returning_visitors)} of ${fmtInt(totals.identified_visitors)} identified`),
     stat('Bounce rate', fmtPct(totals.bounce_rate), `${fmtInt(totals.bounces)} bounces`),
@@ -244,7 +246,7 @@ function trafficPanel(report) {
   } else {
     body.push(stats(
       stat('Since', allTime.since || '—', `${fmtInt(allTime.days)} days of rollups`),
-      stat('Visits', fmtInt(allTime.visits)),
+      stat('Visits', fmtInt(allTime.visits), 'per UTC day, summed'),
       stat('Pageviews', fmtInt(allTime.pageviews)),
       stat('Visitor-days', fmtInt(allTime.visitor_days))
     ));
@@ -286,7 +288,10 @@ function gameCard(id, row, report) {
   const catalog = GAMES[id];
   const heading = el('h3', { text: catalog.label });
   const card = el('article', { class: 'game-card', 'data-game': id }, heading);
-  if (!row || row.starts === 0) {
+  // Plays started before the range can still have play time, milestones or endings inside it.
+  const active = row && (row.starts > 0 || row.played_sessions > 0 || row.completions > 0 || row.ends.length > 0 ||
+    row.funnel.some(step => step.sessions > 0) || row.features.some(feature => feature.sessions > 0));
+  if (!active) {
     card.append(empty('No plays yet.'));
     return card;
   }
@@ -455,7 +460,7 @@ function render(report) {
     blogPanel(report), terminalPanel(report), audiencePanel(report), ctaPanel(report));
   $('report').removeAttribute('aria-busy');
   setStatus($('report-status'), report.visitors_are_daily
-    ? 'Visitors are counted per day for this range (visitor-days); play time is an average.' : '');
+    ? 'Visitors and visits are counted per UTC day and summed for this range (a visit across midnight counts on both days); play time is an average.' : '');
 }
 
 async function load() {

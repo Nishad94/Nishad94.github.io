@@ -276,3 +276,29 @@ test('a windowed completion rate above 100% still renders the report', async ({ 
   await expect(page.locator(`.game-card[data-game="${played.game}"]`)).toContainText('200%');
   await expect(panelByHeading(page, 'Traction')).toBeVisible();
 });
+
+test('a play started before the range still shows its play time and endings', async ({ page, baseURL }) => {
+  const report = syntheticReport('7d');
+  const carried = report.games.find(game => game.starts > 0 && game.played_sessions > 0);
+  Object.assign(carried, { starts: 0, sessions: 0, resumed: 0, completion_rate: null, modes: [] });
+  await openDashboard(page, baseURL, { body: report });
+  await unlock(page);
+  const card = page.locator(`.game-card[data-game="${carried.game}"]`);
+  await expect(card).not.toContainText('No plays yet.');
+  await expect(card).toContainText(`${carried.played_sessions} played sessions`);
+});
+
+test('a key that cannot be saved still unlocks this page', async ({ page, baseURL }) => {
+  await page.addInitScript(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'nishad_insights_key') throw new DOMException('Storage is full', 'QuotaExceededError');
+      return original.call(this, key, value);
+    };
+  });
+  const { reports } = await openDashboard(page, baseURL);
+  await unlock(page);
+  await expect(panelByHeading(page, 'Traction')).toBeVisible();
+  expect(reports.at(-1).authorization).toBe(`Bearer ${OWNER_KEY}`);
+  expect((await storageSnapshot(page)).session).toBeNull();
+});

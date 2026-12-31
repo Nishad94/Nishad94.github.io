@@ -2076,9 +2076,7 @@ ${evidence || 'No useful public web evidence was returned.'}`
     addLine('   showing in the terminal bar. type lockdown to exit. ask me anything ✨', 'yellow');
   }
 
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const command = input.value;
+  async function submitCommand(command) {
     if (aiBusy && !/^spotify\s+(disconnect|logout)\s*$/i.test(command)) return;
 
     // Capturing an API key (do not echo it or store in history).
@@ -2095,14 +2093,18 @@ ${evidence || 'No useful public web evidence was returned.'}`
     historyIndex = history.length;
     input.value = '';
     await run(command);
+  }
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await submitCommand(input.value);
   });
-  // Replay commands submitted before this module booted (see the inline script after the form).
+  // Replay commands submitted before this module booted (see the inline script after the form),
+  // one at a time, so a queued AI prompt finishes before the next command runs.
   const earlyTerminal = window.nishadTerminal || { pending: [] };
   earlyTerminal.ready = true;
-  for (const command of earlyTerminal.pending.splice(0)) {
-    input.value = command;
-    form.dispatchEvent(new Event('submit', { cancelable: true }));
-  }
+  (async () => {
+    for (const command of earlyTerminal.pending.splice(0)) await submitCommand(command);
+  })();
 
   input.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowUp') {

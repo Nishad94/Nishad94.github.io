@@ -156,15 +156,18 @@ async function readBody(request, max) {
   }
 }
 
-function dataPoint(event, batch, keepVid, tier, country) {
+const randomHex = bytes => [...crypto.getRandomValues(new Uint8Array(bytes))]
+  .map(byte => byte.toString(16).padStart(2, '0')).join('');
+
+function dataPoint(event, batch, keepVid, tier, country, sid) {
   const { ctx } = batch;
   const vid = keepVid ? batch.vid : '';
   return {
-    indexes: [vid || batch.sid],
+    indexes: [vid || sid],
     blobs: [
       event.n, ctx.page, event.sec || '', event.item || '',
       event.n === N.read_depth ? String(event.d) : event.detail || '',
-      batch.sid, vid, event.last || '', ctx.device, ctx.os, ctx.inapp, ctx.source, ctx.ref, country, tier, LAYOUT
+      sid, vid, event.last || '', ctx.device, ctx.os, ctx.inapp, ctx.source, ctx.ref, country, tier, LAYOUT
     ],
     doubles: [
       SECONDS_EVENTS.has(event.n) ? event.s || 0 : 0,
@@ -212,11 +215,15 @@ async function collect(request, env, url) {
   // Consent-required visitors keep no identifier unless they allowed it; 'anon' never keeps one.
   const keepVid = Boolean(batch.vid) &&
     ((tier === 'default' && batch.ctx.consent !== 'anon') || batch.ctx.consent === 'granted');
+  // A batch whose visitor ID is dropped here came from a page that believed it could identify the
+  // visitor (e.g. its consent tier changed mid-visit), so its session ID may already be joined to
+  // that ID in earlier rows. It is written under a fresh, unlinked session ID instead.
+  const sid = batch.vid && !keepVid ? randomHex(16) : batch.sid;
   const rawCountry = request.cf?.country;
   const country = typeof rawCountry === 'string' && /^(?:[A-Z]{2}|T1)$/.test(rawCountry) ? rawCountry : 'XX';
   const events = batch.events.slice(0, MAX_POINTS);
   try {
-    for (const event of events) env.EVENTS.writeDataPoint(dataPoint(event, batch, keepVid, tier, country));
+    for (const event of events) env.EVENTS.writeDataPoint(dataPoint(event, batch, keepVid, tier, country, sid));
   } catch {
     return respond({ error: 'write_failed' }, 503, headers);
   }
@@ -376,17 +383,27 @@ const FUNNEL_POSITION = Object.entries(GAMES)
   .flatMap(([game, spec]) => spec.funnel.map((step, index) => [sqlString(game), sqlString(step), index + 1]))
   .reduceRight((rest, [game, step, position]) => `if(blob4 = ${game} AND blob8 = ${step}, ${position}, ${rest})`, '0');
 
-// A play is abandoned when its session has more starts than ends for that game and at least one
-// exit carrying it: the page was closed, or frozen in the back/forward cache and never restored,
-// with the game open. It counts as a quit at the furthest funnel step its exits carried. This uses
-// no timestamp ordering, because a start and its exit often share one batch (and one second).
-function abandonedSql(win, byDay) {
+// A session's plays of a game are abandoned when it has more starts than ends (counted, not weighted:
+// sampling keeps or drops rows, it does not split a play) and its latest exit
+//   - came at or after the last start, with no heartbeat or milestone after it (the game did not
+//     carry on, e.g. after a hidden tab came back), and
+//   - is older than the session timeout (a play still open in a live range is not a quit yet).
+// That is a page closed, or frozen in the back/forward cache and never restored, with the game open.
+// It counts as a quit at the latest exit's funnel step. Timestamps have one-second precision and a
+// start often shares its exit's batch, so ties count as "after"; the exit's second and step are
+// packed into one number (second * 1000 + step) so max() picks the latest exit, then its furthest step.
+// A tracker that changes session ID mid-play closes or re-starts the play itself (see assets/insights.js).
+function abandonedSql(win, byDay, idleBefore) {
   const [d, g] = dayParts(byDay);
-  return `SELECT ${g}k1, k2, sum(stw - enw) AS n_abandoned, count() AS n_visits FROM (SELECT ${d}blob6 AS sid, ` +
-    `blob4 AS k1, sumIf(${SI}, blob1 = ${Q.game_start}) AS stw, sumIf(${SI}, blob1 = ${Q.game_end}) AS enw, ` +
-    `countIf(blob1 = ${Q.exit}) AS ex, max(if(blob1 = ${Q.exit}, ${FUNNEL_POSITION}, 0)) AS k2 ` +
-    `FROM ${DATASET} ${where(win, `blob1 IN (${Q.game_start}, ${Q.game_end}, ${Q.exit}) AND blob4 != ''`)} ` +
-    `GROUP BY ${g}sid, k1 HAVING stw > enw AND ex > 0) GROUP BY ${g}k1, k2 ORDER BY n_abandoned DESC ` +
+  const second = 'toUnixTimestamp(timestamp)';
+  return `SELECT ${g}k1, lx - intDiv(lx, 1000) * 1000 AS k2, sum(st - en) AS n_abandoned, count() AS n_visits ` +
+    `FROM (SELECT ${d}blob6 AS sid, blob4 AS k1, countIf(blob1 = ${Q.game_start}) AS st, countIf(blob1 = ${Q.game_end}) AS en, ` +
+    `max(if(blob1 = ${Q.exit}, ${second} * 1000 + ${FUNNEL_POSITION}, 0)) AS lx, ` +
+    `max(if(blob1 = ${Q.game_start}, ${second}, 0)) AS ls, ` +
+    `max(if(blob1 IN (${Q.game_heartbeat}, ${Q.game_milestone}), ${second}, 0)) AS lh FROM ${DATASET} ` +
+    `${where(win, `blob1 IN (${Q.game_start}, ${Q.game_end}, ${Q.game_heartbeat}, ${Q.game_milestone}, ${Q.exit}) AND blob4 != ''`)} ` +
+    `GROUP BY ${g}sid, k1 HAVING st > en AND lx > 0 AND intDiv(lx, 1000) >= ls AND lh <= intDiv(lx, 1000) ` +
+    `AND intDiv(lx, 1000) < ${Math.floor(idleBefore)}) GROUP BY ${g}k1, k2 ORDER BY n_abandoned DESC ` +
     `LIMIT ${rowLimit(byDay)} FORMAT JSON`;
 }
 
@@ -440,12 +457,16 @@ function mergeDims(rows, keepDay) {
 }
 
 // The shared per-range (byDay = false) or per-UTC-day (byDay = true) computation: 17 queries.
-async function aggregate(env, win, byDay) {
-  const [sessions, visitors, games, abandoned, exits, ...simple] = await Promise.all([
+// `truncated` is set when a per-day result reached its row limit, i.e. groups may be missing.
+async function aggregate(env, win, byDay, now) {
+  const idleBefore = (now - LIMITS.sessionTimeoutMs) / 1000;
+  const results = await Promise.all([
     runSql(env, sessionsSql(win, byDay)), runSql(env, visitorsSql(win, byDay)),
-    runSql(env, gamesSql(win, byDay)), runSql(env, abandonedSql(win, byDay)), runSql(env, exitsSql(win, byDay)),
+    runSql(env, gamesSql(win, byDay)), runSql(env, abandonedSql(win, byDay, idleBefore)), runSql(env, exitsSql(win, byDay)),
     ...SIMPLE.map(spec => runSql(env, simpleSql(win, byDay, spec)))
   ]);
+  const [sessions, visitors, games, abandoned, exits, ...simple] = results;
+  const truncated = byDay && results.some(rows => rows.length >= DAY_ROWS);
   const dayKey = row => byDay ? dayOf(row.k_day) : '';
   const totals = new Map();
   const totalsFor = day => totals.get(day) || totals.set(day, emptyTotals()).get(day);
@@ -488,7 +509,7 @@ async function aggregate(env, win, byDay) {
   for (const row of exits) {
     pushDim(dims, dayKey(row), 'exit', text(row.k1), text(row.k2), `${text(row.k3)}|${text(row.k4)}`, 0, int(row.n_visits), 0);
   }
-  return { totals, dims: mergeDims(dims, true) };
+  return { totals, dims: mergeDims(dims, true), truncated };
 }
 
 // ---------- D1 rollups ----------
@@ -572,11 +593,20 @@ async function runRollups(env, now) {
   let start = marked && marked.value !== undefined ? addDays(dayOf(marked.value), 1) : floor;
   if (start > recent) start = recent;
   if (start < floor) start = floor;
-  const end = addDays(start, BACKFILL_MAX_DAYS - 1) < yesterday ? addDays(start, BACKFILL_MAX_DAYS - 1) : yesterday;
+  let end = addDays(start, BACKFILL_MAX_DAYS - 1) < yesterday ? addDays(start, BACKFILL_MAX_DAYS - 1) : yesterday;
+  const windowOf = last => `timestamp >= ${dayStart(start)} AND timestamp < ${dayStart(addDays(last, 1))}`;
+  let result = await aggregate(env, windowOf(end), true, now);
+  // A per-day query's row limit covers the whole window, so a full result may have dropped groups.
+  // Retry the first day alone; if even that is full, write nothing and keep the watermark, rather
+  // than storing a partial day as complete.
+  if (result.truncated && end > start) {
+    end = start;
+    result = await aggregate(env, windowOf(end), true, now);
+  }
+  if (result.truncated) throw new Error(`insights rollup for ${start} exceeded ${DAY_ROWS} rows; watermark not advanced`);
+  const { totals, dims } = result;
   const days = new Set();
   for (let day = start; day <= end; day = addDays(day, 1)) days.add(day);
-  const win = `timestamp >= ${dayStart(start)} AND timestamp < ${dayStart(addDays(end, 1))}`;
-  const { totals, dims } = await aggregate(env, win, true);
   const totalRows = [...totals]
     .filter(([day, entry]) => days.has(day) && (entry.visits > 0 || entry.visitors > 0 || entry.pageviews > 0))
     .map(([day, entry]) => [day, ...TOTAL_COLUMNS.slice(1).map(column => entry[column])]);
@@ -676,7 +706,7 @@ async function liveReport(env, range, now) {
   const days = RANGE_DAYS[range];
   const win = range === '1d' ? `timestamp >= ${dayStart(today)}` : `timestamp >= NOW() - INTERVAL '${days}' DAY`;
   const [current, dailyRows, medianRows, allTime] = await Promise.all([
-    aggregate(env, win, false), runSql(env, dailySql(win)), runSql(env, medianSql(win)), readAllTime(env)
+    aggregate(env, win, false, now), runSql(env, dailySql(win)), runSql(env, medianSql(win)), readAllTime(env)
   ]);
   const medians = new Map(medianRows.map(row => [text(row.k1), round(num(row.n_p50), 1)]));
   const daily = dailyRows.map(row => ({
@@ -696,7 +726,7 @@ async function allReport(env, now) {
   const next = allTime.last ? isoDay(Date.parse(`${allTime.last}T00:00:00Z`) + DAY_MS) : earliest;
   const tailStart = next > earliest ? next : earliest;
   const [tail, rolledTotals, rolledDims] = await Promise.all([
-    tailStart <= today ? aggregate(env, `timestamp >= ${dayStart(tailStart)}`, true) : { totals: new Map(), dims: [] },
+    tailStart <= today ? aggregate(env, `timestamp >= ${dayStart(tailStart)}`, true, now) : { totals: new Map(), dims: [] },
     allTime.last ? d1(() => env.ROLLUPS.prepare(TOTALS_SQL).bind(allTime.last).all()) : null,
     allTime.last ? d1(() => env.ROLLUPS.prepare(DIMS_SQL).bind(allTime.last).all()) : null
   ]);
@@ -803,8 +833,10 @@ async function publicTotals(request, env) {
   const now = Date.now();
   const retry = rateLimited('p:', request.headers.get('CF-Connecting-IP'), now);
   if (retry) return respond({ error: 'rate_limited' }, 429, { ...headers, 'Retry-After': String(retry) });
-  const cacheable = { ...headers, 'Cache-Control': 'public, max-age=300' };
-  if (publicCache && now - publicCache.at >= 0 && now - publicCache.at < PUBLIC_TTL_MS) return respond(publicCache.body, 200, cacheable);
+  // Every cache layer serves a result only for what is left of its five minutes since generation.
+  const fresh = at => now - at >= 0 && now - at < PUBLIC_TTL_MS;
+  const cacheable = at => ({ ...headers, 'Cache-Control': `public, max-age=${Math.max(0, Math.floor((PUBLIC_TTL_MS - (now - at)) / 1000))}` });
+  if (publicCache && fresh(publicCache.at)) return respond(publicCache.body, 200, cacheable(publicCache.at));
   // A recent failure is answered from memory so a retry loop cannot drain the shared SQL quota.
   if (publicFailure && now - publicFailure.at >= 0 && now - publicFailure.at < PUBLIC_FAILURE_TTL_MS) {
     return respond({ error: publicFailure.code }, publicFailure.status, headers);
@@ -816,8 +848,11 @@ async function publicTotals(request, env) {
       const hit = await shared.match(key);
       if (hit && hit.ok) {
         const body = await hit.json();
-        publicCache = { at: now, body };
-        return respond(body, 200, cacheable);
+        const at = Date.parse(body?.generated_at);
+        if (Number.isFinite(at) && fresh(at)) {
+          publicCache = { at, body };
+          return respond(body, 200, cacheable(at));
+        }
       }
     } catch { /* Fall through to a fresh query. */ }
   }
@@ -831,7 +866,7 @@ async function publicTotals(request, env) {
         await shared.put(key, respond(body, 200, { 'Cache-Control': `public, max-age=${PUBLIC_TTL_MS / 1000}` }));
       } catch { /* The in-memory copy still serves this isolate. */ }
     }
-    return respond(body, 200, cacheable);
+    return respond(body, 200, cacheable(now));
   } catch (error) {
     const failed = failure(error, headers);
     publicFailure = { at: now, status: failed.status, code: error instanceof HttpError ? error.code : 'unavailable' };

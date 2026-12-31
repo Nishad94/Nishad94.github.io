@@ -1,6 +1,6 @@
 import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
@@ -374,9 +374,48 @@ export async function buildSite() {
   for (const path of ['blog.css', 'blog.js']) {
     await cp(join(root, 'blog', path), join(output, 'blog', path));
   }
+  await versionTrackerModules(output);
   // Fail before anything is published if an identifier reached the output.
   await assertDirectoryIsPrivate(output);
   console.log(`Built _site: ${posts.filter(post => !post.draft).length} published posts; drafts excluded.`);
+}
+
+// The Insights tracker is loaded by many pages through absolute (/assets/insights.js) and relative
+// (./assets/insights.js, ./insights-catalog.js) specifiers. Every reference that resolves to one of
+// these modules, in any output page or script, gets the same content-hash ?v=: a fresh page never
+// runs a cached older tracker or catalog, and all importers still share one module URL (one instance).
+export const TRACKER_MODULES = Object.freeze([
+  'analytics.js', 'assets/insights.js', 'assets/insights-consent.js', 'assets/insights-catalog.js', 'assets/game-bridge.js'
+]);
+const MODULE_SPECIFIER = /((?:\bsrc=|\bfrom\s*|\bimport\s*\(?\s*)(['"]))([^'"?#\s]+\.js)(?:\?v=[\w-]+)?(?=\2)/g;
+
+export async function versionTrackerModules(output) {
+  const hash = createHash('sha256');
+  const targets = new Set();
+  for (const path of TRACKER_MODULES) {
+    let content;
+    try {
+      content = await readFile(join(output, path));
+    } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      throw error;
+    }
+    hash.update(path).update(content);
+    targets.add('/' + path);
+  }
+  const version = hash.digest('hex').slice(0, 12);
+  for (const name of await readdir(output, { recursive: true })) {
+    if (!/\.(?:html|js|mjs)$/.test(name)) continue;
+    const file = join(output, name);
+    const base = new URL(name.split(sep).join('/'), 'https://site.invalid/');
+    const source = await readFile(file, 'utf8');
+    const versioned = source.replace(MODULE_SPECIFIER, (match, prefix, quote, path) => {
+      const target = new URL(path, base);
+      return target.origin === base.origin && targets.has(target.pathname) ? `${prefix}${path}?v=${version}` : match;
+    });
+    if (versioned !== source) await writeFile(file, versioned);
+  }
+  return version;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -216,7 +216,9 @@ function assertSqlCalls(calls) {
     assert.equal(init.headers['Content-Type'], 'text/plain');
     assert.match(sql, /FORMAT JSON$/);
     assert.match(sql, /FROM nishad_site_events WHERE blob16 = 'v1' AND double5 = 0 AND /, 'owner events and other layouts are excluded');
-    for (const pattern of REJECTED_SQL) assert.doesNotMatch(sql, pattern, `rejected construct in: ${sql}`);
+    // Catalog ids are quoted literals (e.g. a 'case-solved' step) and are not SQL constructs.
+    const code = sql.replace(/'(?:[^'\\]|\\.)*'/g, "''");
+    for (const pattern of REJECTED_SQL) assert.doesNotMatch(code, pattern, `rejected construct in: ${sql}`);
   }
 }
 
@@ -325,16 +327,24 @@ test('required tier drops the visitor id unless consent was granted', async t =>
   useClock(t);
   for (const consent of ['default', 'anon']) {
     const env = makeEnv();
-    const body = await ok(await worker.fetch(post(batch({ consent, new: true }), { country: 'DE' }), env));
+    const body = await ok(await worker.fetch(post(batch({ consent, new: true }, [{ n: 'page_view', sec: 'home' }, { n: 'cta', item: 'nav-blog' }]), { country: 'DE' }), env));
     assert.equal(body.tier, 'required');
-    const [point] = env.EVENTS.points;
-    assert.deepEqual(point.indexes, [SID], consent);
+    const [point, second] = env.EVENTS.points;
+    // The page sent an ID, so its session ID may already be joined to it: the batch gets a fresh one.
+    assert.match(point.blobs[5], /^[a-f0-9]{32}$/);
+    assert.notEqual(point.blobs[5], SID, consent);
+    assert.equal(second.blobs[5], point.blobs[5], 'one replacement per batch');
+    assert.deepEqual(point.indexes, [point.blobs[5]]);
     assert.equal(point.blobs[6], '');
-    assert.equal(point.blobs[5], SID);
     assert.equal(point.doubles[2], 0, 'new visitor is 0 without an identifier');
     assert.equal(point.doubles[3], 0, 'identified is 0 without an identifier');
     assert.ok(!JSON.stringify(point).includes(VID));
   }
+  const idFree = makeEnv();
+  const { vid, ...withoutVid } = batch({ new: false });
+  assert.equal(vid, VID);
+  await worker.fetch(post(withoutVid, { country: 'DE' }), idFree);
+  assert.deepEqual(idFree.EVENTS.points[0].indexes, [SID], 'an ID-free batch keeps its page-local session ID');
   const granted = makeEnv();
   await worker.fetch(post(batch({ consent: 'granted', new: true }), { country: 'FR' }), granted);
   assert.deepEqual(granted.EVENTS.points[0].indexes, [VID]);
@@ -347,7 +357,8 @@ test('anon consent blanks the visitor id even in the default tier', async t => {
   const env = makeEnv();
   await worker.fetch(post(batch({ consent: 'anon', new: true }), { country: 'US' }), env);
   const [point] = env.EVENTS.points;
-  assert.deepEqual(point.indexes, [SID]);
+  assert.notEqual(point.blobs[5], SID, 'a dropped ID takes its session ID with it');
+  assert.deepEqual(point.indexes, [point.blobs[5]]);
   assert.equal(point.blobs[6], '');
   assert.deepEqual(point.doubles.slice(2, 4), [0, 0]);
   const noVid = makeEnv();
@@ -604,13 +615,25 @@ test('public totals are shared across isolates through caches.default', async t 
   assert.equal(puts.length, 1);
   assert.equal(puts[0].cacheControl, 'public, max-age=300');
   assert.equal(new URL(puts[0].url).pathname, '/v1/public');
-  // Another isolate (the in-memory copy has expired here) answers from the shared cache.
-  t.mock.timers.tick(5 * 60_000 + 1);
+  // Every layer serves a result only for what is left of its five minutes.
+  t.mock.timers.tick(4 * 60_000);
+  const memory = await worker.fetch(get('/v1/public', { token: '' }), makeEnv());
+  assert.equal(memory.headers.get('Cache-Control'), 'public, max-age=60');
+  assert.equal(calls.length, 2);
+  // Another isolate stored a result a minute ago; this isolate's copy has expired.
+  t.mock.timers.tick(60_000 + 1);
+  const newer = { ...body, generated_at: new Date(Date.now() - 60_000).toISOString() };
+  stored.set(puts[0].url, Response.json(newer, { headers: { 'Cache-Control': 'public, max-age=300' } }));
   const shared = await worker.fetch(get('/v1/public', { origin: 'http://127.0.0.1:8000', token: '' }), makeEnv());
   assert.equal(shared.status, 200);
   assert.equal(shared.headers.get('Access-Control-Allow-Origin'), 'http://127.0.0.1:8000', 'CORS is set per request, never cached');
-  assert.deepEqual(await ok(shared), body);
+  assert.equal(shared.headers.get('Cache-Control'), 'public, max-age=240', 'its age carries over');
+  assert.deepEqual(await ok(shared), newer);
   assert.equal(calls.length, 2, 'no SQL query for a shared-cache hit');
+  // Its five minutes are not renewed by being copied into memory.
+  t.mock.timers.tick(4 * 60_000 + 1);
+  assert.equal((await worker.fetch(get('/v1/public', { token: '' }), makeEnv())).status, 200);
+  assert.equal(calls.length, 4);
 });
 
 // ---------- GET /v1/report ----------
@@ -891,6 +914,43 @@ test('cron backfills a gap after an outage before advancing the watermark', asyn
   assert.equal(watermark(fresh.ROLLUPS.db), isoDay(scheduledTime - 59 * DAY_MS));
 });
 
+// A per-day result that fills the row limit may have dropped groups. maxFullDays: the longest
+// window (in days) whose referrer query still fits.
+async function truncatingCron(t, maxFullDays) {
+  useClock(t);
+  const env = makeEnv();
+  const { db } = env.ROLLUPS;
+  db.exec(await readFile(SCHEMA_FILE, 'utf8'));
+  db.prepare("INSERT INTO rollup_meta VALUES ('complete_through', '2026-11-01')").run();
+  const full = Array.from({ length: 10_000 }, (_, i) => ({ k1: `r${i}.example`, n_events: '1', n_visits: '1', n_seconds: 0 }));
+  const windows = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const sql = String(init.body);
+    const until = /timestamp < toDateTime\('([\d-]+) 00:00:00'\)/.exec(sql)[1];
+    windows.push(until);
+    const kind = classify(sql);
+    const days = Math.round((Date.parse(until) - Date.parse('2026-11-02')) / DAY_MS);
+    const rows = (kind === 'referrer' && days > maxFullDays ? full : ROWS[kind]).map(row => ({ k_day: '2026-11-02', ...row }));
+    return Response.json({ meta: [], data: rows, rows: rows.length });
+  });
+  return { env, db, windows, run: () => worker.scheduled({ scheduledTime: Date.parse('2026-12-29T00:30:00.000Z') }, env) };
+}
+
+test('cron retries a single day when a backfill result fills the row limit', async t => {
+  const { db, windows, run } = await truncatingCron(t, 1);
+  await run();
+  assert.deepEqual([...new Set(windows)], ['2026-12-03', '2026-11-03'], 'the 31-day window, then its first day alone');
+  assert.equal(watermark(db), '2026-11-02');
+  assert.equal(db.prepare("SELECT count(*) AS n FROM daily_dims WHERE dim = 'referrer'").get().n, ROWS.referrer.length);
+});
+
+test('cron writes nothing and keeps the watermark when one day fills the row limit', async t => {
+  const { env, db, run } = await truncatingCron(t, 0);
+  await assert.rejects(run(), /exceeded 10000 rows/);
+  assert.equal(env.ROLLUPS.batches.length, 0);
+  assert.equal(watermark(db), '2026-11-01');
+});
+
 test('cron fails loudly instead of writing when the SQL API fails', async t => {
   useClock(t);
   const env = makeEnv();
@@ -927,6 +987,7 @@ function aeEmulator(t, written, interval = () => 1) {
     return value.slice(0, 10);
   });
   db.function('intDiv', (a, b) => Math.trunc(a / b));
+  db.function('toUnixTimestamp', value => Date.parse(value.replace(' ', 'T') + 'Z') / 1000);
   db.aggregate('countIf', { start: 0, step: (n, condition) => n + (condition ? 1 : 0) });
   db.aggregate('sumIf', { start: 0, step: (n, value, condition) => n + (condition ? value : 0) });
   db.aggregate('argMax', {
@@ -996,6 +1057,8 @@ test('report SQL reconciles visitors after Allow, counts identities once, rebuil
   // The owner's own visit is stored but never counted.
   await send({ sid: SID, vid: VID }, { owner: true }, [{ n: 'page_view', sec: 'home' }, start]);
 
+  // Plays left open count as quits only once the session timeout has passed.
+  t.mock.timers.tick(31 * 60_000);
   const calls = aeEmulator(t, written, point => (point.blobs[5] === SC ? 10 : 1));
   const body = await ok(await worker.fetch(get('/v1/report?range=7d'), env));
   assertSqlCalls(calls);
@@ -1029,7 +1092,7 @@ test('report SQL reconciles visitors after Allow, counts identities once, rebuil
   assert.ok(!JSON.stringify([all, body, publicBody]).match(/([a-f])\1{31}/), 'no identifiers in any output');
 });
 
-test('abandoned plays need no timestamp order: same-batch exits count, running plays do not, the furthest step wins', async t => {
+test('abandoned plays: same-batch exits count, running or resumed plays do not, the latest exit is the quit point', async t => {
   const now = useClock(t);
   const env = makeEnv();
   const written = [];
@@ -1039,28 +1102,47 @@ test('abandoned plays need no timestamp order: same-batch exits count, running p
     t.mock.timers.tick(1_000);
     assert.equal((await worker.fetch(post(batch({ page }, events, { sid, vid: undefined }), { country: 'DE' }), env)).status, 200);
   };
-  const start = (item = 'fogsplit') => ({ n: 'game_start', item, detail: 'default', r: false });
+  const start = (item = 'fogsplit', r = false) => ({ n: 'game_start', item, detail: 'default', r });
   const exit = last => ({ n: 'exit', sec: 'game', s: 20, d: 0, item: 'fogsplit', last });
-  // Started and left within one batch: every row shares a timestamp.
+  const beat = { n: 'game_heartbeat', item: 'fogsplit', s: 30 };
+  const end = (detail, last) => ({ n: 'game_end', item: 'fogsplit', detail, last, s: 40 });
+  // 1: started and left within one batch: every row shares a timestamp.
   await send('1'.repeat(32), [{ n: 'page_view', sec: 'game' }, start(), exit(first)]);
-  // Two exits for one open play (hidden, then frozen): the furthest step is its quit point.
-  await send('2'.repeat(32), [start(), exit(furthest)]);
-  await send('2'.repeat(32), [exit(first)]);
-  // Still running: no exit yet.
-  await send('3'.repeat(32), [start(), { n: 'game_heartbeat', item: 'fogsplit', s: 30 }]);
-  // Completed, then left: not abandoned.
-  await send('4'.repeat(32), [start(), { n: 'game_end', item: 'fogsplit', detail: 'complete', last: furthest, s: 40 }, exit(furthest)]);
+  // 2: hidden, then frozen and never restored: the latest exit is its quit point.
+  await send('2'.repeat(32), [start(), exit(first)]);
+  await send('2'.repeat(32), [beat, exit(furthest)]);
+  // 3: still running: no exit yet.
+  await send('3'.repeat(32), [start(), beat]);
+  // 7: hidden, then came back and kept playing (a heartbeat after the exit).
+  await send('7'.repeat(32), [start(), exit(first)]);
+  await send('7'.repeat(32), [beat]);
+  // 4: completed, then left: not abandoned.
+  await send('4'.repeat(32), [start(), end('complete', furthest), exit(furthest)]);
+  // 8 -> 9: the tracker changed session mid-play (30 idle minutes): the old session's play ended as
+  // a quit, and the new one resumed and completed. One quit, one completion, no abandoned play.
+  await send('8'.repeat(32), [start(), { n: 'game_milestone', item: 'fogsplit', detail: first }, exit(first)]);
+  await send('8'.repeat(32), [end('quit', first)]);
+  await send('9'.repeat(32), [{ n: 'page_view', sec: 'game' }, start('fogsplit', true), beat, end('complete', furthest), exit(furthest)]);
+  // a: a completed play, then a second play left open: one abandoned play, at the later exit's step.
+  await send('a'.repeat(32), [start(), end('complete', furthest), exit(furthest)]);
+  await send('a'.repeat(32), [start(), exit(first)]);
   // A sev1 play started before the window ends in it: more completions than starts in range.
   await send('5'.repeat(32), [start('sev1'), { n: 'game_end', item: 'sev1', detail: 'complete', last: '', s: 5 }], '/sev1/');
   await send('6'.repeat(32), [{ n: 'game_end', item: 'sev1', detail: 'complete', last: '', s: 5 }], '/sev1/');
 
   aeEmulator(t, written);
-  const body = await ok(await worker.fetch(get('/v1/report?range=1d'), env));
+  const open = await ok(await worker.fetch(get('/v1/report?range=1d'), env));
+  assert.deepEqual(open.games.find(row => row.game === 'fogsplit').quits, [{ last: first, count: 1 }],
+    'within the session timeout only the explicit quit counts');
+  t.mock.timers.tick(31 * 60_000);
+  const body = await ok(await worker.fetch(get('/v1/report?range=7d'), env));
   const fogsplit = body.games.find(row => row.game === 'fogsplit');
-  const expected = first === furthest ? [{ last: first, count: 2 }] : [{ last: first, count: 1 }, { last: furthest, count: 1 }];
-  assert.deepEqual([...fogsplit.quits].sort((a, b) => a.last.localeCompare(b.last)), [...expected].sort((a, b) => a.last.localeCompare(b.last)));
-  assert.deepEqual(fogsplit.ends, [{ reason: 'quit', count: 2 }, { reason: 'complete', count: 1 }]);
-  assert.equal(fogsplit.starts, 4);
+  const byLast = rows => [...rows].sort((a, b) => a.last.localeCompare(b.last));
+  const expected = first === furthest ? [{ last: first, count: 4 }] : [{ last: first, count: 3 }, { last: furthest, count: 1 }];
+  assert.deepEqual(byLast(fogsplit.quits), byLast(expected));
+  assert.deepEqual(fogsplit.ends, [{ reason: 'quit', count: 4 }, { reason: 'complete', count: 3 }]);
+  assert.equal(fogsplit.starts, 9);
+  assert.equal(fogsplit.resumed, 1);
   const sev1 = body.games.find(row => row.game === 'sev1');
   assert.equal(sev1.starts, 1);
   assert.equal(sev1.completions, 2);
