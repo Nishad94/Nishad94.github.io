@@ -96,6 +96,12 @@ test.describe('SF Fogdex', () => {
     expect(rewards.map(event => event.source)).toEqual(['fogdex', 'battle', 'golf', 'cycling']);
     expect(new Set(rewards.map(event => event.id)).size).toBe(4);
     await page.reload();
+    await page.locator('#btn-sf-phone').click();
+    const wallet = page.locator('#sf-phone-panel');
+    for (const source of ['golf', 'cycling']) {
+      await expect(wallet.getByText(new RegExp(`game / ${source} .*6\\.00 FOG`))).toBeVisible();
+    }
+    await wallet.getByRole('button', { name: 'Close city phone' }).click();
     await open();
     await button(/^Scrapbook/).click();
     await expect(panel.getByText('Mist Mantle', { exact: true })).toBeVisible();

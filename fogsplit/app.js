@@ -15,6 +15,10 @@ import { renderRequestCode } from './render-pool.js';
 import { createSubway, currentSubwayStop, SUBWAY_STATIONS } from './subway.js';
 import { mountCarriage } from './carriage.js';
 import { attachSfStory } from './sf-story-ui.js';
+import { attachSfPhone } from './sf-phone.js';
+import { commerceApps } from './sf-phone-commerce.js';
+import { marketApps } from './sf-phone-market.js';
+import { sfVenueSpot } from './sf-storefronts.js';
 import {
   createJournalState,
   recordInteriorVisit,
@@ -162,6 +166,8 @@ const world = createFogsplitWorld({
   onEnterInterior(interior) {
     hideWhisper();
     sfStory.close({ restoreFocus: false });
+    sfPhone.close({ restoreFocus: false });
+    stopSfDrive();
     journalPopover.hidden = true;
     journalBtn.setAttribute('aria-expanded', 'false');
     recordInteriorVisit(journal, interior.mapId, interior.id);
@@ -180,12 +186,67 @@ const sfStory = attachSfStory({
     if (world.isInteriorActive()) world.exitInterior();
     world.focusSfStory(spot, { continuous });
   },
-  onOpen: hideWhisper,
+  onOpen() {
+    hideWhisper();
+    sfPhone.close({ restoreFocus: false });
+  },
   getConditions: () => ({
     weather: cityEvo.rain > 0.01 ? 'rain' : 'dry',
     oddities: getMapJournalSummary(journal, 'sf').items.filter(item => item.discovered).map(item => item.id)
   })
 });
+const sfPhone = attachSfPhone({
+  getStory: () => sfStory.getEconomyStory(),
+  focusSpot: spot => world.focusSfStory(spot),
+  openStory: () => document.getElementById('btn-sf-story').click(),
+  onOpen() {
+    hideWhisper();
+    sfStory.close({ restoreFocus: false });
+  }
+});
+let cityMarket;
+const driveControls = document.getElementById('sf-drive-controls');
+const driveStatus = document.getElementById('sf-drive-status');
+let gear = 0;
+let drivenLot;
+let driveRequest = 0;
+function stopSfDrive() {
+  driveRequest++;
+  drivenLot = undefined;
+  world.stopSfDrive();
+  driveControls.hidden = true;
+}
+driveControls.addEventListener('click', event => {
+  const command = event.target.closest('button')?.dataset.drive;
+  if (command === 'exit') { stopSfDrive(); document.getElementById('btn-sf-phone').focus(); }
+  if (command !== 'slow' && command !== 'fast') return;
+  gear = Math.max(0, Math.min(3, gear + (command === 'fast' ? 1 : -1)));
+  world.setSfDriveSpeed([0, .085, .17, .25][gear]);
+  driveStatus.textContent = gear ? `Cruise · gear ${gear}` : 'Parked';
+});
+sfPhone.register(context => {
+  cityMarket = marketApps(context);
+  return cityMarket;
+});
+sfPhone.register(context => commerceApps(context, {
+  spotFor: sfVenueSpot, indices: cityMarket.indices, addListing: cityMarket.addListing,
+  checkDrive() {
+    if (drivenLot && !Object.hasOwn(context.wallet.holdings, drivenLot)) stopSfDrive();
+  },
+  async drive(lotId) {
+    const request = ++driveRequest;
+    const canDrive = () => request === driveRequest && Object.hasOwn(context.wallet.holdings, lotId);
+    if (!await world.startSfDrive(canDrive) || request !== driveRequest) return false;
+    if (!canDrive()) { stopSfDrive(); return false; }
+    drivenLot = lotId;
+    gear = 0;
+    driveStatus.textContent = 'Parked · Van Ness';
+    driveControls.hidden = false;
+    sfPhone.close({ restoreFocus: false });
+    driveControls.querySelector('[data-drive="fast"]').focus();
+    return true;
+  }
+}));
 world.setReducedMotion(reducedMotion);
 document.getElementById('btn-motion').setAttribute('aria-pressed', String(reducedMotion));
 
@@ -266,7 +327,8 @@ function renderJournal() {
 }
 
 function scheduleAtmosphericWhisper(now) {
-  if (world.isInteriorActive() || sfStory.isOpen() || !helpModal.hidden || !mpModal.hidden || !whisperBar.hidden) return;
+  if (world.isInteriorActive() || sfStory.isOpen() || sfPhone.isOpen() ||
+      !document.getElementById('btn-sf-counter').hidden || !helpModal.hidden || !mpModal.hidden || !whisperBar.hidden) return;
   const interior = getInteriorForMap(selectedMapId);
   const visitedInterior = Boolean(interior && (journal.interiors?.[selectedMapId] || []).includes(interior.id));
   const nextOddity = pickNextNudge(journal, selectedMapId, whisperCursor++);
@@ -317,6 +379,8 @@ function initShift(mapId, seed) {
   running = true;
   hideWhisper();
   sfStory.setAvailable(selectedMapId === 'sf');
+  sfPhone.setAvailable(selectedMapId === 'sf');
+  if (selectedMapId !== 'sf') stopSfDrive();
   nextWhisperAt = performance.now() + 6500;
 
   document.getElementById('hud-map-name').textContent = MAPS[selectedMapId].shortName;
@@ -561,6 +625,7 @@ window.addEventListener('keydown', e => {
     if (!journalPopover.hidden) { journalPopover.hidden = true; journalBtn.setAttribute('aria-expanded', 'false'); }
     else if (!helpModal.hidden) { helpModal.hidden = true; running = true; }
     else if (sfStory.isOpen()) sfStory.close();
+    else if (sfPhone.isOpen()) sfPhone.close();
   }
 });
 
@@ -1388,6 +1453,7 @@ function measureFrame(now) {
 
 function animate(now) {
   requestAnimationFrame(animate);
+  sfPhone.tick(now);
   const dt = Math.min(100, now - lastFrameAt);
   lastFrameAt = now;
   if (dt > 0 && sentinel.active) {
