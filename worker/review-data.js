@@ -1,4 +1,4 @@
-import { linkedIssues, ownerHeld } from './review-gate.js';
+import { linkedIssues, ownerHeld, ProvenanceHold } from './review-gate.js';
 import { REPO, TICK } from './review-runtime.js';
 
 export const PREFIX = '🤖 Review dispatcher';
@@ -7,6 +7,7 @@ const owner = 'Nishad94';
 const reviewer = 'copilot-pull-request-reviewer';
 const trusted = login => login === owner || login === reviewer || login === `${reviewer}[bot]`;
 const generated = text => text?.startsWith(PREFIX) || text?.includes('<!-- review-dispatch:');
+export const attestation = c => c.author?.login === owner && /^Visual verification passed [0-9a-f]{40}$/.test(c.body.trim());
 const valid = n => Number.isSafeInteger(n) && n > 0 && n !== 94;
 
 export async function enqueue(ctx, pr, key = 'scan', refresh = false) {
@@ -53,7 +54,7 @@ export async function intake(ctx, event, payload) {
   } else if (event === 'pull_request_review_comment' && ['created','edited'].includes(action) &&
       trusted(comment?.user?.login) && !generated(comment.body) && Number.isSafeInteger(comment.id)) {
     await enqueue(ctx, pr.number, action === 'edited' || comment.in_reply_to_id ? 'scan' : `inline:${comment.id}`, true);
-  } else if (event === 'pull_request_review' && action === 'submitted' && trusted(review?.user?.login) &&
+  } else if (event === 'pull_request_review' && ['submitted','edited'].includes(action) && trusted(review?.user?.login) &&
       !generated(review.body)) {
     await enqueue(ctx, pr.number, 'scan', true);
   } else return false;
@@ -64,8 +65,9 @@ const query = `query DispatchReview($number:Int!) {
   repository(owner:"Nishad94",name:"Nishad94.github.io") {
     pullRequest(number:$number) {
       number title body state isDraft author { login } createdAt mergedAt mergeCommit { oid }
-      baseRefName baseRef { target { oid } } headRefName headRefOid headRepository { nameWithOwner }
+      baseRefName baseRef { target { oid } } headRefName headRefOid headRepository { id nameWithOwner }
       additions deletions mergeable mergeStateStatus reviewDecision reviewRequests(first:1){ totalCount }
+      latestOpinionatedReviews(first:100){ nodes { id state updatedAt } pageInfo { hasNextPage } }
       labels(first:100){ nodes { name } pageInfo { hasNextPage } }
       closingIssuesReferences(first:20) {
         nodes { number title body repository { nameWithOwner } labels(first:100){ nodes { name } pageInfo { hasNextPage } } }
@@ -130,15 +132,22 @@ export async function readPR(ctx, number) {
   if (p.isDraft !== false || ownerHeld({ ...p, labels: nodes(p.labels),
     head: { ref: p.headRefName }, base: { ref: p.baseRefName } })) return { held: true };
   if (!['OPEN','MERGED'].includes(p.state)) return null;
-  const linked = await linkedIssues(p, ctx.api);
+  let linked;
+  try {
+    linked = await linkedIssues(p, ctx.api);
+  } catch (error) {
+    if (error instanceof ProvenanceHold || error.status === 404) return { held: true };
+    throw error;
+  }
   if (linked.some(i => ownerHeld(i))) return { held: true };
   const comments = nodes(p.comments);
   const reviews = nodes(p.reviews);
+  const opinions = nodes(p.latestOpinionatedReviews);
   const threads = nodes(p.reviewThreads).map(t => ({ ...t, comments: nodes(t.comments) }));
   const findings = new Map();
   function add(kind, root, thread, copilot) {
     if (!root || root.isMinimized !== false || !root.body?.trim() || generated(root.body) ||
-        (kind === 'talk' && (/@copilot\b/i.test(root.body) || /^Visual verification passed [0-9a-f]{40}$/.test(root.body.trim()))) ||
+        (kind === 'talk' && (/@copilot\b/i.test(root.body) || attestation(root))) ||
         !(root.author?.login === owner || (root.author?.login === reviewer && copilot === true))) return;
     if (!/^\d+$/.test(root.fullDatabaseId)) throw new Error('Missing finding identifier');
     const id = `${number}:${kind}:${root.fullDatabaseId}`;
@@ -180,7 +189,7 @@ export async function readPR(ctx, number) {
     }
   }
   for (const id of clarifications.keys()) findings.delete(id);
-  return { ...p, linked, comments, reviews, threads, findings, clarifications };
+  return { ...p, linked, comments, reviews, opinions, threads, findings, clarifications };
 }
 
 export async function scan(ctx, p) {

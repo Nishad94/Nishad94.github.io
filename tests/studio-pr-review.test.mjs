@@ -122,11 +122,13 @@ test('closing and non-closing issues are normalized, deduplicated and checked fo
   pr.closingIssuesReferences = page(closing(8, 'Original'));
   pr.body = `Relates to #8, #9 and #10\nhttps://github.com/${repo}/issues/9#issuecomment-1`;
   const paths = [];
-  const issues = await linkedIssues(pr, async path => {
+  const issues = await linkedIssues(pr, async (path, { query }) => {
     paths.push(path);
-    return { number: Number(path.split('/')[1]), title: 'Related', body: null, labels: [{ name: 'testing', color: 'abc' }] };
+    assert.deepEqual([...query.matchAll(/:issue\(number:(\d+)\)/g)].map(m => m[1]), ['9', '10']);
+    const related = n => closing(n, 'Related', page({ name: 'testing', color: 'abc' }));
+    return { data: { repository: { i9: related(9), i10: related(10) } } };
   });
-  assert.deepEqual(paths, ['issues/9', 'issues/10']);
+  assert.deepEqual(paths, ['graphql']);
   assert.deepEqual(issues, [
     { number: 8, title: 'Original', body: '', labels: [] },
     { number: 9, title: 'Related', body: '', labels: [{ name: 'testing' }] },
@@ -208,10 +210,14 @@ test('explicit references include qualified names and lists, but not generated p
     '<!-- Refs #68 -->', 'Usage: `See #69`', '```text\nPart of #70\n```'
   ].join('\n');
   const calls = [];
-  const result = await linkedIssues(pr, async path => {
-    const number = Number(path.split('/')[1]);
-    calls.push(number);
-    return { number, title: 'Related', body: '', labels: [] };
+  const result = await linkedIssues(pr, async (path, { query }) => {
+    assert.equal(path, 'graphql');
+    const repository = {};
+    for (const [, id] of query.matchAll(/:issue\(number:(\d+)\)/g)) {
+      calls.push(Number(id));
+      repository[`i${id}`] = closing(Number(id), 'Related');
+    }
+    return { data: { repository } };
   });
 
   assert.deepEqual(calls.sort((a, b) => a - b), [8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
@@ -221,13 +227,35 @@ test('explicit references include qualified names and lists, but not generated p
 test('a parenthesized first reference cannot hide a hold on the next issue', async () => {
   const { pr, run } = fixture();
   pr.body = 'Relates to (#8), #9';
-  const gate = await checkGate(7, head, undefined, async path => {
-    if (path === 'graphql') return { data: { repository: { pullRequest: pr } } };
+  const gate = await checkGate(7, head, undefined, async (path, request) => {
     if (path === 'actions/runs/23') return run;
-    const number = Number(path.split('/')[1]);
-    return { number, title: 'Task', body: number === 9 ? 'Do not merge.' : '', labels: [] };
+    if (request.query.includes('DispatchIssues')) {
+      assert.match(request.query, /i9:issue\(number:9\)/);
+      return { data: { repository: { i8: closing(8, 'Task'), i9: { ...closing(9, 'Task'), body: 'Do not merge.' } } } };
+    }
+    return { data: { repository: { pullRequest: pr } } };
   });
   assert.ok(gate.blockers.includes('owner-only review'));
+});
+
+test('the CLI and Worker inspect the same batched issue snapshot without a spurious number variable', async () => {
+  const { pr, run } = fixture();
+  pr.body = 'Refs #8, #9';
+  const repository = { i8: closing(8, 'First'), i9: closing(9, 'Second') };
+  const { snapshot } = await checkReview(7, head, undefined, async (path, ...args) => {
+    if (path !== 'graphql') return run;
+    if (args[1].includes('DispatchIssues')) {
+      assert.deepEqual(args, ['-f', args[1]]);
+      return { data: { repository } };
+    }
+    assert.deepEqual(args.slice(2), ['-F', 'number=7']);
+    return { data: { repository: { pullRequest: pr } } };
+  });
+  const result = await checkGate(7, head, snapshot, async (path, request) => {
+    if (path !== 'graphql') return run;
+    return { data: { repository: request.variables ? { pullRequest: pr } : repository } };
+  });
+  assert.equal(result.ready, true);
 });
 
 test('unknown ownership or too many unique non-closing refs hold before any API request', async () => {

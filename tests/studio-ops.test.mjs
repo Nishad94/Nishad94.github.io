@@ -240,6 +240,25 @@ test('redirects, unauthorized responses, and 200s without explicit readiness are
   assert.equal(await probe(sample(), '/metrics', Response.redirect('https://elsewhere.invalid/')), true);
 });
 
+test('only authenticated off mode excuses absent sweeps, not liveness, metrics, or other alerts', async () => {
+  const { issues, writes, probe } = simulation();
+  const off = { ...sample(), mode: 'off', heartbeat: null };
+  const notReady = () => Response.json({ ok: false }, { status: 503 });
+  assert.equal(await probe(off, '/readyz', notReady()), false);
+  assert.equal(await probe({ ...off, heartbeat: now - 16 * 60000 }, '/readyz', notReady()), false);
+  assert.equal(writes.length, 0);
+  assert.equal(await probe(off, '/healthz'), true);
+  assert.equal(await probe(off, '/metrics', Response.json(off, { status: 401 })), true);
+  assert.match(issues[0].body, /consecutive/);
+  assert.equal(await probe({ ...off, errorRate: .3 }, '/readyz', notReady()), false);
+  assert.match(issues[0].body, /Error rate/);
+  await probe(off, '/readyz', notReady());
+  assert.equal(issues[0].state, 'closed');
+  assert.equal(await probe({ ...off, mode: 'unknown' }, '/readyz', notReady()), true);
+  assert.equal(await probe({ mode: 'off' }), true);
+  assert.equal(issues[0].state, 'open');
+});
+
 test('alert tracking is reconciled on creation, metadata drift, recovery and reopening without removing unrelated labels', async () => {
   const { issues, writes, probe } = simulation();
   const bad = { ...sample(), errorRate: .45 };

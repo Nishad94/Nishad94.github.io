@@ -22,7 +22,8 @@ const finding = (id = 17) => ({
 const thread = id => ({ id: `thread-${id}`, isResolved: false, isOutdated: false, diffSide: 'RIGHT', comments: page(finding(id)) });
 const pr = (number = 7) => ({
   number, title: 'Example', body: '', isDraft: false, state: 'OPEN', headRefOid: sha, headRefName: 'feature',
-  baseRefName: 'master', headRepository: { nameWithOwner: REPO }, additions: 30, deletions: 5,
+  baseRefName: 'master', headRepository: { id: 'repo', nameWithOwner: REPO }, additions: 30, deletions: 5,
+  latestOpinionatedReviews: page(),
   labels: page(), closingIssuesReferences: page(), reviews: page(), comments: page(), reviewThreads: page(thread(17))
 });
 const hook = {
@@ -68,6 +69,15 @@ function fixture(t, mode = 'on') {
     calls.push({ path, method: opts.method, body });
     if (body?.query?.startsWith('query DispatchReview') && body.variables.number === source.number) {
       return Response.json({ data: { repository: { pullRequest: source } } });
+    }
+    if (body?.query?.startsWith('mutation Advance')) {
+      const { repositoryId, clientMutationId, refUpdates: [update] } = body.variables.input;
+      assert.equal(repositoryId, 'repo');
+      if (update.name === `refs/heads/${source.headRefName}`) {
+        assert.equal(update.beforeOid, source.headRefOid);
+        source.headRefOid = update.afterOid;
+      }
+      return Response.json({ data: { updateRefs: { clientMutationId } } });
     }
     const data = await route.handler(path, opts.method, body);
     return data instanceof Response ? data : Response.json(data);
@@ -115,6 +125,19 @@ test('signed trusted intake is idempotent, filters untrusted, held and forked PR
   assert.deepEqual(jobs.map(j => j.id), ['7:inline:17','7:inline:22']);
   assert.doesNotMatch(JSON.stringify(jobs), /persist|Another finding/);
   assert.equal(calls.length, 0);
+});
+
+test('an edited trusted review refreshes a completed scan, unlike an untrusted edit', async t => {
+  const { send, db, ctx } = fixture(t);
+  await enqueue(ctx, 7);
+  db.exec(`UPDATE dispatch_jobs SET state='done'`);
+  const edit = login => send({ ...hook, action: 'edited', review: { user: { login }, body: 'Revised summary' } },
+    'pull_request_review');
+  const state = () => db.prepare(`SELECT state FROM dispatch_jobs WHERE id='7:scan'`).get().state;
+  await edit('guest');
+  assert.equal(state(), 'done');
+  await edit(`${reviewer}[bot]`);
+  assert.equal(state(), 'queued');
 });
 
 test('read-only scan filters live PRs, verifies the reviewer and discovers missed root comments once', async t => {
@@ -331,6 +354,101 @@ test('an active stacked repair prevents a second job from advancing the parent',
   assert.equal(job().state, 'queued');
 });
 
+test('protected or ambiguous references remain resumable; failed issue reads still retry', async t => {
+  const { seed, source, job, run, route, calls, env, id } = fixture(t);
+  await seed('ask', { saved: true });
+  for (const body of ['Refs #94', 'Refs other/repo#9', `Refs ${Array.from({ length: 21 }, (_, i) => `#${i + 1}`).join(', ')}`]) {
+    source.body = body;
+    await run();
+    assert.equal(job().state, 'queued');
+    assert.equal(job().attempts, 0);
+    assert.deepEqual(JSON.parse(job().progress), { saved: true });
+  }
+  source.body = '';
+  source.closingIssuesReferences.pageInfo.hasNextPage = true;
+  await run();
+  assert.equal(job().attempts, 0);
+  assert.equal(job().stage, 'ask');
+  source.closingIssuesReferences.pageInfo.hasNextPage = false;
+  assert.ok(calls.every(c => c.body?.query?.startsWith('query DispatchReview')));
+  for (const fail of [
+    () => new Response(null, { status: 503 }),
+    () => { throw new TypeError('Synthetic network failure'); }
+  ]) {
+    source.body = 'Refs #9';
+    route.handler = fail;
+    await run();
+    assert.equal(job().attempts, 1);
+    source.body = '';
+    await runOne(env, id, job().due + TICK);
+    assert.equal(job().attempts, 0);
+    assert.equal(job().stage, 'ask');
+  }
+});
+
+for (const batched of [false, true]) {
+  test(`a missing linked issue holds a finding until a fresh scan sees the corrected reference (batched=${batched})`, async t => {
+    const { seed, source, job, run, route, calls, env, ctx, db, id } = fixture(t);
+    await seed('ask', { saved: true });
+    // In a batched lookup a PR number fails the same way as a missing issue.
+    source.body = batched ? 'Refs #9, #123456, #7' : 'Refs #123456';
+    const related = n => ({ number: n, title: 'Related work', body: '', labels: batched ? page() : [] });
+    let failure = null;
+    route.handler = (path, method, body) => {
+      if (body?.query?.startsWith('query DispatchIssues')) {
+        if (failure) return failure();
+        const repository = {}, errors = [];
+        for (const [, n] of body.query.matchAll(/i(\d+):issue/g)) {
+          if (['123456', '7'].includes(n)) {
+            repository[`i${n}`] = null;
+            errors.push({ type: 'NOT_FOUND', path: ['repository', `i${n}`], message: `Could not resolve to an Issue with the number of ${n}.` });
+          } else repository[`i${n}`] = related(Number(n));
+        }
+        return errors.length ? { data: { repository }, errors } : { data: { repository } };
+      }
+      if (path === 'issues/123456') return new Response(null, { status: 404 });
+      assert.equal(path, 'issues/9');
+      return related(9);
+    };
+    for (let i = 0; i < 5; i++) {
+      await run();
+      assert.equal(job().state, 'queued');
+      assert.equal(job().stage, 'ask');
+      assert.deepEqual(JSON.parse(job().progress), { saved: true });
+      assert.equal(job().attempts, 0);
+    }
+    const lookups = () => calls.filter(c => batched ? c.body?.query?.startsWith('query DispatchIssues') : c.path === 'issues/123456');
+    assert.equal(lookups().length, 5);
+    if (batched) {
+      // Other GraphQL errors and rate limits still consume a retry.
+      const held = job().due;
+      for (const error of [{ type: 'FORBIDDEN', path: ['repository', 'i9'] }, { type: 'RATE_LIMITED' }]) {
+        failure = () => ({ data: null, errors: [error] });
+        await runOne(env, id, Math.max(job().due, ctx.now) + TICK);
+        assert.equal(job().attempts, 1);
+        db.prepare(`UPDATE dispatch_jobs SET attempts=0,due=? WHERE id=?`).run(held, id);
+        db.exec(`DELETE FROM dispatch_control`);
+      }
+      failure = null;
+    }
+
+    const heldDue = job().due;
+    source.body = batched ? 'Refs #9, #10' : 'Refs #9';
+    if (batched) route.handler = (path, method, body) => {
+      assert.ok(body?.query?.startsWith('query DispatchIssues'));
+      return { data: { repository: { i9: related(9), i10: related(10) } } };
+    };
+    await enqueue(ctx, 7, 'scan', true);
+    await runOne(env, '7:scan', ctx.now);
+    assert.equal(db.prepare("SELECT state FROM dispatch_jobs WHERE id='7:scan'").get().state, 'done');
+    assert.ok(job().due < heldDue);
+    await run();
+    assert.equal(job().state, 'queued');
+    assert.equal(job().stage, 'ask');
+    assert.deepEqual(JSON.parse(job().progress), {});
+    assert.equal(job().attempts, 0);
+  });
+}
 test('a linked issue hold set during classification blocks the write without a failed attempt', async t => {
   const { seed, run, source, env, route, job, calls } = fixture(t);
   await seed();
@@ -347,6 +465,47 @@ test('a linked issue hold set during classification blocks the write without a f
   assert.equal(calls.filter(c => c.path === 'issues/10').length, 2);
   assert.ok(!calls.some(c => c.path.endsWith('/replies')));
 });
+
+for (const lateHold of [false, true]) {
+  test(`20 linked issues fit the free request budget with a final authorization refresh (hold=${lateHold})`, async t => {
+    const { seed, source, env, run, route, calls, job } = fixture(t);
+    source.body = 'Refs ' + Array.from({ length: 20 }, (_, i) => `#${i + 10}`).join(', ');
+    source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.js';
+    await seed();
+    let ai = 0, reads = 0, created = false;
+    env.AI = { run: async model => {
+      ai++;
+      return { response: model.includes('coder') ? { before: 'return n;', after: 'return n + 1;' } :
+        { decision: 'clear', lines: 2 } };
+    } };
+    route.handler = (path, method, body) => {
+      if (body?.query?.startsWith('query DispatchIssues')) {
+        reads++;
+        const refs = [...body.query.matchAll(/:issue\(number:(\d+)\)/g)];
+        assert.equal(refs.length, 20);
+        const repository = {};
+        for (const [, n] of refs) repository[`i${n}`] = { number: Number(n), title: 'Task', labels: page(),
+          body: n === '29' && created && lateHold ? 'Do not merge' : '' };
+        return { data: { repository } };
+      }
+      if (path === `git/commits/${sha}`) return { tree: { sha: tree }, message: 'base' };
+      if (path === `git/trees/${tree}`) return { tree: [{ type: 'tree', path: 'tests', sha, mode: '040000' }] };
+      if (path === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.test.js', mode: '100644', size: 9, sha }] };
+      if (path === `git/blobs/${sha}`) return { encoding: 'base64', content: Buffer.from('return n;').toString('base64') };
+      if (path === 'git/ref/heads/feature') return { object: { sha } };
+      if (path === 'git/trees') return { sha: parent };
+      if (path === 'git/commits') { created = true; return { sha: revert }; }
+      throw new Error('Unexpected request');
+    };
+    await run();
+    assert.equal(reads, 4);
+    t.diagnostic(`${calls.length} GitHub requests and ${ai} model requests for a 20-reference patch`);
+    assert.ok(calls.length + ai <= 50, `${calls.length + ai} upstream requests`);
+    assert.equal(source.headRefOid, lateHold ? sha : revert);
+    assert.equal(job().stage, lateHold ? 'apply' : 'ci');
+    assert.equal(job().attempts, 0);
+  });
+}
 
 test('late shared safety pause and resolved-thread edits each independently stop a pending mutation', async t => {
   const { seed, run, source, env, job, db, calls } = fixture(t);
@@ -461,14 +620,14 @@ test('a merged in-place repair waits for its saved build and verifies the merged
   await seed('ci', { sha, parent });
   source.state = 'MERGED';
   source.mergeCommit = { oid: revert };
-  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.js';
+  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.js';
   let green = false;
   route.handler = (path, method, body) => {
     if (path.startsWith('actions/')) return { workflow_runs: green ? [{ head_sha: sha, event: 'pull_request',
       status: 'completed', conclusion: 'success', path: '.github/workflows/pages.yml', pull_requests: [{ number: 7 }] }] : [] };
     if (path.startsWith('git/commits/')) return { tree: { sha: tree } };
     if (path === `git/trees/${tree}`) return { tree: [{ type: 'tree', path: 'tests', mode: '040000', sha }] };
-    if (path === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.js', mode: '100644', size: 8, sha }] };
+    if (path === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.test.js', mode: '100644', size: 8, sha }] };
     if (body?.query?.startsWith('mutation')) return { data: { resolveReviewThread: { thread: { isResolved: true } } } };
     return {};
   };
@@ -495,7 +654,6 @@ test('a failed build reverts only the dispatcher tip after a passing parent and 
     if (path === `git/commits/${parent}`) return { tree: { sha: tree } };
     if (path === `git/commits/${sha}`) return { message: marker('patch:7:inline:17'), tree: { sha }, parents: [{ sha: parent }] };
     if (path === 'git/ref/heads/feature') return { object: { sha } };
-    if (method === 'PATCH') source.headRefOid = body.sha;
     if (path === 'git/commits') {
       assert.deepEqual(body.parents, [sha]);
       assert.equal(body.tree, tree);
@@ -506,7 +664,8 @@ test('a failed build reverts only the dispatcher tip after a passing parent and 
   };
   await run();
   assert.equal(job().stage, 'batch');
-  assert.deepEqual(calls.find(c => c.method === 'PATCH').body, { sha: revert, force: false });
+  assert.deepEqual(calls.find(c => c.body?.query?.startsWith('mutation Advance')).body.variables.input.refUpdates,
+    [{ name: 'refs/heads/feature', beforeOid: sha, afterOid: revert, force: false }]);
   assert.match(calls.at(-1).body.body, /Reverted .*Copilot/);
 });
 
@@ -524,7 +683,6 @@ test('retired feedback still recovers and reverts an accepted failing patch with
     if (path === `git/commits/${sha}`) return { message: marker('patch:7:inline:17'), tree: { sha }, parents: [{ sha: parent }] };
     if (path === 'git/ref/heads/feature') return { object: { sha } };
     if (path === 'git/commits') return { sha: revert };
-    if (method === 'PATCH') source.headRefOid = body.sha;
     return {};
   };
   await run();
@@ -534,7 +692,7 @@ test('retired feedback still recovers and reverts an accepted failing patch with
   await run();
   assert.equal(job().stage, 'gone');
   assert.equal(source.headRefOid, revert);
-  assert.ok(!calls.some(c => c.path.endsWith('/replies') || c.body?.query?.startsWith('mutation')));
+  assert.ok(!calls.some(c => c.path.endsWith('/replies') || c.body?.query?.includes('resolveReviewThread')));
 });
 
 test('passing CI replies with the exact SHA and resolves the original thread', async t => {
@@ -592,9 +750,35 @@ test('a successful build alone never resolves an unverified visual fix', async t
   assert.match(calls.at(-1).body.body, /rendered desktop and phone/);
 });
 
-test('merged-source small edit creates a dedicated fix branch at master and never patches master', async t => {
+test('a small application defect goes to a tested repair, never a one-file application commit', async t => {
+  const { env, seed, run, job, route, calls } = fixture(t);
+  await seed();
+  env.AI = { run: async () => ({ response: { decision: 'clear', lines: 2 } }) };
+  route.handler = () => ({});
+  await run();
+  assert.equal(job().stage, 'batch');
+  await run();
+  assert.equal(job().stage, 'agent');
+  assert.match(calls.at(-1).body.body, /focused regression test.*Regression FINDING_ID: TEST_PATH/);
+  assert.ok(!calls.some(c => c.path.startsWith('git/')));
+});
+
+test('interrupted branch creation cannot dead-letter a batch or recreate a missing branch', async t => {
+  const { source, seed, run, db, job, calls, route } = fixture(t);
+  source.state = 'MERGED';
+  await seed('batch');
+  db.prepare('UPDATE dispatch_heads SET fix_base=?').run(parent);
+  route.handler = path => path.startsWith('git/ref/') ? new Response(null, { status: 404 }) : {};
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.match(calls.at(-1).body.body, /branch is missing/);
+  assert.ok(!calls.some(c => c.path === 'git/refs' || c.path === 'issues'));
+});
+
+test('merged-source test edit creates a dedicated fix branch at master and never patches master', async t => {
   const { env, seed, run, job, source, route, calls } = fixture(t);
   source.state = 'MERGED';
+  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.js';
   await seed();
   env.AI = { run: async model => ({ response: model.includes('coder') ?
     { before: 'return n;', after: 'return n + 1;' } : { decision: 'clear', lines: 2 } }) };
@@ -604,8 +788,8 @@ test('merged-source small edit creates a dedicated fix branch at master and neve
     if (url === `git/ref/heads/${path}`) return created ? { object: { sha: parent } } : new Response(null, { status: 404 });
     if (url === 'git/ref/heads/master') return { object: { sha: parent } };
     if (url === `git/commits/${parent}` || url === `git/commits/${sha}`) return { tree: { sha: tree }, message: 'initial' };
-    if (url === `git/trees/${tree}`) return { tree: [{ type: 'tree', path: 'studio', sha, mode: '040000' }] };
-    if (url === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.js', mode: '100644', size: 9, sha }] };
+    if (url === `git/trees/${tree}`) return { tree: [{ type: 'tree', path: 'tests', sha, mode: '040000' }] };
+    if (url === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.test.js', mode: '100644', size: 9, sha }] };
     if (url === `git/blobs/${sha}`) return { encoding: 'base64', content: Buffer.from('return n;').toString('base64') };
     if (url === 'git/refs') {
       assert.deepEqual(body, { ref: `refs/heads/${path}`, sha: parent });
@@ -620,13 +804,15 @@ test('merged-source small edit creates a dedicated fix branch at master and neve
   };
   await run();
   assert.equal(job().stage, 'fix');
-  assert.equal(calls.find(c => c.method === 'PATCH').path, `git/refs/heads/${path}`);
+  assert.deepEqual(calls.find(c => c.body?.query?.startsWith('mutation Advance')).body.variables.input.refUpdates,
+    [{ name: `refs/heads/${path}`, beforeOid: parent, afterOid: revert, force: false }]);
   assert.equal(calls.at(-1).body.base, 'master');
   assert.match(calls.at(-1).body.body, /review-dispatch:v1 fix:7/);
 });
 
 test('merged-source escalation reuses a marked issue on retry and assigns the agent at master', async t => {
-  const { seed, run, job, source, route, calls } = fixture(t);
+  const { seed, run, job, source, route, calls, env } = fixture(t);
+  env.DISPATCH_AGENT_ASSIGNMENT = 'on';
   source.state = 'MERGED';
   source.mergedAt = '2026-03-01T10:00:00Z';
   await seed('batch');
@@ -636,7 +822,7 @@ test('merged-source escalation reuses a marked issue on retry and assigns the ag
     if (path.startsWith('issues?')) return issue ? [issue] : Array(50).fill({ created_at: '2026-01-01T00:00:00Z' });
     if (path === 'issues/81') return issue;
     if (path === 'issues') {
-      issue = { number: 81, ...body, state: 'open', user: { login: owner }, assignees: [] };
+      issue = { number: 81, ...body, state: 'open', user: { login: owner }, assignees: [], labels: body.labels.map(name => ({ name })) };
       return issue;
     }
     if (path === 'issues/81/assignees') {
@@ -655,10 +841,340 @@ test('merged-source escalation reuses a marked issue on retry and assigns the ag
   assert.equal(calls.filter(c => c.path === 'issues').length, 1);
   assert.equal(calls.filter(c => c.path.endsWith('/assignees')).length, 1);
   assert.ok(calls.find(c => c.path === 'issues').body.assignees.includes(owner));
-  assert.deepEqual(issue.labels.filter(l => l.startsWith('status:')), ['status:in-progress']);
+  assert.deepEqual(issue.labels.map(l => l.name).filter(l => l.startsWith('status:')), ['status:in-progress']);
 });
 
-test('only the tagged, ready, agent-authored child can be squash merged into the original branch', async t => {
+function ownedIssue(t) {
+  const f = fixture(t);
+  f.source.state = 'MERGED';
+  const key = 'agent:7:1';
+  const issue = { number: 81, state: 'open', user: { login: owner }, assignees: [],
+    body: `${marker(key)} 7:inline:17 https://github.com/${REPO}/pull/7#discussion_r17`,
+    labels: ['review-followup','status:in-progress','priority:p2','status:ready'].map(name => ({ name })) };
+  const comments = [];
+  f.route.handler = (path, method, body) => {
+    if (path === 'git/ref/heads/master') return { object: { sha: parent } };
+    if (path.startsWith('issues?')) return [issue];
+    if (path === 'issues/81') {
+      if (method === 'PATCH') issue.labels = body.labels.map(name => ({ name }));
+      return issue;
+    }
+    if (path === 'issues/81/comments?per_page=100') return comments;
+    if (path === 'issues/81/comments') { comments.push({ ...body, user: { login: owner } }); return {}; }
+    if (path === 'issues/81/assignees') return new Response(null, { status: 403 });
+    if (path.endsWith('/replies')) {
+      // GitHub shows an accepted reply on the next read, even if its response is lost.
+      f.source.reviewThreads.nodes[0].comments.nodes.push({ author: { login: owner }, body: body.body, isMinimized: false });
+      return {};
+    }
+          if (path.startsWith('pulls?')) return new Response('{');
+    return [];
+  };
+  return { ...f, issue, comments, data: { key, base: 'master', issue: 81, started: f.ctx.now } };
+}
+
+for (const optIn of [false, true]) {
+  test(`missing or denied assignment blocks the owned issue with one marked note (opt-in=${optIn})`, async t => {
+    const { seed, run, job, issue, comments, calls, env } = ownedIssue(t);
+    if (optIn) env.DISPATCH_AGENT_ASSIGNMENT = 'on';
+    await seed('batch');
+    await run();
+    assert.equal(job().stage, 'handoff');
+    assert.equal(calls.filter(c => c.path.endsWith('/assignees')).length, Number(optIn));
+    assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
+    assert.equal(comments.length, 1);
+    assert.ok(comments[0].body.includes(marker('blocked:agent:7:1')));
+    assert.equal((await runtime(env).load()).control.github_until, undefined);
+  });
+}
+
+for (const secondary of [false, true]) {
+test(`rate-limited assignment retains its exact issue and cannot resume after an operator blocks it (secondary=${secondary})`, async t => {
+  const { env, seed, run, job, issue, calls, route, id } = ownedIssue(t);
+  env.DISPATCH_AGENT_ASSIGNMENT = 'on';
+  const handler = route.handler;
+  // A secondary limit can be a 403 with remaining primary quota and no Retry-After.
+  const limited = () => secondary ? Response.json({ message: 'You have exceeded a secondary rate limit. Please wait.' },
+    { status: 403, headers: { 'x-ratelimit-remaining': '4000' } }) : new Response(null, { status: 403, headers: { 'retry-after': '600' } });
+  route.handler = (path, ...args) => path.endsWith('/assignees') ? limited() : handler(path, ...args);
+  await seed('batch');
+  await run();
+  const { github_until } = (await runtime(env).load()).control;
+  assert.ok(github_until >= job().due);
+  assert.equal(job().state, 'queued');
+  assert.equal(job().attempts, 1);
+  assert.equal(JSON.parse(job().progress).issue, issue.number);
+  issue.labels = [{ name: 'review-followup' }, { name: 'status:blocked' }];
+  await runOne(env, id, github_until + 1);
+  assert.equal(job().stage, 'handoff');
+  assert.equal(calls.filter(c => c.path.startsWith('issues?')).length, 1);
+  assert.equal(calls.filter(c => c.path.endsWith('/assignees')).length, 1);
+  assert.ok(!calls.some(c => c.path === 'issues' || c.method === 'PATCH'));
+});
+}
+
+test('a label change on the last read prevents assignment; a removed ownership marker prevents cleanup', async t => {
+  const { env, seed, run, job, issue, calls, comments, route } = ownedIssue(t);
+  env.DISPATCH_AGENT_ASSIGNMENT = 'on';
+  const handler = route.handler;
+  route.handler = (path, ...args) => {
+    if (path === 'issues/81') issue.labels.push({ name: 'status:blocked' });
+    return handler(path, ...args);
+  };
+  await seed('batch');
+  await run();
+  assert.equal(job().state, 'queued');
+  assert.equal(job().attempts, 0);
+  issue.body = 'No longer managed';
+  route.handler = handler;
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.equal(comments.length, 0);
+  assert.ok(!calls.some(c => c.path.endsWith('/assignees') || c.path === 'issues' || c.method === 'PATCH'));
+});
+
+test('a late finding sharing an unchanged-master batch key never adopts or blocks that batch issue', async t => {
+  const { seed, run, job, issue, comments, calls } = ownedIssue(t);
+  // The earlier batch owns this key and issue, but lists only its own finding.
+  issue.body = `${marker('agent:7:1')}\n7:inline:18 https://github.com/${REPO}/pull/7#discussion_r18`;
+  await seed('batch');
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.equal(JSON.parse(job().progress).issue, undefined);
+  assert.ok(calls.filter(c => c.path.startsWith('issues?')).length >= 1);
+  assert.equal(comments.length, 0);
+  assert.ok(!calls.some(c => c.method === 'PATCH' || c.path === 'issues'));
+  assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','status:in-progress','priority:p2','status:ready']);
+});
+
+for (const merged of [false, true]) {
+  test(`edited feedback during patch recovery restarts without a destination handoff (merged=${merged})`, async t => {
+    const { seed, run, job, source, route, calls, db } = fixture(t);
+    if (merged) source.state = 'MERGED';
+    await seed('apply', { parent });
+    db.exec(`UPDATE dispatch_jobs SET revision='edited-before'`);
+    if (merged) db.prepare('UPDATE dispatch_heads SET fix_base=? WHERE pr=7').run(parent);
+    route.handler = (path, method) => {
+      if (method !== 'GET') return {};
+      if (path === `git/commits/${sha}`) return { message: 'unrelated', parents: [{ sha: revert }] };
+      if (path.startsWith('git/ref/')) return new Response(null, { status: 404 });
+      throw new Error(`Unexpected request ${path}`);
+    };
+    await run();
+    assert.equal(job().stage, 'new');
+    assert.equal(job().state, 'queued');
+    assert.equal(job().generation, 1);
+    assert.ok(!calls.some(c => c.path.endsWith('/replies') || c.path.endsWith('/comments')));
+  });
+}
+
+test('a merged-source retry keeps its saved master destination; the owned fix branch must stay put', async t => {
+  const { seed, run, job, route, issue, calls, env, db, data } = ownedIssue(t);
+  env.DISPATCH_AGENT_ASSIGNMENT = 'on';
+  const handler = route.handler;
+  let master = revert;
+  route.handler = (path, method, body) => {
+    if (path === 'git/ref/heads/master') return { object: { sha: master } };
+    if (path === 'issues/81/assignees') {
+      issue.assignees = [{ login: 'copilot-swe-agent[bot]' }];
+      return issue;
+    }
+    if (path === 'git/ref/heads/review-dispatch/fix-7') return { object: { sha: master } };
+    return handler(path, method, body);
+  };
+  const saved = { ...data, destination: parent, tag: 'dispatch-7-1', parent: sha, items: ['7:inline:17'],
+    revisions: { '7:inline:17': '' } };
+  db.prepare('INSERT INTO dispatch_rounds VALUES(?,?,?)').run(7, parent, 1);
+  await seed('batch', saved);
+  await run();
+  assert.equal(job().stage, 'agent');
+  assert.equal(JSON.parse(job().progress).destination, parent);
+  assert.ok(!calls.some(c => c.path === 'git/ref/heads/master'));
+  db.prepare('UPDATE dispatch_heads SET fix_base=? WHERE pr=7').run(parent);
+  await seed('batch', saved);
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.match(calls.filter(c => c.path.endsWith('/replies')).at(-1).body.body, /missing or changed/);
+});
+
+test('timeout handoff marks an owned issue once, retaining unrelated labels and respecting holds', async t => {
+  const { seed, run, issue, comments, calls, data } = ownedIssue(t);
+  data.started -= 86_400_000;
+  issue.title = 'Owner hold';
+  await seed('agent', data);
+  await run();
+  assert.equal(comments.length, 0);
+  issue.title = 'Ordinary repair';
+  for (let i = 0; i < 2; i++) {
+    await seed('agent', data);
+    await run();
+  }
+  assert.equal(comments.length, 1);
+  assert.equal(calls.filter(c => c.method === 'PATCH').length, 1);
+  assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
+  // The blocked note names the exact blocker and the owner decision required.
+  assert.match(comments[0].body,
+    /Blocker: The repair has not cleared verification within 24 hours\. Decision needed: inspect/);
+});
+
+test('a membership change on the final issue read prevents the blocked note and label', async t => {
+  const { seed, run, job, issue, comments, calls, route, data } = ownedIssue(t);
+  data.started -= 86_400_000;
+  await seed('agent', { ...data, items: ['7:inline:17'] });
+  const handler = route.handler;
+  let reads = 0;
+  route.handler = (path, method, body) => {
+    // The final pre-write GET sees the finding line removed after the ownership read.
+    if (path === 'issues/81' && method === 'GET' && ++reads > 1) issue.body = marker('agent:7:1');
+    return handler(path, method, body);
+  };
+  await run();
+  assert.equal(job().stage, 'reconcile');
+  assert.equal(job().state, 'queued');
+  assert.equal(comments.length, 0);
+  assert.ok(!calls.some(c => c.method === 'PATCH'));
+});
+
+for (const peerState of ['queued', 'preview']) {
+  test(`a stop fences every ${peerState} batch peer before announcing, so no peer can land the repair`, async t => {
+  const { seed, run, job, issue, comments, calls, route, data, db, ctx, source } = ownedIssue(t);
+  source.reviewThreads.nodes.push(thread(18));
+  const items = ['7:inline:17', '7:inline:18'];
+  issue.body += `\n7:inline:18 https://github.com/${REPO}/pull/7#discussion_r18`;
+  const progress = { ...data, items, revisions: { '7:inline:17': '', '7:inline:18': '' } };
+  await seed('agent', progress);
+  await enqueue(ctx, 7, 'inline:18');
+  db.prepare(`UPDATE dispatch_jobs SET stage='agent',state=?,progress=?,due=? WHERE id='7:inline:18'`)
+    .run(peerState, JSON.stringify(progress), ctx.now + 10 * TICK);
+  db.exec(`UPDATE dispatch_jobs SET revision='v1' WHERE id='7:inline:17'`);
+  source.reviewThreads.nodes[0].comments.nodes[0].updatedAt = 'v2';
+  const peer = () => db.prepare(`SELECT stage,progress FROM dispatch_jobs WHERE id='7:inline:18'`).get();
+  const handler = route.handler;
+  let atAnnouncement;
+  route.handler = (path, method, body) => {
+    if (path.endsWith('/replies') && !atAnnouncement) atAnnouncement = peer().stage;
+    if (path === 'issues/81' && method === 'PATCH') return new Response(null, { status: 422 });
+    return handler(path, method, body);
+  };
+  await run();
+  assert.equal(job().stage, 'reconcile');
+  assert.equal(atAnnouncement, 'reconcile');
+  assert.equal(peer().stage, 'reconcile');
+  assert.match(JSON.parse(peer().progress).notice, /^Another finding in this repair batch stopped automatic repair: Feedback changed/);
+  assert.equal(comments.length, 1);
+  assert.ok(!calls.some(c => c.method === 'PUT'));
+  });
+}
+
+test('a batch peer that escaped the stop fence cannot land the repair later', async t => {
+  const { seed, run, job, issue, calls, data, db, ctx, source } = ownedIssue(t);
+  source.reviewThreads.nodes.push(thread(18));
+  const items = ['7:inline:17', '7:inline:18'];
+  issue.body += `\n7:inline:18 https://github.com/${REPO}/pull/7#discussion_r18`;
+  const progress = { ...data, items, revisions: { '7:inline:17': '', '7:inline:18': '' } };
+  await seed('agent', progress);
+  // A peer stopped while this job was outside the fence, e.g. leased by an earlier invocation.
+  await enqueue(ctx, 7, 'inline:18');
+  db.prepare(`UPDATE dispatch_jobs SET stage='handoff',state='done',progress=? WHERE id='7:inline:18'`)
+    .run(JSON.stringify({ ...progress, outcome: 'handoff' }));
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.equal(job().state, 'done');
+  assert.match(calls.filter(c => c.path.endsWith('/replies')).at(-1).body.body, /Another finding in this repair batch stopped/);
+  assert.ok(!calls.some(c => c.method === 'PUT' || c.path.startsWith('pulls?')));
+});
+
+test('a merged batch with a saved key but lost issue response hands off on edit and blocks the rediscovered issue', async t => {
+  const { seed, run, job, issue, comments, data, db, source } = ownedIssue(t);
+  await seed('batch', { key: data.key, base: 'master', started: data.started, items: ['7:inline:17'],
+    revisions: { '7:inline:17': 'v1' } });
+  db.exec(`UPDATE dispatch_jobs SET revision='v1'`);
+  source.reviewThreads.nodes[0].comments.nodes[0].updatedAt = 'v2';
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.equal(comments.length, 1);
+  assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
+});
+
+for (const prior of [0, 4]) {
+  test(`a failed blocked-issue update retries only reconciliation, with its own attempt budget (prior=${prior})`, async t => {
+  const { seed, run, job, issue, comments, calls, route, data, db, env, id } = ownedIssue(t);
+  data.started -= 86_400_000;
+  await seed('agent', data);
+  db.prepare(`UPDATE dispatch_jobs SET attempts=?`).run(prior);
+  const handler = route.handler;
+  let failures = 1;
+  route.handler = (path, method, body) => {
+    if (path === 'issues/81' && method === 'PATCH' && failures-- > 0) return new Response(null, { status: 422 });
+    return handler(path, method, body);
+  };
+  await run();
+  assert.equal(job().state, 'queued');
+  assert.equal(job().stage, 'reconcile');
+  assert.equal(job().attempts, 1);
+  assert.equal(JSON.parse(job().progress).outcome, 'handoff');
+  const handoffs = calls.filter(c => c.path.endsWith('/replies')).length;
+  assert.equal(handoffs, 1);
+  await runOne(env, id, job().due);
+  assert.equal(job().state, 'done');
+  assert.equal(job().stage, 'handoff');
+  assert.equal(comments.length, 1);
+  assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
+  assert.equal(calls.filter(c => c.path.endsWith('/replies')).length, handoffs);
+  assert.ok(!calls.some(c => c.method === 'PUT' || c.path.startsWith('pulls?')));
+  });
+}
+
+test('a handoff reply whose response is lost is fenced first, so retries only re-announce and clean up', async t => {
+  const { seed, run, job, issue, comments, calls, route, data, env, id, source } = ownedIssue(t);
+  data.started -= 86_400_000;
+  await seed('agent', data);
+  const handler = route.handler;
+  let lose = true;
+  route.handler = (path, method, body) => {
+    const result = handler(path, method, body);
+    if (path.endsWith('/replies') && lose) {
+      lose = false;
+      throw new TypeError('Response lost after GitHub accepted the reply');
+    }
+    return result;
+  };
+  await run();
+  assert.equal(job().state, 'queued');
+  assert.equal(job().stage, 'reconcile');
+  assert.equal(JSON.parse(job().progress).notice, 'The repair has not cleared verification within 24 hours.');
+  assert.equal(source.reviewThreads.nodes[0].comments.nodes.length, 2);
+  await runOne(env, id, Date.now() + 2 * TICK);
+  assert.equal(job().state, 'done');
+  assert.equal(job().stage, 'handoff');
+  assert.equal(calls.filter(c => c.path.endsWith('/replies')).length, 1);
+  assert.equal(comments.length, 1);
+  assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
+  assert.ok(!calls.some(c => c.method === 'PUT' || c.path.startsWith('pulls?')));
+});
+
+for (const [expired, known] of [[false, true], [true, true], [false, false], [true, false]]) {
+  test(`terminal repair failures report the blocked issue before staying dead (expired=${expired}, saved issue=${known})`, async t => {
+    const { seed, run, job, db, data, env, issue, comments } = ownedIssue(t);
+    // An unsaved number is rediscovered through the marker before cleanup.
+    await seed('agent', known ? data : { ...data, issue: undefined });
+    if (expired) {
+      db.exec(`UPDATE dispatch_jobs SET state='leased',lease=1,attempts=5`);
+      await sweep(env);
+    } else {
+      db.exec(`UPDATE dispatch_jobs SET attempts=4`);
+      await run();
+    }
+    assert.equal(job().stage, 'notify');
+    await run();
+    assert.equal(job().state, 'dead');
+    assert.equal(comments.length, 1);
+    assert.deepEqual(issue.labels.map(l => l.name), ['review-followup','priority:p2','status:blocked']);
+    assert.match(comments[0].body, /Blocker: Retries were exhausted before the repair could be verified\. Decision needed/);
+  });
+}
+
+test('only the tagged, ready agent child reaches manual squash handoff; the parent cannot be atomically guarded', async t => {
   const { seed, ctx, run, job, source, route, calls, db } = fixture(t);
   const data = { tag: 'dispatch-7-1', key: 'agent:7:1', parent: sha, base: 'feature', items: ['7:inline:17'],
     revisions: { '7:inline:17': '' } };
@@ -676,7 +1192,7 @@ test('only the tagged, ready, agent-authored child can be squash merged into the
     if (path.startsWith('pulls?')) return [result];
     if (path.startsWith('pulls/8/files')) return [{ filename: 'tests/list.test.mjs', changes: 2 }];
     if (body?.variables?.number === 8) return { data: { repository: { pullRequest: fix } } };
-    if (path.endsWith('/replies')) return {};
+    if (path.endsWith('/replies') || path === 'issues/7/comments') return {};
     if (method === 'PUT') return { merged: true };
     throw new Error('Unexpected request');
   };
@@ -717,10 +1233,198 @@ test('only the tagged, ready, agent-authored child can be squash merged into the
   assert.equal(calls.filter(c => c.method === 'PUT').length, 0);
   account.run(JSON.stringify(['v1', ['43', 'v2']]));
   await run();
-  const merges = calls.filter(c => c.method === 'PUT');
-  assert.equal(merges.length, 1);
-  assert.equal(merges[0].path, 'pulls/8/merge');
-  assert.deepEqual(merges[0].body, { sha, merge_method: 'squash', commit_message: marker('merge:8') });
+  assert.equal(job().state, 'queued');
+  assert.equal(calls.at(-1).path, 'issues/7/comments');
+  assert.match(calls.at(-1).body.body, /cannot guard both heads.*squash manually/);
+  assert.ok(!calls.some(c => c.method === 'PUT'));
+});
+
+async function stackedRepair(t) {
+  const f = fixture(t);
+  const data = { tag: 'dispatch-7-1', key: 'agent:7:1', parent: sha, base: 'feature', items: [f.id],
+    revisions: { [f.id]: '' } };
+  f.source.comments.nodes.push({ author: { login: owner }, body: marker(data.key) });
+  f.source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.mjs';
+  const fix = { ...pr(8), body: `\`${data.tag}\`\nFixed ${f.id} at ${sha}`, author: { login: 'copilot-swe-agent' },
+    headRefName: 'copilot/repair', baseRefName: 'feature', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE',
+    reviewThreads: page(), reviewDecision: null, reviewRequests: { totalCount: 0 } };
+  const files = [{ filename: 'tests/list.test.mjs', changes: 2, additions: 1 }];
+  await observe(f.ctx, 8, sha);
+  f.route.handler = (path, method, body) => {
+    if (path.startsWith('pulls?')) return [{ number: 8, body: fix.body, user: { login: 'copilot-swe-agent[bot]' },
+      head: { repo: { full_name: REPO }, ref: fix.headRefName } }];
+    if (path.startsWith('pulls/8/files')) return files;
+    if (body?.variables?.number === 8) return { data: { repository: { pullRequest: fix } } };
+    if (path.endsWith('/comments') || path.endsWith('/replies')) return {};
+    throw new Error('Unexpected request');
+  };
+  const check = async () => {
+    await f.seed('agent', data);
+    await f.run();
+    assert.ok(!f.calls.some(c => c.method === 'PUT'));
+    return f.job().stage;
+  };
+  return { ...f, data, fix, files, check };
+}
+
+test('regression evidence is required per application finding and accepts Python and PowerShell suites', async t => {
+  const { data, fix, files, source, check, calls } = await stackedRepair(t);
+  const app = { ...thread(18) };
+  app.comments.nodes[0].path = 'inference/gateway.py';
+  source.reviewThreads.nodes.push(app);
+  data.items.push('7:inline:18');
+  data.revisions['7:inline:18'] = '';
+  files.push({ filename: 'inference/gateway.py', changes: 2, additions: 1 },
+    { filename: 'tests/gateway_test.py', changes: 3, additions: 3 });
+  fix.body += `\nFixed 7:inline:18 at ${sha}`;
+  assert.equal(await check(), 'handoff');
+  assert.match(calls.at(-1).body.body, /missing verified outcomes/);
+  // The test-only finding needs no regression line even beside an application fix.
+  fix.body += '\nRegression 7:inline:18: tests/gateway_test.py';
+  assert.equal(await check(), 'agent');
+  assert.match(calls.at(-1).body.body, /squash manually/);
+  files[2].filename = 'tests/tunnel-health.test.ps1';
+  fix.body = fix.body.replace('tests/gateway_test.py', 'tests/tunnel-health.test.ps1');
+  assert.equal(await check(), 'agent');
+});
+
+test('an executable helper under tests/ needs regression evidence from a recognised test file', async t => {
+  const { data, fix, files, source, check, calls } = await stackedRepair(t);
+  const app = { ...thread(18) };
+  app.comments.nodes[0].path = 'tests/serve.py';
+  source.reviewThreads.nodes.push(app);
+  data.items.push('7:inline:18');
+  data.revisions['7:inline:18'] = '';
+  files.push({ filename: 'tests/serve.py', changes: 2, additions: 1 });
+  fix.body += `\nFixed 7:inline:18 at ${sha}`;
+  assert.equal(await check(), 'handoff');
+  assert.match(calls.at(-1).body.body, /missing verified outcomes/);
+  files.push({ filename: 'tests/serve_test.py', changes: 3, additions: 3 });
+  fix.body += '\nRegression 7:inline:18: tests/serve_test.py';
+  assert.equal(await check(), 'agent');
+});
+
+for (const conclusion of ['cancelled', 'timed_out']) {
+  test(`an edited merged-source finding whose CI was ${conclusion} stays handed off instead of restarting`, async t => {
+    const { seed, run, source, route, job, db, calls } = fixture(t);
+    await seed('ci', { sha, parent });
+    source.state = 'MERGED';
+    db.exec(`UPDATE dispatch_jobs SET revision='v1'`);
+    source.reviewThreads.nodes[0].comments.nodes[0].updatedAt = 'v2';
+    route.handler = path => {
+      if (path.startsWith('actions/')) return { workflow_runs: [{ head_sha: sha, event: 'pull_request', status: 'completed',
+        conclusion, path: '.github/workflows/pages.yml', pull_requests: [{ number: 7 }] }] };
+      if (path.endsWith('/replies')) return {};
+      throw new Error(`Unexpected request ${path}`);
+    };
+    await run();
+    assert.equal(job().stage, 'handoff');
+    assert.equal(job().state, 'done');
+    assert.equal(job().generation, 0);
+    assert.match(job().revision, /v2/);
+    assert.match(calls.filter(c => c.path.endsWith('/replies')).at(-1).body.body, /merged repair needs verification/);
+  });
+}
+
+test('a modified application file named like a test is not its own regression evidence', async t => {
+  const { data, fix, files, source, check, calls } = await stackedRepair(t);
+  const app = { ...thread(18) };
+  app.comments.nodes[0].path = 'inference/test_threads_post.py';
+  source.reviewThreads.nodes.push(app);
+  data.items.push('7:inline:18');
+  data.revisions['7:inline:18'] = '';
+  files.push({ filename: 'inference/test_threads_post.py', changes: 2, additions: 1 });
+  fix.body += `\nFixed 7:inline:18 at ${sha}\nRegression 7:inline:18: inference/test_threads_post.py`;
+  assert.equal(await check(), 'handoff');
+  assert.match(calls.at(-1).body.body, /missing verified outcomes/);
+  files.push({ filename: 'tests/test_threads_post.py', changes: 3, additions: 3 });
+  fix.body = fix.body.replace('Regression 7:inline:18: inference/', 'Regression 7:inline:18: tests/');
+  assert.equal(await check(), 'agent');
+});
+
+test('stacked inspection shares the inspected child head with matching batch members before inviting a squash', async t => {
+  const { data, fix, source, ctx, db, route, check, calls } = await stackedRepair(t);
+  source.reviewThreads.nodes.push({ ...thread(18), comments: page({ ...finding(18), path: 'tests/list.test.mjs' }) });
+  data.items.push('7:inline:18:r1');
+  data.revisions['7:inline:18:r1'] = '';
+  fix.body += `\nFixed 7:inline:18:r1 at ${sha}`;
+  for (const [id, progress] of [['inline:18', data], ['inline:19', { ...data, key: 'agent:7:2' }]]) {
+    await enqueue(ctx, 7, id);
+    db.prepare(`UPDATE dispatch_jobs SET stage='agent',progress=? WHERE id=?`).run(JSON.stringify(progress), `7:${id}`);
+  }
+  // A restarted peer keeps its row ID, while batch progress uses its generation-qualified key.
+  db.exec(`UPDATE dispatch_jobs SET generation=1 WHERE id='7:inline:18'`);
+  const peer = id => JSON.parse(db.prepare('SELECT progress FROM dispatch_jobs WHERE id=?').get(id).progress);
+  const handler = route.handler;
+  let invited;
+  route.handler = (path, method, body) => {
+    if (path === 'issues/7/comments' && method === 'POST') invited = peer('7:inline:18').repairHead;
+    return handler(path, method, body);
+  };
+  assert.equal(await check(), 'agent');
+  assert.match(calls.at(-1).body.body, /squash manually/);
+  assert.equal(invited, fix.headRefOid);
+  assert.equal(peer('7:inline:18').repairHead, fix.headRefOid);
+  assert.equal(peer('7:inline:19').repairHead, undefined);
+});
+
+test('resolved owner replies are independently revisioned; an edit can stop landing without reopening a thread', async t => {
+  const { fix, db, check, calls } = await stackedRepair(t);
+  const reply = { ...finding(43), author: { login: owner }, body: 'LGTM', updatedAt: 'v1' };
+  const resolved = { ...thread(40), isResolved: true };
+  resolved.comments.nodes.push(reply);
+  fix.reviewThreads.nodes.push(resolved);
+  const read = db.prepare(`SELECT revision,stage FROM dispatch_jobs WHERE id='8:reply:43'`);
+  assert.equal(await check(), 'agent');
+  assert.deepEqual({ ...read.get() }, { revision: 'v1', stage: 'accounted' });
+  reply.updatedAt = 'v2';
+  reply.body = 'Still broken; do not merge.';
+  fix.reviewThreads.nodes.push(thread(44));
+  assert.equal(await check(), 'handoff');
+  assert.deepEqual({ ...read.get() }, { revision: 'v2', stage: 'handoff' });
+  assert.ok(!calls.some(c => c.body?.query?.startsWith('mutation')));
+});
+
+test('a truncated opinionated review list cannot clear the child even without reviewDecision', async t => {
+  const { fix, check, job, calls } = await stackedRepair(t);
+  fix.latestOpinionatedReviews.pageInfo.hasNextPage = true;
+  await check();
+  assert.equal(job().attempts, 1);
+  assert.ok(!calls.some(c => c.path.endsWith('/comments') || c.body?.query?.startsWith('mutation')));
+});
+
+test('an empty changes-requested review and terminal unresolved child jobs cause immediate handoff', async t => {
+  const { fix, db, ctx, check, calls } = await stackedRepair(t);
+  fix.latestOpinionatedReviews = page({ id: 'review-42', state: 'CHANGES_REQUESTED' });
+  assert.equal(await check(), 'handoff');
+  assert.ok(calls.some(c => c.body?.query?.includes('latestOpinionatedReviews')));
+  fix.latestOpinionatedReviews = page();
+  fix.reviewThreads.nodes.push(thread(42));
+  await enqueue(ctx, 8, 'inline:42');
+  for (const state of ['done','dead']) {
+    db.prepare(`UPDATE dispatch_jobs SET state=?, stage=? WHERE id='8:inline:42'`).run(state, state === 'done' ? 'handoff' : 'new');
+    assert.equal(await check(), 'handoff');
+    assert.match(calls.at(-1).body.body, /cannot be automatically accounted/);
+  }
+});
+
+test('only current owner visual sign-off and added regression evidence permit application repair handoff for squash', async t => {
+  const { fix, source, files, check, calls } = await stackedRepair(t);
+  source.reviewThreads.nodes[0].comments.nodes[0].path = 'studio/list.js';
+  files.push({ filename: 'studio/list.js', changes: 2, additions: 1 });
+  const sign = oid => ({ author: { login: owner }, body: `Visual verification passed ${oid}`, isMinimized: false });
+  fix.comments.nodes.push(sign(parent));
+  assert.equal(await check(), 'handoff');
+  assert.match(calls.at(-1).body.body, /rendered/);
+  fix.comments.nodes.push(sign(sha));
+  assert.equal(await check(), 'handoff');
+  assert.match(calls.at(-1).body.body, /missing verified outcomes/);
+  fix.body += '\nRegression 7:inline:17: tests/list.test.mjs';
+  files[0].additions = 0;
+  assert.equal(await check(), 'handoff');
+  files[0].additions = 1;
+  assert.equal(await check(), 'agent');
+  assert.match(calls.at(-1).body.body, /squash manually/);
 });
 
 test('only the active marked child may triage acknowledgments; it cannot start its own repair', async t => {
@@ -760,7 +1464,7 @@ test('an altered small patch blocks both landing and post-merge resolution', asy
     if (path === `git/trees/${tree}` || path === `git/trees/${revert}`) return { tree: [
       { path: 'studio', mode: '040000', type: 'tree', sha: path.endsWith(tree) ? parent : sha }] };
     if (path.startsWith('git/trees/')) return { tree: [
-      { path: 'list.js', mode: '100644', type: 'blob', size: 15, sha: path.endsWith(parent) ? tree : revert }] };
+      { path: 'list.test.js', mode: '100644', type: 'blob', size: 15, sha: path.endsWith(parent) ? tree : revert }] };
     return {};
   };
   for (const state of ['OPEN','MERGED']) {
@@ -777,7 +1481,7 @@ test('an altered small patch blocks both landing and post-merge resolution', asy
 test('a managed fix into master uses squash and the reviewed SHA only after gate inspection', async t => {
   const { seed, ctx, run, source, route, calls, db, job } = fixture(t);
   source.state = 'MERGED';
-  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.js';
+  source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.js';
   const review = { id: 'review', state: 'COMMENTED', isCopilotCodeReview: true, isMinimized: false,
     submittedAt: '2026-01-01', commit: { oid: sha }, body: '' };
   const build = { name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS',
@@ -794,7 +1498,7 @@ test('a managed fix into master uses squash and the reviewed SHA only after gate
     if (body?.variables?.number === 8) return { data: { repository: { pullRequest: fix } } };
     if (path === `git/commits/${sha}`) return { tree: { sha: tree } };
     if (path === `git/trees/${tree}`) return { tree: [{ type: 'tree', path: 'tests', mode: '040000', sha }] };
-    if (path === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.js', mode: '100644', size: 8, sha }] };
+    if (path === `git/trees/${sha}`) return { tree: [{ type: 'blob', path: 'list.test.js', mode: '100644', size: 8, sha }] };
     if (path === 'actions/runs/23') return { path: '.github/workflows/pages.yml', event: 'pull_request',
       conclusion: 'success', head_sha: sha, pull_requests: [{ number: 8, head: { sha } }] };
     if (path === 'pulls/8/merge') return { merged: true, sha: revert };
@@ -880,18 +1584,19 @@ test('agent wait reaches a marked owner handoff even without a matching repair',
 test('stacked outcomes require the actual squash build, fresh parent review and evidence per finding', async t => {
   const { seed, run, source, route, job, calls } = fixture(t);
   const data = { key: 'agent:7:1', tag: 'dispatch-7-1', parent, base: 'feature', squash: sha, items: ['7:inline:17'],
-    revisions: { '7:inline:17': '' } };
+    revisions: { '7:inline:17': '' }, repairHead: tree };
   await seed('agent', data);
   source.reviewThreads.nodes[0].comments.nodes[0].path = 'tests/list.test.mjs';
   source.comments.nodes.push({ author: { login: owner }, body: marker(data.key) });
   const fix = { ...pr(8), state: 'MERGED', body: '`dispatch-7-1`', author: { login: 'copilot-swe-agent' },
-    headRefName: 'copilot/repair', headRefOid: tree, baseRefName: 'feature', mergeCommit: { oid: sha } };
+    headRefName: 'copilot/repair', headRefOid: tree, baseRefName: 'feature', reviewThreads: page(), mergeCommit: { oid: sha } };
   let green = false;
   route.handler = (path, method, body) => {
     if (path.startsWith('pulls?')) return [{ number: 8, body: fix.body, user: { login: 'copilot-swe-agent[bot]' },
       head: { repo: { full_name: REPO }, ref: fix.headRefName } }];
     if (body?.variables?.number === 8) return { data: { repository: { pullRequest: fix } } };
     if (path.startsWith('git/ref/')) return new Response(null, { status: 404 });
+    if (path === `git/commits/${sha}`) return { parents: [{ sha: parent }] };
     if (path.startsWith('actions/')) return { workflow_runs: green ? [{ head_sha: sha, event: 'pull_request',
       status: 'completed', conclusion: 'success', path: '.github/workflows/pages.yml', pull_requests: [{ number: 7 }] }] : [] };
     if (path.startsWith('pulls/8/files')) return [{ filename: 'tests/list.test.mjs', changes: 2 }];
@@ -908,8 +1613,17 @@ test('stacked outcomes require the actual squash build, fresh parent review and 
   await run();
   assert.equal(job().stage, 'handoff');
   assert.equal(calls.filter(c => c.body?.query?.startsWith('mutation')).length, 0);
-  await seed('agent', data);
   fix.body += `\nFixed 7:inline:17 at ${tree}`;
+  await seed('agent', { ...data, parent: revert });
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.match(calls.at(-1).body.body, /uninspected parent/);
+  // A child squashed before its inspected head was saved cannot be trusted.
+  await seed('agent', { ...data, repairHead: undefined });
+  await run();
+  assert.equal(job().stage, 'handoff');
+  assert.match(calls.at(-1).body.body, /uninspected parent or child/);
+  await seed('agent', data);
   await run();
   assert.equal(job().stage, 'resolved');
   assert.equal(calls.at(-1).body.variables.thread, 'thread-17');
@@ -1027,6 +1741,37 @@ test('metrics expose bounded aggregates, CPU failures cause dry-run, and readine
   assert.equal((await get('/healthz')).status, 200);
   assert.equal((await get('/readyz')).status, 503);
   assert.equal((await get('/metrics')).status, 503);
+});
+
+test('runOne publishes first D1 recovery even when it must return before leasing', async t => {
+  const { env, db, seed, run, job, ctx } = fixture(t);
+  await seed();
+  const clock = t.mock.method(Date, 'now', () => ctx.now);
+  const broken = t.mock.method(env.RECEIPTS, 'prepare', () => { throw new Error('Unavailable'); });
+  await assert.rejects(run(), /Unavailable/);
+  broken.mock.restore();
+  clock.mock.mockImplementation(() => ctx.now + 31_000);
+  await run();
+  assert.equal(job().attempts, 0);
+  assert.equal((await runtime(env).load()).control.d1_until, Date.now() + TICK);
+  assert.equal(db.prepare(`SELECT SUM(value) AS n FROM dispatch_metrics WHERE key='d1.failures'`).get().n, 1);
+});
+
+test('the shared write pause is visible before even the first sweep network request', async t => {
+  const { env, ctx, route } = fixture(t);
+  env.CF_ANALYTICS_TOKEN = 'synthetic';
+  env.CF_ACCOUNT_ID = 'synthetic';
+  ctx.count('github.attempts');
+  ctx.count('github.failures');
+  await ctx.flush();
+  const observed = [];
+  route.handler = async () => {
+    observed.push((await runtime(env, ctx.now).load()).mode);
+    return [];
+  };
+  await sweep(env, ctx.now);
+  assert.ok(observed.length > 0);
+  assert.ok(observed.every(mode => mode === 'dry-run'));
 });
 
 test('successful SQL calls cannot dilute the safety pause from a failed external dependency', async t => {

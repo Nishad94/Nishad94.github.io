@@ -235,8 +235,8 @@ function moved() {
   return Object.assign(new Error('Review branch moved'), { status: 409 });
 }
 
-export async function commitFix({ api, branch, parent, patch, marker, thread }) {
-  if (typeof branch !== 'string' || branch.length > 240 || /^(?:master$|refs\/|heads\/)/i.test(branch) ||
+export async function commitFix({ api, repositoryId, branch, parent, patch, marker, thread }) {
+  if (!repositoryId || typeof branch !== 'string' || branch.length > 240 || /^(?:master$|refs\/|heads\/)/i.test(branch) ||
       !branch.split('/').every(component) || !oid(parent) ||
       typeof marker !== 'string' || !/^<!--[a-z0-9_:/ .-]{1,200}-->$/i.test(marker) ||
       !/^[a-z0-9_-]{1,128}$/i.test(String(thread ?? ''))) throw new Error('Invalid review commit metadata');
@@ -269,10 +269,20 @@ export async function commitFix({ api, branch, parent, patch, marker, thread }) 
   const latest = await tip();
   if (latest === sha) return sha;
   if (latest !== parent) throw moved();
+  // Fast-forward alone permits replaying commits discarded by a concurrent rewind.
+  // updateRefs makes the expected old SHA part of the write, preserving both Git identities.
   try {
-    await api(`git/refs/${ref}`, 'PATCH', { sha, force: false });
+    const result = await api('graphql', 'POST', {
+      query: 'mutation Advance($input:UpdateRefsInput!) { updateRefs(input:$input) { clientMutationId } }',
+      variables: { input: { repositoryId, clientMutationId: marker,
+        refUpdates: [{ name: `refs/${ref}`, beforeOid: parent, afterOid: sha, force: false }] } }
+    });
+    if (result?.data?.updateRefs?.clientMutationId !== marker) throw new Error('Ref advance not confirmed');
   } catch (error) {
-    if (error.status === 422 && await tip() !== parent) throw moved();
+    if (error.deferred || error.status >= 500 || error.status === 429) throw error;
+    const current = await tip();
+    if (current === sha) return sha;
+    if (current !== parent) throw moved();
     throw error;
   }
   return sha;
