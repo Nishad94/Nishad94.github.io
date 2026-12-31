@@ -11,7 +11,10 @@ import {
 import { nightShiftCrewFeatures, nightShiftMilestones } from '../night-shift/milestones.js';
 import { createGameBridge, createRun, furthestStep } from '../assets/game-bridge.js';
 import { GAMES, GAME_END_REASONS, isMilestone, isMode } from '../assets/insights-catalog.js';
-import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { versionTrackerModules } from '../scripts/build-site.mjs';
 
 const kebab = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -293,4 +296,31 @@ test('a game run ends once, completes once, and a finished save is not a new com
     ['start', 'sev1', true], ['end', 'sev1', 'restart'],
     ['start', 'sev1', true], ['start', 'sev1', true], ['end', 'sev1', 'complete']
   ]);
+});
+
+test('the built games load one versioned core and one versioned bridge per page', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'game-bridge-version-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const importers = [
+    'fogsplit/app.js', 'fogsplit/milestones.js', 'fogsplit/sf-fogdex-ui.js', 'fogsplit/sf-story-ui.js',
+    'night-shift/game.js', 'sev1/app.js', 'sev2/app.js'
+  ];
+  const sources = ['assets/game-bridge.js', 'assets/insights.js', 'assets/insights-consent.js', 'assets/insights-catalog.js', ...importers];
+  for (const name of sources) {
+    await mkdir(dirname(join(dir, name)), { recursive: true });
+    await writeFile(join(dir, name), await readFile(new URL('../' + name, import.meta.url)));
+  }
+  const version = await versionTrackerModules(dir);
+  const out = name => readFile(join(dir, name), 'utf8');
+  const resolved = async (name, pattern) => [...(await out(name)).matchAll(pattern)]
+    .map(match => { const url = new URL(match[1], 'https://site.invalid/' + name); return url.pathname + url.search; });
+
+  const core = `/assets/insights.js?v=${version}`;
+  assert.deepEqual(await resolved('assets/insights-consent.js', /from '(\.\/insights\.js[^']*)'/g), [core]);
+  assert.deepEqual(await resolved('assets/game-bridge.js', /import\('([^']+)'\)/g), [core], 'the bridge imports the consent script\'s core URL');
+  for (const name of importers) {
+    const urls = await resolved(name, /from ["']([^"']*game-bridge\.js[^"']*)["']/g);
+    assert.ok(urls.length > 0, name);
+    assert.deepEqual(new Set(urls), new Set([`/assets/game-bridge.js?v=${version}`]), name);
+  }
 });

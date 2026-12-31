@@ -1,10 +1,11 @@
 // Connects the games to the shared insights core without a static import: if the core is blocked,
 // fails to load or tracking is off, every call stays a harmless no-op and the game keeps running.
-const CORE_URL = '/assets/insights.js';
 const MAX_QUEUE = 32;
 const ACTIVE_EVERY_MS = 10_000;
 
-export function createGameBridge(load = () => import(CORE_URL), now = () => Date.now()) {
+// The specifier stays a literal so the build gives it the same ?v= as the consent script's import:
+// one core module per page, never a cached older copy.
+export function createGameBridge(load = () => import('/assets/insights.js'), now = () => Date.now()) {
   let core = null;
   let failed = false;
   let loading = null;
