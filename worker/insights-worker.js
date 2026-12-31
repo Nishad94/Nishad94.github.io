@@ -377,11 +377,14 @@ function gamesSql(win, byDay) {
     `GROUP BY ${g}k1, sid) GROUP BY ${g}k1 ORDER BY n_starts DESC LIMIT ${rowLimit(byDay)} FORMAT JSON`;
 }
 
-// 1-based catalog funnel position of an exit's last step (0 = before the first step), as nested if()
-// (AE SQL has no CASE or multiIf). Built from the catalog, so new funnel ids need no SQL change.
-const FUNNEL_POSITION = Object.entries(GAMES)
-  .flatMap(([game, spec]) => spec.funnel.map((step, index) => [sqlString(game), sqlString(step), index + 1]))
-  .reduceRight((rest, [game, step, position]) => `if(blob4 = ${game} AND blob8 = ${step}, ${position}, ${rest})`, '0');
+// 1-based catalog funnel position of an exit's last step (0 = before the first step). AE SQL has no
+// CASE or multiIf and its parser rejects if() nested 10 deep, so this is a flat sum of one if() per
+// (game, step) pair: the pairs are mutually exclusive, so at most one term is non-zero, and the
+// nesting depth stays constant however long the catalog funnels grow. Built from the catalog, so
+// new funnel ids need no SQL change.
+const FUNNEL_POSITION_TERMS = Object.entries(GAMES).flatMap(([game, spec]) => spec.funnel.map((step, index) =>
+  `if(blob4 = ${sqlString(game)} AND blob8 = ${sqlString(step)}, ${index + 1}, 0)`));
+const FUNNEL_POSITION = FUNNEL_POSITION_TERMS.length ? `(${FUNNEL_POSITION_TERMS.join(' + ')})` : '0';
 
 // A session's plays of a game are abandoned when it has more starts than ends (counted, not weighted:
 // sampling keeps or drops rows, it does not split a play) and its latest exit
@@ -590,7 +593,8 @@ async function runRollups(env, now) {
   const floor = isoDay(now - (TAIL_MAX_DAYS - 1) * DAY_MS);
   const recent = isoDay(now - ROLLUP_DAYS * DAY_MS);
   const marked = await d1(() => env.ROLLUPS.prepare(READ_WATERMARK).first());
-  let start = marked && marked.value !== undefined ? addDays(dayOf(marked.value), 1) : floor;
+  const watermark = marked && marked.value !== undefined ? dayOf(marked.value) : null;
+  let start = watermark ? addDays(watermark, 1) : floor;
   if (start > recent) start = recent;
   if (start < floor) start = floor;
   let end = addDays(start, BACKFILL_MAX_DAYS - 1) < yesterday ? addDays(start, BACKFILL_MAX_DAYS - 1) : yesterday;
@@ -598,9 +602,15 @@ async function runRollups(env, now) {
   let result = await aggregate(env, windowOf(end), true, now);
   // A per-day query's row limit covers the whole window, so a full result may have dropped groups.
   // Retry the first day alone; if even that is full, write nothing and keep the watermark, rather
-  // than storing a partial day as complete.
+  // than storing a partial day as complete. The retried day must also move the watermark: a first
+  // day already behind it (the usual recompute of the last ROLLUP_DAYS days) would only rewrite it
+  // while the boundary silently stopped advancing, so that run fails loudly instead.
   if (result.truncated && end > start) {
     end = start;
+    if (watermark && end <= watermark) {
+      throw new Error(`insights rollup from ${start} exceeded ${DAY_ROWS} rows and retrying ${start} alone cannot advance ` +
+        `the watermark (${watermark}); nothing written`);
+    }
     result = await aggregate(env, windowOf(end), true, now);
   }
   if (result.truncated) throw new Error(`insights rollup for ${start} exceeded ${DAY_ROWS} rows; watermark not advanced`);

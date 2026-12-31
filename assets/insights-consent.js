@@ -32,8 +32,10 @@ function element(doc, tag, props = {}, children = []) {
 }
 
 function statusText(state) {
-  if (state.status === 'blocked') return 'Analytics off (browser privacy signal)';
-  if (state.status === 'off') return 'Analytics off';
+  if (state.status === 'blocked') {
+    return state.reason === 'storage' ? 'Analytics off (site storage blocked)' : 'Analytics off (browser privacy signal)';
+  }
+  if (state.status === 'off') return state.saved === false ? 'Analytics off for this page only (your browser did not save it)' : 'Analytics off';
   return state.choice === 'anon' ? 'Analytics on (no ID)' : 'Analytics on';
 }
 

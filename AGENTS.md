@@ -405,7 +405,9 @@ Analytics runs on the separate Cloudflare Worker `nishad-insights`
 Pages. The rules (issue #121):
 
 - **Default-on** outside the EU/EEA/UK/CH with a visible **Turn off** control;
-  Global Privacy Control or Do Not Track means nothing is sent. In consent-required
+  Global Privacy Control or Do Not Track means nothing is sent, and so does blocked
+  site storage (an opt-out could not be kept). An unsaved Turn off is shown as
+  "this page only". Tier answers apply in request order. In consent-required
   countries (and unknown countries) visits are counted with no visitor ID and
   nothing is written to storage until the visitor accepts the one-time prompt.
   A first visit with no stored ID asks the no-write `GET /v1/tier` before any

@@ -3,7 +3,10 @@
 // an in-memory SQLite-backed D1.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import worker from '../worker/insights-worker.js';
 import { EVENT_SCHEMA, GAMES, LIMITS, PUBLIC_SCHEMA, REPORT_SCHEMA } from '../assets/insights-catalog.js';
@@ -219,7 +222,33 @@ function assertSqlCalls(calls) {
     // Catalog ids are quoted literals (e.g. a 'case-solved' step) and are not SQL constructs.
     const code = sql.replace(/'(?:[^'\\]|\\.)*'/g, "''");
     for (const pattern of REJECTED_SQL) assert.doesNotMatch(code, pattern, `rejected construct in: ${sql}`);
+    const { depth, ifDepth } = nesting(code);
+    assert.ok(depth <= MAX_NESTING && ifDepth <= MAX_NESTING,
+      `nesting ${depth} (if() ${ifDepth}) exceeds ${MAX_NESTING} in: ${sql.slice(0, 160)}`);
   }
+}
+
+// The live AE SQL parser rejects if() nested 10 deep ("Expected ), found: AS"), so generated SQL
+// must stay shallow however long the catalog funnels grow. `code` has its literals blanked.
+const MAX_NESTING = 8;
+function nesting(code) {
+  let depth = 0, max = 0, ifDepth = 0, maxIf = 0;
+  const opened = [];
+  for (let i = 0; i < code.length; i++) {
+    if (code[i] === '(') {
+      const isIf = /(?:^|[^\w])if\s*$/i.test(code.slice(Math.max(0, i - 8), i));
+      opened.push(isIf);
+      depth += 1;
+      if (isIf) ifDepth += 1;
+      max = Math.max(max, depth);
+      maxIf = Math.max(maxIf, ifDepth);
+    } else if (code[i] === ')') {
+      if (opened.pop()) ifDepth -= 1;
+      depth -= 1;
+    }
+  }
+  assert.equal(depth, 0, 'balanced parentheses');
+  return { depth: max, ifDepth: maxIf };
 }
 
 // Every object in `actual` has exactly the keys (and order) of the fixture object at the same path.
@@ -916,12 +945,12 @@ test('cron backfills a gap after an outage before advancing the watermark', asyn
 
 // A per-day result that fills the row limit may have dropped groups. maxFullDays: the longest
 // window (in days) whose referrer query still fits.
-async function truncatingCron(t, maxFullDays) {
+async function truncatingCron(t, maxFullDays, mark = '2026-11-01') {
   useClock(t);
   const env = makeEnv();
   const { db } = env.ROLLUPS;
   db.exec(await readFile(SCHEMA_FILE, 'utf8'));
-  db.prepare("INSERT INTO rollup_meta VALUES ('complete_through', '2026-11-01')").run();
+  db.prepare("INSERT INTO rollup_meta VALUES ('complete_through', ?)").run(mark);
   const full = Array.from({ length: 10_000 }, (_, i) => ({ k1: `r${i}.example`, n_events: '1', n_visits: '1', n_seconds: 0 }));
   const windows = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
@@ -949,6 +978,42 @@ test('cron writes nothing and keeps the watermark when one day fills the row lim
   await assert.rejects(run(), /exceeded 10000 rows/);
   assert.equal(env.ROLLUPS.batches.length, 0);
   assert.equal(watermark(db), '2026-11-01');
+});
+
+test('cron fails loudly when a full recompute window cannot advance the watermark by retrying its first day', async t => {
+  // Watermark 2026-12-27: the run recomputes 2026-12-25..28; its first day alone is behind the watermark.
+  const { env, db, windows, run } = await truncatingCron(t, 0, '2026-12-27');
+  await assert.rejects(run(), /cannot advance the watermark \(2026-12-27\); nothing written/);
+  assert.deepEqual([...new Set(windows)], ['2026-12-29'], 'the four-day window only: no retry that cannot make progress');
+  assert.equal(env.ROLLUPS.batches.length, 0);
+  assert.equal(watermark(db), '2026-12-27');
+});
+
+// Generated SQL must not grow deeper with the catalog: run the reports and the cron against a copy of
+// the Worker whose catalog has 40 synthetic funnel steps (10 per game).
+test('report and rollup SQL stay within the parser nesting limit for a 40-step catalog', async t => {
+  const now = useClock(t);
+  const dir = await mkdtemp(join(tmpdir(), 'insights-catalog-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'assets'));
+  await mkdir(join(dir, 'worker'));
+  const catalogUrl = new URL('../assets/insights-catalog.js', import.meta.url).href;
+  await writeFile(join(dir, 'assets', 'insights-catalog.js'),
+    `import { GAMES as REAL } from ${JSON.stringify(catalogUrl)};\n` +
+    `export * from ${JSON.stringify(catalogUrl)};\n` +
+    'export const GAMES = Object.freeze(Object.fromEntries(Object.entries(REAL).map(([id, spec]) => ' +
+    '[id, Object.freeze({ ...spec, funnel: Object.freeze(Array.from({ length: 10 }, (_, i) => `step-${i + 1}`)) })])));\n');
+  await writeFile(join(dir, 'worker', 'insights-worker.js'), await readFile(new URL('../worker/insights-worker.js', import.meta.url)));
+  const { default: big } = await import(pathToFileURL(join(dir, 'worker', 'insights-worker.js')).href);
+  const calls = mockSql(t, { today: isoDay(now) });
+  const env = makeEnv();
+  env.ROLLUPS.db.exec(await readFile(SCHEMA_FILE, 'utf8'));
+  assert.equal((await big.fetch(get('/v1/report?range=30d'), env)).status, 200);
+  await big.scheduled({ scheduledTime: now }, env);
+  const abandoned = calls.filter(call => call.sql.includes('n_abandoned'));
+  assert.equal(abandoned.length, 2, 'the live and the per-day abandoned queries');
+  for (const { sql } of abandoned) assert.equal(sql.match(/if\(blob4 = '[\w-]+' AND blob8 = 'step-\d+', \d+, 0\)/g).length, 40);
+  assertSqlCalls(calls);
 });
 
 test('cron fails loudly instead of writing when the SQL API fails', async t => {

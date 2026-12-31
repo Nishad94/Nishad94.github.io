@@ -210,12 +210,14 @@ export function createTracker(env = {}) {
     clock: null, game: null, lastGame: null, sentMilestones: new Set(),
     maxDepth: 0, readTargets: [], readSent: new Set(), lastExit: '', lastActivity: 0, lastMeasure: 0,
     lastSessionWrite: 0, interval: null, firstFlushTimer: null, firstFlushDone: false,
-    probe: 'idle', probeTimer: null, held: false, anonSent: false
+    probe: 'idle', probeTimer: null, held: false, anonSent: false,
+    blockedBy: '', saved: true, tierRequests: 0, tierApplied: 0
   };
 
   const visible = () => !doc || doc.visibilityState !== 'hidden';
   const sending = () => s.started && !!s.info && s.mode !== 'none' && !s.blocked && s.choice !== 'off';
   const owner = () => { try { return storage?.getItem(STORAGE_KEYS.owner) === '1'; } catch { return false; } };
+  const storageReadable = () => { try { storage.getItem(STORAGE_KEYS.choice); return true; } catch { return false; } };
   // Consent-required visitors get nothing written to storage until they choose 'on'.
   const storageHeld = () => s.tier === 'required' && s.choice !== 'on';
 
@@ -230,7 +232,11 @@ export function createTracker(env = {}) {
     return {
       status: status(), choice: s.choice, tier: s.tier, mode: s.mode, page: s.info?.page || '',
       identified: !!s.vid && s.choice !== 'anon',
-      prompt: status() === 'on' && s.tier === 'required' && s.choice === ''
+      prompt: status() === 'on' && s.tier === 'required' && s.choice === '',
+      // 'signal' (GPC/DNT) or 'storage' (site storage blocked) while status is 'blocked'.
+      reason: status() === 'blocked' ? s.blockedBy : '',
+      // false when the last choice made on this page could not be kept for later pages.
+      saved: s.saved
     };
   }
 
@@ -363,12 +369,17 @@ export function createTracker(env = {}) {
   }
 
   // After the session ID changes, a running game continues as a resumed play in the new session,
-  // so that session's heartbeats and end match a start. The caller decides whether the old
-  // session's play was closed first.
+  // so that session's heartbeats and end match a start, and its steps and features count again
+  // there. The caller decides whether the old session's play was closed first.
   function carryGame(t) {
     if (!s.game || !sending()) return;
     s.game.clock = new EngagementClock(t, { visible: visible() });
+    forgetMilestones(s.game.id);
     queue({ n: 'game_start', item: s.game.id, detail: s.game.mode, r: true });
+  }
+
+  function forgetMilestones(game) {
+    s.sentMilestones = new Set([...s.sentMilestones].filter(key => !key.startsWith(game + ':')));
   }
 
   function applyTier(tier) {
@@ -400,9 +411,17 @@ export function createTracker(env = {}) {
     if (changed) notify();
   }
 
-  function handleResponse(data) {
-    if (!data || !TIERS.includes(data.tier) || !sending()) return;
-    applyTier(data.tier);
+  // Tier answers can arrive out of order (a slow earlier request after a newer one). Only an answer
+  // to a request sent after the one last applied may change the tier, so a stale 'default' cannot
+  // restore a visitor ID that a newer 'required' answer has just cleared.
+  function acceptTier(tier, request) {
+    if (!TIERS.includes(tier) || !sending() || request <= s.tierApplied) return;
+    s.tierApplied = request;
+    applyTier(tier);
+  }
+
+  function handleResponse(data, request) {
+    acceptTier(data?.tier, request);
   }
 
   // No explicit choice yet: ask the Worker for this page load's consent tier (a no-write
@@ -410,23 +429,24 @@ export function createTracker(env = {}) {
   function probeTier() {
     if (s.probe !== 'idle' || !fetchImpl) return;
     s.probe = 'pending';
-    s.probeTimer = timers.set(() => settleProbe(null), TIER_PROBE_TIMEOUT_MS);
+    const request = ++s.tierRequests;
+    s.probeTimer = timers.set(() => settleProbe(null, request), TIER_PROBE_TIMEOUT_MS);
     try {
       fetchImpl(`${endpoint}/v1/tier`, {
         method: 'GET', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store'
       }).then(response => response.ok ? response.json() : null)
-        .then(data => settleProbe(data?.tier))
-        .catch(() => settleProbe(null));
+        .then(data => settleProbe(data?.tier, request))
+        .catch(() => settleProbe(null, request));
     } catch {
-      settleProbe(null);
+      settleProbe(null, request);
     }
   }
 
-  function settleProbe(tier) {
+  function settleProbe(tier, request) {
     if (s.probe !== 'pending') return;
     s.probe = 'done';
     if (s.probeTimer !== null) { timers.clear(s.probeTimer); s.probeTimer = null; }
-    if (TIERS.includes(tier) && sending()) applyTier(tier);
+    acceptTier(tier, request);
     if (s.held) {
       s.held = false;
       flush('tier');
@@ -440,11 +460,12 @@ export function createTracker(env = {}) {
       try { if (beacon(url, payload)) return; } catch { /* Fall back to fetch. */ }
     }
     if (!fetchImpl) return;
+    const request = ++s.tierRequests;
     try {
       fetchImpl(url, {
         method: 'POST', body: payload, keepalive: true, credentials: 'omit',
         referrerPolicy: 'no-referrer', cache: 'no-store'
-      }).then(response => response.ok ? response.json() : null).then(handleResponse).catch(() => {});
+      }).then(response => response.ok ? response.json() : null).then(data => handleResponse(data, request)).catch(() => {});
     } catch { /* Blocked by an extension or offline: the site keeps working. */ }
   }
 
@@ -543,7 +564,7 @@ export function createTracker(env = {}) {
       id: game, mode, last: isFunnelStep(game, opts.reached) ? opts.reached : '',
       clock: new EngagementClock(t, { visible: visible() })
     };
-    s.sentMilestones = new Set([...s.sentMilestones].filter(key => !key.startsWith(game + ':')));
+    forgetMilestones(game);
     return queue({ n: 'game_start', item: game, detail: mode, r: opts.resumed === true });
   }
 
@@ -620,7 +641,6 @@ export function createTracker(env = {}) {
   }
 
   // Shared by setChoice and choices made in another tab (which already updated storage).
-  // Shared by setChoice and choices made in another tab (which already updated storage).
   // '' returns to the default for the visitor's region; only 'on' grants a visitor ID
   // where consent is required.
   function applyChoice(choice) {
@@ -673,13 +693,26 @@ export function createTracker(env = {}) {
     notify();
   }
 
-  function setChoice(choice) {
-    if (!['', 'on', 'anon', 'off'].includes(choice)) return getState();
+  // Writes the choice and reads it back: true only when later pages will see it.
+  function saveChoice(choice) {
     try {
       if (choice) storage?.setItem(STORAGE_KEYS.choice, choice);
       else storage?.removeItem(STORAGE_KEYS.choice);
       storage?.removeItem(STORAGE_KEYS.legacyConsent);
-    } catch { /* Preference applies to this page only. */ }
+    } catch { /* Checked by reading it back. */ }
+    return !!storage && readChoice(storage) === choice;
+  }
+
+  function setChoice(choice) {
+    if (!['', 'on', 'anon', 'off'].includes(choice)) return getState();
+    let saved = saveChoice(choice);
+    // A full storage quota: the identity keys are cleared for 'off'/'anon' anyway, so free them and retry.
+    if (!saved && (choice === 'off' || choice === 'anon')) {
+      clearIdentity();
+      saved = saveChoice(choice);
+    }
+    // If it still failed, the choice applies to this page only and the controls say so.
+    s.saved = saved;
     applyChoice(choice);
     return getState();
   }
@@ -721,6 +754,12 @@ export function createTracker(env = {}) {
     s.mode = !endpoint || !s.info ? 'none' : loc.origin === PRODUCTION_ORIGIN ? 'live' : loc.origin === PREVIEW_ORIGIN ? 'dry' : 'none';
     s.choice = readChoice(storage);
     s.blocked = privacySignal(nav);
+    s.blockedBy = s.blocked ? 'signal' : '';
+    if (!s.blocked && !storageReadable()) {
+      // Blocked site storage cannot keep a "Turn off" for later pages, so nothing is collected.
+      s.blocked = true;
+      s.blockedBy = 'storage';
+    }
     if (!crypto?.getRandomValues) s.mode = 'none';
     remove(storage, STORAGE_KEYS.legacyVisitor);
     if (s.blocked || s.choice === 'off') clearIdentity();
@@ -784,7 +823,9 @@ export function createTracker(env = {}) {
       win.addEventListener('storage', event => {
         if (event.key !== STORAGE_KEYS.choice) return;
         const choice = readChoice(storage);
-        if (choice !== s.choice) applyChoice(choice);
+        if (choice === s.choice) return;
+        s.saved = true;
+        applyChoice(choice);
       });
       const first = () => {
         if (s.firstFlushTimer !== null) { timers.clear(s.firstFlushTimer); s.firstFlushTimer = null; }
