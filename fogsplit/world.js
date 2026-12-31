@@ -749,7 +749,7 @@ function createBayWaterMaterial() {
   });
 }
 
-export function createFogsplitWorld({ container, overlayLayer, audio, journal, onDiscoverOddity, onEnterInterior, onExitInterior, onPlaqueRead, onSliceCell, onMergeParent, onHoverLeaf, getSfStory, onSfTarget }) {
+export function createFogsplitWorld({ container, overlayLayer, audio, journal, onDiscoverOddity, onEnterInterior, onExitInterior, onPlaqueRead, onSliceCell, onMergeParent, onHoverLeaf, getSfStory, onSfTarget, onGatewayTour }) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color('#1c2a42');
   scene.fog = new THREE.FogExp2('#1f2f47', 0.0155);
@@ -846,6 +846,11 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
   let gatewayCycleIdx = 0;
   const puneFrontierBounds = getFrontierWorldBounds();
   function stopGatewayTour() { gatewayTour = null; }
+  // A tour that really started, from a map label or the menu (reduced-motion overlooks included).
+  function toured(result) {
+    try { onGatewayTour?.(result); } catch { /* Reporting never interrupts the flyover. */ }
+    return result;
+  }
   controls.addEventListener('start', () => {
     stopGatewayTour();
     manualView = true;
@@ -3956,7 +3961,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       stopGatewayTour();
       manualView = true;
       scaleLod.update(camera.position.distanceTo(controls.target), performance.now(), true);
-      return { ok: true, id: tour.connectorId, name: tour.name, shortName: tour.shortName, phase: 'gateway', progress: 1, reducedMotion: true };
+      return toured({ ok: true, id: tour.connectorId, name: tour.name, shortName: tour.shortName, phase: 'gateway', progress: 1, reducedMotion: true });
     }
 
     manualView = false;
@@ -3968,7 +3973,7 @@ export function createFogsplitWorld({ container, overlayLayer, audio, journal, o
       startPos: camera.position.clone(),
       startTarget: controls.target.clone()
     };
-    return { ok: true, id: tour.connectorId, name: tour.name, shortName: tour.shortName, durationSec: tour.durationSec, reducedMotion: false };
+    return toured({ ok: true, id: tour.connectorId, name: tour.name, shortName: tour.shortName, durationSec: tour.durationSec, reducedMotion: false });
   }
 
   function buildMapGeometry(mapId) {

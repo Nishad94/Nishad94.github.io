@@ -56,10 +56,44 @@ const defineGame = (label, page, modes, funnel = ['started', 'progressed', 'fini
   label, page, modes: Object.freeze(modes), funnel: Object.freeze(funnel), features: Object.freeze(features)
 });
 export const GAMES = Object.freeze({
-  fogsplit: defineGame('FOGSPLIT', '/fogsplit/', ['sf', 'nyc', 'pune', 'stadium']),
-  sev1: defineGame('SEV-1', '/sev1/', ['default']),
-  sev2: defineGame('SEV-2', '/sev2/', ['pune', 'sf', 'nyc', 'spire', 'penthouse']),
-  'night-shift': defineGame('Night Shift', '/night-shift/', ['case-001'])
+  fogsplit: defineGame('FOGSPLIT', '/fogsplit/', ['sf', 'nyc', 'pune', 'stadium'], [
+    'first-interaction', 'first-oddity', 'story-opened', 'lark-met', 'tide-board-read',
+    'missing-fog-complete', 'first-companion', 'ferry-badge', 'side-quest-complete', 'sf-chapter-complete'
+  ], [
+    'city-sf', 'city-nyc', 'city-pune', 'city-stadium', 'interior-golden-gate-bridge', 'interior-shaniwar-wada',
+    'gateway-tour', 'fogdex-opened', 'battle-started', 'golf-finished', 'cycling-started', 'cycling-finished',
+    'daily-survey', 'subway-ride', 'locals-talk', 'sf-local-chat', 'credits-opened', 'multiplayer-joined',
+    'camera-view', 'journal-opened'
+  ]),
+  sev1: defineGame('SEV-1', '/sev1/', ['default'], [
+    'drive-in',
+    'm1-see-the-pending', 'm1-read-the-journal', 'm1-ask-the-processor', 'm1-retry-same-key', 'm1-complete',
+    'm2-read-the-gate-link', 'm2-check-the-cloud', 'm2-read-the-manifest', 'm2-do-the-math', 'm2-complete',
+    'm3-unplug', 'm3-boot-trial', 'm3-money-trial', 'm3-complete'
+  ], [
+    'cutscene-skipped', 'intro-replayed', 'hint-used', 'guide-used', 'voice-replay', 'npc-chat', 'custom-arch-run',
+    'notebook-opened', 'codex-opened', 'powerups-opened', 'save-game', 'save-loaded', 'persona-changed', 'fast-travel',
+    'chapter-jump', 'phone-mode-toggled', 'voices-toggled', 'audio-muted'
+  ]),
+  sev2: defineGame('SEV-2', '/sev2/', ['pune', 'sf', 'nyc', 'spire', 'penthouse'], [
+    'citadel-entered', 'ide-opened', 'first-code-run',
+    'rate-limiter-solved', 'atrium-deck-cleared', 'gate-1-open',
+    'acid-lab-passed', 'ledger-solved', 'gate-2-open',
+    'exchange-lab-passed', 'order-book-solved', 'gate-3-open',
+    'dr-lab-passed', 'fraud-ring-solved', 'gate-4-open',
+    'dossier-opened'
+  ], [
+    'wing-sf', 'wing-nyc', 'wing-spire', 'wing-penthouse', 'chaos-lab-run', 'code-review', 'design-review',
+    'interviewer-ask', 'hint-used', 'reference-viewed', 'guide-used', 'voice-replay', 'npc-chat',
+    'bonus-challenge-solved', 'bonus-deck-cleared', 'save-run', 'save-loaded', 'fast-travel'
+  ]),
+  'night-shift': defineGame('Night Shift', '/night-shift/', ['case-001'], [
+    'shift-started', 'investigation-begun', 'first-exhibit', 'first-handover', 'all-exhibits', 'all-handovers',
+    'report-opened', 'case-solved', 'follow-up-revealed'
+  ], [
+    'crew-local-human', 'crew-unstaffed', 'notebook-opened', 'camera-toggled', 'tap-to-walk', 'broad-probe',
+    'local-human-brief', 'report-misdiagnosis', 'new-shift'
+  ])
 });
 export const GAME_END_REASONS = Object.freeze(['complete', 'quit', 'fail', 'restart']);
 

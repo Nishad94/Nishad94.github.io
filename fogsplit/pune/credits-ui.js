@@ -1,6 +1,7 @@
 // In-game Pune Data Credits & Fidelity Legend modal.
 // Renders PUNE_CREDITS and FIDELITY_LABELS from ./credits.js verbatim using safe DOM APIs (zero innerHTML).
 import { PUNE_CREDITS, FIDELITY_LABELS } from './credits.js';
+import { gameMilestone } from '../milestones.js';
 
 export const FIDELITY_DESCRIPTIONS = Object.freeze({
   measured: 'Geometry, elevation, or satellite imagery taken from an open dataset.',
@@ -334,7 +335,9 @@ export function attachCreditsUi({
   fidelityLabels = FIDELITY_LABELS,
   modal
 } = {}) {
-  const controller = modal || createCreditsModal({ doc, credits, fidelityLabels });
+  const controller = modal || createCreditsModal({
+    doc, credits, fidelityLabels, onOpen: () => gameMilestone('fogsplit', 'credits-opened')
+  });
   const guideTrigger = doc?.getElementById?.('btn-open-credits');
   const moreTrigger = doc?.getElementById?.('btn-credits');
   const moreBtn = doc?.getElementById?.('btn-more');

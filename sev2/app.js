@@ -18,6 +18,8 @@ import { createSoundEngine as createCitadelAudio } from './audio.js?v=1';
 import { preloadPythonRuntime, isPythonReady, runPythonChallenge } from './py-runner.js?v=1';
 import { attachPythonEditor } from './py-editor.js?v=1';
 import { INFERENCE_CHAT_ENDPOINT } from '../deployment.js';
+import { createRun, gameMilestone, reportMilestones, furthestStep } from '../assets/game-bridge.js?v=1';
+import { sev2Funnel, sev2Milestones, sev2Mode, sev2WingFeature } from './milestones.js?v=1';
 
 const SAVE_KEY = 'nishad_sev2_citadel_save_v1';
 const GFX_KEY = 'nishad_sev2_gfx_preset';
@@ -163,6 +165,53 @@ const game = {
     return 'ultra';
   })()
 };
+
+// Insights: allowlisted ids and counts only. Code, prompts, reviews and lab choices never leave the game.
+const insights = { started: false, restoring: false, seen: new Set(), entered: false, ideOpened: false, codeRuns: 0, dossierOpened: false };
+const sev2Run = createRun('sev2');
+const sev2Feature = (id) => { if (insights.started && id) gameMilestone('sev2', id); };
+
+function sev2Reached() {
+  return sev2Milestones(GATES, {
+    entered: insights.entered, ideOpened: insights.ideOpened, codeRuns: insights.codeRuns, dossierOpened: insights.dossierOpened,
+    unlockedGates: game.unlockedGates, solvedCoding: game.solvedCoding, passedLabs: game.passedLabs, clearedDecks: game.clearedDecks
+  });
+}
+
+function trackSev2Progress() {
+  if (!insights.started || insights.restoring) return;
+  try {
+    reportMilestones('sev2', insights.seen, sev2Reached());
+    if (insights.dossierOpened) sev2Run.complete();
+  } catch (_) { /* Insights never interrupt play. */ }
+}
+
+// A restored save seeds progress silently: only achievements made after loading are reported.
+// Reading the dossier completes a run, so a restored run completes only when the dossier is read again.
+function restoreSev2Run() {
+  insights.restoring = true;
+  let restored = false;
+  try {
+    restored = loadRunManually();
+    return restored;
+  } finally {
+    insights.restoring = false;
+    // Saves don't keep IDE or code-run state, and the dossier read completes only the run it happened in.
+    if (restored) Object.assign(insights, { dossierOpened: false, ideOpened: false, codeRuns: 0 });
+    try { insights.seen = new Set(sev2Reached()); } catch (_) {}
+  }
+}
+
+// Starting again (e.g. from a loaded save) ends the previous run as a restart; `reached` seeds the drop-off point.
+function beginSev2Run(resumed) {
+  insights.started = true;
+  insights.entered = true;
+  sev2Run.start({ mode: sev2Mode(game.currentWingId), resumed, reached: furthestStep(sev2Funnel(GATES), insights.seen) });
+  // Every run reports its entry step, even when a restored save already counts it as seen.
+  insights.seen.add('citadel-entered');
+  gameMilestone('sev2', 'citadel-entered');
+  trackSev2Progress();
+}
 
 function classifyInterviewerQuestion(question) {
   const q = String(question || '').toLowerCase();
@@ -326,6 +375,7 @@ const world = createCitadelWorld({
     const idx = WINGS.findIndex(w => w.id === wingId);
     if (idx >= 0) {
       game.currentWingId = wingId;
+      if (!insights.restoring) sev2Feature(sev2WingFeature(wingId));
       audio.setWing?.(idx);
       updateWingBadge();
     }
@@ -498,6 +548,7 @@ function checkAndUnlockGates() {
 }
 
 function updateHud() {
+  trackSev2Progress();
   const progress = {
     unlockedGates: [...game.unlockedGates],
     solvedCoding: [...game.solvedCoding],
@@ -709,6 +760,8 @@ function updateLineNumbers(textarea, gutter) {
 }
 
 function openCodingIdeModal(challenge) {
+  insights.ideOpened = true;
+  trackSev2Progress();
   let runResult = null;
   let running = false;
   let pyStatus = isPythonReady() ? 'Python 3.12 ready' : 'Python 3.12 loads on first Run (~4s)';
@@ -893,6 +946,7 @@ function openCodingIdeModal(challenge) {
       render(myToken);
     });
     modalSheet.querySelector('#btn-next-hint')?.addEventListener('click', () => {
+      sev2Feature('hint-used');
       const curCount = game.revealedHintsById[challenge.id] || 0;
       const cost = STATIC_HINT_COSTS[curCount] ?? 35;
       game.revealedHintsById[challenge.id] = Math.min((challenge.hints?.length || 0), curCount + 1);
@@ -904,6 +958,7 @@ function openCodingIdeModal(challenge) {
       render(myToken);
     });
     modalSheet.querySelector('#btn-show-ref')?.addEventListener('click', () => {
+      sev2Feature('reference-viewed');
       game.userCodeById[challenge.id] = challenge.referenceSolution;
       showToast('📘 Loaded optimal reference solution into editor for study!');
       render(myToken);
@@ -920,6 +975,7 @@ function openCodingIdeModal(challenge) {
       const q = inp?.value?.trim() || '';
       if (q.length < 2) return;
 
+      sev2Feature('interviewer-ask');
       const cls = classifyInterviewerQuestion(q);
       const log = game.interviewerLogById[challenge.id];
       log.push({ role: 'user', content: q, tier: cls.tier, tierLabel: cls.label });
@@ -1010,6 +1066,8 @@ function openCodingIdeModal(challenge) {
       running = true;
       const code = editor.value;
       game.userCodeById[challenge.id] = code;
+      insights.codeRuns += 1;
+      trackSev2Progress();
       render(myToken);
 
       const res = await runPythonChallenge(code, challenge, (msg) => {
@@ -1045,6 +1103,7 @@ function openCodingIdeModal(challenge) {
     async function requestStaffCodeReview(codeOverride, resultOverride) {
       if (reviewing) return;
       reviewing = true;
+      sev2Feature('code-review');
       render(myToken);
       const code = codeOverride ?? (game.userCodeById[challenge.id] ?? challenge.starterCode);
       const res = resultOverride ?? runResult;
@@ -1202,6 +1261,7 @@ function openChaosLabModal(lab) {
     });
 
     modalSheet.querySelector('#btn-fire-chaos').addEventListener('click', () => {
+      sev2Feature('chaos-lab-run');
       const outcome = evaluateChaosLab(lab.id, config);
       simResult = outcome;
       game.lastLabResultById[lab.id] = outcome;
@@ -1228,6 +1288,7 @@ function openChaosLabModal(lab) {
     modalSheet.querySelector('#btn-design-review')?.addEventListener('click', async () => {
       if (!simResult || reviewing) return;
       reviewing = true;
+      sev2Feature('design-review');
       render(myToken);
       const chosen = {};
       for (const slot of lab.slots) {
@@ -1444,6 +1505,7 @@ function openNpcModal(person) {
     modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
     modalSheet.querySelector('#btn-voice-replay').addEventListener('click', () => {
       audio.unlock();
+      sev2Feature('voice-replay');
       audio.speakNpcLine?.(person.id, currentReply);
     });
     modalSheet.querySelectorAll('[data-topic-id]').forEach(btn => {
@@ -1465,6 +1527,7 @@ function openNpcModal(person) {
       e.preventDefault();
       const q = input.value.trim();
       if (q.length < 2) return;
+      sev2Feature('npc-chat');
       input.disabled = true;
       submit.disabled = true;
       submit.textContent = 'Thinking…';
@@ -1584,17 +1647,23 @@ function openMenuModal() {
     modalSheet.querySelector('#sheet-close').addEventListener('click', closeModal);
     modalSheet.querySelector('#m-save').addEventListener('click', () => {
       if (saveRunManually()) {
+        sev2Feature('save-run');
         showToast('💾 Citadel progress & Python solutions saved!');
         openMenuModal();
       }
     });
     modalSheet.querySelector('#m-load').addEventListener('click', () => {
-      if (loadRunManually()) {
+      if (restoreSev2Run()) {
+        beginSev2Run(true);
+        sev2Feature('save-loaded');
         closeModal();
         showToast('📂 Saved run restored!');
       }
     });
-    modalSheet.querySelector('#m-restart').addEventListener('click', () => window.location.reload());
+    modalSheet.querySelector('#m-restart').addEventListener('click', () => {
+      sev2Run.end('restart');
+      window.location.reload();
+    });
     modalSheet.querySelector('#m-voices').addEventListener('click', () => {
       audio.setVoiceEnabled?.(!audio.isVoiceEnabled?.());
       openMenuModal();
@@ -1604,6 +1673,7 @@ function openMenuModal() {
       btn.addEventListener('click', () => {
         const w = WINGS.find(x => x.id === btn.dataset.jumpWing);
         if (!w) return;
+        sev2Feature('fast-travel');
         world.teleportNear(w.x, w.z);
         closeModal();
         showToast(`Entered ${w.label}`);
@@ -1622,6 +1692,11 @@ function openMenuModal() {
 // 6. SENIOR FINTECH HIRING COMMITTEE READINESS DOSSIER (+ Export .md)
 // =========================================================================
 function openDossierModal() {
+  // The final step is the dossier read in the Penthouse, after Gate 4; earlier peeks are not completion.
+  if (game.unlockedGates.has(GATES[GATES.length - 1].id)) {
+    insights.dossierOpened = true;
+    trackSev2Progress();
+  }
   const progress = {
     unlockedGates: [...game.unlockedGates],
     solvedCoding: [...game.solvedCoding],
@@ -1693,8 +1768,9 @@ function openDossierModal() {
 function enterCitadel(shouldLoadSave = false) {
   audio.unlock();
   audio.setWing?.(0);
-  if (shouldLoadSave) loadRunManually();
+  const resumed = shouldLoadSave ? restoreSev2Run() : false;
   game.started = true;
+  if (!insights.started) beginSev2Run(resumed);
   briefingOverlay.hidden = true;
   hudTop.hidden = false;
   minimapPanel.hidden = false;
@@ -1714,6 +1790,7 @@ actionBtn.addEventListener('click', () => {
 
 btnGoalHint.addEventListener('click', () => {
   audio.unlock();
+  sev2Feature('hint-used');
   audio.playUiClick?.();
   const target = getTargetCoords(latestGuidance?.targetEntityId);
   showToast(target ? `💡 Head to ${target.name} — ${latestGuidance.whisper}` : latestGuidance?.whisper || 'Explore Triple Point!');
@@ -1721,6 +1798,7 @@ btnGoalHint.addEventListener('click', () => {
 
 btnGoalGuide.addEventListener('click', () => {
   audio.unlock();
+  sev2Feature('guide-used');
   audio.playUiClick?.();
   const target = getTargetCoords(latestGuidance?.targetEntityId);
   if (!target) return;

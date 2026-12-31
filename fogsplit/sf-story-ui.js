@@ -1,6 +1,7 @@
 import { INFERENCE_CHAT_ENDPOINT } from '../deployment.js';
 import { askPerson, boundedHistory, MAX_USER_CHARS } from './pune/talk.js';
 import { mountSfFogdex } from './sf-fogdex-ui.js';
+import { gameMilestone } from '../assets/game-bridge.js';
 import {
   advanceSfStory, createSfStory, getSfClock, getSfFriendship, getSfLocalStop, getSfQuestStep, getSfRumors,
   getSfStoryXp, isSfQuestComplete, SF_CLUES, SF_INTRO, SF_LOCALS, SF_QUESTS, SF_STORY_KEY
@@ -90,11 +91,12 @@ export function attachSfStory({ focusTarget, onOpen, getConditions }) {
       Object.entries(state.progress).some(([key, i]) => SF_QUESTS[key].steps.slice(0, i).some(s => s.type === 'inspect' && s.id === id));
   }
 
-  function open() {
+  // `view` tells the game whether the story log or the Fogdex opened the shared panel.
+  function open(view = 'story') {
     if (!isOpen()) returnFocus = document.activeElement;
     panel.hidden = false;
     launcher.setAttribute('aria-expanded', 'true');
-    onOpen?.();
+    onOpen?.(view);
   }
 
   function log() {
@@ -131,12 +133,22 @@ export function attachSfStory({ focusTarget, onOpen, getConditions }) {
     else launcher.focus();
   }
 
+  // Quest ids and step numbers only, for the insights funnel in app.js; never chat or free text.
+  function announce(quest, completed) {
+    try {
+      window.dispatchEvent(new CustomEvent('fogsplit:story', {
+        detail: { quest: quest ?? null, step: state.progress[quest] ?? null, completed: completed ?? null }
+      }));
+    } catch { /* Story play never depends on listeners. */ }
+  }
+
   function act(action) {
     const stateBefore = state;
     const result = advanceSfStory(state, action);
     if (result.state !== state) {
       state = result.state;
       save();
+      announce(['accept', 'track'].includes(action.type) ? action.id : stateBefore.tracked, result.completed);
     }
     if (action.type === 'accept') return log();
     outcome = result.completed
@@ -256,6 +268,7 @@ export function attachSfStory({ focusTarget, onOpen, getConditions }) {
       event.preventDefault();
       const message = input.value.trim();
       if (!message || request) return;
+      gameMilestone('fogsplit', 'sf-local-chat');
       const controller = new AbortController();
       request = controller;
       send.disabled = true;
@@ -338,7 +351,8 @@ export function attachSfStory({ focusTarget, onOpen, getConditions }) {
 
   function openFogdex() {
     if (!available) return;
-    open();
+    gameMilestone('fogsplit', 'fogdex-opened');
+    open('fogdex');
     request?.abort();
     request = null;
     viewingFogdex = true;
@@ -351,6 +365,7 @@ export function attachSfStory({ focusTarget, onOpen, getConditions }) {
     lookAt,
     close,
     openFogdex,
+    getProgress: () => state,
     setAvailable(flag) {
       available = flag;
       launcher.hidden = !flag;
