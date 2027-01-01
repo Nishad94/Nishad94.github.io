@@ -33,7 +33,7 @@
 // keys the in-memory rate limit. Reports return aggregates only: no raw events, ids or sessions.
 import {
   ALLOWED_ORIGINS, BLOG_POST_PATTERN, PREVIEW_ORIGIN, DEVICES, EVENTS, GAMES, GAME_END_REASONS, LIMITS, OS_FAMILIES,
-  PUBLIC_SCHEMA, READ_DEPTHS, REPORT_SCHEMA, consentTier, isFeature, validateBatch
+  PAGES, PUBLIC_SCHEMA, READ_DEPTHS, REPORT_SCHEMA, consentTier, isFeature, validateBatch
 } from '../assets/insights-catalog.js';
 
 const DATASET = 'nishad_site_events';
@@ -56,6 +56,7 @@ const ROLLUP_WINDOWS = 2;
 const SITE_PAGES_URL = 'https://nishad.ai/analytics-pages.json';
 const SITE_PAGES_TTL_MS = 300_000;
 const SITE_PAGES_FAILURE_TTL_MS = 60_000;
+const SITE_PAGES_TIMEOUT_MS = 2_000;
 const SITE_PAGES_MAX_BYTES = 262_144;
 const SITE_PAGES_MAX_ENTRIES = 5_000;
 const TAIL_MAX_DAYS = 90;
@@ -135,15 +136,25 @@ function rateLimited(scope, ip, now) {
   return bucket.count > RATE_LIMIT ? Math.max(1, Math.ceil((bucket.start + RATE_WINDOW_MS - now) / 1000)) : 0;
 }
 
-async function readBody(request, max) {
+async function readBody(request, max, signal) {
   const declared = Number(request.headers.get('Content-Length'));
   if (Number.isFinite(declared) && declared > max) throw new HttpError(413, 'body_too_large');
   if (!request.body) return '';
   const reader = request.body.getReader();
+  // An aborted signal (e.g. a deadline) cancels a stalled body instead of waiting on it.
+  const aborted = signal && new Promise((_, reject) => {
+    const stop = () => {
+      reader.cancel().catch(() => {});
+      reject(new HttpError(504, 'body_timeout'));
+    };
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+  });
+  aborted?.catch(() => {});
   const chunks = [];
   let size = 0;
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = await (aborted ? Promise.race([reader.read(), aborted]) : reader.read());
     if (done) break;
     size += value.byteLength;
     if (size > max) {
@@ -312,7 +323,7 @@ const ENGAGED = `sumIf(${SI} * double1, blob1 = ${Q.engage}) AS n_seconds`;
 
 // Each simple query groups by up to three blobs and returns n_events, n_visits, n_seconds.
 const SIMPLE = [
-  { keys: ['blob2'], metrics: [`sumIf(${SI}, blob1 = ${Q.page_view}) AS n_events`, VISITS, ENGAGED], map: (k, emit) => emit('page', k.k1) },
+  { keys: ['blob2'], paged: true, metrics: [`sumIf(${SI}, blob1 = ${Q.page_view}) AS n_events`, VISITS, ENGAGED], map: (k, emit) => emit('page', k.k1) },
   {
     keys: ['blob3'], filter: "blob3 != ''", map: (k, emit) => emit('section', k.k1),
     metrics: [`sumIf(${SI}, blob1 IN (${Q.page_view}, ${Q.section_view})) AS n_events`, VISITS, ENGAGED]
@@ -335,17 +346,21 @@ const SIMPLE = [
       if (QUIT_REASONS.has(k.k2)) emit('game_quit', k.k1, k.k3);
     }
   },
-  { keys: ['blob2', 'blob5'], filter: `blob1 = ${Q.read_depth}`, metrics: BASIC, map: (k, emit) => emit('read_depth', k.k1, k.k2) }
+  { keys: ['blob2', 'blob5'], paged: true, filter: `blob1 = ${Q.read_depth}`, metrics: BASIC, map: (k, emit) => emit('read_depth', k.k1, k.k2) }
 ];
 
-function simpleSql(win, byDay, spec) {
+// `shown`: an optional SQL list of the pages a live report may show (see shownPagesSql). It restricts
+// page-keyed queries before their LIMIT, so hidden paths cannot crowd shown ones out of the result.
+const pageFilter = (spec, shown) => [spec.filter, spec.paged && shown ? `blob2 IN (${shown})` : ''].filter(Boolean).join(' AND ');
+
+function simpleSql(win, byDay, spec, shown = null) {
   const select = spec.keys.map((key, i) => `${key} AS k${i + 1}`);
   const group = spec.keys.map((_, i) => `k${i + 1}`);
   if (byDay) {
     select.unshift(`${DAY} AS k_day`);
     group.unshift('k_day');
   }
-  return `SELECT ${[...select, ...spec.metrics].join(', ')} FROM ${DATASET} ${where(win, spec.filter)} ` +
+  return `SELECT ${[...select, ...spec.metrics].join(', ')} FROM ${DATASET} ${where(win, pageFilter(spec, shown))} ` +
     `GROUP BY ${group.join(', ')} ${order(byDay, 'n_visits DESC, n_events DESC')} LIMIT ${rowLimit(byDay)} FORMAT JSON`;
 }
 
@@ -422,12 +437,13 @@ function abandonedSql(win, byDay, idleBefore) {
     `LIMIT ${rowLimit(byDay)} FORMAT JSON`;
 }
 
-// The last exit event of each session (argMax by timestamp) is its drop-off point.
-function exitsSql(win, byDay) {
+// The last exit event of each session (argMax by timestamp) is its drop-off point. `shown` is
+// applied after that choice, so a session whose last exit is hidden is not moved to an earlier one.
+function exitsSql(win, byDay, shown = null) {
   const [d, g] = dayParts(byDay);
   return `SELECT ${g}k1, k2, k3, k4, count() AS n_visits FROM (SELECT ${d}blob6 AS sid, ` +
     'argMax(blob2, timestamp) AS k1, argMax(blob3, timestamp) AS k2, argMax(blob4, timestamp) AS k3, ' +
-    `argMax(blob8, timestamp) AS k4 FROM ${DATASET} ${where(win, `blob1 = ${Q.exit}`)} GROUP BY ${g}sid) ` +
+    `argMax(blob8, timestamp) AS k4 FROM ${DATASET} ${where(win, `blob1 = ${Q.exit}`)} GROUP BY ${g}sid)${shown ? ` WHERE k1 IN (${shown})` : ''} ` +
     `GROUP BY ${g}k1, k2, k3, k4 ${order(byDay, 'n_visits DESC')} LIMIT ${rowLimit(byDay)} FORMAT JSON`;
 }
 
@@ -475,12 +491,12 @@ function mergeDims(rows, keepDay) {
 // `truncated` is set when a per-day result reached its row limit, i.e. groups may be missing. Those
 // results are ordered by day, so only days from `partialFrom` (the earliest last day of any full
 // result) on may be incomplete; every earlier day is complete.
-async function aggregate(env, win, byDay, now) {
+async function aggregate(env, win, byDay, now, shown = null) {
   const idleBefore = (now - LIMITS.sessionTimeoutMs) / 1000;
   const results = await Promise.all([
     runSql(env, sessionsSql(win, byDay)), runSql(env, visitorsSql(win, byDay)),
-    runSql(env, gamesSql(win, byDay)), runSql(env, abandonedSql(win, byDay, idleBefore)), runSql(env, exitsSql(win, byDay)),
-    ...SIMPLE.map(spec => runSql(env, simpleSql(win, byDay, spec)))
+    runSql(env, gamesSql(win, byDay)), runSql(env, abandonedSql(win, byDay, idleBefore)), runSql(env, exitsSql(win, byDay, shown)),
+    ...SIMPLE.map(spec => runSql(env, simpleSql(win, byDay, spec, shown)))
   ]);
   const [sessions, visitors, games, abandoned, exits, ...simple] = results;
   const full = byDay ? results.filter(rows => rows.length >= DAY_ROWS) : [];
@@ -602,8 +618,8 @@ async function readAllTime(env) {
 
 const addDays = (day, count) => isoDay(Date.parse(`${day}T00:00:00Z`) + count * DAY_MS);
 
-// Each run recomputes from the day after the watermark (at least the last ROLLUP_DAYS days, never
-// before Analytics Engine retention) through yesterday, in up to ROLLUP_WINDOWS windows of at most
+// Each run recomputes from the day after the watermark (at least the last ROLLUP_DAYS days once caught
+// up, never before Analytics Engine retention) through yesterday, in up to ROLLUP_WINDOWS windows of at most
 // BACKFILL_MAX_DAYS days, so a cron outage is backfilled over the following runs instead of leaving
 // a gap behind the boundary.
 //
@@ -623,7 +639,9 @@ async function runRollups(env, now) {
   const marked = await d1(() => env.ROLLUPS.prepare(READ_WATERMARK).first());
   const watermark = marked && marked.value !== undefined ? dayOf(marked.value) : null;
   let start = watermark ? addDays(watermark, 1) : floor;
-  if (start > recent) start = recent;
+  // The trailing recompute only runs once caught up (at most one day pending). With a backlog, a
+  // window spent rewriting days behind the watermark could leave it behind yesterday indefinitely.
+  if (start > recent && start >= yesterday) start = recent;
   if (start < floor) start = floor;
   let mark = watermark;
   let cursor = start;
@@ -685,10 +703,14 @@ async function writeRollup(env, { totals, dims }, from, through, now) {
 // unavailable, reports fall back to the pattern and say so (pages_verified: false).
 let sitePages = null;
 
-async function fetchPublishedPosts() {
+async function fetchPublishedPosts(now) {
+  const signal = AbortSignal.timeout(SITE_PAGES_TIMEOUT_MS);
   let response;
   try {
-    response = await fetch(SITE_PAGES_URL, { headers: { Accept: 'application/json' }, redirect: 'manual' });
+    // A fresh query per refresh bypasses the Pages edge cache (max-age=600) on the unversioned URL.
+    response = await fetch(`${SITE_PAGES_URL}?v=${Math.floor(now / 1000)}`, {
+      headers: { Accept: 'application/json' }, redirect: 'manual', cache: 'no-store', signal
+    });
   } catch {
     return null;
   }
@@ -698,7 +720,7 @@ async function fetchPublishedPosts() {
   }
   let list;
   try {
-    list = JSON.parse(await readBody(response, SITE_PAGES_MAX_BYTES));
+    list = JSON.parse(await readBody(response, SITE_PAGES_MAX_BYTES, signal));
   } catch {
     return null;
   }
@@ -712,9 +734,19 @@ async function fetchPublishedPosts() {
 async function publishedPosts(now) {
   if (sitePages && now - sitePages.at >= 0 &&
       now - sitePages.at < (sitePages.posts ? SITE_PAGES_TTL_MS : SITE_PAGES_FAILURE_TTL_MS)) return sitePages.posts;
-  const posts = await fetchPublishedPosts();
+  const posts = await fetchPublishedPosts(now);
   sitePages = { at: now, posts };
   return posts;
+}
+
+// Catalog pages plus published posts as a SQL list, or null (no restriction) without a page list.
+// Both are validated paths ([a-z0-9/-] only), so they are safe literals.
+function shownPagesSql(posts) {
+  if (!posts) return null;
+  return [...Object.keys(PAGES), ...posts].map(path => {
+    if (!/^\/[a-z0-9/-]*$/.test(path)) throw new Error('unsafe SQL path');
+    return `'${path}'`;
+  }).join(', ');
 }
 
 const PAGE_KEYED_DIMS = new Set(['page', 'read_depth', 'exit']);
@@ -804,9 +836,11 @@ async function liveReport(env, range, now) {
   const today = isoDay(now);
   const days = RANGE_DAYS[range];
   const win = range === '1d' ? `timestamp >= ${dayStart(today)}` : `timestamp >= NOW() - INTERVAL '${days}' DAY`;
-  const [current, dailyRows, medianRows, allTime, posts] = await Promise.all([
-    aggregate(env, win, false, now), runSql(env, dailySql(win)), runSql(env, medianSql(win)), readAllTime(env),
-    publishedPosts(now)
+  // The page list comes first: it restricts the ranked page queries before their LIMIT.
+  const posts = await publishedPosts(now);
+  const [current, dailyRows, medianRows, allTime] = await Promise.all([
+    aggregate(env, win, false, now, shownPagesSql(posts)), runSql(env, dailySql(win)), runSql(env, medianSql(win)),
+    readAllTime(env)
   ]);
   const medians = new Map(medianRows.map(row => [text(row.k1), round(num(row.n_p50), 1)]));
   const daily = dailyRows.map(row => ({

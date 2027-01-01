@@ -113,7 +113,9 @@ const ok = response => response.json();
 // The build-generated published page list the Worker reads for reports (synthetic slugs only).
 const PAGES_URL = 'https://nishad.ai/analytics-pages.json';
 const PAGE_LIST = { '/': 'Home', '/blog/': 'Technical blog', '/blog/synthetic-post/': 'Synthetic post' };
-const pageList = (url, list = PAGE_LIST) => String(url) === PAGES_URL ? Response.json(list) : null;
+// Each refresh adds a fresh cache-busting query, so the Pages edge cache never serves a stale list.
+const isPageList = url => String(url).startsWith(`${PAGES_URL}?v=`);
+const pageList = (url, list = PAGE_LIST) => isPageList(url) ? Response.json(list) : null;
 
 // ---------- Analytics Engine SQL API mock ----------
 
@@ -196,7 +198,8 @@ function classify(sql) {
 function mockSql(t, { days = [], today = '', status = 200, data, rows = ROWS, empty = false, pages } = {}) {
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
-    if (String(url) === PAGES_URL) {
+    if (isPageList(url)) {
+      if (typeof pages === 'function') return pages(url, init);
       if (pages instanceof Error) throw pages;
       return pages instanceof Response ? pages : pageList(url, pages);
     }
@@ -869,7 +872,7 @@ test('reports show only published blog paths from the live page list, and new po
     const calls = mockSql(t, { rows, today: isoDay(Date.now()), pages });
     const original = globalThis.fetch;
     t.mock.method(globalThis, 'fetch', async (url, init) => {
-      if (String(url) === PAGES_URL) pageFetches.push(init);
+      if (isPageList(url)) pageFetches.push({ url: String(url), init });
       return original(url, init);
     });
     const body = await ok(await worker.fetch(get(`/v1/report?range=${range}`), makeEnv()));
@@ -883,7 +886,10 @@ test('reports show only published blog paths from the live page list, and new po
   assert.ok(!shown(body).includes(unpublished), 'an unpublished slug is stored but never shown');
   assert.deepEqual(body.blog.map(row => row.page), ['/blog/synthetic-post/']);
   assert.equal(pageFetches.length, 1);
-  assert.equal(pageFetches[0].redirect, 'manual');
+  assert.equal(pageFetches[0].url, `${PAGES_URL}?v=${Math.floor(Date.now() / 1000)}`);
+  assert.equal(pageFetches[0].init.redirect, 'manual');
+  assert.equal(pageFetches[0].init.cache, 'no-store');
+  assert.ok(pageFetches[0].init.signal instanceof AbortSignal, 'the fetch has a deadline');
 
   // The list is cached for five minutes; once Pages publishes the post, it is counted from its first event.
   t.mock.timers.tick(6 * 60_000);
@@ -1370,4 +1376,77 @@ test('abandoned plays: same-batch exits count, running or resumed plays do not, 
   assert.equal(sev1.completions, 2);
   assert.equal(sev1.completion_rate, null, 'never a rate above 100%');
   assert.equal(isoDay(now), body.to);
+});
+
+test('published pages are restricted in SQL before the live LIMIT, keeping each session\'s last exit', async t => {
+  useClock(t);
+  const env = makeEnv();
+  const written = [];
+  env.EVENTS = { writeDataPoint(point) { written.push({ point: structuredClone(point), at: Date.now() }); } };
+  let n = 0;
+  const send = async (page, events) => {
+    const sid = (++n).toString(16).padStart(32, 'c');
+    const body = await ok(await worker.fetch(post(batch({ page }, events, { sid, vid: undefined })), env));
+    assert.equal(body.accepted, events.length, JSON.stringify(body));
+  };
+  const read = [{ n: 'page_view', sec: 'article' }, { n: 'read_depth', d: 100 }, { n: 'exit', sec: 'article', s: 5, d: 100 }];
+  // 201 unpublished (synthetic) slugs, each with more visits than the one published post.
+  for (let i = 0; i < 201; i++) for (let visit = 0; visit < 2; visit++) await send(`/blog/synthetic-hidden-${i}/`, read);
+  await send('/blog/synthetic-post/', read);
+  // A session whose last exit is on a hidden page is not moved to its earlier, published exit.
+  const sid = 'd'.repeat(32);
+  await worker.fetch(post(batch({ page: '/blog/synthetic-post/' }, read, { sid, vid: undefined })), env);
+  t.mock.timers.tick(1_000);
+  await worker.fetch(post(batch({ page: '/blog/synthetic-hidden-0/' }, read, { sid, vid: undefined })), env);
+
+  const calls = aeEmulator(t, written);
+  const body = await ok(await worker.fetch(get('/v1/report?range=1d'), env));
+  assert.equal(body.pages_verified, true);
+  assert.deepEqual(body.pages.map(row => [row.page, row.visits]), [['/blog/synthetic-post/', 2]]);
+  assert.deepEqual(body.blog.map(row => [row.page, row.readers, row.depth[100]]), [['/blog/synthetic-post/', 2, 2]]);
+  assert.deepEqual(body.exits.map(row => [row.page, row.sessions]), [['/blog/synthetic-post/', 1]]);
+  const paged = calls.filter(call => /blob2 IN \('\/'/.test(call.sql) || /WHERE k1 IN \('\/'/.test(call.sql));
+  assert.equal(paged.length, 3, 'the page, read-depth and exit queries are restricted');
+  assert.ok(paged.every(call => call.sql.includes("'/blog/synthetic-post/'") && !call.sql.includes('synthetic-hidden')));
+});
+
+test('a stalled page list fetch or body falls back to the pattern within the deadline', async t => {
+  useClock(t);
+  const stalls = [
+    (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason))),
+    () => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('{')); } }))
+  ];
+  for (const pages of stalls) {
+    t.mock.timers.tick(2 * 60_000);
+    const calls = mockSql(t, { today: isoDay(Date.now()), pages });
+    const started = performance.now();
+    const response = await worker.fetch(get('/v1/report?range=1d'), makeEnv());
+    assert.ok(performance.now() - started < 5_000, 'the report does not wait on the stalled list');
+    const body = await ok(response);
+    assert.equal(response.status, 200);
+    assert.equal(body.pages_verified, false);
+    assert.deepEqual(body.blog.map(row => row.page), ['/blog/synthetic-post/']);
+    assert.ok(calls.every(call => !call.sql.includes("blob2 IN ('/'")), 'no page restriction without a list');
+  }
+});
+
+test('with a backlog near the row limit, successive daily runs catch up and stay caught up', async t => {
+  // 9,999 referrers a day: each window completes one day. The recompute of the last four days must
+  // not spend a window while more than one day is pending, or the watermark stays behind.
+  const { db, runs, run } = await volumeCron(t, () => 9_999, '2026-12-22');
+  let now = Date.parse('2026-12-29T00:30:00.000Z');
+  for (let previous = watermark(db); watermark(db) !== isoDay(now - DAY_MS); now += DAY_MS) {
+    await run(now);
+    assert.ok(runs.at(-1).length <= 34);
+    assert.ok(watermark(db) > previous, 'every run advances the watermark');
+    previous = watermark(db);
+    if (watermark(db) === isoDay(now - DAY_MS)) break;
+    assert.ok(runs.length < 10, 'the backlog drains in a bounded number of runs');
+  }
+  assert.equal(runs.length, 5, 'two days a run against one new day a day');
+  for (let day = 0; day < 3; day++) {
+    now += DAY_MS;
+    await run(now);
+    assert.equal(watermark(db), isoDay(now - DAY_MS), 'caught up runs stay caught up');
+  }
 });
