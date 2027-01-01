@@ -177,6 +177,14 @@ from `/v1/public` and `/v1/report`; responses never contain raw events, IDs or
 session lists. The Analytics Engine column layout is documented at the top of
 `insights-worker.js`: append columns, never repurpose them.
 
+Each data point gets a fresh random `index1` so events in a single batch do not
+trigger [write-time sampling](https://developers.cloudflare.com/analytics/analytics-engine/sampling/)
+by hitting the same index in quick succession. Unique indexes can slow aggregations
+and time-series queries; that trade-off is acceptable at this site's volume.
+Reports use `blob6` (session) and `blob7` (visitor, when permitted), never `index1`.
+They still weight event counts and durations by `_sample_interval` for historical
+rows and query-time sampling.
+
 ## Bindings and secrets
 
 - Analytics Engine dataset `nishad_site_events` (binding `EVENTS`; created on first write).
